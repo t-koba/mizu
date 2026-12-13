@@ -1199,18 +1199,19 @@ nothing here specially.
   its receipt without selecting new evidence. `manual` refuses `resolve`,
   including retries, but does not restrict ordinary transitions.
 
-  `action="reconcile"` takes no other fields. Under the action and publication
-  locks, one pulse selects the first worker-held `blocked` `code_change` wait
-  in the bounded live catalog whose baseline differs from the current trusted
-  publication. Missing publication or incomplete coverage fails the call.
-  No match returns `outcome="missing"`; a match under `manual` returns
-  `outcome="refused"`. Both include `scope="catalog_only"`, `stale_count` and
-  `gap_count` (zero), not a claim about uncatalogued work. Otherwise the
-  driver pins the item's revision and
-  tail event and runs ordinary `resolve`, including all admission checks.
-  Success returns `outcome="opened"`, `item`, `rev`, `status="open"` and
-  `event`; the worker retains the hold. **Each retry is a new pulse** and can
-  open a different item. After interruption inspect the catalog and exact
+  `action="reconcile"` takes an optional `target_item` hint and no other fields. Under the action and
+  publication locks, one pulse selects from the bounded live catalog: with a hint, the first
+  worker-held `blocked` `object_resolved` waiter whose subject exactly matches that item; without a
+  hint, only the first worker-held `blocked` `code_change` waiter whose baseline differs
+  from the current trusted publication. Selection reads only the catalog and never traverses targets.
+  Incomplete coverage fails the call; code-change selection also needs a current publication. No match
+  returns `outcome="missing"`; a match under `manual` returns `outcome="refused"`. Both include
+  `scope="catalog_only"`, `stale_count` and `gap_count` (zero), not a claim about uncatalogued work.
+  Otherwise the driver replaces the request with the pinned `resolve` (`item`, `expected_rev`,
+  `expected_event`) and runs ordinary `resolve`, including all admission, live-reader and trusted
+  target checks. A nonterminal target fails closed without appending. Success returns
+  `outcome="opened"`, `item`, `rev`, `status="open"` and `event`; the worker retains the hold. **Each
+  retry is a new pulse** and can open a different item. After interruption inspect the catalog and exact
   threads before retrying. Neither `discover` nor `ready` triggers a pulse.
 
   In isolated rehearsals, after local `snapshots.publish` the trusted host

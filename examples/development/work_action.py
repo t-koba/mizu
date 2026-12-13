@@ -883,19 +883,25 @@ def live_catalog(store, schema, snapshots, config):
     return view, lookup, summary
 
 
-def due_code_change(view, snapshots):
+def reconcile_request(view, snapshots, hint):
     if view["coverage_incomplete"]:
         raise ValueError
-    current = snapshots.get()
-    if not current or not work_view.is_digest(current["id"]) or not work_view.is_digest(current["code_digest"]):
-        raise ValueError
+    if hint is None:
+        current = snapshots.get()
+        if not current or not work_view.is_digest(current["id"]) or not work_view.is_digest(current["code_digest"]):
+            raise ValueError
     for entry in view["active"]:
         item = entry["view"]
         wait = item.get("wait")
-        if (item["status"] == "blocked" and item.get("holder") == catalog.WORKER
-                and wait and wait["kind"] == "code_change" and wait["digest"] != current["code_digest"]):
-            return dict(action="resolve", item=entry["item"], expected_rev=item["rev"],
-                        expected_event=entry["tail_event"])
+        if item["status"] != "blocked" or item.get("holder") != catalog.WORKER or not wait:
+            continue
+        if hint is None:
+            if wait["kind"] != "code_change" or wait["digest"] == current["code_digest"]:
+                continue
+        elif object_wait_target(wait) != hint:
+            continue
+        return dict(action="resolve", item=entry["item"], expected_rev=item["rev"],
+                    expected_event=entry["tail_event"])
     return None
 
 
@@ -1103,11 +1109,14 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         return discover(store, schema, actor, request, snapshots, config)
     pulse = action == "reconcile"
     if pulse:
-        if set(request) != {"action"} or snapshots is None or config is None:
+        if set(request) - {"action", "target_item"} or snapshots is None or config is None:
+            raise ValueError
+        hint = request.get("target_item")
+        if "target_item" in request and (type(hint) is not str or not convert_work.ITEM_ID.fullmatch(hint)):
             raise ValueError
         require_listing(store, actor)
         view, _, summary = live_catalog(store, schema, snapshots, config)
-        request = due_code_change(view, snapshots)
+        request = reconcile_request(view, snapshots, hint)
         if request is None:
             return dict(summary, outcome="missing")
         # Continue through ordinary resolve admission and replay under the same locks.

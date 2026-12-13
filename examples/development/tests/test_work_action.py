@@ -1246,7 +1246,8 @@ class WorkAction(DevelopmentWorkFixture):
         changed = self.changed_snapshot()
         self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
         snapshots.publish(changed)
-        for bad in (dict(action="reconcile", item=item),
+        for bad in (dict(action="reconcile", target_item="bad"),
+                    dict(action="reconcile", item=item),
                     dict(action="reconcile", expected_rev=1),
                     dict(action="reconcile", snapshot_id=changed["id"])):
             with self.assertRaises(Denied):
@@ -1302,6 +1303,34 @@ class WorkAction(DevelopmentWorkFixture):
             self.assertEqual(len(self.messages()), before + n)
         (self.project.root / "current.json").unlink()
         self.assert_import_refused(dict(action="reconcile"))
+
+    def test_reconcile_live_object_hint(self):
+        self.install(slots=3)
+        target = self.apply(**dict(CREATE, idempotency_key="target"))["item"]
+        self.apply(action="doing", item=target, expected_rev=1)
+        waiter = self.apply(**dict(CREATE, idempotency_key="waiter"))["item"]
+        self.apply(action="doing", item=waiter, expected_rev=1)
+        blocked = self.call(action="blocked", item=waiter, expected_rev=2, target_item=target)
+        code = self.apply(**dict(CREATE, idempotency_key="code"))["item"]
+        self.apply(action="doing", item=code, expected_rev=1)
+        self.apply(action="blocked", item=code, expected_rev=2, code_change=True)
+        self.project.snapshots.publish(self.changed_snapshot())
+        before = self.messages()
+        self.assertEqual(self.call(action="reconcile", target_item=code)["outcome"], "missing")
+        self.assert_import_refused(dict(action="reconcile", target_item=target))
+        self.assertEqual(self.messages(), before)
+        self.assertEqual(self.call(action="reconcile")["item"], code)
+        self.apply(action="dropped", item=target, expected_rev=2, reason="done")
+        self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
+        opened = self.call(action="reconcile", target_item=target)
+        self.assertEqual((opened["item"], opened["status"], opened["rev"], opened["outcome"]),
+                         (waiter, "open", 4, "opened"))
+        row = self.messages()[-1]
+        self.assertEqual(row["refs"], [blocked["event"]])
+        self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"],
+                         dict(event=target, rev=3, state="dropped",
+                              digest=work_view.terminal_digest_of(self.thread(target)["item"])))
+        self.assertEqual(self.call(action="reconcile", target_item=target)["outcome"], "missing")
 
     def test_publication_pulse(self):
         item, _ = self.imported_work("blocked", wait={"kind": "code_change"})
@@ -2765,7 +2794,11 @@ print((root / 'response').read_text())
             self.assert_import_refused(request)
             manifest.write_bytes(original)
 
-        opened = self.call(**request)
+        if status == "dropped":
+            opened = self.call(action="reconcile", target_item=target)
+            self.assertEqual(opened.pop("outcome"), "opened")
+        else:
+            opened = self.call(**request)
         self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
         row = self.messages()[-1]
         self.assertEqual(row["refs"], [request["expected_event"]])
