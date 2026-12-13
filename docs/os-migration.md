@@ -81,6 +81,10 @@ and as historical manifests; see [operations](operations.md) for the procedures.
 
 The operator-run `examples/development/convert_work.py`, the `work_view.py` projection reader and the `verify_work_conversion.py` gate are non-authoritative experiments for rehearsing the remaining work-item cutover. The converter pages the public inventory and appends `item`, transition, wait and completion messages with deterministic ids and a terminal chain-seal marker; the projection reader replays declared `work` messages without consuming them or recording delivery; the verifier compares both current views as exact canonical JSON on a quiesced source. The rehearsal `work_writer.py` appends seeds, doing/open transitions, delivery bindings, wait overlays and proof-bearing resolutions with exact retries, and the queue-backed consumer checks confirm reader independence from the store's current state. None of this is shipped runtime: the dedicated `Project.work_items` ledger stays authoritative until each concern's cutover slice, there is no runtime dual-write, and the experiments are deleted or stopped when their concern moves rather than becoming converted/adopted variants.
 
+The shipped `work` declaration uses `retain_days = 0` to preserve conversion
+evidence; only host/operator explicit removal is granted before cutover.
+Remove evidence only when no conversion proof or cutover depends on those messages.
+
 ## Stages
 
 Each stage: implement the kernel part, express the affected workflow in the
