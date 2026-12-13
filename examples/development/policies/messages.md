@@ -724,6 +724,12 @@ wait), use `open` with a nonblank, nonreserved reason. Pin the exact tail
 (the wait if present); only its seal may already reference it. Release clears
 the holder and wait, preserves scope and delivery, and references only that
 tail. It carries no proof and cannot retry `resolve` or `open_request`.
+Adopted unheld `open` and worker-held `doing` or `blocked` may also drop
+directly with a nonblank, nonreserved reason at unchanged scope. Pin the exact
+tail (the split wait if present); only its seal may already reference it. Drop
+clears the holder and wait, preserves scope and delivery, inherits pins unless replaced, retires the
+catalog, and writes the terminal completion at the same revision at the ceiling.
+Exact retries return the committed event.
 For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the

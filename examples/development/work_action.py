@@ -165,7 +165,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                 raise ValueError
                             newer = body  # Check the underlying transition on the next row.
                         else:
-                            if newer["status"] == "open":
+                            if newer["status"] in ("open", "dropped"):
                                 work_writer.sealed_successor(body, None, newer)
                             elif newer["status"] == "done":
                                 if holder != catalog.WORKER or "snapshot" not in newer:
@@ -196,14 +196,17 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         raise ValueError
                     elif newer is None:
                         if status == "blocked":
-                            allowed = ("read", "open_request", "resolve", "doing", "open")
+                            allowed = ("read", "open_request", "resolve", "doing", "open", "dropped")
                         elif status == "doing":
-                            allowed = ("read", "doing", "done", "bind", "open")
+                            allowed = ("read", "doing", "done", "bind", "open", "dropped")
                         else:
-                            allowed = ("read", "doing", "done", "bind")
+                            allowed = ("read", "doing", "done", "bind", "dropped")
                         if dependency or action not in allowed:
                             raise ValueError
-                    # The oldest live transition must extend the converted tail.
+                    # A live completion was checked below as a ceiling retirement.
+                    elif newer["kind"] == "completion":
+                        if newer["rev"] != rev:
+                            raise ValueError
                     elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
                         raise ValueError
                     elif newer_open:
@@ -219,7 +222,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         retry = action == "doing" or (action == "bind" and status != "blocked")
                         if not dependency and retry and request["expected_rev"] == rev:
                             claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
-                    elif newer["status"] != "done" or status != "doing":
+                    elif newer["status"] != "dropped" and (newer["status"] != "done" or status != "doing"):
                         raise ValueError
                 continue
             if sealed_tail:
@@ -1002,9 +1005,11 @@ def open_result(store, operator, thread, schema, facts):
 
 
 def check_predecessor(request, event):
-    # A same-revision doing wait must be pinned even on a terminal retry.
+    # Pin split waits and direct sealed drops even on terminal retries.
     row, body = event
-    if (body["kind"] == "wait" or "expected_event" in request) and request.get("expected_event") != row["id"]:
+    sealed_drop = request["action"] == "dropped" and row["author"] == "host"
+    pinned = sealed_drop or body["kind"] == "wait" or "expected_event" in request
+    if pinned and request.get("expected_event") != row["id"]:
         raise ValueError
 
 
@@ -1192,7 +1197,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
-        if thread.get("seal_event") is not None and action in ("doing", "done", "bind", "open"):
+        if thread.get("seal_event") is not None and action in ("doing", "done", "bind", "open", "dropped"):
             if not claim_seal:
                 require_sealed_activation(store, schema, thread, row["id"], facts)
                 if action == "done" and "evidence" in request:

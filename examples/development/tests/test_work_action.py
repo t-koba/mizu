@@ -2426,10 +2426,70 @@ print((root / 'response').read_text())
         self.assertEqual((receipt["status"], receipt["rev"]), ("done", 4))
         self.assertEqual(work_view.checked_completion_bundle(self.messages()[-1]["body"])["verification"], proof)
 
+    def test_installed_sealed_open_drop(self):
+        self.check_sealed_drop("open")
+
+    def test_installed_sealed_doing_drop(self):
+        self.check_sealed_drop("doing")
+
+    def check_sealed_drop(self, status):
+        pin = "cd" * 16
+        self.smoke_pair(pin)
+        item, request = self.imported_work(status, bind=status == "doing", smoke_refs=[pin])
+        previous = self.open_thread(item)["item"]
+        drop = dict(request, action="dropped", reason="obsolete")
+        if status == "open":
+            missing = dict(drop)
+            del missing["expected_event"]
+            self.assert_import_refused(missing)
+            self.assert_import_refused(dict(drop, reason=convert_work.CHAIN_SEAL_REASON))
+            self.assert_import_refused(dict(drop, expected_event="0" * 32))
+        result = self.call(**drop)
+        rev = previous["rev"] + 1
+        self.assertEqual(result, dict(item=item, status="dropped", rev=rev,
+                                      event=work_writer._message_id(item, rev, "transition")))
+        self.assertEqual(self.messages()[-1]["refs"], [drop["expected_event"]])
+        self.assertEqual(self.call(**drop), result)
+        if status == "open":
+            self.assert_import_refused(missing)
+        read = self.call(action="read", item=item)
+        self.assertEqual((read["event"], read["reason"], read["smoke_refs"]), (result["event"], "obsolete", [pin]))
+        current = self.open_thread(item)["item"]
+        self.assertIsNone(current.get("holder"))
+        self.assertEqual(current.get("scope"), previous.get("scope"))
+        self.assertEqual(work_view.delivery_value(current), work_view.delivery_value(previous))
+        self.assertEqual(self.catalog()["active"], [])
+
+    def test_sealed_retirement_recovery(self):
+        # Expand the converted history without 254 native store updates.
+        load_chain = convert_work.load_chain
+        limit = work_view.MAX_REVISIONS
+
+        def exhausted(*args):
+            chain, retirement, creator = load_chain(*args)
+            chain.extend(dict(chain[1], rev=i, scope=str(i), reason="change") for i in range(3, limit + 1))
+            return chain, retirement, creator
+
+        with patch.object(convert_work, "load_chain", exhausted):
+            item, request = self.imported_work("doing")
+        drop = dict(request, action="dropped", reason="obsolete")
+        with patch.object(work_action, "update_catalog", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.apply(**drop)
+        event = work_writer._message_id(item, limit, "completion")
+        with self.assertRaises(ValueError):
+            self.apply(**dict(drop, expected_event=event))
+        result = self.call(**drop)
+        self.assertEqual(result, dict(item=item, status="dropped", rev=limit, event=event))
+        self.assertEqual(self.call(action="read", item=item)["previous_event"], drop["expected_event"])
+        self.assertEqual(self.catalog()["stale"], [])
+        self.assertEqual(len(self.project.kernel_queues.read(
+            work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
+
     def test_doing_update_refuses_other_holder(self):
         item, request = self.imported_work("doing", actor="auditor")
         self.assertEqual(self.open_thread(item)["item"]["holder"], "role:auditor")
         self.assert_import_refused(dict(request, scope="other", reason="change"))
+        self.assert_import_refused(dict(request, action="dropped", reason="obsolete"))
 
     def test_doing_update_refuses_scope_change(self):
         item, request = self.imported_work(

@@ -319,12 +319,16 @@ SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
 
 def sealed_successor(previous, wait, successor):
-    """Check a sealed wait exit or voluntary release; return the split-tail guard."""
+    """Check a sealed wait exit, release or drop; return the split-tail guard."""
     status = previous["status"]
-    if (previous.get("holder") != "role:worker"
-            or not (status == "doing" or (status == "blocked" and wait is not None))
-            or (wait is not None and _normalized_wait(wait) != wait)
-            or successor.get("scope") != previous.get("scope")):
+    if (successor.get("scope") != previous.get("scope")
+            or (wait is not None and _normalized_wait(wait) != wait)):
+        raise ConversionError("invalid sealed predecessor")
+    open_drop = (status == "open" and previous.get("holder") is None
+                 and wait is None and successor.get("status") == "dropped")
+    held = (previous.get("holder") == "role:worker"
+            and (status == "doing" or (status == "blocked" and wait is not None)))
+    if not (open_drop or held):
         raise ConversionError("invalid sealed predecessor")
     if successor["status"] == "doing":
         allowed = wait is not None and (status == "doing" or wait["kind"] == "deadline")
@@ -332,9 +336,10 @@ def sealed_successor(previous, wait, successor):
         allowed = (status == "blocked" and successor.get("reason") == WAIT_RESOLUTION_REASON
                    and wait["kind"] in SEALED_RESOLUTIONS)
     else:
-        allowed = (successor["status"] == "open" and _checked_reason(successor.get("reason")) is not None
+        allowed = (successor["status"] in ("open", "dropped")
+                   and _checked_reason(successor.get("reason")) is not None
                    and successor.get("holder") is None
-                   and not {"wait", "proof", "snapshot"}.intersection(successor))
+                   and not {"wait", "proof", "proof_bundle", "snapshot"}.intersection(successor))
     if not allowed:
         raise ConversionError("invalid sealed successor")
     if wait is not None:
@@ -350,7 +355,7 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
     expected = _message_id(previous["item"], expected_rev, tail_kind)
     overlay = None
     if seal_event is not None:
-        if "wait" in previous or (successor is not None and successor["status"] == "open"):
+        if "wait" in previous or (successor is not None and successor["status"] in ("open", "dropped")):
             if successor is None:
                 raise ConversionError("invalid sealed wait predecessor")
             overlay = sealed_successor(previous, previous.get("wait"), successor)
@@ -876,15 +881,17 @@ def append_completion(queue, schema: dict, *, previous: dict,
 
 def append_drop(queue, schema: dict, *, previous: dict,
                 previous_event_id: str, expected_rev: int, replayed_open=None, actor: str, smoke_refs=None,
-                reason: str, now: str | None = None) -> dict:
+                reason: str, now: str | None = None, seal_event=None) -> dict:
     """Append one dropped transition that is its own completion.
 
     The archive writes a dropped transition followed by a bare completion that
     only repeats the state and reason. A live worker event carries both, so the
     reader treats this one transition as the completion; the store remains the
-    authority until cutover. An item already at the revision ceiling needs
-    ``append_retirement``, which adds the terminal completion at that same last
-    revision.
+    authority until cutover. An adopted open tail or worker-held doing tail
+    may drop directly against its exact seal with the seal as sole referrer;
+    a doing or blocked wait drops against its exact split wait. An item
+    already at the revision ceiling needs ``append_retirement``, which adds
+    the terminal completion at that same last revision.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -911,8 +918,8 @@ def append_drop(queue, schema: dict, *, previous: dict,
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("dropping a work item requires a reason")
-    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
-
+    if seal_event is not None and actor != "worker":
+        raise ConversionError("sealed drop requires the worker")
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
         body_previous["delivery"] = work_view.delivery_value(body_previous)
@@ -935,6 +942,8 @@ def append_drop(queue, schema: dict, *, previous: dict,
         record["checks"] = previous["checks"]
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="dropped", reason=reason)
+    overlay = _check_tail(previous, previous_event_id, expected_rev, replayed_open,
+                          seal_event, successor=body)
     work_view.checked_body({"body": body}, schema)
     work_view.check_immutable_fields(previous, body, has_description=True)
     work_view.check_event_scope(previous, body, "transition")
@@ -946,8 +955,8 @@ def append_drop(queue, schema: dict, *, previous: dict,
     work_view.checked_completion_delivery(previous, None)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
-        previous_event_id=previous_event_id, body=body,
-        refs=[previous_event_id], now=record["updated_at"],
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event,
+        overlay=overlay, refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}
@@ -955,13 +964,15 @@ def append_drop(queue, schema: dict, *, previous: dict,
 
 def append_retirement(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, replayed_open=None, actor: str,
-                      reason: str, now: str | None = None) -> dict:
+                      reason: str, now: str | None = None, seal_event=None) -> dict:
     """Append the terminal completion that retires an exhausted item.
 
     A revision-ceiling retirement is one completion at the last revision; it
     carries no new revision, holder or proof and clears the wait. A doing wait
-    overlay is the predecessor; a blocked wait travels inline on its transition.
-    The store sidecar keeps the chain hash and CI cleanup until cutover.
+    overlay or split imported wait is the predecessor; a live blocked wait
+    travels inline on its transition. Only the exact seal may already refer
+    to an imported predecessor. The store sidecar keeps the chain
+    hash and CI cleanup until cutover.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -984,11 +995,14 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
-    _check_tail(previous, previous_event_id, expected_rev, replayed_open)
+    if seal_event is not None and actor != "worker":
+        raise ConversionError("sealed retirement requires the worker")
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("retirement requires a nonblank reason")
     reason = reason.strip()
+    if not reason:
+        raise ConversionError("retirement requires a nonblank reason")
     record = {
         "title": previous["title"],
         "status": "dropped",
@@ -1002,6 +1016,8 @@ def append_retirement(queue, schema: dict, *, previous: dict,
         record["scope"] = previous["scope"]
     body = chain_body(record, item, expected_rev, "completion", schema,
                       terminal=True, reason=reason)
+    overlay = _check_tail(previous, previous_event_id, expected_rev, replayed_open,
+                          seal_event, successor=body)
     work_view.checked_body({"body": body}, schema)
     work_view.check_immutable_fields(previous, body, has_description=True)
     work_view.check_event_scope(previous, body, "completion")
@@ -1010,8 +1026,8 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     work_view.checked_completion_delivery(previous, None)
     message = _append_after_tail(
         queue, item=item, rev=expected_rev, kind="completion", actor=actor,
-        previous_event_id=previous_event_id, body=body,
-        refs=[previous_event_id], now=record["updated_at"],
+        previous_event_id=previous_event_id, body=body, seal_event=seal_event,
+        overlay=overlay, refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
     return {"item": item, "record": record, "message": message}

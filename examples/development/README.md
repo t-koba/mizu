@@ -721,6 +721,12 @@ nothing here specially.
   use `open` with a nonblank, nonreserved reason at unchanged scope. Pin the
   split wait if present, otherwise the exact `doing` tail. Release clears
   the holder and wait, preserves delivery and needs no free doing slot.
+  To drop an unheld open or worker-held `doing` or `blocked` import directly,
+  use `dropped` with a nonblank, nonreserved reason and `expected_event`
+  naming the split wait if present, otherwise the converted tail (not its
+  seal). Drop clears holder and wait, preserves scope and delivery, inherits
+  smoke IDs unless replaced, and retires the catalog. At the revision ceiling
+  it writes a same-revision completion without replacing smoke IDs.
   For worker-held blocked `code_change` or `object_resolved` imports, use
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
@@ -1190,7 +1196,7 @@ nothing here specially.
   it appends one transition, including a normal drop into revision 256.
   At `expected_rev=256` only `dropped` can change the work thread: it appends
   a completion at the same revision, trimming the reason for storage and retry
-  comparison. Pin the exact doing wait as above. Neither kind of final-revision
+  comparison. Pin `expected_event` for doing waits and direct sealed drops. Neither kind of final-revision
   drop can be corrected. Reads, discovery and separate evidence operations
   (`pin_ci`, `pin_merge`, `ci_result`) remain subject to their usual checks.
   `chain-seal-v1` and
@@ -1202,7 +1208,8 @@ nothing here specially.
   revision, reason and snapshot or identical canonical evidence (including
   JSON types) return the committed receipt even after policy, byte budget
   or acceptance index changes. While the drop is current, exact `dropped` retries require
-  the original predecessor revision and reason. Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
+  the original predecessor revision, reason and any required event pin.
+  Other stale transitions fail. Invalid requests and replay failures are denied. Failure, timeout
   or cancellation is not rollback: inspect the exact queue thread before
   retrying; never advance the expected revision blindly.
 - `work_writer.py` is the first live-writer slice. `append_seed(queue, schema,
