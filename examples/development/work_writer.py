@@ -318,16 +318,28 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
 SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
 
-def sealed_overlay(status, wait, successor):
-    # Only deadlines can resume from blocked without a resolution or reopen.
-    if _normalized_wait(wait) != wait or not (
-            (successor == "doing" and (status == "doing" or (status == "blocked" and wait["kind"] == "deadline")))
-            or (successor == "open" and status == "blocked" and wait["kind"] in SEALED_RESOLUTIONS)):
+def sealed_overlay(previous, wait, successor):
+    status = previous["status"]
+    if (previous.get("holder") != "role:worker" or _normalized_wait(wait) != wait
+            or successor.get("scope") != previous.get("scope")):
         raise ConversionError("invalid sealed wait overlay")
+    if successor["status"] == "doing":
+        allowed = status == "doing" or (status == "blocked" and wait["kind"] == "deadline")
+    elif status == "blocked" and successor["status"] == "open":
+        reason = successor.get("reason")
+        if "proof_bundle" in successor:
+            allowed = reason == WAIT_RESOLUTION_REASON and wait["kind"] in SEALED_RESOLUTIONS
+        else:
+            allowed = (_checked_reason(reason) is not None and successor.get("holder") is None
+                       and not {"wait", "proof", "snapshot"}.intersection(successor))
+    else:
+        allowed = False
+    if not allowed:
+        raise ConversionError("invalid sealed wait successor")
     return status, canonical(wait).decode().removesuffix("\n")
 
 
-def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, seal_event=None, *, resume=False):
+def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, seal_event=None, *, successor=None):
     # Live blocks are inline; converted waits and live doing waits are split.
     status = previous["status"]
     tail_kind = "item" if expected_rev == 1 else "transition"
@@ -337,11 +349,12 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
     overlay = None
     if seal_event is not None:
         if "wait" in previous:
-            if not resume or previous.get("holder") != "role:worker":
+            if successor is None:
                 raise ConversionError("invalid sealed wait predecessor")
-            overlay = sealed_overlay(status, previous["wait"], "doing")
+            overlay = sealed_overlay(previous, previous["wait"], successor)
             tail_kind = "wait"
-        elif (status, previous.get("holder")) not in (("open", None), ("doing", "role:worker")):
+        elif ((successor is not None and successor["status"] != "doing")
+              or (status, previous.get("holder")) not in (("open", None), ("doing", "role:worker"))):
             raise ConversionError("invalid sealed claim predecessor")
         if replayed_open is not None:
             raise ConversionError("invalid sealed claim predecessor")
@@ -377,7 +390,10 @@ def append_transition(queue, schema: dict, *, previous: dict,
     ``previous`` is the current item projected by ``work_view`` and
     ``previous_event_id`` is its live tail. This slice supports ``doing`` and
     ``open`` transitions without waits or completion, including an ordinary
-    reopen or resume from ``blocked`` that clears its wait. A claimed wait
+    reopen or resume from ``blocked`` that clears its wait. An adopted
+    worker-held sealed blocked wait also reclaims with an ordinary ``open``
+    that keeps scope, pins the exact split wait, carries a nonblank
+    nonreserved reason and releases the holder without proof. A claimed wait
     resolution needs ``append_resolution`` and its proof bundle; the store
     remains the authority until the later cutover.
     """
@@ -400,15 +416,13 @@ def append_transition(queue, schema: dict, *, previous: dict,
         raise ConversionError("only nonterminal doing/open transitions are supported")
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
-    reason = _checked_reason(reason)
-    if (scope is not None and scope != previous.get("scope")
-            and (reason is None or not reason.strip())):
+    # A sealed release requires a reason, checked with its split wait below.
+    if seal_event is None or status != "open":
+        reason = _checked_reason(reason)
+    if scope is not None and scope != previous.get("scope") and reason is None:
         raise ConversionError("a scope change requires a reason")
-    if seal_event is not None and (status != "doing" or actor != "worker"):
-        raise ConversionError("sealed claims only support doing transitions")
-    overlay = _check_tail(previous, previous_event_id, expected_rev, replayed_open, seal_event, resume=True)
-    if overlay and scope is not None and scope != previous.get("scope"):
-        raise ConversionError("sealed doing resume preserves scope")
+    if seal_event is not None and actor != "worker":
+        raise ConversionError("sealed claims require the worker")
 
     record = {
         "title": previous["title"],
@@ -435,6 +449,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         body_previous["delivery"] = work_view.delivery_value(body_previous)
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status=status, reason=reason)
+    overlay = _check_tail(previous, previous_event_id, expected_rev, replayed_open, seal_event, successor=body)
     work_view.check_transition_effect(previous, body)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
@@ -1388,11 +1403,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         raise ConversionError("invalid work-item actor")
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("wait resolution must be written by the current holder")
-    overlay = None
     if seal_event is not None:
         if actor != "worker" or previous_event_id != chain_message_id_v5(item, expected_rev, "wait"):
             raise ConversionError("invalid sealed resolution predecessor")
-        overlay = sealed_overlay(previous["status"], wait, "open")
     else:
         if previous_event_id != _message_id(item, expected_rev, "transition"):
             raise ConversionError("previous event does not match the replayed revision")
@@ -1450,6 +1463,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         refs.append(evidence["result_id"])
     guard = {}
     if seal_event is not None:
+        overlay = sealed_overlay(previous, wait, body)
         if wait["kind"] == "code_change":
             _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
         guard = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)

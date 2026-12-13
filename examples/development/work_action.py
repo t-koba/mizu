@@ -159,9 +159,8 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             if wait is None:
                                 raise ValueError
                             delivery = work_view.delivery_value(newer)
-                            if (newer.get("scope") != body.get("scope")
-                                    or (delivery and delivery["binding_rev"] == newer["rev"])
-                                    or work_writer.sealed_overlay(body["status"], wait, newer["status"])
+                            if ((delivery and delivery["binding_rev"] == newer["rev"])
+                                    or work_writer.sealed_overlay(body, wait, newer)
                                     != (body["status"], body["body"])):
                                 raise ValueError
                             newer = body  # Check the underlying transition on the next row.
@@ -196,7 +195,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     elif status not in ("blocked", "open", "doing"):
                         raise ValueError
                     elif newer is None:
-                        allowed = (("read", "open_request", "resolve", "doing") if status == "blocked"
+                        allowed = (("read", "open_request", "resolve", "doing", "open") if status == "blocked"
                                    else ("read", "doing", "done", "bind"))
                         if dependency or action not in allowed:
                             raise ValueError
@@ -204,9 +203,11 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
                         raise ValueError
                     elif newer_open or newer["status"] == "open":
-                        if status != "blocked" or not (
-                                newer_open or newer.get("reason") == convert_work.WAIT_RESOLUTION_REASON):
+                        if status != "blocked":
                             raise ValueError
+                        if (not dependency and not newer_open and action == "open" and request["expected_rev"] == rev
+                                and newer.get("reason") != convert_work.WAIT_RESOLUTION_REASON):
+                            claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                     elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
                         if status == "blocked" and sealed_tail != convert_work.chain_message_id_v5(item, rev, "wait"):
                             raise ValueError
@@ -1186,7 +1187,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
-        if thread.get("seal_event") is not None and action in ("doing", "done", "bind"):
+        if thread.get("seal_event") is not None and action in ("doing", "done", "bind", "open"):
             if not claim_seal:
                 require_sealed_activation(store, schema, thread, row["id"], facts)
                 if action == "done" and "evidence" in request:

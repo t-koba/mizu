@@ -2313,6 +2313,7 @@ print((root / 'response').read_text())
         smoke_key = "cd" * 16
         pair_path = self.smoke_pair(smoke_key)
         item, request = self.imported_work(smoke_refs=[smoke_key])
+        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
         # Capacity is still enforced for sealed claims.
         filler = self.call(**dict(CREATE, idempotency_key="filler"))
         self.call(action="doing", item=filler["item"], expected_rev=1)
@@ -2410,6 +2411,7 @@ print((root / 'response').read_text())
     def test_installed_sealed_direct_bind(self):
         first, verified, proof = self.publish_verified()
         item, request = self.imported_work("doing")
+        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
         bind = dict(request, action="bind", snapshot_id=verified["id"])
         self.assert_import_refused(dict(bind, expected_event="0" * 32))
         self.assert_import_refused(dict(bind, snapshot_id="0" * 64))
@@ -2544,6 +2546,7 @@ print((root / 'response').read_text())
                          dict(snapshot_id=changed["id"], code_digest=changed["code_digest"]))
         self.assertEqual(self.call(**request), opened)
         self.assert_import_refused(stale)
+        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
         self.assertEqual(len(self.messages()), len(before) + 1)
         doing = self.call(action="doing", item=item, expected_rev=3, expected_event=opened["event"])
         self.assertEqual(doing["status"], "doing")
@@ -2627,6 +2630,40 @@ print((root / 'response').read_text())
                      id=work_writer._message_id(target, 3, "transition"))
         self.assertEqual(self.open_thread(request["item"])["item"]["status"], "doing")
         self.assert_import_refused(dict(action="read", item=request["item"]))
+
+    def test_installed_sealed_blocked_open_reclaim(self):
+        item, resume = self.imported_work("blocked", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        request = dict(resume, action="open", reason="reclaim")
+        wrong = convert_work.chain_message_id_v5(item, 2, "transition")
+        for bad in (dict(resume, action="open"), dict(request, reason=" "),
+                    dict(request, reason=convert_work.WAIT_RESOLUTION_REASON),
+                    dict(request, reason=convert_work.CHAIN_SEAL_REASON),
+                    dict(request, scope="other"), dict(request, expected_event=wrong),
+                    dict(action="open", item=item, expected_rev=2, reason="reclaim")):
+            self.assert_import_refused(bad)
+        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
+        self.call(action="doing", item=filler, expected_rev=1)
+        before = len(self.messages())
+        opened = self.call(**request)
+        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
+        self.assertEqual(self.call(**request), opened)
+        self.assertEqual(len(self.messages()), before + 1)
+        row = self.messages()[-1]
+        self.assertEqual(row["refs"], [request["expected_event"]])
+        self.assertEqual(row["body"]["reason"], "reclaim")
+        self.assertFalse({"holder", "wait", "proof_bundle", "snapshot"}.intersection(row["body"]))
+        self.assert_import_refused(dict(request, reason="other"))
+        self.assert_import_refused(dict(request, expected_event=wrong))
+        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
+        self.assert_import_refused(resume)
+        self.call(action="doing", item=item, expected_rev=3, expected_event=opened["event"])
+
+    def test_installed_sealed_code_change_reclaim(self):
+        _, resolve = self.imported_work("blocked", wait={"kind": "code_change"})
+        request = dict(resolve, action="open", reason="withdraw")
+        opened = self.call(**request)
+        self.assertEqual(self.call(**request), opened)
+        self.assert_import_refused(resolve)
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

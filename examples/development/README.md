@@ -717,6 +717,9 @@ nothing here specially.
   `doing` at unchanged scope. Pin `expected_event` to the split wait, not
   its same-revision transition. This clears the wait without `resolve`;
   resuming a blocked deadline requires a free doing slot.
+  To release a worker-held `blocked` wait without asserting resolution, use
+  `open` with a nonblank, nonreserved reason and the same split wait pin.
+  This clears the holder, preserves scope and needs no doing slot.
   For worker-held blocked `code_change` or `object_resolved` imports, use
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
@@ -726,8 +729,8 @@ nothing here specially.
   `done` requires completion from `doing` or `blocked` with a matching delivery
   and retained passing snapshot on resolution and replay.
   An exact retry at `open` returns the same event; claim it with `doing` and
-  continue normally. A `blocked` code-change wait only resolves; it never
-  resumes with `doing`. Updating held work uses its existing slot and carries the delivery
+  continue normally. A `blocked` code-change wait cannot resume
+  directly with `doing`. Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
   match the current completion and repair catalog retirement. `doing` and `bind` retries

@@ -719,6 +719,11 @@ direct verified-snapshot `done` without holder attestation. A worker-held
 only `doing` at unchanged scope, pinning `expected_event` to the same-revision wait overlay
 even on retry. Pending or due, the wait clears without resolution evidence; a `doing`
 wait never resolves. Resuming a blocked deadline requires a free doing slot.
+A worker may release its sealed `blocked` wait with `open` at unchanged
+scope, pinning the split wait event and giving a nonblank, nonreserved
+reason. Unlike `resolve`, this releases the holder and carries no proof.
+Unlike `open_request`, it references only the wait. Neither is a retry
+of the voluntary release.
 For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the
