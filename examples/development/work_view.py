@@ -552,7 +552,7 @@ from pathlib import Path
 from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
-    MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest,
+    MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,
     chain_seal_id, declaration, declared, integer, inventory_version,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
@@ -1455,19 +1455,20 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
                     or body.get("publication_id") != evidence.get("publication_id")
                     or any(body.get(k) != current.get(k) for k in ("delivery", "smoke_refs"))):
                 raise ConversionError("publication supersession binding mismatch")
-        verify_resolution(wait, bundle, row, wait_event)
+            if wait_event["body"].get("kind") == "wait":
+                item, rev = current["item"], current["rev"]
+                check_resolution_wait_event(
+                    wait_event, wait, item=item, rev=rev, holder=current["holder"], split=True,
+                    expected_id=chain_message_id_v5(item, rev, "wait"),
+                    expected_ref=chain_message_id_v5(item, rev, "transition"))
+        verify_resolution(current, bundle, row, wait_event)
     return bundle
 
 
 def check_resolution_wait_event(wait_event: dict | None, wait: dict, *, item: str,
                                 rev: int, holder: str, expected_id: str,
-                                expected_ref: str) -> None:
-    """Validate the exact inline blocked transition behind a live resolution.
-
-    The event must be the live ``work`` row named by ``expected_id``, linked
-    to ``expected_ref``, and hold exactly ``wait`` at ``rev`` for ``item`` and
-    ``holder``. Anything else fails closed without trusting caller evidence.
-    """
+                                expected_ref: str, split: bool = False) -> None:
+    """Bind the live inline block or host split overlay to its exact predecessor."""
     if not isinstance(wait_event, dict):
         raise ConversionError("wait resolution lacks its exact current wait event")
     body = wait_event.get("body")
@@ -1475,13 +1476,18 @@ def check_resolution_wait_event(wait_event: dict | None, wait: dict, *, item: st
             or wait_event.get("queue") != "work"
             or wait_event.get("removed", False) is not False
             or wait_event.get("refs") != [expected_ref]
-            or wait_event.get("author") not in ("host", holder)
+            or wait_event.get("author") not in (("host",) if split else ("host", holder))
             or not isinstance(body, dict)
-            or body.get("kind") != "transition"
+            or body.get("kind") != ("wait" if split else "transition")
             or body.get("item") != item or body.get("rev") != rev
             or body.get("status") != "blocked" or body.get("holder") != holder):
         raise ConversionError(
             "wait resolution does not bind the exact current wait event")
+    if split:
+        if ("wait" in body or "delivery" in body or "delivery_schema" in body
+                or body.get("body") != canonical(wait).decode().removesuffix("\n")):
+            raise ConversionError("invalid sealed wait overlay")
+        return
     payload = body.get("wait")
     if not isinstance(payload, str):
         raise ConversionError(
@@ -2147,12 +2153,15 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     # resolution sequence and terminal reference for validation below.
     object_claims: list[tuple[int, dict]] = []
 
-    def verify_resolution(wait, bundle, resolution_row, wait_event):
+    def verify_resolution(current, bundle, resolution_row, wait_event):
+        wait = current["wait"]
         evidence = bundle["evidence"]
         kind = wait.get("kind")
         refs = resolution_row.get("refs", [])
         if kind == "publication_ci" and "source_digest" in evidence:
-            if evidence != supersession_evidence(snapshot_lookup, wait_event["body"], wait, wait_event["id"]):
+            # A split overlay pins the wait; the replayed transition owns delivery.
+            blocked = current if wait_event["body"]["kind"] == "wait" else wait_event["body"]
+            if evidence != supersession_evidence(snapshot_lookup, blocked, wait, wait_event["id"]):
                 raise ConversionError("publication supersession proof mismatch")
             return
         if kind in ("ci", "publication_ci", "proposal_merged"):

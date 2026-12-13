@@ -730,10 +730,14 @@ nothing here specially.
   seal). Drop clears holder and wait, preserves scope and delivery, inherits
   smoke IDs unless replaced, and retires the catalog. At the revision ceiling
   it writes a same-revision completion without replacing smoke IDs.
-  For worker-held blocked `code_change` or `object_resolved` imports, use
-  `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
-  Code changes require a published snapshot with a different code digest.
-  Object waits require a replayed terminal target. Only the direct dependency
+  For worker-held blocked `code_change`, `object_resolved` or delivered
+  `publication_ci` imports, use `resolve` with the blocked `expected_rev` and
+  the split wait’s `expected_event`. Code changes require a published snapshot
+  with a different code digest. Object waits require a replayed terminal
+  target. For delivered `publication_ci`, append and replay bind the host
+  wait to the same-revision blocked transition carrying delivery and require
+  the same publisher supersession and replacement receipt as live blocks.
+  No CI result is inferred. For objects, only the direct dependency
   may include a sealed v5 prefix. Only a direct terminal dependency may have
   two seals: one legacy seal immediately followed in its thread by a version-3
   seal from a rerun. Both must validate against the same events and agree on
@@ -1177,8 +1181,9 @@ nothing here specially.
   `work` and project `work_item_wait_resolution = "reopen"` (default).
   The driver replays the held block under the action and publication locks
   and derives evidence itself: a validated terminal target (`done` or
-  `dropped`), a changed published code digest, or one matching due live
-  host/operator outside fact. It appends one proof-bearing `open` revision,
+  `dropped`), a changed published code digest, publisher supersession as
+  described below, or one matching due live host/operator outside fact.
+  It appends one proof-bearing `open` revision,
   preserving holder, scope and delivery. The event references the block and
   any outside message; `snapshot` pins a changed manifest for replay. Keep
   source messages and grants available. Missing or ambiguous evidence, stale

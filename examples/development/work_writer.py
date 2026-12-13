@@ -315,7 +315,8 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
-SEALED_RESOLUTIONS = ("code_change", "object_resolved")
+SEALED_HELD_OPEN_KINDS = ("code_change", "object_resolved")
+SEALED_BLOCKED_KINDS = SEALED_HELD_OPEN_KINDS + ("publication_ci",)
 
 
 def _checked_held_reopen_evidence(evidence: object) -> dict:
@@ -348,7 +349,10 @@ def sealed_successor(previous, wait, successor):
         allowed = wait is not None and (status == "doing" or wait["kind"] == "deadline")
     elif successor["status"] == "open" and "proof_bundle" in successor:
         allowed = (status == "blocked" and successor.get("reason") == WAIT_RESOLUTION_REASON
-                   and wait["kind"] in SEALED_RESOLUTIONS)
+                   and wait["kind"] in SEALED_BLOCKED_KINDS)
+        if (allowed and wait["kind"] == "publication_ci"
+                and "source_digest" not in work_view.checked_proof_bundle(successor)["evidence"]):
+            raise ConversionError("sealed publication waits require publisher supersession")
     else:
         allowed = (successor["status"] in ("open", "dropped")
                    and _checked_reason(successor.get("reason")) is not None
@@ -1059,8 +1063,8 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
-def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None, resolution=None) -> dict:
-    """Return the live tail/refs guards binding the exact predecessor."""
+def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None, resolution=None) -> tuple[dict, dict]:
+    """Return the append guards and the exact predecessor they fingerprint."""
     holder = "role:" + actor
     try:
         event = queue.message(tail_id, holder)
@@ -1106,7 +1110,7 @@ def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None, 
         if body.get("holder") is not None or event_body.get("holder") != expected:
             raise ConversionError("invalid sealed claim")
         guard["_expected_referrers"] = ("work", tail_id, (seal_event,))
-    return guard
+    return guard, event
 
 
 def _refuse_self_object_wait(item: str, wait: dict) -> None:
@@ -1142,7 +1146,7 @@ def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
         # A retry skips the referrer CAS, not the converted holder/proof check.
         extra = {}
         if guarded or resolution is not None:
-            extra = _tail_guard(queue, previous_event_id, actor, seal_event, overlay, resolution)
+            extra, _ = _tail_guard(queue, previous_event_id, actor, seal_event, overlay, resolution)
         return queue.append(
             "work", body, "role:" + actor, refs=refs, id=event_id, now=now,
             **(extra if guarded else {}),
@@ -1430,7 +1434,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     host fact identity, body binding and availability through trusted
     authorized lookups. A missing or unavailable lookup fails closed and
     caller evidence is never trusted. For sealed waits the writer checks
-    the split overlay and, for code changes, the snapshot binding. For objects
+    the guarded split overlay and, for code changes, the snapshot binding.
+    Publication supersession also binds delivery to the referenced host
+    transition and requires the publisher decision and receipt. For objects
     it checks evidence shape and subject; the planner must replay the target.
     A refused first attempt appends nothing so a corrected retry can succeed.
     """
@@ -1518,80 +1524,64 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])
     guard = {}
+    holder = "role:" + actor
+    wait_event = None
     if seal_event is not None:
         overlay = sealed_successor(previous, wait, body)
+        guard, tail = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)
         if wait["kind"] == "code_change":
             _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
-        guard = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)
-    if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
-        existing = _existing_live_event(
-            queue, item, record["rev"], "transition", actor)
+        elif superseded:
+            # The guarded overlay pins the wait, not the delivery. Match the
+            # latter against the host transition the overlay must reference.
+            wait_event = work_view.check_row(tail, 0, require_author=True)
+            transition_id = chain_message_id_v5(item, expected_rev, "transition")
+            try:
+                transition = queue.message(transition_id, holder)
+            except Exception:
+                raise ConversionError("sealed publication transition unavailable") from None
+            transition = work_view.check_row(transition, 0, require_author=True)
+            if (transition["id"] != transition_id or transition["author"] != "host"
+                    or transition.get("queue") != "work" or transition["seq"] >= wait_event["seq"]
+                    or transition["body"].get("kind") != "transition"
+                    or any(transition["body"].get(k) != previous.get(k) for k in (
+                        "item", "rev", "status", "holder", "scope", "delivery", "delivery_schema", "smoke_refs"))):
+                raise ConversionError("sealed publication transition mismatch")
+    elif wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
+        existing = _existing_live_event(queue, item, record["rev"], "transition", actor)
         if superseded and existing is None:
-            guard = _tail_guard(queue, previous_event_id, actor)
+            guard, wait_event = _tail_guard(queue, previous_event_id, actor)
         if existing is None or superseded:
-            holder = "role:" + actor
-            if wait_event_lookup is not None:
-                try:
+            try:
+                if wait_event_lookup is not None:
                     wait_event = wait_event_lookup(previous_event_id)
-                except Exception:
-                    raise ConversionError(
-                        "wait resolution current wait event is unavailable") from None
-                if not isinstance(wait_event, dict):
-                    raise ConversionError(
-                        "wait resolution current wait event is missing")
-            else:
-                try:
+                elif wait_event is None:
                     wait_event = queue.message(previous_event_id, holder)
-                except Exception:
-                    raise ConversionError(
-                        "wait resolution current wait event is unavailable") from None
-                if not isinstance(wait_event, dict):
-                    raise ConversionError(
-                        "wait resolution current wait event is missing")
+            except Exception:
+                raise ConversionError("wait resolution current wait event is unavailable") from None
+            if not isinstance(wait_event, dict):
+                raise ConversionError("wait resolution current wait event is missing")
             if expected_rev < 2:
                 raise ConversionError("previous event does not match the replayed revision")
             previous_kind = "item" if expected_rev == 2 else "transition"
-            previous_ref = _message_id(item, expected_rev - 1, previous_kind)
             work_view.check_resolution_wait_event(
-                wait_event, wait, item=item, rev=expected_rev,
-                holder=holder, expected_id=previous_event_id,
-                expected_ref=previous_ref)
+                wait_event, wait, item=item, rev=expected_rev, holder=holder,
+                expected_id=previous_event_id, expected_ref=_message_id(item, expected_rev - 1, previous_kind))
+            if superseded and work_view.delivery_value(wait_event["body"]) != record["delivery"]:
+                raise ConversionError("publication delivery mismatch")
 
-            def _verify_wait_resolution(wait_arg, bundle_arg, row_arg,
-                                        wait_event_arg) -> None:
-                kind = wait_arg.get("kind")
-                if superseded:
-                    if work_view.delivery_value(wait_event_arg["body"]) != record["delivery"]:
-                        raise ConversionError("publication delivery mismatch")
-                elif kind in ("ci", "publication_ci", "proposal_merged"):
-                    work_view.check_wait_result_resolution(
-                        wait_arg, bundle_arg, wait_event_arg, row_arg,
-                        message_lookup=message_lookup)
-                elif kind == "outside_fact":
-                    work_view.check_outside_fact_resolution(
-                        wait_arg, bundle_arg, wait_event_arg, row_arg,
-                        message_lookup=message_lookup)
+    def verify_resolution(current, bundle, row, event):
+        if event is None or superseded:
+            return  # Already committed or verified above against trusted facts.
+        check = (work_view.check_outside_fact_resolution if wait["kind"] == "outside_fact"
+                 else work_view.check_wait_result_resolution)
+        check(current["wait"], bundle, event, row, message_lookup=message_lookup)
 
-            bundle = work_view.checked_wait_resolution(
-                previous, {"author": holder, "refs": refs, "at": stamp},
-                body, _verify_wait_resolution, wait_event=wait_event)
-            if bundle is None or bundle["evidence"] != evidence:
-                raise ConversionError(
-                    "wait resolution bundle does not match its evidence")
-        else:
-            bundle = work_view.checked_wait_resolution(
-                previous, {"author": "role:" + actor}, body,
-                lambda *args: None)
-            if bundle is None or bundle["evidence"] != evidence:
-                raise ConversionError(
-                    "wait resolution bundle does not match its evidence")
-    else:
-        bundle = work_view.checked_wait_resolution(
-            previous, {"author": "role:" + actor}, body,
-            lambda *args: None)
-        if bundle is None or bundle["evidence"] != evidence:
-            raise ConversionError(
-                "wait resolution bundle does not match its evidence")
+    bundle = work_view.checked_wait_resolution(
+        previous, {"author": holder, "refs": refs, "at": stamp},
+        body, verify_resolution, wait_event=wait_event)
+    if bundle is None or bundle["evidence"] != evidence:
+        raise ConversionError("wait resolution bundle does not match its evidence")
     message = queue.append(
         "work", body, "role:" + actor, refs=refs,
         id=_message_id(item, record["rev"], "transition"),

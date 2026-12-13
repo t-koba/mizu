@@ -235,7 +235,8 @@ open transition releases the holder. Replay verifies only these live proofs:
   an outside fact.
 - `publication_ci` publisher supersession: exact evidence `{snapshot_id,
   code_digest, publication_id, receipt_digest, source_digest}` (64-hex identities).
-  The sole ref is the inline blocked event. `snapshot` and `publication_id`
+  The sole ref is the inline blocked event or the adopted v5 split wait
+  (not its blocked transition or seal). `snapshot` and `publication_id`
   repeat the replacement and receipt pins for retention. Replay reads the
   authenticated publisher outcome for the exact wait and compares its record
   digest and replacement, validates the branch receipt and its canonical digest,
@@ -634,7 +635,8 @@ remains authoritative: under `reopen` it can act on proven `code_change`,
 
 The opt-in queue rehearsal reads the same project setting. Under `reopen`,
 [work_action](../README.md) accepts explicit `resolve` for proven blocked
-`code_change`, `object_resolved` and `outside_fact` waits only. It preserves
+`code_change`, `object_resolved`, live `outside_fact` and delivered
+`publication_ci` publisher supersessions. It preserves
 holder and scope in one evidence-bearing open transition. Under `manual`,
 reconciliation is read-only and the driver refuses `resolve`; the holder can
 still resume or release without claiming proof. Readiness, signal or result
@@ -740,8 +742,12 @@ tail (the split wait if present); only its seal may already reference it. Drop
 clears the holder and wait, preserves scope and delivery, inherits pins unless replaced, retires the
 catalog, and writes the terminal completion at the same revision at the ceiling.
 Exact retries return the committed event.
-For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
-pins the converted wait event, not the same-revision transition. Code changes
+For worker-held blocked `code_change`, `object_resolved` and delivered
+`publication_ci` imports, `resolve` pins the converted wait event. For
+`publication_ci`, append and replay bind that host wait to the same-revision
+blocked transition carrying delivery and require the publisher supersession
+proof above, including the replacement receipt. No CI result is inferred.
+Code changes
 require a published snapshot with a different code digest. For objects the
 planner replays the terminal target; the writer checks evidence shape and
 subject. Only this direct target may include a sealed v5 prefix, or its rerun

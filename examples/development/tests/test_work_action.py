@@ -2315,11 +2315,13 @@ print((root / 'response').read_text())
         if status == "blocked" and wait is None:
             wait = {"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"}
         if status != "open":
-            native.transition(item, expected_rev=1, status="doing" if status == "done" else status,
-                              actor=actor, wait=wait, scope="review" if bind else None, reason="start")
+            native.transition(item, expected_rev=1, status="doing" if bind or status == "done" else status,
+                              actor=actor, wait=None if bind else wait, scope="review" if bind else None, reason="start")
         if bind:
             native.transition(item, expected_rev=2, status="doing", actor=actor,
                               snapshot_id=self.project.snapshots.get()["id"])
+        if bind and status == "blocked":
+            native.transition(item, expected_rev=3, status=status, actor=actor, wait=wait, reason="start")
         if status == "done":
             native.transition(item, expected_rev=3, status="done", actor=actor,
                               snapshot_id=self.project.snapshots.get()["id"], reason="finished")
@@ -2701,6 +2703,47 @@ print((root / 'response').read_text())
         self.file.write_text(enabled)
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
+
+    def test_installed_sealed_publication_supersession(self):
+        self.file.write_text(self.file.read_text().replace(
+            '"work_items_create"', '"work_items_create", "vcs_read"', 1) + DECLARATION)
+        self.enable_ci_polling()
+        first = self.project.snapshots.get()
+        item, request = self.imported_work("blocked", bind=True, wait=dict(
+            kind="publication_ci", snapshot_id=first["id"], checks=["build"]))
+        changed = self.changed_snapshot()
+        self.project.snapshots.publish(changed)
+        replacement = dict(snapshot_id=changed["id"], code_digest=changed["code_digest"])
+        outcome = host_records.write_publisher(
+            self.project, kind=KIND, subject=dict(snapshot_id=first["id"], code_digest=first["code_digest"]),
+            payload=dict(outcome="superseded", replacement=replacement))
+        self.assert_import_refused(request)  # No replacement receipt yet.
+        receipt = self.publication()
+        before = self.messages()
+        transition, overlay, seal = before[-3:]
+        self.assertEqual(overlay["id"], request["expected_event"])
+        # A replay projection cannot substitute another binding of the same snapshot.
+        blocked = self.thread(item)["item"]
+        blocked["delivery"] = canonical(dict(work_view.delivery_value(blocked), binding_rev=2)).decode()
+        store = self.project.kernel_queues
+        with self.assertRaisesRegex(convert_work.ConversionError, "sealed publication transition mismatch"):
+            work_writer.append_resolution(
+                store, convert_work.declaration(), previous=blocked, previous_event_id=overlay["id"],
+                expected_rev=blocked["rev"], actor="worker", evidence=None, seal_event=seal["id"],
+                snapshot_lookup=work_action.SnapshotFacts(store, self.project.snapshots, self.config))
+        opened = self.call(**request)
+        self.assertEqual(self.call(**request), opened)
+        row, = self.messages()[len(before):]
+        self.assertEqual(row["refs"], [request["expected_event"]])
+        self.assertEqual(row["body"]["delivery"], transition["body"]["delivery"])
+        self.assertEqual(work_view.checked_proof_bundle(row["body"])["evidence"], dict(
+            replacement, publication_id=receipt["publication_id"], receipt_digest=digest(canonical(receipt)),
+            source_digest=outcome["record_digest"]))
+        claimed = self.call(action="doing", item=item, expected_rev=opened["rev"], expected_event=opened["event"])
+        self.assertEqual(self.call(action="read", item=item)["event"], claimed["event"])
+        receipts = self.project.root / "evidence" / "publications"
+        (receipts / f"{receipt['publication_id']}.external.json").unlink()
+        self.assert_import_refused(dict(action="read", item=item))
 
     def test_installed_sealed_publication_ci_resume(self):
         self.enable_ci_polling()

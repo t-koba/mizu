@@ -170,7 +170,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                 or body.get("holder") != catalog.WORKER):
                             raise ValueError
                         baseline = work_view.parsed_wait(body["body"], schema)
-                        if (baseline.get("kind") not in work_writer.SEALED_RESOLUTIONS
+                        if (baseline.get("kind") not in work_writer.SEALED_HELD_OPEN_KINDS
                                 or work_writer._normalized_wait(baseline) != baseline):
                             raise ValueError
                         evidence = work_writer._checked_resolution_evidence(baseline, reopened["evidence"])
@@ -1001,12 +1001,13 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     item = current["item"]
     seal_event = thread.get("seal_event")
     if seal_event is not None:
-        if kind not in work_writer.SEALED_RESOLUTIONS:
+        if kind not in work_writer.SEALED_BLOCKED_KINDS:
             raise ValueError
         require_sealed_activation(store, schema, thread, event, facts)
     if kind == "publication_ci":
         return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
-                                             expected_rev=rev, actor="worker", evidence=None, **facts)
+                                             expected_rev=rev, actor="worker", evidence=None,
+                                             seal_event=seal_event, **facts)
     if kind == "object_resolved":
         plan = build_object_wait_resolution(query, item, schema, **facts)
     elif kind == "code_change":
