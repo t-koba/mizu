@@ -665,6 +665,38 @@ class WriterParkingTests(Fixture):
         self.assertEqual(openings, [[], [], [message["id"]]])
         self.assertEqual(store.get(item["id"]), item)
 
+    def test_accepted_message_between_read_and_finish_survives_restart(self):
+        from mizu.project import Project
+        role = "role:worker"
+        notices = dataclasses.replace(self.config.queues["notices"], independent_delivery=True,
+                                      write=(role, "operator", "host"))
+        config = dataclasses.replace(self.config, queues={**self.config.queues, "notices": notices})
+        self.quiet_baseline()
+        project = Project(config, self.project.name)
+        queues = project.kernel_queues
+        future = queues.append("notices", {"body": "later"}, role, deliver_at="2099-01-01T00:00:00Z")
+        self.assertFalse(queues.due("notices", role))
+        openings, arrived = [], []
+
+        def finish_wait(ctx, prompt, *_):
+            openings.append([m["id"] for row in json.loads(prompt).get("queues", []) for m in row["messages"]])
+            if not arrived:
+                arrived.append(queues.append("notices", {"body": "due"}, role, deliver_at="2000-01-01T00:00:00Z"))
+            self.finish(ctx, "wait", state=ctx.snapshot["state"])
+
+        engine = Engine(config, driver=ScriptDriver(finish_wait))
+        self.assertEqual(engine.run(project, "worker")["status"], "completed")
+        due, = arrived
+        self.assertFalse(queues.delivered("notices", due["seq"], role))
+        self.assertTrue(should_run(project, project.snapshots.get(), role_name="worker"))
+        project = Project(config, project.name)
+        self.assertTrue(should_run(project, project.snapshots.get(), role_name="worker"))
+        self.assertEqual(engine.run(project, "worker", event_trigger=True)["status"], "completed")
+        self.assertEqual(openings, [[], [due["id"]]])
+        self.assertTrue(queues.delivered("notices", due["seq"], role))
+        self.assertFalse(queues.delivered("notices", future["seq"], role))
+        self.assertFalse(should_run(project, project.snapshots.get(), role_name="worker"))
+
     def test_finish_inventory_uses_api_bound_not_smaller_prompt_page(self):
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, work_items_prompt=1))
