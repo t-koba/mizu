@@ -408,7 +408,10 @@ A bounded automatic sweep also runs without pause: when
 best-effort sweep before it acquires admission/execution locks, alongside
 workspace-cache and run-retention maintenance. The apply lock serializes cadence
 and expiry across projects; the shared gate is held only for the short global
-operations above. The scan takes lifecycle and project record locks one project
+operations above. With expiry enabled, automatic sweeps check fresh published
+pairs for structure and report size only, not payload integrity. Use manual
+preview to verify all retained reports. Quarantine and age candidates still
+receive full report checks. The scan takes lifecycle and project record locks one project
 at a time, never workspace or role-execution locks. Malformed, incomplete or
 uncertain reference state refuses expiry and never fails the requested run;
 snapshots/objects remain untouched. The latest bounded result is

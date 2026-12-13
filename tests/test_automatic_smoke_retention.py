@@ -89,6 +89,54 @@ class AutomaticSmokeRetentionTests(unittest.TestCase):
         manual = retention.run(self.data, apply=True, moment=self.moment)
         self.assertEqual(manual["pinned"], ["a" * 32])
 
+    def test_automatic_skips_fresh_report_payloads_under_report_budget(self):
+        old = self.pair("a", age=32)
+        old_size = (old / "report.json").stat().st_size
+        fresh = []
+        for key in ("b", "c"):
+            result = retention.publish(self.data, key * 32, {
+                "status": "pass", "time": self.moment.isoformat(), "blob": "X" * 8000}, None)
+            fresh.append(Path(result["pair"]))
+        fresh_total = sum((path / "report.json").stat().st_size for path in fresh)
+        budget = old_size + 100
+        self.assertGreater(fresh_total, budget)
+        self.project.config.limits.smoke_retention_report_bytes = budget
+        result = self.maintain()
+        self.assertEqual(result, dict(self.completed(), retired_total=1))
+        self.assertFalse(old.exists())
+        for path in fresh:
+            self.assertTrue(path.is_dir())
+        # Manual inventory still fully verifies every report under the same budget.
+        with self.assertRaises(LimitExceeded):
+            retention.run(self.data, moment=self.moment,
+                          budgets=retention.Budgets(report_bytes=budget))
+
+    def test_invalid_fresh_report_structure_blocks_expiry(self):
+        old = self.pair()
+        fresh = self.pair("b", age=1)
+        manifest = fresh / "manifest.json"
+        original = manifest.read_bytes()
+        invalid = json.loads(original)
+        invalid["report"]["sha256"] = "z" * 64
+        write_json(manifest, invalid)
+        self.assertEqual(self.maintain()["status"], "refused")
+        self.assertTrue(old.is_dir())
+
+        manifest.write_bytes(original)
+        report = fresh / "report.json"
+        backup = self.data / "backup"
+        report.rename(backup)
+        report.write_bytes(backup.read_bytes()[:-1])
+        self.state.unlink()
+        self.assertEqual(self.maintain()["status"], "refused")
+        self.assertTrue(old.is_dir())
+
+        report.unlink()
+        os.link(backup, report)
+        self.state.unlink()
+        self.assertEqual(self.maintain()["status"], "refused")
+        self.assertTrue(old.is_dir())
+
     def test_shared_cadence_and_exact_due_boundary(self):
         self.assertEqual(self.maintain()["status"], "completed")
         another = SimpleNamespace(config=SimpleNamespace(data=self.data, limits=SimpleNamespace(

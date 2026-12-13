@@ -29,7 +29,8 @@ from .config import (DEFAULT_SMOKE_RETENTION_ENTRIES, DEFAULT_SMOKE_RETENTION_ME
                      TOML_INTEGER_MAX)
 from .errors import Busy, Denied, LimitExceeded
 from . import lock_diagnostics
-from .fs import canonical, digest, loads_finite, now, safe_read, safe_write, sync_dir, write_json, identifier, lock
+from .fs import (canonical, digest, identifier, loads_finite, lock, now, safe_read, safe_read_stream,
+                 safe_write, sync_dir, write_json)
 from .smoke_refs import SMOKE_ID, project_record_lock, shared_lock, validate_refs
 
 MAX_RECORD = 128 * 1024
@@ -346,6 +347,7 @@ def _manifest(metadata: Metadata, smoke_id: str, pair: Path) -> dict:
     timestamp(manifest["completed_at"])
     binding = manifest["report"]
     if (not isinstance(binding, dict) or set(binding) != {"sha256", "bytes"}
+            or type(binding["sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}", binding["sha256"])
             or type(binding["bytes"]) is not int or not 1 <= binding["bytes"] <= 16 * 1024 * 1024):
         raise Denied("Invalid smoke report identity")
     project = manifest["project"]
@@ -385,7 +387,7 @@ def _report(metadata: Metadata, smoke_id: str, pair: Path, manifest: dict) -> di
     return report
 
 
-def read_pair(metadata: Metadata, smoke_id: str, *, path: Path | None = None):
+def _pair_structure(metadata: Metadata, smoke_id: str, *, path: Path | None = None):
     if not isinstance(smoke_id, str) or not SMOKE_ID.fullmatch(smoke_id):
         raise Denied("Invalid smoke pair ID")
     pair = path or metadata.data / "validation" / "pairs" / smoke_id
@@ -396,9 +398,14 @@ def read_pair(metadata: Metadata, smoke_id: str, *, path: Path | None = None):
     expected = {"manifest.json", "report.json"} | ({"project"} if manifest["project"] is not None else set())
     if names != expected:
         raise Denied("Smoke pair members do not match manifest")
-    _report(metadata, smoke_id, pair, manifest)
     if manifest["project"] is not None and manifest["project"] != project_identity(pair / "project"):
         raise Denied("Smoke project identity mismatch")
+    return pair, manifest
+
+
+def read_pair(metadata: Metadata, smoke_id: str, *, path: Path | None = None):
+    pair, manifest = _pair_structure(metadata, smoke_id, path=path)
+    _report(metadata, smoke_id, pair, manifest)
     return manifest
 
 
@@ -762,7 +769,7 @@ def _owner_refs(metadata, root, owners, ref_count, pairs=None, on_live=None):
     return pinned
 
 
-def plan(data: Path, days: int, moment: dt.datetime, recovery=(), metadata: Metadata | None = None,
+def plan(data: Path, days: int, moment: dt.datetime, pending=(), metadata: Metadata | None = None,
          *, providers=None):
     metadata = metadata or Metadata(data)
     pairs = {}
@@ -771,9 +778,7 @@ def plan(data: Path, days: int, moment: dt.datetime, recovery=(), metadata: Meta
             raise Denied("Unknown smoke pair entry")
         pairs[path.name] = read_pair(metadata, path.name)
     published = set(pairs)
-    for path, smoke_id, state in recovery:
-        if state == "pending":
-            pairs[smoke_id] = read_pair(metadata, smoke_id, path=path)
+    pairs.update(pending)
     if len(pairs) > metadata.budgets.pairs:
         raise LimitExceeded("Smoke pair bound exceeded including pending recovery")
     pinned = collect_refs(metadata, pairs, providers=providers)
@@ -789,6 +794,7 @@ def quarantine(data: Path, metadata: Metadata | None = None):
     directory(data / "validation" / "pairs", optional=True)
     result = []
     seen = set()
+    pending = {}
     for path in entries(data / "validation" / "quarantine", metadata.budgets.pairs, optional=True):
         parts = path.name.split(".")
         if len(parts) != 2 or not SMOKE_ID.fullmatch(parts[0]) or parts[1] not in ("pending", "committed"):
@@ -800,14 +806,14 @@ def quarantine(data: Path, metadata: Metadata | None = None):
         # Pending is whole; committed keeps a validated manifest marker until
         # its final member is removed, so unknown leftovers fail closed.
         if parts[1] == "pending":
-            read_pair(metadata, parts[0], path=path)
+            pending[parts[0]] = read_pair(metadata, parts[0], path=path)
         else:
             read_committed(metadata, parts[0], path)
         target = data / "validation" / "pairs" / parts[0]
         if target.exists() or target.is_symlink():
             raise Denied("Quarantine conflicts with published pair")
         result.append((path, parts[0], parts[1]))
-    return result
+    return result, pending
 
 
 def audit_rows(data: Path, metadata: Metadata | None = None):
@@ -943,7 +949,7 @@ def _scan_refs_by_project(data: Path, metadata: Metadata, pairs: dict, *, provid
 
 
 def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = None,
-               providers=None, skip_scan_when_empty: bool = False) -> dict:
+               providers=None, automatic: bool = False) -> dict:
     metadata = Metadata(data, budgets=budgets)
     result = {"days": 31, "apply": True, "candidates": [], "pinned": [],
               "recovery": [], "retired": [], "recovered": []}
@@ -952,11 +958,7 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
     # record locks, with no shared lock held.
     with shared_lock(data, blocking=False):
         days = policy(data, metadata)
-        recovery = quarantine(data, metadata)
-        recovered_pending_manifests = {
-            smoke_id: read_pair(metadata, smoke_id, path=path)
-            for path, smoke_id, state in recovery if state == "pending"
-        }
+        recovery, pairs = quarantine(data, metadata)
         result.update(days=days, recovery=[path.name for path, _, _ in recovery])
         audit_rows(data, metadata)
         if recovery:
@@ -979,25 +981,32 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
 
     # Existing pending items were rolled back by recovery and are deliberately
     # not newly expired in this invocation, matching the previous apply pass.
-    recovered_pending = {smoke_id for _, smoke_id, state in recovery if state == "pending"}
-    pairs = {}
     cutoff = moment - dt.timedelta(days=days)
     age_candidates = []
     try:
         for path in pair_paths:
-            manifest = recovered_pending_manifests.get(path.name)
-            if manifest is None:
-                manifest = read_pair(metadata, path.name)
+            if path.name in pairs:
+                continue
+            _, manifest = _pair_structure(metadata, path.name, path=path)
             pairs[path.name] = manifest
-            if (path.name not in recovered_pending
-                    and timestamp(manifest["completed_at"]) < cutoff):
+            eligible = timestamp(manifest["completed_at"]) < cutoff
+            if eligible or not automatic:
+                _report(metadata, path.name, path, manifest)
+            else:
+                # Pin a regular, single-link file without consuming payload bytes.
+                name = (path / "report.json").relative_to(data).as_posix()
+                size = manifest["report"]["bytes"]
+                actual = safe_read_stream(data, name, size, lambda stream: os.fstat(stream.fileno()).st_size)
+                if actual != size:
+                    raise Denied("Smoke report size mismatch")
+            if eligible:
                 age_candidates.append(path.name)
         if age_candidates:
             identities = {smoke_id: pair_identities[smoke_id] for smoke_id in age_candidates}
             admit_retirement_candidates(data, identities, budgets=metadata.budgets,
                                         expected_days=days, metadata=metadata)
         # Only manual callers need the pin inventory when nothing can retire.
-        pinned = (set() if skip_scan_when_empty and not age_candidates else
+        pinned = (set() if automatic and not age_candidates else
                   _scan_refs_by_project(data, metadata, pairs, providers=providers))
     except (OSError, Busy, Denied, LimitExceeded):
         try:
@@ -1056,18 +1065,18 @@ def _run_apply(data: Path, *, moment: dt.datetime, budgets: Budgets | None = Non
 
 def _run_locked(data: Path, *, apply: bool, moment: dt.datetime,
                 budgets: Budgets | None = None, providers=None,
-                skip_scan_when_empty: bool = False) -> dict:
+                automatic: bool = False) -> dict:
     """Apply the two-phase admission protocol or produce an advisory preview."""
     if apply:
         return _run_apply(data, moment=moment, budgets=budgets, providers=providers,
-                           skip_scan_when_empty=skip_scan_when_empty)
+                           automatic=automatic)
     metadata = Metadata(data, budgets=budgets)
     days = policy(data, metadata)
-    recovery = quarantine(data, metadata)
+    recovery, pending = quarantine(data, metadata)
     result = {"days": days, "apply": False, "candidates": [], "pinned": [],
               "recovery": [p.name for p, _, _ in recovery], "retired": [], "recovered": []}
     if days:
-        result.update(plan(data, days, moment, recovery, metadata, providers=providers))
+        result.update(plan(data, days, moment, pending, metadata, providers=providers))
     audit_rows(data, metadata)
     return bounded_result(result)
 
@@ -1122,9 +1131,11 @@ def _automatic_smoke_due(data: Path, instant: int, interval: int) -> bool:
 def maintain_automatic_smoke_retention(project) -> dict:
     """Best-effort global cadence; call before any project execution locks.
 
-    When no pair is expiry-eligible the automatic sweep skips the per-project
-    reference scan after recovery/validation; manual apply still reports pins
-    when expiry is enabled. The nonblocking apply
+    With expiry enabled, automatic sweeps check structure and report size
+    for fresh published pairs. Age candidates, quarantine recovery and
+    manual scans retain full payload checks. With no candidates we skip the
+    per-project reference scan after recovery/validation; manual apply still
+    reports pins when expiry is enabled. The nonblocking apply
     lock serializes cadence and manual sweeps. Short
     shared gates protect pair admission/commit; project record scans are
     nonblocking. Busy does not consume the cadence. Only a due attempt writes a bounded
@@ -1158,7 +1169,7 @@ def maintain_automatic_smoke_retention(project) -> dict:
                 outcome = _run_locked(data, apply=True,
                                       moment=dt.datetime.now(dt.timezone.utc), budgets=budgets,
                                       providers=configured_providers(project.config),
-                                      skip_scan_when_empty=True)
+                                      automatic=True)
                 if outcome.get("complete") is True:
                     result.update(status="completed", days=outcome["days"],
                                   retired_total=outcome["retired_total"],
