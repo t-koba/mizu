@@ -1,16 +1,14 @@
-"""Accepted scope: recorded at decision time, inherited, and bound by closure."""
-import json
+"""Optional descriptive scope: inherited when omitted, changeable anytime."""
 
 from support import Fixture, bind_delivery
 from mizu.errors import Denied
-from mizu.protocol import DEFINITIONS, validate
 
 
 class WorkItemScopeTests(Fixture):
-    """The scope a decision accepts is the scope every later revision holds.
+    """Scope is holder descriptive text, not product authorization.
 
-    A scope change is its own recorded event; a closure may not change the
-    scope it inherits.
+    It is inherited when omitted and may change with any transition
+    including bind or completion, without a reason.
     """
 
     def setUp(self):
@@ -46,7 +44,7 @@ class WorkItemScopeTests(Fixture):
         self.assertNotIn("scope", decision["work_item"])
         self.assertIsNone(self.store.get(decision["work_item"]["id"]).get("scope"))
 
-    def test_closure_inherits_the_accepted_scope(self):
+    def test_closure_inherits_the_scope(self):
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
@@ -64,10 +62,10 @@ class WorkItemScopeTests(Fixture):
         second = "Raise the CI cell timeout to 60 minutes."
         decision = self.decide(scope=first)
         item_id = decision["work_item"]["id"]
-        changed = self.change(item_id, 1, scope=second, reason="Superseded the first scope")
+        changed = self.change(item_id, 1, scope=second)
         self.assertEqual(changed["scope"], second)
         history = self.store.explain(item_id)["history"]
-        # The seed states the accepted scope and the revision states the change.
+        # The seed states the scope and the revision states the change.
         self.assertEqual([record["scope"] for record in history], [first, second])
         item = self.store.explain(item_id)["item"]
         self.assertEqual(item["scope"], second)
@@ -75,39 +73,56 @@ class WorkItemScopeTests(Fixture):
         # The change is visible in the item's history, not only in prose.
         self.assertEqual(self.store.get(item_id)["scope"], second)
 
-    def test_a_closure_cannot_change_the_accepted_scope(self):
+    def test_a_closure_may_change_the_scope(self):
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
         self.change(item_id, 1)
         snapshot = self.snapshot()
         bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
-        with self.assertRaisesRegex(Denied, "Completion cannot change the accepted scope"):
-            self.change(item_id, 3, status="done", reason="Changed the scope",
-                        scope="Raise the CI cell timeout to 60 minutes.",
-                        snapshot_id=snapshot["id"])
-        # The refused closure wrote nothing; the scope in force is unchanged.
-        self.assertEqual(self.store.get(item_id)["rev"], 3)
-        self.assertEqual(self.store.get(item_id)["scope"], scope)
-        # A closure that states the same scope is accepted.
-        closed = self.change(item_id, 3, status="done", reason="Verified", scope=scope,
+        changed = "Raise the CI cell timeout to 60 minutes."
+        closed = self.change(item_id, 3, status="done", reason="Verified",
+                             scope=changed, snapshot_id=snapshot["id"])
+        self.assertEqual(closed["scope"], changed)
+        self.assertEqual(closed["delivery"]["snapshot_id"], snapshot["id"])
+        self.assertEqual(self.store.get(item_id)["scope"], changed)
+
+    def test_binding_may_change_the_scope(self):
+        scope = "Keep the CI cell timeout at 30 minutes."
+        decision = self.decide(scope=scope)
+        item_id = decision["work_item"]["id"]
+        self.change(item_id, 1)
+        snapshot = self.snapshot()
+        changed = "Raise the CI cell timeout to 60 minutes."
+        bound = self.change(item_id, 2, snapshot_id=snapshot["id"], scope=changed)
+        self.assertEqual(bound["scope"], changed)
+        self.assertEqual(bound["delivery"]["snapshot_id"], snapshot["id"])
+        self.assertEqual(set(bound["delivery"]), {"snapshot_id", "code_digest", "binding_rev"})
+        closed = self.change(item_id, 3, status="done", reason="Verified",
                              snapshot_id=snapshot["id"])
-        self.assertEqual(closed["scope"], scope)
+        self.assertEqual(closed["scope"], changed)
 
     def test_a_closure_of_an_item_without_a_scope_may_state_one(self):
         decision = self.decide()
         item_id = decision["work_item"]["id"]
         snapshot = self.snapshot()
-        with self.assertRaises(Denied):
-            self.change(item_id, 1, status="done", reason="Verified",
-                        scope="Deliver the bounded receipt.", snapshot_id=snapshot["id"])
-        self.change(item_id, 1, scope="Deliver the bounded receipt.", reason="State accepted scope")
+        self.change(item_id, 1, scope="Deliver the bounded receipt.")
         bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
         closed = self.change(item_id, 3, status="done", reason="Verified", snapshot_id=snapshot["id"])
         self.assertEqual(closed["scope"], "Deliver the bounded receipt.")
         self.assertEqual(self.store.get(item_id)["scope"], "Deliver the bounded receipt.")
 
-    def test_a_transition_without_a_scope_never_clears_it(self):
+    def test_closure_may_introduce_a_scope_at_completion(self):
+        decision = self.decide()
+        item_id = decision["work_item"]["id"]
+        self.change(item_id, 1)
+        snapshot = self.snapshot()
+        bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
+        closed = self.change(item_id, 3, status="done", reason="Verified",
+                             scope="Deliver the bounded receipt.", snapshot_id=snapshot["id"])
+        self.assertEqual(closed["scope"], "Deliver the bounded receipt.")
+
+    def test_a_transition_without_a_scope_inherits_it(self):
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
@@ -120,14 +135,20 @@ class WorkItemScopeTests(Fixture):
         self.assertEqual(third["scope"], scope)
         self.assertEqual(self.store.get(item_id)["scope"], scope)
 
-    def test_a_record_that_clears_the_scope_is_refused(self):
+    def test_old_delivery_shape_with_scope_digest_is_refused(self):
         from support import history_write_json as write_json
+        from mizu.fs import canonical, digest
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
         doing = self.change(item_id, 1)
-        path = self.project.root / "work-items" / item_id / "2.json"
-        write_json(path, {**doing, "scope": None})
+        snapshot = self.snapshot()
+        bound = self.change(item_id, 2, snapshot_id=snapshot["id"])
+        self.assertNotIn("scope_digest", bound["delivery"])
+        path = self.project.root / "work-items" / item_id / "3.json"
+        legacy = {**bound, "delivery": {**bound["delivery"],
+                                        "scope_digest": digest(canonical(scope))}}
+        write_json(path, legacy)
         for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
                      lambda: self.store.explain(item_id)):
             with self.assertRaises(Denied):
@@ -169,19 +190,17 @@ class WorkItemScopeTests(Fixture):
         self.assertEqual(crow["scope_preview"], scope)
         self.assertFalse(crow["scope_truncated"])
 
-    def test_a_scope_change_is_its_own_event_even_at_the_same_status(self):
+    def test_a_scope_change_needs_no_reason_even_at_the_same_status(self):
         first = "Keep the CI cell timeout at 30 minutes."
         second = "Raise the CI cell timeout to 60 minutes."
         decision = self.decide(scope=first)
         item_id = decision["work_item"]["id"]
         self.change(item_id, 1)
-        # A scope change is its own recorded event, so it may stand at the
-        # same status and it carries the reason that names what it supersedes.
-        changed = self.change(item_id, 2, status="doing", scope=second,
-                              reason="Superseded the first scope")
+        # A scope edit needs no reason, even at the same status.
+        changed = self.change(item_id, 2, status="doing", scope=second)
         self.assertEqual(changed["scope"], second)
         history = self.store.explain(item_id)["history"]
         self.assertEqual([record["scope"] for record in history],
                          [first, first, second])
-        with self.assertRaisesRegex(Denied, "A scope change requires a reason"):
-            self.change(item_id, 3, status="doing", scope="Raise it to 90 minutes.")
+        edited = self.change(item_id, 3, status="doing", scope="Raise it to 90 minutes.")
+        self.assertEqual(edited["scope"], "Raise it to 90 minutes.")

@@ -665,6 +665,11 @@ nothing here specially.
   use caller ids chosen for idempotent retries, change no runtime authority
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
+- **Native delivery upgrade.** Before opening an upgraded project, follow the
+  [stopped migration](../../docs/operations.md#native-delivery-upgrade).
+  Run it before migrating reminders. Native delivery now records only
+  `snapshot_id`, `code_digest` and `binding_rev`. Queue bindings and proof
+  bundles keep `scope_digest` as a fourth field for audit, not authorization.
 - **Native work reminders.** Replace work-item deadline waits with delayed
   messages on each holder's `<holder>_reminders` queue (see
   [worker_reminders](policies/messages.md#worker_reminders)). Stored deadlines
@@ -1032,8 +1037,8 @@ nothing here specially.
   `action="doing"` or
   `"open"` requires `item` (`wi_` plus 32 lowercase hex digits) and
   `expected_rev` (1–255). It accepts `scope` and nonblank `reason` (1–4000).
-  Omitted scope preserves the current value. Adding or changing scope requires
-  a reason; a change to the item references alone also suffices for a
+  Omitted scope preserves the current value. A scope edit needs no reason;
+  a change to the item references alone also suffices for a
   same-status transition, as does clearing a doing wait. Other seed content
   is preserved.
 
@@ -1068,9 +1073,8 @@ nothing here specially.
   `snapshot_id` (64 lowercase hex digits) and optional `reason`, `smoke_refs`
   and `expected_event` for predecessor pinning. It appends a `doing` revision
   without changing scope. The driver validates the selected
-  manifest and derives the code digest; the writer binds the current scope
-  and revision. Refresh with a different snapshot, not the same one. A scope
-  change carries the old binding as history; bind again for the new scope.
+  manifest and derives the code digest. Refresh with a different snapshot, not the same one. A scope
+  change carries the old binding as history; no new binding is required.
   This neither verifies code nor completes work.
 
   The publication lock covers replay through append. Each new selection,
@@ -1097,7 +1101,7 @@ nothing here specially.
     claim is not verification. No `snapshot_id` is accepted or binding needed;
     any inherited delivery remains history, never proof.
   - `verified_snapshot_v1` (default): `snapshot_id` must match the binding
-    for the accepted scope, not necessarily the current publication. No
+    on the item, not necessarily the current publication. No
     caller verdict or evidence is accepted. The transition records passing
     digest-matched verification from the exact manifest, otherwise effective
     retained acceptance under current project settings. Missing proof fails
@@ -1114,7 +1118,7 @@ nothing here specially.
   To correct `dropped` to `done`, the acting worker uses the same `done`
   request with the exact dropped revision and a **required nonblank reason**.
   Attestation uses the same configured limits. Verified correction requires
-  the existing current-scope binding and independently retained acceptance
+  the existing binding and independently retained acceptance
   selected under current settings, even if the snapshot passes on its own.
   Correction appends one revision without reopening or claiming the item.
   Read the original drop by event ID. A retirement receipt naming that drop
@@ -1260,7 +1264,7 @@ nothing here specially.
   receipt. The revision alone cannot distinguish a doing wait from its parent.
   From `doing`, `blocked` or `open`, `action="dropped"` requires `item`, the exact
   `expected_rev` and a nonblank `reason` with the same bounds. It accepts no
-  `scope` and preserves accepted scope and seed content. Through `expected_rev=255`
+  `scope` and preserves scope and seed content. Through `expected_rev=255`
   it appends one transition, including a normal drop into revision 256.
   At `expected_rev=256` only `dropped` can change the work thread: it appends
   a completion at the same revision, trimming the reason for storage and retry
@@ -1295,10 +1299,9 @@ nothing here specially.
   wait and carries no proof bundle, so a claimed resolution uses
   `append_resolution` instead.
   `append_binding(...)` appends one doing-to-doing retained-snapshot delivery
-  from a trusted `{id, code_digest}` projection, with the store's delivery
-  object and current scope digest. It may explicitly replace a current-scope
-  binding by naming a different snapshot, and may replace a carried binding
-  made stale by a scope correction; it rejects reusing the same snapshot. The
+  from a trusted `{id, code_digest}` projection. Queue bindings record
+  the scope hash at binding (null for absent scope), even after later edits.
+  A replacement must name a different snapshot. The
   exact holder, trusted snapshot lookup and live predecessor are required;
   retaining and publishing the snapshot stays the store's authority until
   cutover.
@@ -1761,9 +1764,8 @@ nothing here specially.
   `wait` field or in the immediate same-revision wait message produced by
   archive conversion, and a blocked seed or transition without one fails
   closed; a doing wait is optional. A live worker may revise title,
-  description and scope only while both revisions are nonterminal; scope
-  changes require a reason, and a closing
-  transition binds the accepted scope. The preparation-only `work_revisions.py`
+  and description only while both revisions are nonterminal. Scope edits
+  do not require a reason or invalidate a binding. The `work_revisions.py`
   planner builds one worker scope-change append for a fully replayed, unheld
   open item and carries any existing `smoke_refs` pins through that revision.
   It refuses an unsealed host-authored archival tail before append,

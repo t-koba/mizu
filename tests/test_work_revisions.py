@@ -166,7 +166,7 @@ class ScopeRevisionTest(unittest.TestCase):
             thread, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
             reason=reason, schema=SCHEMA)
         self.assertEqual(plan["body"]["reason"], reason)
-        with self.assertRaisesRegex(work_revisions.ConversionError, "nonblank scope and reason"):
+        with self.assertRaisesRegex(work_revisions.ConversionError, "scope revision reason"):
             work_revisions.plan_scope_revision(
                 thread, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
                 reason=reason + "r", schema=SCHEMA)
@@ -180,7 +180,7 @@ class ScopeRevisionTest(unittest.TestCase):
         }, WORKER, refs=[], id=SEED_ID)
         plan = work_revisions.plan_scope_revision(
             self.thread(), expected_rev=1, event_id=EVENT_ID,
-            scope="Initial scope", reason="Accepted scope", schema=SCHEMA)
+            scope="Initial scope", schema=SCHEMA)
         self.store.append("work", actor=WORKER, **plan)
         self.assertEqual(self.thread()["item"]["scope"], "Initial scope")
 
@@ -190,8 +190,8 @@ class ScopeRevisionTest(unittest.TestCase):
             (thread, {"expected_rev": 2}, "stale"),
             (thread, {"scope": "Accepted scope"}, "does not change"),
             (thread, {"event_id": "g" * 32}, "event id"),
-            (thread, {"reason": " \n\t"}, "nonblank"),
-            (thread, {"scope": " "}, "nonblank"),
+            (thread, {"reason": " \n\t"}, "scope revision reason"),
+            (thread, {"scope": " "}, "scope is malformed"),
             (None, {}, "complete projected thread"),
             ({"item": thread["item"], "events": []}, {}, "complete projected thread"),
         ]

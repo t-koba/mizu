@@ -1,4 +1,5 @@
 """Stage-3 proof: the live writer appends replayable work-item seeds and transitions."""
+import hashlib
 import json
 import sys
 import tomllib
@@ -23,6 +24,11 @@ import work_view
 import work_writer
 import work_wait_results
 from work_completion_evidence import HOLDER_ATTESTATION
+
+
+def queue_binding(record):
+    digest = hashlib.sha256(convert_work.canonical(record["scope"])).hexdigest()
+    return {**record["delivery"], "scope_digest": digest}
 
 
 class WorkWriterTests(DevelopmentWorkFixture):
@@ -188,7 +194,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             snapshot_lookup=self.snapshot_lookup, **common)
 
         expected_body = convert_work.chain_body(
-            stored_binding, stored_seed["id"], 3, "transition", SCHEMA,
+            {**stored_binding, "delivery": queue_binding(stored_binding)},
+            stored_seed["id"], 3, "transition", SCHEMA,
             previous=stored_doing, status="doing")
         self.assertEqual(binding["message"]["body"], expected_body)
         self.assertEqual(binding["message"]["author"], "role:worker")
@@ -202,7 +209,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual((view["rev"], view["status"], view["holder"]),
                          (3, "doing", "role:worker"))
         self.assertEqual(view["delivery_schema"], 1)
-        self.assertEqual(json.loads(view["delivery"]), stored_binding["delivery"])
+        self.assertEqual(json.loads(view["delivery"]), queue_binding(stored_binding))
 
         (self.project.snapshots.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
         retry = work_writer.append_binding(
@@ -360,8 +367,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                  snapshot_lookup=lookup)[0]
         self.assertEqual((view["rev"], view["status"]), (5, "open"))
         self.assertEqual(view["wait_resolution"]["evidence"], evidence)
-        self.assertEqual(json.loads(view["delivery"]), binding_store["delivery"])
-        self.assertEqual(resolved["record"]["delivery"], binding_store["delivery"])
+        self.assertEqual(json.loads(view["delivery"]), queue_binding(binding_store))
+        self.assertEqual(resolved["record"]["delivery"], queue_binding(binding_store))
 
     def test_proposal_wait_carries_exact_endpoints(self):
         waiter = self.project.work_items.create(
@@ -1733,7 +1740,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         view = work_view.project(self.messages(), SCHEMA,
                                  snapshot_lookup=lookup)[0]
         self.assertEqual((view["rev"], view["status"]), (6, "blocked"))
-        self.assertEqual(json.loads(view["delivery"]), stored_binding["delivery"])
+        self.assertEqual(json.loads(view["delivery"]), queue_binding(stored_binding))
 
     def test_delivery_binding_refuses_invalid_requests_before_append(self):
         stored_seed = self.project.work_items.create(
@@ -1954,12 +1961,15 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA,
             snapshot_lookup=self.snapshot_lookup, **common)
 
+        delivery = queue_binding(stored_binding)
+        bound = {**stored_binding, "delivery": delivery}
+        completed = {**stored_done, "delivery": delivery}
         expected_transition = convert_work.chain_body(
-            stored_done, stored_seed["id"], 4, "transition", SCHEMA,
-            previous=stored_binding, status="done", reason="Finished")
+            completed, stored_seed["id"], 4, "transition", SCHEMA,
+            previous=bound, status="done", reason="Finished")
         expected_completion = convert_work.chain_body(
-            stored_done, stored_seed["id"], 4, "completion", SCHEMA,
-            previous=stored_binding, status="done", reason="Finished")
+            completed, stored_seed["id"], 4, "completion", SCHEMA,
+            previous=bound, status="done", reason="Finished")
         expected_body = {**expected_transition,
                          "proof": expected_completion["proof"],
                          "proof_bundle": expected_completion["proof_bundle"]}
@@ -2112,8 +2122,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         "passed": True, "code_digest": snapshot["code_digest"]}
         expected_scope = hashlib.sha256(
             convert_work.canonical(scope)).hexdigest()
-        expected_delivery_scope = hashlib.sha256(
-            convert_work.canonical("Retained scope")).hexdigest()
         lookup = self._authoritative_lookup()
         before = len(self.messages())
         done = work_writer.append_completion(
@@ -2125,19 +2133,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
             snapshot_lookup=self.snapshot_lookup,
             acceptance_lookup=lookup)
         self.assertEqual(len(self.messages()), before + 1)
-        # The writer persists the canonical acceptance-scope digest as
-        # verification_scope and keeps the delivery scope_digest separate.
         self.assertEqual(done["record"]["verification_scope"], expected_scope)
         self.assertEqual(done["record"]["verification"], verification)
-        self.assertEqual(done["record"]["delivery"]["scope_digest"],
-                         expected_delivery_scope)
-        self.assertNotEqual(done["record"]["verification_scope"],
-                            done["record"]["delivery"]["scope_digest"])
+        self.assertEqual(done["record"]["delivery"], queue_binding(stored_binding))
         bundle = json.loads(done["message"]["body"]["proof_bundle"])
         self.assertEqual(bundle["verification_scope"], expected_scope)
         self.assertEqual(bundle["verification"], verification)
         self.assertEqual(bundle["delivery"], done["record"]["delivery"])
-        self.assertEqual(bundle["delivery"]["scope_digest"], expected_delivery_scope)
         self.assertEqual(done["message"]["author"], "role:worker")
         self.assertEqual(done["message"]["refs"], [binding["message"]["id"]])
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
@@ -2658,18 +2660,18 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )
         stored_open = self.project.work_items.transition(
             stored_seed["id"], expected_rev=2, status="open", actor="worker",
-            reason="narrow scope", scope="Narrowed scope",
+            scope="Narrowed scope",
         )
         current = work_view.project(self.messages(), SCHEMA)[0]
         written = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=current,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            status="open", actor="worker", reason="narrow scope",
+            status="open", actor="worker",
             scope="Narrowed scope", now=stored_open["updated_at"],
         )
         expected_body = convert_work.chain_body(
             stored_open, stored_seed["id"], 3, "transition", SCHEMA,
-            previous=stored_doing, status="open", reason="narrow scope",
+            previous=stored_doing, status="open", reason=None,
         )
         self.assertEqual(written["message"]["body"], expected_body)
         opened = work_view.project(self.messages(), SCHEMA)[0]
@@ -2677,7 +2679,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(opened["status"], "open")
         self.assertIsNone(opened.get("holder"))
         self.assertEqual(opened["scope"], "Narrowed scope")
-        self.assertEqual(opened["reason"], "narrow scope")
+        self.assertNotIn("reason", opened)
 
     def test_blank_transition_reason_fails_before_append(self):
         seed = work_writer.append_seed(
@@ -2692,19 +2694,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     self.project.kernel_queues, SCHEMA, previous=previous,
                     previous_event_id=seed["message"]["id"], expected_rev=1,
                     status="doing", actor="worker", reason=reason)
-        self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
-
-    def test_scope_change_without_reason_fails_before_append(self):
-        seed = work_writer.append_seed(
-            self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="scope", title="Scope", scope="Initial scope")
-        previous = work_view.project(self.messages(), SCHEMA)[0]
-        before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
-            work_writer.append_transition(
-                self.project.kernel_queues, SCHEMA, previous=previous,
-                previous_event_id=seed["message"]["id"], expected_rev=1,
-                status="doing", actor="worker", scope="Changed scope")
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
     def test_object_resolution_waits_match_store_and_replay(self):

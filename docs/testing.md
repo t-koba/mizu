@@ -420,7 +420,7 @@ locks are held. No installed deployment or private workspace is inspected.
 
 ### Retained work-item delivery
 `test_retained_delivery.py` exercises explicit delivery revisions, retained
-membership, exact snapshot/scope bindings, completion after workspace changes,
+membership, exact snapshot bindings, completion after workspace changes,
 late receipt projection and exact-ID replay, corruption/digest/scope refusals,
 forward dropped correction, schema downgrade refusal, publication-lock ordering
 and storage protection of historical delivery manifests. The publication race

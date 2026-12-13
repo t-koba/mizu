@@ -846,7 +846,7 @@ retained audit evidence, not reclaimable job cache.
 
 **Item completion:** retained acceptance alone is not delivery. WorkItems now
 requires an earlier explicit delivery revision bound to an exact retained
-published snapshot and accepted scope (ADR-050). Ordinary done may use embedded
+published snapshot (ADR-050). Ordinary done may use embedded
 proof or this late projection; it pins the exact immutable receipt ID and
 acceptance-scope digest for replay independent of current configuration/index.
 Forward dropped-to-done correction requires that prior delivery plus retained

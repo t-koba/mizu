@@ -62,7 +62,7 @@ class RetainedDeliveryTests(Fixture):
         self.assertEqual(completed["delivered_tree"], snapshot["code_digest"])
         self.assertEqual(completed["delivery"]["binding_rev"], 3)
 
-    def test_binding_requires_retained_snapshot_and_same_doing_scope(self):
+    def test_binding_requires_retained_snapshot_and_doing_status(self):
         unpublished = self.snapshot(publish=False)
         with self.assertRaises(Denied):
             self.bind(unpublished)
@@ -70,17 +70,14 @@ class RetainedDeliveryTests(Fixture):
         for status in ("open", "blocked", "done", "dropped"):
             with self.subTest(status=status), self.assertRaises(Denied):
                 self.step(status, snapshot_id=snapshot["id"])
-        with self.assertRaises(Denied):
-            self.step("doing", snapshot_id=snapshot["id"], scope="Different", reason="Changed")
-        self.bind(snapshot)
+        bound = self.step("doing", snapshot_id=snapshot["id"], scope="Different")
+        self.assertEqual(bound["scope"], "Different")
+        self.assertEqual(set(bound["delivery"]), {"snapshot_id", "code_digest", "binding_rev"})
         newer = self.snapshot()
         with self.assertRaises(Denied):
             self.step("done", snapshot_id=newer["id"])
-        self.step("doing", scope="Different", reason="New accepted scope")
-        with self.assertRaises(Denied):
-            self.step("done", snapshot_id=snapshot["id"])
-        self.bind(newer)
-        self.step("done", snapshot_id=newer["id"])
+        self.step("doing", scope="Edited scope")
+        self.step("done", snapshot_id=snapshot["id"])
 
     def test_bound_published_tree_closes_after_workspace_changes_and_eviction(self):
         snapshot = self.snapshot()
@@ -296,7 +293,8 @@ class RetainedDeliveryTests(Fixture):
         self.step("doing")
         snapshot = self.snapshot()
         self.bind(snapshot)
-        self.assertIsNone(self.item["delivery"]["scope_digest"])
+        self.assertNotIn("scope_digest", self.item["delivery"])
+        self.assertEqual(set(self.item["delivery"]), {"snapshot_id", "code_digest", "binding_rev"})
         self.step("done", snapshot_id=snapshot["id"])
         self.assertEqual(self.store.get(seed["id"]), self.item)
         # Pre-schema closures could first state a scope at completion. Preserve

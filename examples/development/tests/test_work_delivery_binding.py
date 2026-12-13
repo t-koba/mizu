@@ -24,6 +24,8 @@ SCOPE = "team-a"
 
 
 def scope_digest(scope):
+    if scope is None:
+        return None
     return hashlib.sha256(canonical(scope)).hexdigest()
 
 
@@ -166,50 +168,71 @@ class ConversionTests(unittest.TestCase):
                    "holder": "worker", "reason": None, "delivery_schema": 1}
         with self.assertRaisesRegex(ConversionError, "no binding field"):
             chain_body(missing, ITEM, 2, "transition", SCHEMA)
-        wrong_scope = {"title": "Example", "status": "doing", "scope": SCOPE,
-                       "holder": "worker", "reason": None, "delivery_schema": 1,
-                       "delivery": {**delivery_object(3), "scope_digest": "e" * 64}}
-        with self.assertRaisesRegex(ConversionError, "scope binding mismatch"):
-            chain_body(wrong_scope, ITEM, 3, "transition", SCHEMA)
+        old_shape = {"title": "Example", "status": "doing", "scope": SCOPE,
+                     "holder": "worker", "reason": None, "delivery_schema": 1,
+                     "delivery": {"snapshot_id": SNAP_A, "code_digest": CODE_A,
+                                  "binding_rev": 3}}
+        with self.assertRaisesRegex(ConversionError, "unexpected shape"):
+            chain_body(old_shape, ITEM, 3, "transition", SCHEMA)
+        tampered = dict(delivery_object(3))
+        tampered["scope_digest"] = "e" * 64
+        tampered_shape = {"title": "Example", "status": "doing", "scope": SCOPE,
+                          "holder": "worker", "reason": None, "delivery_schema": 1,
+                          "delivery": tampered}
+        with self.assertRaisesRegex(ConversionError, "scope digest mismatch"):
+            chain_body(tampered_shape, ITEM, 3, "transition", SCHEMA)
 
-    def test_preserves_carried_binding_as_scope_history(self):
+    def test_preserves_carried_binding_across_scope_change(self):
         old = delivery_object(3)
         record = {"title": "Example", "status": "doing", "scope": "team-b",
-                  "holder": "worker", "reason": "Change accepted scope",
+                  "holder": "worker", "reason": "Change scope",
                   "snapshot_id": None,
                   "delivery_schema": 1, "delivery": dict(old)}
         body = chain_body(record, ITEM, 4, "transition", SCHEMA)
         self.assertEqual(body["delivery_schema"], 1)
         self.assertEqual(json.loads(body["delivery"]), old)
 
-    def test_rejects_new_binding_with_stale_scope_digest(self):
-        old = delivery_object(4)
+    def test_accepts_new_binding_with_changed_scope(self):
+        new = delivery_object(4, scope="team-b")
         record = {"title": "Example", "status": "doing", "scope": "team-b",
                   "holder": "worker", "reason": None, "snapshot_id": None,
-                  "delivery_schema": 1, "delivery": dict(old)}
-        with self.assertRaisesRegex(ConversionError, "scope binding mismatch"):
-            chain_body(record, ITEM, 4, "transition", SCHEMA)
+                  "delivery_schema": 1, "delivery": dict(new)}
+        previous = {"status": "doing", "scope": SCOPE, "delivery_schema": 1,
+                    "delivery": delivery_object(3)}
+        body = chain_body(record, ITEM, 4, "transition", SCHEMA, previous=previous)
+        self.assertEqual(json.loads(body["delivery"]), new)
 
     def test_rejects_changed_binding_with_old_revision(self):
         previous = {"status": "doing", "scope": SCOPE, "delivery_schema": 1,
                     "delivery": delivery_object(3)}
+        stale = {"snapshot_id": "c" * 64, "code_digest": "d" * 64,
+                 "scope_digest": scope_digest("team-b"), "binding_rev": 3}
         changed = {"title": "Example", "status": "doing", "scope": "team-b",
                    "holder": "worker", "reason": None, "snapshot_id": None,
-                   "delivery_schema": 1, "delivery": delivery_object(3, scope="team-b")}
+                   "delivery_schema": 1, "delivery": stale}
         with self.assertRaisesRegex(ConversionError, "binding revision"):
             chain_body(changed, ITEM, 4, "transition", SCHEMA, previous=previous)
 
-    def test_verified_done_refuses_carried_stale_binding(self):
+    def test_accepts_carried_binding_with_changed_scope(self):
+        previous = {"status": "doing", "scope": SCOPE, "delivery_schema": 1,
+                    "delivery": delivery_object(3)}
+        carried = {"title": "Example", "status": "doing", "scope": "team-b",
+                   "holder": "worker", "reason": None, "snapshot_id": None,
+                   "delivery_schema": 1, "delivery": delivery_object(3)}
+        body = chain_body(carried, ITEM, 4, "transition", SCHEMA, previous=previous)
+        self.assertEqual(json.loads(body["delivery"]), delivery_object(3))
+
+    def test_verified_done_accepts_carried_binding_across_scope_change(self):
         old = delivery_object(3)
         previous = {"status": "doing", "scope": "team-b", "delivery_schema": 1,
                     "delivery": dict(old)}
         record = {"title": "Example", "status": "done", "scope": "team-b",
                   "holder": None, "reason": "Finished", "snapshot_id": SNAP_A,
                   "delivery_schema": 1, "delivery": dict(old)}
-        with self.assertRaisesRegex(ConversionError, "scope binding mismatch"):
-            chain_body(record, ITEM, 5, "transition", SCHEMA, previous=previous)
+        body = chain_body(record, ITEM, 5, "transition", SCHEMA, previous=previous)
+        self.assertEqual(json.loads(body["delivery"]), old)
 
-    def test_emits_unscoped_binding_with_null_scope_digest(self):
+    def test_emits_unscoped_binding_without_scope(self):
         delivery = {"snapshot_id": SNAP_A, "code_digest": CODE_A,
                     "scope_digest": None, "binding_rev": 3}
         record = {"title": "Example", "status": "doing", "scope": None,
@@ -233,7 +256,7 @@ class ReplayBindingTests(unittest.TestCase):
         self.assertEqual(view["rev"], 3)
         self.assertEqual(json.loads(view["delivery"]), delivery_object(3))
 
-    def test_accepts_unscoped_binding_with_null_scope_digest(self):
+    def test_accepts_unscoped_binding_without_scope(self):
         delivery = {"snapshot_id": SNAP_A, "code_digest": CODE_A,
                     "scope_digest": None, "binding_rev": 3}
         bodies = [
@@ -270,7 +293,7 @@ class ReplayBindingTests(unittest.TestCase):
         self.assertEqual(view["delivery_schema"], 1)
         self.assertEqual(view["delivery"], "null\n")
 
-    def test_worker_tail_omission_preserves_binding_as_scope_history(self):
+    def test_worker_tail_omission_preserves_binding_across_scope_change(self):
         carried = delivery_object(3)
         prefix = [
             item_body(1, "open", scope=SCOPE),
@@ -280,11 +303,11 @@ class ReplayBindingTests(unittest.TestCase):
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
 
         changed_scope = transition_body(4, "doing", scope="team-b")
-        changed_scope.update(holder="role:worker", reason="Change accepted scope")
+        changed_scope.update(holder="role:worker", reason="Change scope")
         changed_events = events_for(prefix + [changed_scope])
         changed_events[-1] = (row(4, changed_scope, author="role:worker"), changed_scope)
-        # A historical binding is preserved exactly across a later accepted
-        # scope revision, even though its scope digest names the old scope.
+        # A historical binding is preserved exactly across a later scope
+        # revision.
         view = work_view.replay_item(changed_events, SCHEMA, set(), snapshot_lookup=snap)
         self.assertEqual(view["scope"], "team-b")
         self.assertEqual(json.loads(view["delivery"]), carried)
@@ -297,7 +320,7 @@ class ReplayBindingTests(unittest.TestCase):
         self.assertEqual(view["scope"], SCOPE)
         self.assertEqual(json.loads(view["delivery"]), carried)
 
-    def test_represented_carriage_preserves_binding_as_scope_history(self):
+    def test_represented_carriage_preserves_binding_across_scope_change(self):
         carried = delivery_object(3)
         bodies = [
             item_body(1, "open", scope=SCOPE),
@@ -305,7 +328,7 @@ class ReplayBindingTests(unittest.TestCase):
             transition_body(3, "doing", scope=SCOPE, delivery=carried, has_schema=True),
             transition_body(4, "doing", scope="team-b", delivery=carried, has_schema=True),
         ]
-        bodies[-1].update(reason="Change accepted scope")
+        bodies[-1].update(reason="Change scope")
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
         self.assertEqual(view["scope"], "team-b")
@@ -387,9 +410,8 @@ class ReplayBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ConversionError, "binding revision mismatch"):
             work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
 
-    def test_rejects_scope_digest_mismatch(self):
-        bad = dict(delivery_object(3))
-        bad["scope_digest"] = "e" * 64
+    def test_rejects_missing_scope_digest_shape(self):
+        bad = {"snapshot_id": SNAP_A, "code_digest": CODE_A, "binding_rev": 3}
         bodies = [
             item_body(1, "open", scope=SCOPE),
             transition_body(2, "doing", scope=SCOPE),
@@ -540,10 +562,10 @@ class DeliveryBindingWriterTests(unittest.TestCase):
         result = work_writer.append_transition(
             self.queue, SCHEMA, previous=previous, previous_event_id=event_id,
             expected_rev=previous["rev"], status="doing", actor="worker",
-            scope="team-b", reason="Correct the accepted scope", now=self.NOW)
+            scope="team-b", reason="Correct the scope", now=self.NOW)
         return self.view(), result["message"]["id"]
 
-    def test_rebind_after_scope_correction_replays_through_verified_completion(self):
+    def test_rebind_after_scope_edit_replays_through_verified_completion(self):
         previous, event_id = self.correct_scope()
         historical = delivery_object(3)
         self.assertEqual(json.loads(previous["delivery"]), historical)
@@ -571,7 +593,7 @@ class DeliveryBindingWriterTests(unittest.TestCase):
         self.assertEqual(completed["scope"], "team-b")
         self.assertEqual(json.loads(completed["delivery"]), expected)
 
-    def test_same_scope_binding_rebinds_to_new_snapshot_and_completes(self):
+    def test_binding_rebinds_to_new_snapshot_and_completes(self):
         previous, event_id = self.bind_original_scope()
         rebound = work_writer.append_binding(
             self.queue, SCHEMA, previous=previous, previous_event_id=event_id,
@@ -595,10 +617,10 @@ class DeliveryBindingWriterTests(unittest.TestCase):
         self.assertEqual(completed["scope"], SCOPE)
         self.assertEqual(json.loads(completed["delivery"]), expected)
 
-    def test_same_scope_binding_cannot_reuse_the_existing_snapshot(self):
+    def test_binding_cannot_reuse_the_existing_snapshot(self):
         previous, event_id = self.bind_original_scope()
         with self.assertRaisesRegex(
-                ConversionError, "binding for its current scope"):
+                ConversionError, "already has a delivery binding"):
             work_writer.append_binding(
                 self.queue, SCHEMA, previous=previous,
                 previous_event_id=event_id, expected_rev=previous["rev"],
@@ -606,7 +628,7 @@ class DeliveryBindingWriterTests(unittest.TestCase):
                                            "code_digest": CODE_A},
                 now=self.NOW, snapshot_lookup=self.snapshot_lookup)
 
-    def test_same_scope_rebind_rejects_mismatched_snapshot_facts(self):
+    def test_rebind_rejects_mismatched_snapshot_facts(self):
         previous, event_id = self.bind_original_scope()
         before = self.queue.events()
         with self.assertRaisesRegex(ConversionError, "snapshot binding mismatch"):
@@ -618,7 +640,7 @@ class DeliveryBindingWriterTests(unittest.TestCase):
                 now=self.NOW, snapshot_lookup=self.snapshot_lookup)
         self.assertEqual(self.queue.events(), before)
 
-    def test_refresh_requires_holder_snapshot_and_exact_predecessor(self):
+    def test_rebind_requires_holder_snapshot_and_exact_predecessor(self):
         previous, event_id = self.correct_scope()
         snapshot = {"id": self.SNAP_B, "code_digest": self.CODE_B}
         with self.assertRaisesRegex(ConversionError, "current holder"):
@@ -640,7 +662,7 @@ class DeliveryBindingWriterTests(unittest.TestCase):
                 actor="worker", snapshot=snapshot, now=self.NOW,
                 snapshot_lookup=self.snapshot_lookup)
 
-    def test_refresh_rejects_predecessor_that_is_no_longer_live_tail(self):
+    def test_rebind_rejects_predecessor_that_is_no_longer_live_tail(self):
         previous, event_id = self.correct_scope()
         self.queue.append("work", {"kind": "unrelated"}, "role:other",
                           refs=[event_id], id="e" * 32, now=self.NOW)
@@ -726,7 +748,7 @@ class CompletionAgreementTests(unittest.TestCase):
         with self.assertRaises(ConversionError):
             work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
 
-    def test_verified_done_refuses_stale_scope_binding(self):
+    def test_verified_done_accepts_carried_binding_across_scope_edit(self):
         carried = delivery_object(3)
         bodies = [
             item_body(1, "open", scope=SCOPE),
@@ -735,7 +757,7 @@ class CompletionAgreementTests(unittest.TestCase):
         ]
         scoped = transition_body(4, "doing", scope="team-b",
                                  delivery=carried, has_schema=True)
-        scoped.update(reason="Change accepted scope")
+        scoped.update(reason="Change scope")
         bodies.append(scoped)
         trans = transition_body(5, "done", scope="team-b",
                                 delivery=carried, has_schema=True)
@@ -747,8 +769,9 @@ class CompletionAgreementTests(unittest.TestCase):
                 "proof_bundle": payload}
         bodies.extend([trans, comp])
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        with self.assertRaisesRegex(ConversionError, "scope digest mismatch"):
-            work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=snap)
+        self.assertEqual(view["status"], "done")
+        self.assertEqual(json.loads(view["delivery"]), carried)
 
     def test_attested_done_uses_its_own_contract_with_stale_history(self):
         carried = delivery_object(3)
@@ -759,7 +782,7 @@ class CompletionAgreementTests(unittest.TestCase):
         ]
         scoped = transition_body(4, "doing", scope="team-b",
                                  delivery=carried, has_schema=True)
-        scoped.update(reason="Change accepted scope")
+        scoped.update(reason="Change scope")
         bodies.append(scoped)
         trans = transition_body(5, "done", scope="team-b",
                                 delivery=carried, has_schema=True)
@@ -779,8 +802,7 @@ class CompletionAgreementTests(unittest.TestCase):
 
     def test_verified_done_accepts_rebound_scope_binding(self):
         carried = delivery_object(3)
-        rebound = {"snapshot_id": SNAP_A, "code_digest": CODE_A,
-                   "scope_digest": scope_digest("team-b"), "binding_rev": 5}
+        rebound = delivery_object(5, scope="team-b")
         bodies = [
             item_body(1, "open", scope=SCOPE),
             transition_body(2, "doing", scope=SCOPE),
@@ -788,7 +810,7 @@ class CompletionAgreementTests(unittest.TestCase):
         ]
         scoped = transition_body(4, "doing", scope="team-b",
                                  delivery=carried, has_schema=True)
-        scoped.update(reason="Change accepted scope")
+        scoped.update(reason="Change scope")
         bodies.append(scoped)
         bodies.append(transition_body(5, "doing", scope="team-b",
                                       delivery=rebound, has_schema=True))
@@ -816,6 +838,10 @@ class CompletionAgreementTests(unittest.TestCase):
                 "proof": hashlib.sha256(canonical(bundle)).hexdigest(),
                 "proof_bundle": payload}
         bodies = [item_body(1, "open", scope=SCOPE), trans, comp]
+        with self.assertRaisesRegex(ConversionError, "unexpected shape"):
+            work_view.checked_completion_delivery(trans, {
+                **bundle, "delivery": {"snapshot_id": SNAP_A, "code_digest": CODE_A,
+                                       "binding_rev": 2}})
         # No snapshot lookup needed because the transition is unrepresented.
         view = work_view.replay_item(events_for(bodies), SCHEMA, set(), snapshot_lookup=None)
         self.assertEqual(view["status"], "done")

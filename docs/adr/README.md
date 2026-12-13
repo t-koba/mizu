@@ -815,13 +815,13 @@ not inferred from equal code digests and does not gate an external promotion.
 The live-workspace guard in ADR-038 made a delivered item wait for a quiescent
 publication window: late passing checks could not close it after independent
 work changed the current tree. Delivery and verification are separate facts.
-A doing-to-doing delivery revision now explicitly attributes the accepted scope
-to an exact retained published snapshot. Its digest, scope digest and binding
-revision are inherited. Completion requires that prior binding, not current
+A doing-to-doing delivery revision names an exact retained published snapshot.
+Its identifier, code digest and binding revision are inherited independently
+of edits to the holder's plan. Completion requires that prior binding, not current
 workspace equality. There is no inference from arbitrary older green snapshots.
 
 Publication membership validation and the delivery append share the publication
-lock before insights.lock; publication never acquires insights.lock. New chains
+lock before records.lock; publication never acquires records.lock. New chains
 carry a durable delivery schema and cannot downgrade to unmarked legacy shape.
 Snapshots stay immutable. Ordinary closure uses valid embedded proof or a compact
 exact retained acceptance receipt reference; the acceptance scope digest is

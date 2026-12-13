@@ -280,7 +280,7 @@ never rerun that SHA later.
 The immutable snapshot's `verification` is never rewritten. Its separately
 projected `effective_verification` can name the exact retained CI receipt. The
 normal WorkItems doing-to-doing delivery binding must precede completion, with
-unchanged accepted scope and exact retained published snapshot/tree. Completion
+the exact retained published snapshot/tree. Completion
 pins the exact receipt ID and acceptance-scope digest and validates its snapshot
 ID and publication binding. Policy removal/change prevents new CI selection but
 does not rewrite or invalidate historical completion records. It does not accept

@@ -202,19 +202,20 @@ class Project(ProjectSettings):
                                     stale_seconds=config.limits.work_items_stale_seconds,
                                     history_temporaries=config.limits.history_temporaries)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        from .work_item_events import index_roles
-        index_roles(self.work_items)
+        self._index_roles()
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
 
     def refresh_settings(self) -> None:
         super().refresh_settings()
-        store = getattr(self, "work_items", None)
-        if store is not None:
-            # Newly subscribed roles must see pre-existing terminal events.
-            from .work_item_events import index_roles
-            index_roles(store)
+        if hasattr(self, "work_items"):
+            self._index_roles()
+
+    def _index_roles(self):
+        # Newly subscribed roles must see pre-existing terminal events.
+        from .work_item_events import index_roles
+        index_roles(self.work_items)
 
     @property
     def kernel_queues(self) -> QueueStore:

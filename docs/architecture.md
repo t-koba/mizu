@@ -505,17 +505,9 @@ Mutations share `locks/records.lock` with seed creation. A positive non-bool exp
 replay of the item's chain; each change exclusively atomically appends the
 full state to `work-items/<item-id>/<next-rev>.json` and updates its index row.
 Reconstruction requires consecutive revisions, with at most 256 revisions
-including the seed and 128 KiB per seed/event record. Every revision states the
-scope in force for the item at that revision: a revision that supplies one sets
-it from that revision on, a revision that omits one inherits the previous
-revision's scope, and a scope is never cleared. A revision that supplies a
-different scope is that item's own scope-change event, visible in its history
-and in by-ID reads; it carries a reason naming what it supersedes, and it may
-stand at the same status, so a scope change is recorded as an event rather
-than absorbed into a closure. A `done` closure may not change the scope it
-inherits: it is refused unless it states the same scope, and the change must
-be recorded in an earlier transition. An item whose seed has no scope must record any scope before binding delivery;
-a new closure cannot introduce a scope. Older unmarked history remains readable. The compact page rows
+including the seed and 128 KiB per seed/event record. Omitted scope inherits
+its prior value. A scope edit needs no reason and may stand alone, accompany
+a delivery binding or be recorded at closure. The compact page rows
 carry the scope in force as a bounded preview. Unsafe links, unknown IDs,
 malformed/oversized records, gaps and exhausted bounds fail closed; a stale
 CAS writes nothing and must be re-read, not blindly retried. Writes and index
@@ -524,8 +516,7 @@ regular `.new-<8-char>` atomic-write leftovers; an uncommitted temporary is
 never promoted, and a post-link alias
 is removed only when it matches one committed revision, direct creation record,
 or legacy sidecar inode. Unknown names and unsafe
-links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id`
-with unchanged accepted scope and normal revision CAS. The binding event stores
+links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id` with normal revision CAS; it accepts any scope in force, and a scope change needs no separate reason. The binding event stores
 `snapshot_id` as null and persists the delivery object; `snapshot_id` is refused
 for other statuses.
 It validates the exact immutable manifest and retained published membership
@@ -536,16 +527,11 @@ binding and refuses it, or follows a committed binding.
 
 New transition records carry `delivery_schema: 1`, `delivery` (null before a
 binding), and `verification_scope` (null except for retained acceptance).
-A delivery holds exactly `snapshot_id`, `code_digest`, `scope_digest` (SHA-256
-of canonical accepted scope, or null) and `binding_rev`. Every subsequent
-revision inherits it, unless an explicit later doing-to-doing revision binds a
-new snapshot. Scope changes retain the old binding but require re-binding
-before snapshot-contract completion. The schema cannot disappear; removing a binding's fields
+A delivery holds exactly `snapshot_id`, `code_digest` and `binding_rev`. Every subsequent revision inherits it, unless an explicit later doing-to-doing revision binds a new snapshot. A scope change keeps the old binding as history; scope never gates binding or completion. The schema cannot disappear; removing a binding's fields
 cannot turn that same-status event into a legacy no-op. Older unmarked chains
 and closures remain readable without rewriting them.
 
-Under the default `verified_snapshot_v1` contract, new completion requires a
-prior binding, exactly its `snapshot_id` and scope,
+Under the default `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
 and revalidates its immutable manifest. It does not capture or compare the live
 workspace, nor require that an already-bound snapshot remain in the moving
 history index. `delivered_tree` is the bound snapshot code digest. Ordinary
@@ -565,7 +551,7 @@ independently retained acceptance,
 even if the snapshot already embeds passing verification. It appends a new
 revision and leaves the dropped event intact. Done-to-open instead requires
 the separately authorized audited reopening operation described below. The
-binding is an attributed writer declaration of delivery for the accepted scope, not a semantic proof of arbitrary source changes. Missing,
+binding is an attributed writer declaration of delivery for the scope in force, not a semantic proof of arbitrary source changes. Missing,
 unsafe, corrupt or mismatched evidence refuses; lock/I/O errors propagate.
 Cancellation/process death releases kernel locks; stale CAS writes nothing and
 requires a fresh read, never an automatic retry.
@@ -829,8 +815,7 @@ live view, not a frozen snapshot, and remains observational.
 The separately granted `work_items_transition` operation exposes only
 `Project.work_items.transition`: required `id`, positive `expected_rev`, and
 status (`open`, `doing`, `blocked`, `done`, `dropped`), with optional nonempty
-reason (1–4000 characters), structured wait (required for new blocked
-transitions), accepted scope, and 64-character lowercase digest `snapshot_id` (status-dependent: delivery binding on `doing`,
+reason (1–4000 characters), structured wait, scope, and 64-character lowercase digest `snapshot_id` (status-dependent: delivery binding on `doing`,
 exact prior binding on `done` under the default contract), and optional inline
 `evidence` for configured holder attestation. The configured worker
 example role alone holds this grant; `work_items_read` does not imply it, and
@@ -845,7 +830,7 @@ reports `not_requested`; any uncertainty reports `unknown` even alongside
 `resolved`, and `unresolved` takes precedence over `resolved`. A stale CAS
 refuses without writing: re-read the fresh work-item projection and use its
 revision before retrying. First record delivery with `snapshot_id`
-on a doing-to-doing transition with unchanged scope (the binding event stores
+on a doing-to-doing transition with any scope in force (the binding event stores
 `snapshot_id` as null); then close with
 `snapshot_id` exactly equal to that binding and valid embedded or retained
 acceptance proof. The live workspace may have advanced independently.

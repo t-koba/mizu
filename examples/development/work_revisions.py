@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from convert_work import (RESERVED_TRANSITION_REASONS, ConversionError,
-                          ITEM_ID, MAX_REVISIONS, MAX_TEXT, MESSAGE_ID)
+                          ITEM_ID, MAX_REVISIONS, MESSAGE_ID, scope_field, text_field)
 from work_transitions import WORKER, transition_body
 
 
 def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
-                        scope: str, reason: str, schema: dict) -> dict:
+                        scope: str, reason: str | None = None, schema: dict) -> dict:
     """Return one append request for a replayed, unheld open item's scope change.
 
     ``thread`` must be the complete result of ``work_view.project_thread``
@@ -34,14 +34,13 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
         raise ConversionError("work revision is stale; replay the current thread")
     if not isinstance(event_id, str) or not MESSAGE_ID.fullmatch(event_id):
         raise ConversionError("work revision event id must be 32 lowercase hex characters")
-    if (not isinstance(scope, str) or not scope.strip()
-            or not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_TEXT):
-        raise ConversionError("scope revision requires nonblank scope and reason")
-    try:
-        scope.encode("utf-8")
-        reason.encode("utf-8")
-    except UnicodeError:
-        raise ConversionError("scope revision text must be UTF-8") from None
+    scope_field(scope)
+    if reason is not None:
+        text_field(reason, "scope revision reason")
+        try:
+            reason.encode("utf-8")
+        except UnicodeError:
+            raise ConversionError("scope revision reason must be UTF-8") from None
     if reason in RESERVED_TRANSITION_REASONS:
         raise ConversionError("scope revision reason is reserved for protocol use")
     if scope == current.get("scope"):

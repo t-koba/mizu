@@ -1359,8 +1359,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 result = work_writer.append_completion(queue, schema, **tail, evidence=evidence)
             elif mode == VERIFIED_SNAPSHOT and "snapshot_id" in request:
                 delivery = work_view.delivery_value(current)
-                if (not delivery or request["snapshot_id"] != delivery["snapshot_id"]
-                        or delivery["scope_digest"] != work_view._delivery_scope_digest(current.get("scope"))):
+                if (not delivery or request["snapshot_id"] != delivery["snapshot_id"]):
                     raise ValueError
                 record = snapshots.get(request["snapshot_id"])
                 proof = None if correction else passing(record)

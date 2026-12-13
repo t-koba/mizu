@@ -236,7 +236,7 @@ EVIDENCE_READ_FIELDS = {"run": text(32), "evidence_id": text(32),
 SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,
                                       "pattern": "^[0-9a-f]{32}$"}, 64), uniqueItems=True)
 
-#: One scope statement: the work an item covers.
+#: One optional descriptive scope note for the work item.
 #: 1-4000 nonblank characters, like the immutable description.
 SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
                  "pattern": "[\\s\\S]*\\S[\\s\\S]*"}
@@ -465,9 +465,9 @@ DEFINITIONS = {
                           "it. Supply a stable idempotency_key scoped to your role; after "
                           "cancellation or uncertainty, retry the exact request. "
                           "Optional description and scope are part of retry identity, including "
-                          "their presence and exact text. Scope defines the authorized work; "
-                          "revisions inherit it until an explicit scope change and closure binds "
-                          "it. Use a by-ID read for full descriptions; compact rows carry previews. "
+                          "their presence and exact text. Scope is optional descriptive text; "
+                          "revisions inherit it until changed. "
+                          "Use a by-ID read for full descriptions; compact rows carry previews. "
                           "origin is an opaque reference to what the work came from, such as a "
                           "message id or a parent work-item id; it is stored as given. Optional "
                           "smoke_refs pins evidence while the item is nonterminal. "
@@ -506,17 +506,17 @@ DEFINITIONS = {
                               "evidence, wait, snapshot_id and smoke_refs. It records a separate "
                               "retirement, not a completion or another revision; exact same-actor "
                               "retries replay it, conflicts fail.\n\n"
-                              "Omit scope to inherit it; you cannot clear it or change it at "
-                              "closure. Record a scope change before closing. Omit smoke_refs to "
+                              "Omit scope to inherit it; you may change it with any transition "
+                              "including bind or closure. Omit smoke_refs to "
                               "inherit the item's pins, or pass [] to release them; replacing pins "
                               "can be a same-status revision. Blocked waits have separate pins. "
                               "Held doing items can also register a wait on a doing-to-doing "
                               "transition without leaving doing, preserving the delivery binding; "
                               "both carry separate pins.\n\n"
                               "With the default verified_snapshot_v1 completion contract, bind "
-                              "delivery by passing snapshot_id on a doing-to-doing transition "
-                              "without changing scope. This records the exact retained published "
-                              "snapshot and scope in delivery, not in the event's snapshot_id "
+                              "delivery by passing snapshot_id on a doing-to-doing transition. "
+                              "This records the exact retained published "
+                              "snapshot in delivery, not in the event's snapshot_id "
                               "field. For done, omit inline evidence, pass that same snapshot_id "
                               "and ensure it has passing embedded digest-bound verification or "
                               "exact retained acceptance. The live workspace need not match. "

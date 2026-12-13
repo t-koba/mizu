@@ -84,13 +84,16 @@ carried by the event mapping. Delivery binding uses a separate declared
 projection: when a transition source record carries ``delivery_schema``, its
 body carries version 1 there and a bounded canonical ``delivery`` string with
 the exact
-``{snapshot_id, code_digest, scope_digest, binding_rev}`` object, or
-canonical ``null`` when the source carries the schema but no binding;
-``scope_digest`` is null when the item has no accepted scope). A historical
-object is preserved exactly across a later accepted scope revision: it stays
-valid history even when its ``scope_digest`` differs from the current scope.
-A new or rebound delivery is established only with a matching ``scope_digest``
-at its binding revision; omission never infers, clears, or rebinds. A completion reopen's original challenger is the explicit exception
+``{snapshot_id, code_digest, binding_rev, scope_digest}`` queue object, or
+canonical ``null`` when the source carries the schema but no binding.
+``scope_digest`` is SHA-256 over the canonical scope or null when there is no
+scope, taken at the binding revision as userland provenance only. A historical
+object is preserved exactly across a later scope revision: it stays
+valid history with its binding-revision digest unchanged. A new or rebound
+delivery is established doing-to-doing at its binding revision with a
+``scope_digest`` matching the scope in force there; omission never infers,
+clears, or rebinds. Scope itself stays descriptive text and never gates
+editing, binding, or completion. A completion reopen's original challenger is the explicit exception
 carried in the seal. A completion carries both the canonical SHA-256 digest
 of its seven-field completion-proof bundle as `proof` and that bundle's
 canonical JSON bytes as
@@ -827,6 +830,27 @@ def timestamp(value: object, where: str) -> dt.datetime:
     return moment
 
 
+def delivery_field(value: object) -> None:
+    """One canonical queue binding shape for transitions and proofs."""
+    if not isinstance(value, dict) or set(value) != {"snapshot_id", "code_digest", "scope_digest", "binding_rev"}:
+        raise ConversionError("work delivery binding has an unexpected shape")
+    if not all(isinstance(value[k], str) and DIGEST.fullmatch(value[k])
+               for k in ("snapshot_id", "code_digest")):
+        raise ConversionError("work delivery snapshot binding is invalid")
+    scope_digest = value["scope_digest"]
+    if scope_digest is not None and (not isinstance(scope_digest, str) or not DIGEST.fullmatch(scope_digest)):
+        raise ConversionError("work delivery scope binding is invalid")
+    if type(value["binding_rev"]) is not int or not 1 <= value["binding_rev"] <= MAX_REVISIONS:
+        raise ConversionError("work delivery binding revision is invalid")
+
+
+def queue_scope_digest(scope: object) -> str | None:
+    """SHA-256 over the canonical scope, or None when there is no scope."""
+    if scope is None:
+        return None
+    return hashlib.sha256(canonical(scope)).hexdigest()
+
+
 def scope_field(value: object) -> None:
     """Validate one source-compatible work-item scope string."""
     if (not isinstance(value, str) or not 1 <= len(value) <= MAX_SCOPE_CHARS
@@ -1022,14 +1046,8 @@ def validate_revision(record: dict, previous: dict, item: str, rev: int) -> None
         raise ConversionError("revision snapshot is invalid")
     if "description" in record:
         text_field(record["description"], "revision description")
-    if "scope" in record:
-        if record["scope"] is None:
-            if previous.get("scope") is not None:
-                raise ConversionError("revision cleared the accepted scope")
-        else:
-            text_field(record["scope"], "revision scope")
-    elif "scope" in previous and previous["scope"] is not None:
-        raise ConversionError("revision cleared the accepted scope")
+    if "scope" in record and record["scope"] is not None:
+        text_field(record["scope"], "revision scope")
     if "checks" in record:
         checks_field(record["checks"])
     if "smoke_refs" in record:
@@ -1169,50 +1187,33 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         previous_delivery = (previous.get("delivery")
                              if previous is not None
                              and "delivery_schema" in previous else None)
-        expected_scope_digest = (
-            hashlib.sha256(canonical(record["scope"])).hexdigest()
-            if record.get("scope") is not None else None
-        )
         if stored_delivery is None:
             if previous_delivery is not None and "reopen" not in record:
                 raise ConversionError("stored delivery binding was cleared without completion reopen")
         else:
-            if (not isinstance(stored_delivery, dict)
-                    or set(stored_delivery) != {"snapshot_id", "code_digest", "scope_digest", "binding_rev"}):
-                raise ConversionError("stored delivery binding has an unexpected shape")
-            if (not isinstance(stored_delivery["snapshot_id"], str)
-                    or not DIGEST.fullmatch(stored_delivery["snapshot_id"])
-                    or not isinstance(stored_delivery["code_digest"], str)
-                    or not DIGEST.fullmatch(stored_delivery["code_digest"])):
-                raise ConversionError("stored delivery snapshot binding is invalid")
-            scope_digest = stored_delivery["scope_digest"]
-            if scope_digest is not None and (not isinstance(scope_digest, str)
-                                             or not DIGEST.fullmatch(scope_digest)):
-                raise ConversionError("stored delivery scope binding is invalid")
+            # Queue-only single format: exactly four keys. Native three-key
+            # records are augmented in chain_plan before this body runs.
+            delivery_field(stored_delivery)
             binding_rev = stored_delivery["binding_rev"]
-            if type(binding_rev) is not int or not 1 <= binding_rev <= rev:
+            if binding_rev > rev:
                 raise ConversionError("stored delivery binding revision is invalid")
-            if previous is None:
-                if binding_rev == rev and scope_digest != expected_scope_digest:
-                    raise ConversionError("stored delivery scope binding mismatch")
-            elif stored_delivery != previous_delivery:
-                if binding_rev != rev:
+            if previous is not None:
+                if stored_delivery == previous_delivery:
+                    if binding_rev >= rev:
+                        raise ConversionError("stored delivery binding revision is invalid")
+                elif (binding_rev != rev or previous["status"] != "doing"
+                      or record["status"] != "doing"):
                     raise ConversionError("stored delivery binding revision is invalid")
-                if (previous["status"] != "doing" or record["status"] != "doing"
-                        or previous.get("scope") != record.get("scope")):
-                    raise ConversionError("stored delivery binding revision is invalid")
-                if scope_digest != expected_scope_digest:
-                    raise ConversionError("stored delivery scope binding mismatch")
-            elif binding_rev >= rev:
-                raise ConversionError("stored delivery binding revision is invalid")
+            # Later scope changes never rebind an existing delivery.
+            if binding_rev == rev and stored_delivery["scope_digest"] != queue_scope_digest(record.get("scope")):
+                raise ConversionError("work delivery scope digest mismatch")
         if (record["status"] == "done"
                 and record.get("completion_policy", "verified_snapshot_v1") == "verified_snapshot_v1"
-                and (stored_delivery is None
-                     or stored_delivery["scope_digest"] != expected_scope_digest)):
-            raise ConversionError("stored delivery scope binding mismatch")
-        # A carried object is preserved exactly as scope history, even when
-        # its scope_digest differs from the current scope; a verified
-        # completion still requires a current-scope binding.
+                and stored_delivery is None):
+            raise ConversionError("stored delivery binding is missing")
+        # A carried object is preserved exactly as history with its
+        # binding-revision digest unchanged; a verified completion still
+        # requires a binding. Scope never gates completion.
         try:
             encoded_delivery = canonical(stored_delivery)
         except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
@@ -1236,6 +1237,8 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
             resolution = record["wait_resolution"]
             bundle = {name: resolution[name] for name in ("wait_rev", "wait_digest", "evidence")}
         elif kind == "completion":
+            if record.get("delivery") is not None:
+                delivery_field(record["delivery"])
             bundle = {name: record[name] for name in (
                 "verification", "delivered_tree", "delivery", "delivery_schema",
                 "verification_scope", "completion_policy", "completion_evidence",
@@ -1261,6 +1264,20 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
     for name, value in body.items():
         validate(value, declared(schema, name), name)
     return body
+
+
+def queue_record(record: dict, chain: list[dict]) -> dict:
+    """Project a native binding using the contiguous, validated revision chain."""
+    native = record.get("delivery")
+    if native is None:
+        return record
+    if not isinstance(native, dict) or set(native) != {"snapshot_id", "code_digest", "binding_rev"}:
+        raise ConversionError("work delivery binding has an unexpected shape")
+    rev = native["binding_rev"]
+    if type(rev) is not int or not 1 <= rev <= record["rev"]:
+        raise ConversionError("stored delivery binding revision is invalid")
+    digest = queue_scope_digest(chain[rev - 1].get("scope"))
+    return {**record, "delivery": {**native, "scope_digest": digest}}
 
 
 def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
@@ -1292,8 +1309,9 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
             reopens.append([current["id"], rev, marker["challenged_rev"],
                             marker["challenger"], marker["reason_digest"]])
 
-    for index, record in enumerate(chain):
-        previous = chain[index - 1] if index else None
+    previous = None
+    for index, native in enumerate(chain):
+        record = queue_record(native, chain)
         append(record, "item" if index == 0 else "transition", previous=previous,
                creator=creator if index == 0 else None)
         wait = record.get("wait")
@@ -1306,8 +1324,9 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
             append(record, "wait", payload=payload, previous=previous)
         if record["status"] in ("done", "dropped"):
             append(record, "completion", previous=previous)
+        previous = record
     if retirement is not None:
-        append(chain[-1], "completion", rev=retirement["expected_rev"],
+        append(previous, "completion", rev=retirement["expected_rev"],
                reason=retirement["reason"], status="dropped", terminal=True)
     # Native object proofs hash the complete record, not its lossy queue projection.
     native_digest = None

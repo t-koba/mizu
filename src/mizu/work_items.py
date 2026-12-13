@@ -56,12 +56,12 @@ STATUSES = ("open", "doing", "blocked", "done", "dropped")
 #: claim, and the ledger refuses one that cannot state it.
 LEGACY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
                                     "verification"}
-#: Records written before the accepted scope existed carry the delivery claim
+#: Records written before the scope existed carry the delivery claim
 #: but no scope. They stay readable history.
 DELIVERED_EVENT_FIELDS = LEGACY_EVENT_FIELDS | {"delivered_tree"}
 #: Pre-delivery-schema records carry scope but no explicit delivery binding.
 SCOPED_EVENT_FIELDS = DELIVERED_EVENT_FIELDS | {"scope"}
-#: Every transition written now carries accepted scope and the delivery-schema
+#: Every transition written now carries the delivery-schema
 #: projection; older shapes remain readable without rewriting their history.
 DELIVERY_EVENT_FIELDS = SCOPED_EVENT_FIELDS | {"delivery_schema", "delivery", "verification_scope"}
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
@@ -634,10 +634,6 @@ class WorkItems:
             raise ValueError("No published code digest")
         return value
 
-    @staticmethod
-    def _scope_digest(scope):
-        return digest(canonical(scope)) if scope is not None else None
-
     def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
         """Replay the explicit binding, without consulting mutable history/config."""
         snapshot = None
@@ -655,14 +651,12 @@ class WorkItems:
         clearing = "reopen" in record and delivery is None
         binding = delivery != previous.get("delivery") and not clearing
         if binding:
-            if (previous["status"] != "doing" or record["status"] != "doing"
-                    or previous.get("scope") != record.get("scope")):
-                raise Denied("Delivery binding requires doing-to-doing with unchanged scope")
+            if previous["status"] != "doing" or record["status"] != "doing":
+                raise Denied("Delivery binding requires doing-to-doing")
             if (not isinstance(delivery, dict)
-                    or set(delivery) != {"snapshot_id", "code_digest", "scope_digest", "binding_rev"}
+                    or set(delivery) != {"snapshot_id", "code_digest", "binding_rev"}
                     or type(delivery["binding_rev"]) is not int
-                    or delivery["binding_rev"] != record["rev"]
-                    or delivery["scope_digest"] != self._scope_digest(record.get("scope"))):
+                    or delivery["binding_rev"] != record["rev"]):
                 raise Denied("Invalid work-item delivery binding")
         if delivery is not None:
             if (not isinstance(delivery, dict) or not isinstance(delivery.get("snapshot_id"), str)
@@ -677,9 +671,8 @@ class WorkItems:
                     raise Denied("Delivery does not match its immutable snapshot")
         if strict_done:
             if (delivery is None or delivery != previous.get("delivery")
-                    or record["snapshot_id"] != delivery["snapshot_id"]
-                    or delivery["scope_digest"] != self._scope_digest(record.get("scope"))):
-                raise Denied("verified_snapshot_v1: Completion requires a prior exact snapshot and scope delivery binding")
+                    or record["snapshot_id"] != delivery["snapshot_id"]):
+                raise Denied("verified_snapshot_v1: Completion requires a prior exact snapshot delivery binding")
         return binding, snapshot
 
     def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
@@ -726,9 +719,8 @@ class WorkItems:
             validate_refs(record["smoke_refs"])
         if "smoke_refs" in previous and "smoke_refs" not in record:
             raise Denied("A transition cannot remove its smoke reference field")
-        # A record written now always carries the scope in force; a record
-        # written before the scope existed keeps the older field set and stays
-        # readable history.
+        # Scope is optional descriptive text; a record written before it
+        # existed keeps the older field set and stays readable history.
         description = {"description"} if "description" in previous else set()
         allowed = {frozenset(base | description | scope)
                    for base in (DELIVERY_EVENT_FIELDS, SCOPED_EVENT_FIELDS, DELIVERED_EVENT_FIELDS, LEGACY_EVENT_FIELDS)
@@ -777,14 +769,6 @@ class WorkItems:
                 or (status == previous["status"] and not scope_changed and not refs_changed
                     and not binding and not release and not wait_changed)):
             raise Denied("Invalid work-item status transition")
-        # The scope in force is inherited by every revision; it is never
-        # cleared, and a closure may not change it.
-        if previous_scope is not None and record_scope is None:
-            raise Denied("A work-item transition cannot clear the accepted scope")
-        if (status == "done" and (previous_scope is not None or "delivery_schema" in record)
-                and record_scope != previous_scope):
-            raise Denied(f"{policy}: Completion cannot change the accepted scope; "
-                         "record the scope change in an earlier transition")
         if (status == "done" and policy == HOLDER_ATTESTATION
                 and previous["status"] != "dropped" and actor != previous["holder"]):
             raise Denied(f"{policy}: ordinary completion requires the current holder")
@@ -807,10 +791,6 @@ class WorkItems:
         if reason is not None and (not isinstance(reason, str) or not reason.strip()):
             raise Denied(f"{policy}: Work-item reason must be nonempty text" if status == "done"
                          else "Work-item reason must be nonempty text")
-        # A scope change is its own recorded event, so it carries the reason
-        # that names what it supersedes.
-        if scope_changed and (reason is None or not reason.strip()):
-            raise Denied("A scope change requires a reason")
         if status == "dropped" and reason is None:
             raise Denied("Dropping a work item requires a reason")
         if status in ("blocked", "doing") and record["wait"] is not None:
@@ -1966,10 +1946,9 @@ class WorkItems:
                    wait=None, snapshot_id=None, scope=None, smoke_refs=None, evidence=None, _resolve_wait=False) -> dict:
         """Append one immutable full-state CAS event; terminal metadata wakes subscribers.
 
-        The event states the scope in force for the item at that revision: a
+        The event states the optional descriptive scope for the item at that revision: a
         supplied scope sets it from this revision on, an omitted one inherits
-        the previous revision's scope, a scope is never cleared, and a
-        completion may not change the scope it inherits. Actor is trusted
+        the previous revision's scope. Actor is trusted
         caller attribution, not authorization. Done records the resolved
         completion contract. The default validates an
         exact pre-existing delivery revision, never the live workspace; configured
@@ -2148,30 +2127,21 @@ class WorkItems:
                 pass
             elif snapshot_id is not None:
                 raise Denied("Only completed work items carry snapshot evidence")
-            # The scope in force is inherited from the previous revision. A
-            # supplied scope states a change of it, which is this revision's
-            # own scope-change event; a closure may not change it.
-            effective_scope = current.get("scope")
-            if scope is None:
-                in_force = effective_scope
-            else:
+            # Scope is optional descriptive text inherited when omitted; it may
+            # change with any transition.
+            if scope is not None:
                 validate_scope(scope)
-                if status == "done" and scope != effective_scope:
-                    raise Denied(f"{policy}: Completion cannot change the accepted scope; "
-                                 "record the scope change in an earlier transition")
-                if scope != effective_scope and (reason is None or not reason.strip()):
-                    raise Denied("A scope change requires a reason")
-                in_force = scope
+            in_force = current.get("scope") if scope is None else scope
             delivery = current.get("delivery")
             stored_snapshot_id = snapshot_id
             if binding_request:
-                if current["status"] != "doing" or status != "doing" or in_force != effective_scope:
-                    raise Denied("Delivery binding requires doing-to-doing with unchanged scope")
+                if current["status"] != "doing" or status != "doing":
+                    raise Denied("Delivery binding requires doing-to-doing")
                 snapshot = self.snapshots.get(snapshot_id)
                 if snapshot_id not in self.snapshots._history_ids():
                     raise Denied("Delivery snapshot must be retained published history")
                 delivery = {"snapshot_id": snapshot_id, "code_digest": snapshot["code_digest"],
-                            "scope_digest": self._scope_digest(in_force), "binding_rev": current["rev"] + 1}
+                            "binding_rev": current["rev"] + 1}
                 stored_snapshot_id = None
             record = {**current, "rev": current["rev"] + 1, "status": status,
                       "updated_at": now(), "actor": actor,

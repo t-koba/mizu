@@ -74,16 +74,14 @@ replacement wait state, not an audit-only transition. Transitions use an
 explicit delivery-binding
 projection: `delivery_schema` (integer version 1) and `delivery` (bounded
 canonical JSON string holding the exact
-`{snapshot_id, code_digest, scope_digest, binding_rev}` object, or canonical
-`null` when the source carries the schema but no binding; `scope_digest` is
-null when the item has no accepted scope). Only `transition`
+`{snapshot_id, code_digest, scope_digest, binding_rev}` object, or canonical `null` when the source carries the schema but no binding; `scope_digest` is the canonical scope hash (or null) at the binding revision as audit provenance only and never gates edits, binding or closure (`verification_scope` stays separate). Queue format is unchanged by the native scope cutover. Only `transition`
 messages may carry these fields. A represented binding change doing-to-doing
-with unchanged scope is effective, while a represented identical binding with
+with any scope in force is effective, while a represented identical binding with
 no other state change is refused. Legacy doing-to-doing histories remain
 replayable because their bindings are unrepresented, and doing wait updates stay
 separate overlay events. Replay never infers a binding from status alone: old
 chains without the new fields stay replayable, and every represented object must
-name the scope in force and its binding revision, match a trusted retained
+name the binding revision (scope_digest records the scope in force as provenance only), match a trusted retained
 snapshot for that exact snapshot id and code digest, and agree with any delivery
 data in its completion proof bundle. Both fields must be declared in the work
 queue schema, as in the development and example configurations; a deployment
@@ -126,16 +124,12 @@ and must not carry either completion policy or evidence field, even if null.
 Outside exhausted archival retirement, a completion receipt cannot create or
 change terminal state. Retirement is the sole exception: a dropped completion
 with a normalized reason at the exhausted revision bound clears those fields.
-Scope is optional for legacy seeds
-and, when present, is nonblank UTF-8 text of at most 4,000 characters.
-Transitions carry the scope in force after each change; clearing it is invalid,
-and a scope change requires a nonempty reason. A live worker may revise scope
-only when both the previous and next states are nonterminal; a dropped closure
-must retain the scope already in force. A `done` transition or reopen cannot
-change an accepted scope. Introducing the first scope at `done` is
-archival-only: both the transition and its completion must have authenticated
-host authorship, and the completion proof bundle must lack `delivery_schema`.
-A wait or completion that supplies scope must match current state.
+Scope is the holder's editable plan, not a grant or restriction. If present,
+it is nonblank UTF-8 text of at most 4,000 characters. Changing it does not
+require a reason or invalidate prior delivery. The driver accepts scope on
+creation and on `doing` and `open` requests. In replay, a transition may
+revise scope even at closure. Same-revision overlays, completion reopen and
+`continued` must preserve the corresponding scope.
 
 `continued` closes an active item whose work continues elsewhere. Both the
 transition and its immediate same-revision `completion` must authenticate as
@@ -160,8 +154,8 @@ format check does not validate role policy selection, retained completion
 snapshot receipts or CI results.
 
 For the shipped development configuration, `role:worker` uses
-`verified_snapshot_v1` by default: a `done` transition needs a delivery binding
-for the current scope to a retained snapshot with passing digest-bound
+`verified_snapshot_v1` by default: a `done` transition needs a prior binding
+to a retained snapshot with passing digest-bound
 verification. `holder_attestation_v1` is an explicit per-role opt-in; replay
 validates bundle format but does not choose the role policy or establish
 retained-snapshot and CI facts.

@@ -754,8 +754,9 @@ class WorkConversion(Fixture):
         proof_fields = ("verification", "delivered_tree", "delivery", "delivery_schema",
                         "verification_scope", "completion_policy", "completion_evidence")
         proof_bundle = json.loads(receipt["body"]["proof_bundle"])
-        self.assertEqual(proof_bundle, {key: done[key] for key in proof_fields
-                                       if done.get(key) is not None})
+        expected = {key: done[key] for key in proof_fields if done.get(key) is not None}
+        expected["delivery"] = {**done["delivery"], "scope_digest": None}
+        self.assertEqual(proof_bundle, expected)
         self.assertEqual(receipt["body"]["proof"],
                          hashlib.sha256(canonical(proof_bundle)).hexdigest())
 
@@ -769,32 +770,37 @@ class WorkConversion(Fixture):
         self.assertEqual(json.loads(gate.stdout), {
             "project": self.project.name, "checked": 1, "matched": True})
 
-    def test_scope_history_binding_rebinds_after_scope_change(self):
-        from mizu.errors import Denied
+    def test_conversion_refuses_missing_revision_or_queue_fields_in_native_delivery(self):
+        item = self.make_item("bad-binding", "Binding", "Malformed delivery")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
+        snapshot = self.make_snapshot("bad-binding-run")
+        record = bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
+        module = load_script()
+        for delivery in ({"snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+                         {**record["delivery"], "scope_digest": None}):
+            with self.subTest(delivery=delivery):
+                path = self.project.root / "work-items" / item / "3.json"
+                path.write_bytes(canonical({**record, "delivery": delivery}))
+                with self.assertRaisesRegex(module.ConversionError, "delivery binding.*shape"):
+                    module.chain_plan(self.project.root, item, SCHEMA)
+
+    def test_scope_history_preserves_binding_through_closure(self):
         item = self.make_item("scope-history", "Scope history item",
                               "Scope history description", scope="team-a")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
         snapshot = self.make_snapshot("scope-history-run")
         self.store.transition(item, expected_rev=2, status="doing", actor="worker",
-                              snapshot_id=snapshot["id"])
+                              scope="binding", snapshot_id=snapshot["id"])
         bound = dict(self.store.get(item)["delivery"])
-        self.assertEqual(bound["binding_rev"], 3)
+        self.assertEqual(bound, {"binding_rev": 3, "snapshot_id": snapshot["id"],
+                                 "code_digest": snapshot["code_digest"]})
         changed = self.store.transition(item, expected_rev=3, status="doing",
-                                        actor="worker", scope="team-b",
-                                        reason="Change accepted scope")
+                                        actor="worker", scope="team-b")
         self.assertEqual(changed["scope"], "team-b")
         self.assertEqual(changed["delivery"], bound)
-        with self.assertRaisesRegex(Denied, "scope delivery binding"):
-            self.store.transition(item, expected_rev=4, status="done", actor="worker",
-                                  reason="Finished", snapshot_id=snapshot["id"])
-        rebound = self.store.transition(item, expected_rev=4, status="doing",
-                                        actor="worker", snapshot_id=snapshot["id"])
-        self.assertEqual(rebound["scope"], "team-b")
-        self.assertNotEqual(rebound["delivery"], bound)
-        self.assertEqual(rebound["delivery"]["binding_rev"], 5)
-        done = self.store.transition(item, expected_rev=5, status="done", actor="worker",
-                                     reason="Finished", snapshot_id=snapshot["id"])
-        self.assertEqual(done["scope"], "team-b")
+        done = self.store.transition(item, expected_rev=4, status="done", actor="worker",
+                                     scope="final", snapshot_id=snapshot["id"])
+        self.assertEqual(done["delivery"], bound)
 
         result = self.convert_chain_in_process(item)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -803,11 +809,14 @@ class WorkConversion(Fixture):
         scoped = next(row for row in rows if row["body"].get("kind") == "transition"
                       and row["body"].get("rev") == changed["rev"])
         self.assertEqual(scoped["body"]["scope"], "team-b")
-        self.assertEqual(json.loads(scoped["body"]["delivery"]), bound)
+        delivery = {**bound, "scope_digest": hashlib.sha256(canonical("binding")).hexdigest()}
+        self.assertEqual(json.loads(scoped["body"]["delivery"]), delivery)
+        receipt = next(row["body"] for row in rows if row["body"]["kind"] == "completion")
+        self.assertEqual(json.loads(receipt["proof_bundle"])["delivery"], delivery)
         viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)
         view = json.loads(viewed.stdout)["items"][0]
-        self.assertEqual((view["status"], view["scope"]), ("done", "team-b"))
+        self.assertEqual((view["status"], view["scope"]), ("done", "final"))
         gate = self.verify_conversion_in_process()
         self.assertEqual(gate.returncode, 0, gate.stderr)
         self.assertEqual(json.loads(gate.stdout), {
@@ -832,7 +841,8 @@ class WorkConversion(Fixture):
         bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
         self.store.transition(item, expected_rev=3, status="done", actor="worker",
                               reason="Finished", snapshot_id=snapshot["id"])
-        record = self.store.get(item)
+        native = self.store.get(item)
+        record = {**native, "delivery": {**native["delivery"], "scope_digest": None}}
 
         result = self.convert_chain(item)
         self.assertEqual(result.returncode, 0, result.stderr)

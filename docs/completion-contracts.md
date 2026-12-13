@@ -233,13 +233,7 @@ The digest-bound receipt/projection prerequisite is implemented; see
 A snapshot's embedded `verification` remains its immutable publication-time
 record. Its separately projected `effective_verification` can refer to a late,
 input-bound retained acceptance receipt, without importing current-source
-verification. Item completion now separately requires an explicit earlier
-doing-to-doing delivery revision, binding the accepted scope to an exact retained
-published snapshot under publication.lock then records.lock. It uses that
-snapshot's embedded proof or pins a retained receipt by exact ID and acceptance
-scope digest, never live workspace equality. A receipt alone is not delivery.
-Only dropped-to-done correction is allowed, with a prior delivery binding and
-independently retained acceptance; the dropped revision remains immutable.
+verification. Item completion now separately requires an explicit earlier doing-to-doing delivery revision, binding an exact retained published snapshot under publication.lock then records.lock. Scope is the holder's editable plan, not a permission: native transitions accept scope changes without a reason, including at bind and closure. A delivery holds exactly `{snapshot_id, code_digest, binding_rev}`. Completion uses that snapshot's embedded proof or pins a retained receipt by exact ID and acceptance-scope digest (`verification_scope`, separate from the queue `scope_digest` provenance), never live workspace equality. A receipt alone is not delivery. Only dropped-to-done correction is allowed, with a prior delivery binding and independently retained acceptance; the dropped revision remains immutable.
 Unit-finish verification and external VCS publication witnesses are unchanged.
 See ADR-050 and the WorkItems schema in architecture.md.
 
@@ -250,8 +244,7 @@ operator-only schema-2 producer to the retained-acceptance path. Only an explici
 reviewed project equivalence policy plus the configured trusted adapter can
 establish complete exact-SHA workflow/run/attempt coverage; status alone cannot.
 Effective verification and WorkItems completion consume the immutable receipt by
-exact ID, scope digest and snapshot identity, with the same prior delivery
-binding. Local failure evidence remains unchanged and is never relabeled; a separately
+exact ID, scope digest and snapshot identity, with the same prior delivery binding. The queue projection keeps four keys `{snapshot_id, code_digest, scope_digest, binding_rev}` where `scope_digest` is the canonical scope hash (or null) at binding as audit provenance; it never gates edits or closure. Local failure evidence remains unchanged and is never relabeled; a separately
 validated CI receipt can establish its own pass. Old local receipts and closure
 history remain readable. This is not current-workspace
 acceptance, a promotion/deployment decision or automatic work-item completion.

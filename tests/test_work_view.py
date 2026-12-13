@@ -489,6 +489,10 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(inline, archive)
         self.assertEqual((inline["kind"], inline["status"], inline["rev"]),
                          ("completion", "done", 4))
+        delivery = json.loads(inline["delivery"])
+        self.assertEqual(delivery.pop("scope_digest"), hashlib.sha256(canonical("Inline scope")).hexdigest())
+        with self.assertRaisesRegex(VIEW.ConversionError, "delivery.*shape"):
+            VIEW.delivery_value({"delivery_schema": 1, "delivery": canonical(delivery).decode()})
         self.assertEqual(inline["snapshot"], snapshot["id"])
         self.assertNotIn("checks", inline)
 
@@ -4235,17 +4239,6 @@ outside_fact_digest = {type = "digest"}
             return row("item", ITEM_A, 1, 1,
                        **({} if scope is None else {"scope": scope}))
         invalid_cases = [
-            ("clears existing scope", [seed(old_scope),
-                                       row("transition", ITEM_A, 2, 2, status="doing")],
-             "clears accepted scope"),
-            ("changes scope without reason", [seed(old_scope),
-                                               row("transition", ITEM_A, 2, 2, status="doing",
-                                                   scope=new_scope)],
-             "scope change requires a nonempty reason"),
-            ("done changes scope", [seed(old_scope),
-                                    row("transition", ITEM_A, 2, 2, status="done",
-                                        scope=new_scope, reason="Revise scope")],
-             "done transition or reopen cannot change accepted scope"),
             ("wait changes scope", [seed(old_scope),
                                     row("transition", ITEM_A, 2, 2, status="blocked",
                                         scope=old_scope),
@@ -4253,11 +4246,11 @@ outside_fact_digest = {type = "digest"}
                                         scope=new_scope,
                                         body='{"kind":"deadline",'
                                              '"at":"2035-01-01T00:00:00+00:00"}')],
-             "work wait changes accepted scope"),
+             "work wait changes transition scope"),
             ("completion changes scope", [seed(old_scope),
                                           row("completion", ITEM_A, 1, 2, status="done",
                                               scope=new_scope, **proof_fields({}))],
-             "work completion changes accepted scope"),
+             "work completion changes transition scope"),
         ]
         for name, events, expected in invalid_cases:
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):
@@ -4269,11 +4262,10 @@ outside_fact_digest = {type = "digest"}
         reopen = row("transition", ITEM_A, 3, 4, status="open", scope=new_scope,
                      reason="Reopen with changed scope")
         with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "done transition or reopen cannot change accepted scope"):
+                                    "completion reopen cannot change scope"):
             VIEW.project([seed(old_scope), completed, completion, reopen], SCHEMA)
 
-        changed = row("transition", ITEM_A, 2, 2, status="doing", scope=new_scope,
-                      reason="Replace the accepted scope")
+        changed = row("transition", ITEM_A, 2, 2, status="doing", scope=new_scope)
         view = VIEW.project([seed(old_scope), changed], SCHEMA)[0]
         self.assertEqual(view["scope"], new_scope)
 
@@ -4290,82 +4282,15 @@ outside_fact_digest = {type = "digest"}
         view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
         self.assertEqual(view["scope"], old_scope)
 
-    def test_live_worker_revises_scope_before_dropped_closure(self):
-        old_scope, new_scope = "Accepted scope", "Revised scope"
-        for initial_scope, closing_scope in ((old_scope, new_scope), (None, new_scope)):
-            seed_fields = {} if initial_scope is None else {"scope": initial_scope}
-            closing_fields = {} if closing_scope is None else {"scope": closing_scope}
-            events = [
-                row("item", ITEM_A, 1, 1, author="role:worker", title="Title",
-                    **seed_fields),
-                row("transition", ITEM_A, 2, 2, author="role:worker", status="dropped",
-                    title="Title", reason="No longer needed", **closing_fields),
-            ]
-            with self.subTest(initial_scope=initial_scope), self.assertRaisesRegex(
-                    VIEW.ConversionError, "worker dropped transition changes accepted scope"):
-                VIEW.project(events, SCHEMA)
-
-        events = [
-            row("item", ITEM_A, 1, 1, author="role:worker", title="Title", scope=old_scope),
-            row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
-                holder="role:worker", title="Title", scope=new_scope,
-                reason="Revise scope while active"),
-            row("transition", ITEM_A, 3, 3, author="role:worker", status="dropped",
-                title="Title", scope=new_scope, reason="No longer needed"),
-        ]
-        view = VIEW.project(events, SCHEMA)[0]
-        self.assertEqual((view["status"], view["scope"]), ("dropped", new_scope))
-
-    def test_first_scope_at_done_is_for_authenticated_archives_only(self):
-        scope = "Original scope"
-        legacy_bundle = {"verification": {"passed": True, "code_digest": "a" * 64},
-                         "delivered_tree": "a" * 64}
-        delivery_bundle = {**legacy_bundle, "delivery_schema": 1}
+    def test_scope_may_first_appear_at_done(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
         done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done",
-                   scope=scope, reason=scope)
-
-        def completion(bundle, *, rev=2, seq=3):
-            return row("completion", ITEM_A, rev, seq, author="role:worker", status="done",
-                       scope=scope, reason=scope, **proof_fields(bundle))
-
-        for bundle in (legacy_bundle, delivery_bundle):
-            with self.subTest(delivery_schema=bundle.get("delivery_schema")), self.assertRaisesRegex(
-                    VIEW.ConversionError, "first scope at done requires an authenticated host transition"):
-                VIEW.project([seed, done, completion(bundle)], SCHEMA)
-
-        scoped = row("transition", ITEM_A, 2, 2, author="role:worker", status="doing",
-                     scope=scope, reason=scope, holder="role:worker")
-        later_done = row("transition", ITEM_A, 3, 3, author="role:worker", status="done",
-                         scope=scope, reason=scope)
-        view = VIEW.project([seed, scoped, later_done, completion(delivery_bundle, rev=3, seq=4)],
-                            SCHEMA)[0]
-        self.assertEqual((view["status"], view["scope"]), ("done", scope))
-
-        def archive(bundle):
-            events, refs = [], []
-            for event in (seed, done, completion(bundle)):
-                body = event["body"]
-                identifier = CONVERTER.legacy_chain_message_id(ITEM_A, body["rev"], body["kind"])
-                events.append({**event, "author": "host", "id": identifier, "refs": refs})
-                refs = [identifier]
-            return events
-
-        legacy = archive(legacy_bundle)
-        view = VIEW.project(legacy, SCHEMA)[0]
-        self.assertEqual((view["status"], view["scope"]), ("done", scope))
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "delivery-schema completion cannot introduce accepted scope"):
-            VIEW.project(archive(delivery_bundle), SCHEMA)
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "legacy done scope introduction requires completion metadata"):
-            VIEW.project(legacy[:-1], SCHEMA)
-        for index, kind in ((1, "transition"), (2, "completion")):
-            without_author = [dict(event) for event in legacy]
-            del without_author[index]["author"]
-            with self.subTest(missing_author=kind), self.assertRaisesRegex(
-                    VIEW.ConversionError, f"first scope at done requires an authenticated host {kind}"):
-                VIEW.project(without_author, SCHEMA)
+                   scope="Final")
+        receipt = row("completion", ITEM_A, 2, 3, author="role:worker", status="done",
+                      scope="Final", **proof_fields({}))
+        self.assertEqual(VIEW.project([seed, done, receipt], SCHEMA)[0]["scope"], "Final")
+        with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
+            VIEW.project([seed, done], SCHEMA)
 
     def test_scope_replay_enforces_source_value_bounds(self):
         for name, scope in (("blank", ""), ("whitespace", "  "), ("nul", "bad\x00scope"),
@@ -5933,7 +5858,7 @@ class ContinuationRules(unittest.TestCase):
             VIEW.project([seed, close, target], SCHEMA, queue_query=query)
         cases = [({"rev": 3}, "revision mismatch"), ({"status": "dropped"}, "disagrees"),
                  (proof_fields({"completion_policy": VERIFIED_SNAPSHOT}), "proof fields"),
-                 ({"scope": "Changed scope"}, "changes accepted scope"),
+                 ({"scope": "Changed scope"}, "changes transition scope"),
                  ({"body": "Changed description"}, "immutable description")]
         for fields, error in cases:
             with self.subTest(fields=fields), self.assertRaisesRegex(VIEW.ConversionError, error):

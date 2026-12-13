@@ -464,26 +464,23 @@ archival history preserves title and optional description exactly; an
 authenticated live ``role:worker`` transition may revise them only when both
 the previous and next states are active; omitting the optional ``body``
 description clears it. Closing transitions, reopen transitions and
-completions preserve the latest content. Scope is optional for
-legacy seeds; an existing value cannot be cleared, changes require a reason,
-and done/reopen transitions cannot change an accepted value. A live worker
-may revise scope only when both states are nonterminal; a ``dropped`` closure
-must retain the scope already in force. A first scope at ``done`` is archival-only:
-both the transition and completion must have authenticated host authorship,
-and the completion bundle must lack ``delivery_schema``. Transitions use an
+completions preserve the latest content. Scope is optional descriptive text;
+a revision may change it even on bind or closure, without a scope-specific
+reason. Reopens and continuation seals preserve it. Transitions use an
 explicit delivery-binding projection: ``delivery_schema`` (integer version 1)
 and ``delivery`` (bounded canonical JSON string holding the exact
-``{snapshot_id, code_digest, scope_digest, binding_rev}`` object, or canonical
-``null`` when the source carries the schema but no binding; ``scope_digest``
-is null when the item has no accepted scope). Only ``transition``
-messages may carry these fields; old chains without them stay replayable and
-replay never infers a binding from status alone. A historical object is
-preserved exactly across a later accepted scope revision and stays valid
-history even when its ``scope_digest`` differs from the current scope. A new
-or rebound delivery must name the scope in force with a matching
-``scope_digest`` at its binding revision, and a binding change is allowed
-only doing-to-doing with unchanged scope; omission never infers, clears, or
-rebinds. Every represented object is checked
+``{snapshot_id, code_digest, binding_rev, scope_digest}`` queue object, or
+canonical ``null`` when the source carries the schema but no binding;
+``scope_digest`` is SHA-256 over the canonical scope or null when there is
+no scope, taken at the binding revision as userland provenance only). Only
+``transition`` messages may carry these fields; old chains without them stay
+replayable and replay never infers a binding from status alone. A historical
+object is preserved exactly across a later scope revision and stays valid
+with its binding-revision digest unchanged. A new or rebound delivery is
+established doing-to-doing at its binding revision with a ``scope_digest``
+matching the scope in force there; omission never infers, clears, or
+rebinds. Scope itself stays descriptive text and never gates editing,
+binding, or completion. Every represented object is checked
 against a trusted retained snapshot lookup for that exact snapshot id and
 matching code digest; malformed or noncanonical objects, wrong digests or
 revisions, missing or mismatched lookups, and out-of-rule bindings fail closed.
@@ -553,7 +550,7 @@ from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,
-    chain_seal_id, declaration, declared, integer, inventory_version,
+    chain_seal_id, declaration, declared, delivery_field, queue_scope_digest, integer, inventory_version,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
@@ -855,33 +852,16 @@ def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> lis
 
 
 def check_transition_scope(current: dict, body: dict, author: str | None = None) -> None:
-    """Match accepted scope rules, including live closure boundaries."""
+    """Match descriptive scope rules; scope carries no authority."""
     previous = current.get("scope")
     following = body.get("scope")
     if body["status"] == CONTINUED and previous != following:
         raise ConversionError("continued transition cannot introduce or change scope")
-    if previous is not None and following is None:
-        raise ConversionError("work transition clears accepted scope")
-    if previous == following:
-        return
-    if author == "role:worker" and body["status"] == "dropped":
-        raise ConversionError("worker dropped transition changes accepted scope")
-    if current["status"] == "done" or (body["status"] == "done" and previous is not None):
-        raise ConversionError("done transition or reopen cannot change accepted scope")
-    reason = body.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        raise ConversionError("work scope change requires a nonempty reason")
+    if current["status"] == "done" and body["status"] == "open" and previous != following:
+        raise ConversionError("completion reopen cannot change scope")
 
 
 DELIVERY_SCHEMA_VERSION = 1
-DELIVERY_OBJECT_KEYS = frozenset({"snapshot_id", "code_digest", "scope_digest", "binding_rev"})
-
-
-def _delivery_scope_digest(scope) -> str | None:
-    """Mirror the kernel scope digest: SHA-256 over the canonical scope."""
-    if scope is None:
-        return None
-    return hashlib.sha256(canonical(scope)).hexdigest()
 
 
 def _parse_delivery(body: dict) -> tuple[bool, dict | None]:
@@ -906,13 +886,7 @@ def _parse_delivery(body: dict) -> tuple[bool, dict | None]:
         raise ConversionError("work delivery is not canonical JSON")
     if value is None:
         return (True, None)
-    if not isinstance(value, dict) or set(value) != set(DELIVERY_OBJECT_KEYS):
-        raise ConversionError("work delivery object has an unexpected shape")
-    if (not is_digest(value["snapshot_id"]) or not is_digest(value["code_digest"])
-            or (value["scope_digest"] is not None and not is_digest(value["scope_digest"]))):
-        raise ConversionError("work delivery snapshot binding is invalid")
-    if type(value["binding_rev"]) is not int or not 1 <= value["binding_rev"] <= MAX_REVISIONS:
-        raise ConversionError("work delivery binding revision is invalid")
+    delivery_field(value)
     return (True, value)
 
 
@@ -924,7 +898,7 @@ def delivery_value(body: dict) -> dict | None:
 def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
                              is_reopening: bool = False,
                              author: str | None = None) -> dict | None:
-    """Validate a represented delivery against scope, revision and snapshot facts."""
+    """Validate a represented delivery against revision and snapshot facts."""
     body_repr, decoded = _parse_delivery(body)
     current_repr = "delivery_schema" in current or "delivery" in current
     if not body_repr:
@@ -934,7 +908,7 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
             # must not infer a clear during a completion reopen.
             if author == "role:worker":
                 _, current_decoded = _parse_delivery(current)
-                # A carried binding is preserved exactly as scope history;
+                # A carried binding is preserved exactly as history;
                 # never relabel it when a live transition changes the scope.
                 if is_reopening and current_decoded is not None:
                     raise ConversionError("completion reopen omits its delivery projection")
@@ -954,15 +928,15 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
     current_value = current_decoded
     binding = decoded != current_value
     if binding:
-        # A new or rebound delivery must name the scope in force at its
-        # binding revision and be established doing-to-doing with unchanged
-        # scope. A carried object is preserved exactly as scope history.
-        expected_digest = _delivery_scope_digest(body.get("scope"))
+        # A new or rebound delivery is established doing-to-doing at its
+        # binding revision with provenance matching the scope in force there.
+        # A carried object is preserved exactly as history with its
+        # binding-revision digest unchanged; scope never gates the binding.
+        if not (current.get("status") == "doing" and body["status"] == "doing"):
+            raise ConversionError("delivery binding requires doing-to-doing")
+        expected_digest = queue_scope_digest(body.get("scope"))
         if decoded["scope_digest"] != expected_digest:
             raise ConversionError("work delivery scope digest mismatch")
-        if not (current.get("status") == "doing" and body["status"] == "doing"
-                and current.get("scope") == body.get("scope")):
-            raise ConversionError("delivery binding requires doing-to-doing with unchanged scope")
         if decoded["binding_rev"] != body["rev"]:
             raise ConversionError("work delivery binding revision mismatch")
     if snapshot_lookup is None:
@@ -975,8 +949,10 @@ def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
 
 
 def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
-    """Match completion delivery to its transition and current verified scope."""
+    """Match completion delivery to its transition."""
     current_repr = "delivery_schema" in current or "delivery" in current
+    if isinstance(bundle, dict) and bundle.get("delivery") is not None:
+        delivery_field(bundle["delivery"])
     if not current_repr:
         # Legacy chains carry delivery only inside old completion bundles;
         # their transitions have no new fields and stay replayable.
@@ -990,12 +966,7 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
             or bundle["delivery_schema"] != DELIVERY_SCHEMA_VERSION):
         raise ConversionError("completion delivery schema is missing or invalid")
     _, current_decoded = _parse_delivery(current)
-    if current_decoded is None:
-        if "delivery" in bundle and bundle["delivery"] is not None:
-            raise ConversionError("completion delivery does not match its transition")
-    elif (not isinstance(bundle.get("delivery"), dict)
-          or set(bundle["delivery"]) != set(DELIVERY_OBJECT_KEYS)
-          or bundle["delivery"] != current_decoded):
+    if bundle.get("delivery") != current_decoded:
         raise ConversionError("completion delivery does not match its transition")
     if current.get("status") == "done":
         try:
@@ -1003,12 +974,11 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
         except CompletionEvidenceError as exc:
             raise ConversionError(str(exc)) from exc
         if policy == VERIFIED_SNAPSHOT:
-            # Verified-snapshot done still requires the carried binding to
-            # name the current accepted scope; attested completion follows
+            # Verified-snapshot done requires the carried binding; scope is
+            # descriptive and imposes no check. Attested completion follows
             # its own contract.
-            if (current_decoded is None
-                    or current_decoded["scope_digest"] != _delivery_scope_digest(current.get("scope"))):
-                raise ConversionError("work delivery scope digest mismatch")
+            if current_decoded is None:
+                raise ConversionError("verified completion requires a delivery binding")
 
 
 def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool = False) -> None:
@@ -1051,9 +1021,9 @@ def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool
 
 
 def check_event_scope(current: dict, body: dict, kind: str) -> None:
-    """A wait overlay or completion cannot rewrite the accepted scope."""
+    """A wait overlay or completion cannot rewrite the transition scope."""
     if "scope" in body and body["scope"] != current.get("scope"):
-        raise ConversionError(f"work {kind} changes accepted scope")
+        raise ConversionError(f"work {kind} changes transition scope")
 
 
 def check_live_seed(row: dict, body: dict) -> None:
@@ -1593,8 +1563,7 @@ def check_open_request(current: dict, row: dict, body: dict, previous: str,
             raise ConversionError("open request was not due at the transition")
 
 
-def apply_completion(current: dict | None, row: dict, body: dict,
-                     legacy_done_scope_pending: bool) -> tuple[dict, bool]:
+def apply_completion(current: dict | None, row: dict, body: dict) -> dict:
     """Validate one terminal proof against its transition and apply it.
 
     The archive carries this proof as a separate completion message; a live
@@ -1640,14 +1609,6 @@ def apply_completion(current: dict | None, row: dict, body: dict,
             raise ConversionError("work completion has no terminal state transition")
     proof_bundle = checked_completion_bundle(body)
     checked_completion_delivery(current, proof_bundle)
-    if legacy_done_scope_pending:
-        if row.get("author") != "host":
-            raise ConversionError("first scope at done requires an authenticated host completion")
-        if proof_bundle is None:
-            raise ConversionError("legacy done scope introduction lacks completion metadata")
-        if "delivery_schema" in proof_bundle:
-            raise ConversionError("delivery-schema completion cannot introduce accepted scope")
-        legacy_done_scope_pending = False
     updated = dict(current)
     updated["kind"] = "completion"
     updated["status"] = body["status"]
@@ -1660,7 +1621,7 @@ def apply_completion(current: dict | None, row: dict, body: dict,
         else:
             updated.pop(name, None)
     updated.pop("wait", None)
-    return updated, legacy_done_scope_pending
+    return updated
 
 
 def replay_item(events: list[tuple[dict, dict]], schema: dict,
@@ -1682,7 +1643,6 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     current = None
     reopen_markers = {} if reopen_markers is None else reopen_markers
     used_reopens = set()
-    legacy_done_scope_pending = False
     blocked_wait_pending = False
     closing_receipt_pending = False
     wait_event = None
@@ -1690,8 +1650,6 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
         kind, rev = body["kind"], body["rev"]
         if closing_receipt_pending and kind != "completion":
             raise ConversionError("terminal transition is missing its immediate completion")
-        if legacy_done_scope_pending and kind != "completion":
-            raise ConversionError("legacy done scope introduction requires completion metadata")
         if blocked_wait_pending and kind != "wait":
             raise ConversionError("blocked work state is missing its same-revision wait")
         if row["id"] in inventory_ids:
@@ -1836,17 +1794,9 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                 next_wait = parsed_wait(next_body.get("body"), schema)
                 replacement_wait = next_wait != current.get("wait")
             check_transition_effect(current, replacement, replacement_wait=replacement_wait)
-            legacy_done_scope_pending = (
-                body["status"] == "done"
-                and current.get("scope") is None
-                and body.get("scope") is not None
-            )
-            if legacy_done_scope_pending and row.get("author") != "host":
-                raise ConversionError("first scope at done requires an authenticated host transition")
             current = replacement
             if inline_completion:
-                current, legacy_done_scope_pending = apply_completion(
-                    current, row, body, legacy_done_scope_pending)
+                current = apply_completion(current, row, body)
                 digest = (record_terminal(terminal_proofs, current["rev"],
                                           current["status"], current, row["seq"])
                           if current["status"] in TERMINAL else None)
@@ -1887,8 +1837,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             blocked_wait_pending = False
             wait_event = row
         else:
-            current, legacy_done_scope_pending = apply_completion(
-                current, row, body, legacy_done_scope_pending)
+            current = apply_completion(current, row, body)
             digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
                                       current, row["seq"])
                       if current["status"] in TERMINAL else None)
@@ -1896,8 +1845,6 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
                          digest, row["seq"])
             closing_receipt_pending = False
 
-    if legacy_done_scope_pending:
-        raise ConversionError("legacy done scope introduction requires completion metadata")
     if blocked_wait_pending:
         raise ConversionError("blocked work state is missing its same-revision wait")
     if closing_receipt_pending:

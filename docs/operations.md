@@ -471,11 +471,38 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 
 The current product has no migration commands: there is no `migrate-records`
 or `migrate-work-items` subcommand, and no `--legacy` inventory or
-`reconcile-legacy` option. Role-to-role information lives in declared
+`reconcile-legacy` option.
+
+Role-to-role information lives in declared
 [queues](kernel.md#queues), and work items are immutable records under
 `work-items/`. Nothing converts old flat shared-record files or legacy
 resolution sidecars, and no runtime diagnostic tells an operator to run a
 migration command.
+
+### Native delivery upgrade
+
+Before opening a project with the new release, pause it with the previous
+release, stop all writers and back up project data and configuration. Keep
+writers stopped until verification finishes. First [move the retired
+`work_items_doing` settings](#active-work-holds-and-review-age) into policy.
+Run these commands from the new release for each project, substituting its
+configuration file and data directory:
+
+```sh
+python3 examples/development/migrate_scope.py --config config.toml --project-root DATA/projects/NAME
+python3 examples/development/migrate_scope.py --config config.toml --project-root DATA/projects/NAME --apply
+```
+
+Review the first command's plan before applying it. The migration validates
+history, removes `delivery.scope_digest`, updates affected object-resolution
+proofs and retirement hashes and checks the rebuilt index. It preserves
+scope text, snapshots and acceptance receipts. It does not rewrite queue
+messages. If interrupted, rerun unchanged. On validation failure keep the
+project stopped and resolve the reported inconsistency or restore the backup.
+Require `verified: true` before [migrating reminders](../examples/development/README.md)
+and restarting. No live reader translates the old delivery format.
+
+### Queue conversion
 
 Converting current work items into `work` queue messages is an operator-run
 userland example procedure, `examples/development/convert_work.py`, not a
@@ -834,7 +861,7 @@ available for bootstrap and recovery.
 The change response is exactly `{items, cursor, next_cursor, has_more}`:
 
 - `items` is a list of `{item, doing_since, blocked_since}`. `item` is the full
-  current stored record (including its ID, revision, status, accepted scope,
+  current stored record (including its ID, revision, status, scope (holder's editable plan),
   description and any delivery evidence); the two start timestamps are
   revision-derived, or null. Records and descriptions are untrusted data.
   This is **not** a revision/event journal: multiple changes to an item can
@@ -1389,11 +1416,7 @@ review visibility only: no automatic expiry, reassignment, writer-authority
 change or admission bypass.
 
 ### Bind delivery before closing a work item
-With `work_items_transition`, first move the item to `doing`, then append a
-same-status `doing` revision with `snapshot_id` naming the exact retained
-published snapshot that delivers its current accepted scope (the binding event
-stores `snapshot_id` as null and persists the delivery object; `snapshot_id`
-is refused for other statuses). Use the returned
+With `work_items_transition`, first move the item to `doing`, then append a same-status `doing` revision with `snapshot_id` naming the exact retained published snapshot that delivers it (the binding event stores `snapshot_id` as null and persists exactly `{snapshot_id, code_digest, binding_rev}`; `snapshot_id` is refused for other statuses). Scope is the holder's editable plan and may change on any transition, including bind and closure, without a reason. Use the returned
 revision for the next CAS. Bind before history eviction; a manifest existing
 on disk alone is not sufficient. Binding and publication serialize under the
 publication lock, before the records lock.
@@ -1401,8 +1424,7 @@ publication lock, before the records lock.
 Once bound, ordinary `done` names that exact ID as `snapshot_id` and requires
 valid embedded verification or matching late retained acceptance. Independent
 workspace changes and subsequent history-index eviction do not invalidate a
-binding. Scope changes require another explicit binding before closure; bindings
-are never silently cleared. A dropped-to-done correction requires an already
+binding. Scope changes keep the old binding as history and never silently clear it; scope never gates closure, so no re-binding is required for a scope edit alone. A dropped-to-done correction requires an already
 recorded binding and independently retained acceptance, leaving the earlier
 dropped revision untouched. Ordinary transitions offer no other terminal
 reopening; the default-disabled `work_items_reopen` capability, together with
@@ -1421,14 +1443,11 @@ The ordinary immutable chain is capped at **256 revisions including its seed**.
 The final ordinary CAS (255 to 256) still works. A nonterminal item at 256 may
 only leave the ledger through an explicit `work_items_transition` to `dropped`,
 with `expected_rev: 256` and a required nonblank reason (1–4000 characters).
-Omit `scope`, `snapshot_id`, `wait` and `smoke_refs`: retirement cannot change
-the accepted scope, delivery/verification evidence, wait or stored item-level
-reference list. As with an ordinary drop, terminal status releases those
+Omit `scope`, `snapshot_id`, `wait` and `smoke_refs`: retirement cannot set scope, delivery/verification evidence, wait or the stored item-level reference list. As with an ordinary drop, terminal status releases those
 smoke references from live retention pins while preserving their history. This
 is **not completion**, cannot create revision 257, and permits no later
 reopening/correction. Already terminal
-ordinary chains cannot be retired again. Unfinished accepted scope still needs
-an explicit owner/replanning decision; retirement never infers delivery.
+ordinary chains cannot be retired again. Unfinished scope still needs an explicit owner/replanning decision; retirement never infers delivery.
 
 The existing transition capability and runtime-bound actor authorize this
 operation; there is no caller-supplied actor or new grant. Under the same

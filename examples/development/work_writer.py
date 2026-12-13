@@ -22,7 +22,7 @@ equivalent publication-validated reader; the writer trusts that reader to
 validate the receipt schema and publication binding. The writer checks its own
 completion bindings (code digest, passing verdict and snapshot), computes the
 canonical acceptance-scope digest as verification_scope in the completion proof
-bundle, and keeps it distinct from the item's delivery scope_digest.
+bundle, which is independent of the item's descriptive scope.
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from convert_work import (
     WAIT_RESOLUTION_REASON,
     ConversionError,
     canonical,
+    queue_scope_digest,
     chain_body,
     chain_event_version,
     chain_message_id_v5,
@@ -459,8 +460,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     # A sealed release requires a reason, checked with its predecessor below.
     if seal_event is None or status != "open":
         reason = _checked_reason(reason)
-    if scope is not None and scope != previous.get("scope") and reason is None:
-        raise ConversionError("a scope change requires a reason")
+    # Scope is descriptive text and may change with any transition without a reason.
     if seal_event is not None and actor != "worker":
         raise ConversionError("sealed claims require the worker")
 
@@ -591,12 +591,12 @@ def append_binding(queue, schema: dict, *, previous: dict,
                    previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                    snapshot: dict, reason: str | None = None,
                    now: str | None = None, snapshot_lookup=None, seal_event=None) -> dict:
-    """Bind a retained snapshot, allowing an explicit same-scope refresh.
+    """Bind a retained snapshot.
 
     ``snapshot`` is a trusted projection carrying exactly ``id`` and
     ``code_digest``. The caller supplies a trusted exact snapshot lookup; without
     it the binding fails closed. A carried binding remains history across scope
-    corrections. For the current scope it may be replaced only by naming a
+    edits. It may be replaced only by naming a
     different snapshot explicitly; repeating the existing snapshot is a no-op
     and is refused. Queue append guards the exact live predecessor, or the sole
     seal referrer for an adopted sealed doing tail; retaining
@@ -620,12 +620,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
     previous_delivery = _previous_delivery(previous)
-    scope_digest = (hashlib.sha256(canonical(previous["scope"])).hexdigest()
-                    if previous.get("scope") is not None else None)
-    same_scope_binding = (
-        previous_delivery is not None
-        and previous_delivery["scope_digest"] == scope_digest
-    )
+    scope_digest = queue_scope_digest(previous.get("scope"))
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -637,10 +632,10 @@ def append_binding(queue, schema: dict, *, previous: dict,
     code_digest = snapshot.get("code_digest")
     if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
         raise ConversionError("delivery snapshot projection is invalid")
-    if (same_scope_binding
+    if (previous_delivery is not None
             and snapshot_id == previous_delivery["snapshot_id"]):
         raise ConversionError(
-            "doing item already has a delivery binding for its current scope")
+            "doing item already has a delivery binding")
     reason = _checked_reason(reason)
     if seal_event is not None and actor != "worker":
         raise ConversionError("sealed binding requires the worker")
@@ -729,7 +724,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
     digest, passing verdict and snapshot), computes the canonical
     acceptance-scope digest as ``verification_scope`` in the completion proof
     bundle, and keeps that acceptance scope distinct from the item's delivery
-    ``scope_digest``. For schema-2 CI receipts the receipt scope's snapshot id
+    snapshot. For schema-2 CI receipts the receipt scope's snapshot id
     must name the bound snapshot. The prior delivery binding must already name
     that snapshot and code digest. An exact retry of a retained-acceptance
     completion reconstructs the proof from the committed candidate's canonical

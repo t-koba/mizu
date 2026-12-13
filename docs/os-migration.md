@@ -8,6 +8,11 @@ policy text. A stage is complete only when its dedicated code is deleted.
 
 ## Stage 3 status
 
+Scope edits no longer constrain delivery or completion. Follow the
+[stopped upgrade](operations.md#native-delivery-upgrade) before migrating
+reminders. Only the development queue retains the binding-time scope digest
+as audit provenance.
+
 Native work-item deadline waits are retired. Stored deadlines are inert
 history, not timers. The [offline migration](../examples/development/README.md)
 replaces current deadlines with delayed messages on `<holder>_reminders`,

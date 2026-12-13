@@ -646,7 +646,8 @@ class WorkAction(DevelopmentWorkFixture):
         item = seed["item"]
         self.call(action="open", item=item, expected_rev=1, scope="β", reason="clarify")
         self.call(action="doing", item=item, expected_rev=2)
-        revise = dict(action="doing", item=item, expected_rev=3, scope="γ", reason="narrow")
+        # Scope is descriptive and needs no reason, even at the same status.
+        revise = dict(action="doing", item=item, expected_rev=3, scope="γ")
         self.apply(**revise)
         rows = self.messages()
         self.assertEqual([row["body"]["scope"] for row in rows], ["α", "β", "β", "γ"])
@@ -655,36 +656,40 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(current["body"], create["description"])
         self.assertEqual(json.loads(current["origin"]), create["origin"])
         for bad in (CREATE, dict(create, scope="γ"), revise, dict(revise, expected_rev=4),
-                    dict(revise, expected_rev=4, scope=" "),
-                    dict(action="open", item=item, expected_rev=4, scope="δ")):
+                    dict(revise, expected_rev=4, scope=" ")):
             with self.subTest(request=bad), self.assertRaises(
                     (Denied, ValueError, convert_work.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), rows)
+        # A scope edit without a reason is effective at the same status.
+        self.call(action="doing", item=item, expected_rev=4, scope="δ")
+        current = self.thread(item)["item"]
+        self.assertEqual(current["scope"], "δ")
+        rows = self.messages()
 
-        drop = dict(action="dropped", item=item, expected_rev=4, reason="superseded")
-        for bad in (dict(action="dropped", item=item, expected_rev=4),
-                    dict(drop, scope="δ"), dict(drop, expected_rev=3)):
+        drop = dict(action="dropped", item=item, expected_rev=5, reason="superseded")
+        for bad in (dict(action="dropped", item=item, expected_rev=5),
+                    dict(drop, expected_rev=3)):
             with self.subTest(request=bad), self.assertRaises(
                     (Denied, ValueError, convert_work.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), rows)
         receipt = self.call(**drop)
         closed = self.messages()
-        self.assertEqual(len(closed), 5)
+        self.assertEqual(len(closed), 6)
         self.assertEqual(closed[-1]["refs"], [rows[-1]["id"]])
-        self.assertEqual(receipt, dict(item=item, rev=5, status="dropped", event=closed[-1]["id"]))
+        self.assertEqual(receipt, dict(item=item, rev=6, status="dropped", event=closed[-1]["id"]))
         self.assertEqual(self.call(action="read", item=item), dict(
             receipt, at=closed[-1]["at"], previous_event=rows[-1]["id"],
             title="Test", description=create["description"], origin=create["origin"],
-            scope="γ", reason=drop["reason"]))
+            scope="δ", reason=drop["reason"]))
         final = self.thread(item)["item"]
-        self.assertEqual((final["rev"], final["status"], final["reason"]), (5, "dropped", drop["reason"]))
+        self.assertEqual((final["rev"], final["status"], final["reason"]), (6, "dropped", drop["reason"]))
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(final[field], current[field])
         self.assertEqual(self.call(**create), seed)
         with self.assertRaises(Denied):
-            self.call(action="open", item=item, expected_rev=5)
+            self.call(action="open", item=item, expected_rev=6)
         self.assertEqual(self.messages(), closed)
 
     def thread(self, item):
@@ -894,14 +899,9 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaises((ValueError, convert_work.ConversionError)):
             self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
         self.apply(**dict(done, action="bind", item=other, expected_rev=2))
-        self.apply(action="doing", item=other, expected_rev=3, scope="changed", reason="clarify")
-        self.apply(action="blocked", item=other, expected_rev=4, code_change=True)
-        with self.assertRaises(ValueError):
-            self.apply(**dict(done, item=other, expected_rev=5))
-        self.apply(action="doing", item=other, expected_rev=5)
-        self.apply(**dict(done, action="bind", item=other, expected_rev=6))
-        block = self.apply(action="blocked", item=other, expected_rev=7, code_change=True)
-        request = dict(done, item=other, expected_rev=8)
+        self.apply(action="doing", item=other, expected_rev=3, scope="changed")
+        block = self.apply(action="blocked", item=other, expected_rev=4, code_change=True)
+        request = dict(done, item=other, expected_rev=5)
         with patch.object(work_action, "require_capacity", side_effect=AssertionError):
             closed = self.apply(**request)
         self.assertEqual(self.apply(**request), closed)
@@ -1031,7 +1031,8 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((receipt["rev"], receipt["status"]), (3, "doing"))
         before = self.messages()
         self.assertEqual(work_view.delivery_value(before[-1]["body"]), dict(
-            snapshot_id=first["id"], code_digest=first["code_digest"], binding_rev=3, scope_digest=None))
+            snapshot_id=first["id"], code_digest=first["code_digest"],
+            scope_digest=None, binding_rev=3))
         for rev in (2, 3):  # stale retry and no-op refresh
             with self.assertRaises((ValueError, convert_work.ConversionError)):
                 self.apply(**dict(bind, expected_rev=rev))
@@ -2525,8 +2526,8 @@ print((root / 'response').read_text())
                          ("role:worker", "review", pins))
         snapshot = self.project.snapshots.get()
         self.assertEqual(work_view.delivery_value(current), dict(
-            snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"], binding_rev=3,
-            scope_digest=work_view._delivery_scope_digest("review")))
+            snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
+            scope_digest=convert_work.queue_scope_digest("review"), binding_rev=3))
         self.call(action="open", item=item, expected_rev=4, expected_event=doing["event"])
         self.assertEqual(self.call(**claim)["status"], "doing")
         before = self.messages()
@@ -2577,8 +2578,8 @@ print((root / 'response').read_text())
         self.assertEqual((bound["status"], bound["rev"]), ("doing", 3))
         current = self.open_thread(item)["item"]
         self.assertEqual(work_view.delivery_value(current), dict(
-            snapshot_id=verified["id"], code_digest=verified["code_digest"], binding_rev=3,
-            scope_digest=work_view._delivery_scope_digest(current.get("scope"))))
+            snapshot_id=verified["id"], code_digest=verified["code_digest"],
+            scope_digest=convert_work.queue_scope_digest(current.get("scope")), binding_rev=3))
         self.assert_import_refused(dict(bind, snapshot_id=first["id"]))
         self.assertEqual(self.call(**bind), bound)
         receipt = self.call(action="done", item=item, expected_rev=3, snapshot_id=verified["id"])
