@@ -680,8 +680,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     touch local files, wall-clock, VCS, or dispatch. Due candidates keep their
     recorded ``blocked``/``doing`` status; pending waits are excluded except
     for a blocked ``code_change`` waiter whose holder is the sole writer in
-    the explicit ``writer_roles`` set, which appears as held-open ``open`` work
-    without its wait. Unsupported or unreadable waits are excluded.
+    the explicit ``writer_roles`` set. Its status and wait remain intact.
+    Unsupported or unreadable waits are excluded.
     ``wait_outcomes`` counts those states for role-visible wait-bearing
     candidates in the supplied catalog only; it
     does not prove source-wide coverage or store/runtime parity.
@@ -690,9 +690,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     it is a subset diagnostic, not the store's ``held_pending_waits`` result.
     Unsupported evidence leaves ``coverage_complete`` false;
     ``source_coverage_proved`` stays false. The optional ``writer_roles`` set
-    contains project role names. An unchanged blocked ``code_change`` wait is
-    exposed as held-open work only when the visible holder is the sole writer;
-    the result still observes doing capacity. Without this explicit set, no
+    contains project role names. Without this explicit set, no
     sole-writer inference is made. Extra proof work is bounded by explicit
     caller budgets (``replay_budget`` with
     ``object_wait_chain_limit``, ``outside_fact_budget``, ``ci_budget``,
@@ -1078,20 +1076,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             if snapshot_code_digest is None:
                 unsupported += 1
                 continue
-            if snapshot_code_digest == baseline:
-                record_wait_outcome("pending", status)
-                if (status == "blocked" and holder == role
-                        and writer_roles == {role[len("role:"):]}):
-                    open_row = dict(row)
-                    open_row["status"] = "open"
-                    open_row.pop("wait", None)
-                    open_row.pop("blocked_since", None)
-                    select(open_row, (STATUS_ORDER["open"], *key[1:]))
+            pending = snapshot_code_digest == baseline
+            record_wait_outcome("pending" if pending else "due", status)
+            if pending and not (status == "blocked" and holder == role
+                                and writer_roles == {role[len("role:"):]}
+                                and doing_in_use < capacity_limit):
                 continue
-            record_wait_outcome("due", status)
-            due_row = dict(row)
-            due_row["wait"] = wait
-            select(due_row, key)
+            select(dict(row, wait=wait), key)
             continue
         if isinstance(wait, dict) and wait.get("kind") == "outside_fact":
             validated_wait = validated_outside_waits.get(row["id"])

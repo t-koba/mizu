@@ -31,7 +31,7 @@ from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
 from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
-                              blocked_age, holder_only, ci_wait_identity,
+                              blocked_age, ci_wait_identity,
                               visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
 from .config import (DEFAULT_HISTORY_TEMPORARIES, MAX_HISTORY_TEMPORARIES,
@@ -1169,9 +1169,9 @@ class WorkItems:
         ownership is also enforced at the transition boundary; other grant
         authorization is checked by the caller. Satisfied generic waits re-enter
         this page for reassessment, as do absent or confidently impossible
-        releasers; they never imply completion. Holder-only waits that only
-        their holder can release appear in the holder's page as ordinary
-        held-open work, without satisfying the registered wait.
+        releasers; they never imply completion. Pending waits only their holder can release stay in the holder's page
+        as exact blocked rows with their wait and wait_liveness
+        (``self_resolvable`` witness), without satisfying the registered wait.
         Code-change authority comes from writer_roles or the configured lookup.
         CI holder-only readiness requires the independent requester grant and
         fresh exact local absence evidence. Otherwise CI waits are ready
@@ -1416,24 +1416,6 @@ class WorkItems:
                 order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
             if ready_only and not visible_to_role(item, role_name):
                 continue
-            # Operational effective status only: the raw ledger record stays
-            # blocked with its wait, but holder-only waits have no external
-            # resolver, so read projections treat the item as ordinary
-            # held-open work (no wait diagnostics, open order). This runs
-            # after role filtering because holder-only items are always held:
-            # the holder passes both the blocked and the open eligibility
-            # check while any other named role fails both, so no liveness
-            # work is observable for items the role cannot see.
-            if item["status"] == "blocked" and writer_roles is not None:
-                wait_probe = item.get("wait")
-                if (isinstance(wait_probe, dict) and wait_probe.get("kind") == "code_change"
-                        and published_snapshot is None):
-                    published_snapshot = self.snapshots.get()
-                if holder_only(self, item, published_snapshot, writer_roles=writer_roles,
-                               ci_unreachable=ci_unreachable) is not None:
-                    item = {key: value for key, value in item.items()
-                            if key not in ("wait", "blocked_since")}
-                    item["status"] = "open"
             if (ready_only or blocked_only) and item["status"] == "blocked":
                 wait = item.get("wait")
                 if wait and wait["kind"] == "code_change" and published_snapshot is None:
@@ -1444,7 +1426,9 @@ class WorkItems:
                     if state["state"] == "unknown":
                         unknown_blocked += 1
                         continue
-                    if state["state"] not in ("due", "impossible", "absent", "terminal"):
+                    # A sole holder can act even while the evidence is pending.
+                    if (state["state"] not in ("due", "impossible", "absent", "terminal")
+                            and not (state["state"] == "pending" and state.get("self_resolvable"))):
                         continue
                 if blocked_only:
                     counts[state["state"]] += 1
@@ -1629,9 +1613,9 @@ class WorkItems:
 
         The caller gets the same fail-closed diagnostic shape as
         :meth:`blocked_liveness_readonly` and an ``open_count`` derived from the
-        same validated projections. Optional configured writer names reclassify
-        holder-only waits as open work and annotate self-resolvable causes on the
-        remaining blocked rows without changing their liveness states or ordering.
+        same validated projections. Optional configured writer names annotate the
+        ``self_resolvable`` witness on still-blocked rows without changing
+        their liveness states, status, wait diagnostics or ordering.
         A read error reports both as unavailable;
         it never falls back to a zero or an unvalidated cache.
         """

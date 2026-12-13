@@ -13,7 +13,7 @@ from mizu.fs import now, read_json
 from support import history_write_json as write_json
 from mizu.runtime import (Engine, _progress_self_admits, _ready_work_observation,
                            _writer_wait_liveness, _writer_wait_sources, prompt_for, should_run)
-from mizu.work_item_waits import holder_only
+from mizu.work_item_waits import liveness as _live
 
 
 class WriterWaitTests(Fixture):
@@ -42,15 +42,11 @@ class WriterWaitTests(Fixture):
         item = self.block('self code', {'kind': 'code_change'})
         store = self.project.work_items
         self.assertEqual(item['wait']['digest'], self.project.snapshots.get()['code_digest'])
-        self.assertEqual(_writer_wait_sources(self.project, self.role()), False)
-        page = store.page_ready(role_name='worker')
-        self.assertEqual(page['total'], 1)
-        self.assertEqual(page['items'][0]['id'], item['id'])
-        self.assert_holder_only_open(item)
+        self.assert_holder_ready(item)
         projected = json.loads(prompt_for(self.context()))['ready_work']['items'][0]
-        self.assertEqual(projected['status'], 'open')
-        self.assertNotIn('wait_satisfied', projected)
-        # Ordinary held-open visibility: the holder's page and the unscoped
+        self.assertEqual(projected['status'], 'blocked')
+        self.assertIs(projected['wait_satisfied'], False)
+        # Holder visibility: the holder's page and the unscoped
         # read see it; other named roles do not.
         self.assertEqual(store.page_ready()['total'], 1)
         self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
@@ -60,6 +56,7 @@ class WriterWaitTests(Fixture):
         self.assertEqual(bare.page_ready(role_name='worker')['total'], 0)
         self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 1)
 
+        self.assertIs(_writer_wait_sources(self.project, self.role()), False)
         for outcome in ('wait', 'blocked'):
             with self.subTest(outcome=outcome):
                 # Unchanged holder-ready work is not a wake: each disposition
@@ -78,11 +75,11 @@ class WriterWaitTests(Fixture):
                 self.assertEqual(snapshot['progress']['ready_work_signature'],
                                  store.page_ready(role_name='worker')['signature'])
                 self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
-                self.assert_holder_only_open(item)
+                self.assert_holder_ready(item)
 
         # Editing alone does not satisfy the wait; only a published digest does.
         (self.project.workspace / 'changed.txt').write_text('changed\n')
-        self.assert_holder_only_open(item)
+        self.assert_holder_ready(item)
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace), goal=self.project.goal,
             state='Changed code', run=None, outcome='wait', summary='Publish prerequisite work',
@@ -111,17 +108,24 @@ class WriterWaitTests(Fixture):
         return next(row for row in self.project.status()['blocked_work']['items']
                     if row['id'] == item['id'])
 
-    def assert_holder_only_open(self, item):
-        """Holder-only waits read as ordinary held-open work, never as blocked."""
+    def assert_holder_ready(self, item):
+        """Holder-only waits stay exact blocked rows in the holder's ready set."""
         store = self.project.work_items
-        self.assertEqual(store.get(item['id'])['status'], 'blocked')
         ready = store.page_ready(role_name='worker')
-        row = next(row for row in ready['items'] if row['id'] == item['id'])
-        self.assertEqual(row['status'], 'open')
-        for absent in ('wait', 'wait_liveness', 'blocked_since', 'blocked_age_seconds'):
-            self.assertNotIn(absent, row)
-        self.assertNotIn(item['id'], [row['id'] for row in
-                                      self.project.status()['blocked_work']['items']])
+        self.assertEqual(ready['total'], 1)
+        row, = ready['items']
+        self.assertEqual(row['id'], item['id'])
+        self.assertEqual(row['status'], 'blocked')
+        self.assertEqual(row['wait'], item['wait'])
+        self.assertIn('wait_liveness', row)
+        self.assertEqual(row['wait_liveness']['state'], 'pending')
+        self.assertEqual(row['wait_liveness'].get('self_resolvable'),
+                         'sole_writer_code_change')
+        for present in ('blocked_since', 'blocked_age_seconds'):
+            self.assertIn(present, row)
+        blocked = self.blocked_row(item)
+        self.assertEqual(blocked['state'], 'pending')
+        self.assertEqual(blocked['self_resolvable'], 'sole_writer_code_change')
         self.assertEqual(store.get(item['id']), item)
         return row
 
@@ -196,56 +200,42 @@ class WriterWaitTests(Fixture):
             with patch.object(self.project.work_items, 'open_state_readonly', side_effect=error('fixture')):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
 
-
-class HolderOnlyTests(Fixture):
-    """Positive holder-only witness shared by write path and readiness."""
-
-    def block(self, key, wait):
+    def test_code_wait_requires_exact_writer_authority_and_current_evidence(self):
         store = self.project.work_items
-        item = store.create(actor='worker', idempotency_key=key, title=key)['record']['work_item']
-        return store.transition(item['id'], expected_rev=1, actor='worker',
-                                status='blocked', wait=wait)
-
-    def test_holder_only_sole_writer_code_change(self):
         item = self.block('holder-only code', {'kind': 'code_change'})
-        store = self.project.work_items
         snapshot = self.project.snapshots.get()
-        fresh = store.get(item['id'])
-        self.assertEqual(fresh['holder'], 'worker')
-        self.assertEqual(holder_only(store, fresh, snapshot, writer_roles={'worker'}),
-                         'sole_writer_code_change')
-        self.assertEqual(holder_only(store, fresh, snapshot, writer_roles=frozenset({'worker'})),
-                         'sole_writer_code_change')
+        wait = item['wait']
+        for roles in (None, set(), {'reviewer'}, ['worker'], {'worker', 'reviewer'},
+                      frozenset({'worker', 'reviewer'})):
+            with self.subTest(roles=roles):
+                live = _live(store, wait, snapshot, item=item, writer_roles=roles)
+                self.assertEqual(live['state'], 'pending')
+                self.assertIsNone(live.get('self_resolvable'))
+        for candidate in (None, {**item, 'holder': None}, {**item, 'wait': None},
+                          {'status': 'blocked', 'holder': 'worker'}):
+            with self.subTest(candidate=candidate):
+                observed = wait if candidate is None else candidate.get('wait')
+                live = _live(store, observed, snapshot, item=candidate, writer_roles={'worker'})
+                self.assertIsNone(live['self_resolvable'])
+        with patch.object(store.snapshots, 'get', side_effect=OSError('unavailable')):
+            for source, current in ((store, None), (store, {'code_digest': 'bad'}), (None, snapshot)):
+                live = _live(source, wait, current, item=item, writer_roles={'worker'})
+                self.assertEqual(live['state'], 'unknown')
+                self.assertIsNone(live['self_resolvable'])
 
-    def test_holder_only_second_writer_denies(self):
-        item = self.block('holder-only shared', {'kind': 'code_change'})
+    def test_pending_doing_wait_is_not_ready_even_for_sole_writer(self):
         store = self.project.work_items
-        snapshot = self.project.snapshots.get()
-        fresh = store.get(item['id'])
-        self.assertIsNone(holder_only(store, fresh, snapshot,
-                                       writer_roles={'worker', 'reviewer'}))
-        self.assertIsNone(holder_only(store, fresh, snapshot,
-                                       writer_roles=frozenset({'worker', 'reviewer'})))
-
-    def test_holder_only_due_code_change_is_none(self):
-        item = self.block('holder-only due', {'kind': 'code_change'})
-        store = self.project.work_items
-        snapshot = self.project.snapshots.get()
-        fresh = store.get(item['id'])
-        self.assertEqual(holder_only(store, fresh, snapshot, writer_roles={'worker'}),
-                         'sole_writer_code_change')
-        (self.project.workspace / 'changed.txt').write_text('changed\n')
-        published = self.project.snapshots.create(
-            self.project.snapshots.capture_files(self.project.workspace), goal=self.project.goal,
-            state='Changed code', run=None, outcome='wait', summary='Publish prerequisite work',
-            parent=snapshot['id'])
-        self.project.snapshots.publish(published)
-        current = self.project.snapshots.get()
-        fresh = store.get(item['id'])
-        from mizu.work_item_waits import liveness as wait_liveness
-        self.assertEqual(wait_liveness(store, fresh['wait'], current, item=fresh,
-                                       writer_roles={'worker'})['state'], 'due')
-        self.assertIsNone(holder_only(store, fresh, current, writer_roles={'worker'}))
+        item = self.block('held wait', {'kind': 'code_change'})
+        doing = store.transition(item['id'], expected_rev=item['rev'], actor='worker', status='doing')
+        doing = store.transition(item['id'], expected_rev=doing['rev'], actor='worker',
+                                 status='doing', wait={'kind': 'code_change'})
+        live = _live(store, doing['wait'], None, item=doing, writer_roles={'worker'})
+        self.assertEqual(live['state'], 'pending')
+        self.assertEqual(live['self_resolvable'], 'sole_writer_code_change')
+        self.assertEqual(store.page_ready(role_name='worker')['total'], 0)
+        opened = store.transition(item['id'], expected_rev=doing['rev'], actor='worker', status='open')
+        self.assertIsNone(opened['wait'])
+        self.assertNotIn('wait_liveness', store.page_ready(role_name='worker')['items'][0])
 
     def test_holder_only_ci_requires_more_than_no_terminal_evidence(self):
         store = self.project.work_items
@@ -258,49 +248,8 @@ class HolderOnlyTests(Fixture):
         for wait in waits:
             with self.subTest(wait_kind=wait['kind']):
                 item = {'status': 'blocked', 'holder': 'worker', 'wait': wait}
-                self.assertIsNone(holder_only(store, item, snapshot, writer_roles={'worker'}))
-
-    def test_holder_only_status_holder_wait_is_none(self):
-        store = self.project.work_items
-        snapshot = self.project.snapshots.get()
-        item = self.block('holder-only shape', {'kind': 'code_change'})
-        fresh = store.get(item['id'])
-        valid_wait = fresh['wait']
-        cases = {
-            'open': {**fresh, 'status': 'open'},
-            'no_holder': {**fresh, 'holder': None},
-            'no_wait': {'status': 'blocked', 'holder': 'worker', 'wait': None},
-            'missing_wait': {'status': 'blocked', 'holder': 'worker'},
-            'not_dict': None,
-        }
-        for name, candidate in cases.items():
-            with self.subTest(case=name):
-                self.assertIsNone(holder_only(store, candidate, snapshot,
-                                               writer_roles={'worker'}))
-        self.assertEqual(holder_only(store, {**fresh, 'status': 'doing'}, snapshot,
-                                     writer_roles={'worker'}), 'sole_writer_code_change')
-        for name, roles in (('none', None), ('empty', set()), ('missing_holder', {'reviewer'}),
-                            ('list', ['worker'])):
-            with self.subTest(roles=name):
-                self.assertIsNone(holder_only(store, fresh, snapshot, writer_roles=roles))
-        self.assertIsNone(holder_only(store, {'status': 'blocked', 'holder': 'worker',
-                                               'wait': valid_wait},
-                                       snapshot, writer_roles={'worker', 'reviewer'}))
-
-    def test_holder_only_unreadable_evidence_fails_closed(self):
-        item = self.block('holder-only unreadable', {'kind': 'code_change'})
-        store = self.project.work_items
-        snapshot = self.project.snapshots.get()
-        fresh = store.get(item['id'])
-        self.assertEqual(holder_only(store, fresh, snapshot, writer_roles={'worker'}),
-                         'sole_writer_code_change')
-        # An invalid snapshot digest is unknown, never holder-only.
-        self.assertIsNone(holder_only(store, fresh, {'code_digest': 'bad'},
-                                       writer_roles={'worker'}))
-        # A store that cannot be read also fails closed.
-        with patch.object(store.snapshots, 'get', side_effect=OSError('unavailable')):
-            self.assertIsNone(holder_only(store, fresh, None, writer_roles={'worker'}))
-        self.assertIsNone(holder_only(None, fresh, snapshot, writer_roles={'worker'}))
+                live = _live(store, wait, snapshot, item=item, writer_roles={'worker'})
+                self.assertIsNone(live['self_resolvable'])
 
 
 class WriterCiWaitTests(CiWaitFixture):
@@ -644,7 +593,8 @@ class WriterParkingTests(Fixture):
         idle = idle_with_open_work(parked)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "no_ready_work")
-        self.assertIsNone(holder_only(store, item, parked, writer_roles={"worker"}))
+        live = _live(store, item["wait"], parked, item=item, writer_roles={"worker"})
+        self.assertIsNone(live["self_resolvable"])
 
         queues = self.project.kernel_queues
         now = dt.datetime.now(dt.timezone.utc)

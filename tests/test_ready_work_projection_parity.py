@@ -145,7 +145,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                 writer_roles=frozenset({ROLE, "reviewer"}))
         self.assertEqual(retired, projected)
 
-    def test_pending_single_writer_wait_is_held_open_like_store(self):
+    def test_pending_single_writer_wait_stays_blocked_like_store(self):
         waiter = self.add_waiter("single-writer", self.CURRENT_DIGEST)
         catalog = {"item_filter": None, "coverage_incomplete": False,
                    "incomplete": [], "active": [_catalog_entry(waiter)], "stale": []}
@@ -160,12 +160,10 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                 "id": snapshot_id, "code_digest": self.CURRENT_DIGEST},
             writer_roles=frozenset({ROLE}))
 
-        self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
-                         [(waiter["id"], "open")])
-        self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
-                         [(waiter["id"], "open")])
-        self.assertNotIn("wait", stored["items"][0])
-        self.assertNotIn("wait", projected["items"][0])
+        for page in (stored, projected):
+            row, = page["items"]
+            self.assertEqual((row["id"], row["status"]), (waiter["id"], "blocked"))
+            self.assertEqual(row["wait"], waiter["wait"])
         self.assertEqual(stored["total"], projected["total"])
         self.assertEqual(projected["capacity_limit"], 1)
         self.assertFalse(projected["runtime_parity"])
@@ -193,9 +191,9 @@ class CodeChangeReadyProjectionParityTests(Fixture):
             writer_roles=frozenset({ROLE}))
 
         self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
-                         [(doing["id"], "doing"), (waiter["id"], "open")])
+                         [(doing["id"], "doing"), (waiter["id"], "blocked")])
         self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
-                         [(doing["id"], "doing"), (waiter["id"], "open")])
+                         [(doing["id"], "doing"), (waiter["id"], "blocked")])
         self.assertEqual(stored["total"], projected["total"])
         self.assertEqual(projected["capacity_limit"], 10)
 

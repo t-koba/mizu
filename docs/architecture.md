@@ -393,7 +393,7 @@ otherwise effective `cooldown_seconds` for `signals` or `idle_seconds` for
 `periodic`). For read-only roles, `no_progress_backoff_seconds = 0` disables
 the timer wake; a positive value permits a parked on-change cursor to wake after
 that delay measured from its recorded progress timestamp. Holder-only waits
-surface as open ready work; `no_progress_recovery_after = 2`
+surface as ready without losing blocked status; `no_progress_recovery_after = 2`
 rotates a persistent writer conversation to a fresh generation on the next
 independently admitted dispatch after two unchanged-input empty writer
 snapshots with a `wait`, `blocked`, `continue` or `bounded` outcome; it does not

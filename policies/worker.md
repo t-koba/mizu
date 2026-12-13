@@ -46,3 +46,9 @@ you can fetch with your own tools, so it is actionable work rather than an
 external condition.
 
 Acknowledge wait-resolution queue messages explicitly: a `worker_resolutions`-style `until_ack` message keeps waking its holder until listed in `finish.ack_events`. Claim the reopened item through the normal work order; readiness alone is never the wake.
+
+When your blocked item appears as ready with `wait_liveness.self_resolvable`,
+the wait is still pending. For `sole_writer_code_change`, resume the work
+that can produce the change. For `sole_requester_ci`, check the exact
+publication and request the missing run. Neither witness proves success;
+do not park waiting for someone else to take the step only you can take.

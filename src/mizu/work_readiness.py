@@ -73,9 +73,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
 def _writer_wait_sources(project, role, *, releases=()) -> bool | None:
     """Return external liveness from checks and pending waits.
 
-    Holder-only waits are ordinary ready work through the ready set, never an
-    external source here: the blocked-item status projection already reclassifies
-    them as open, so only genuinely external pending waits can report liveness.
+    Pending holder-only rows are actionable, not external sources.
     CI request evidence is read by exact publication/SHA through its bounded
     index, using configured limits; this probe never scans the global request
     listing, calls an adapter, or infers remote completion. Incomplete inventories
@@ -111,6 +109,8 @@ def _writer_wait_sources(project, role, *, releases=()) -> bool | None:
             kind = row.get("wait_kind")
             if row.get("state") == "unknown":
                 unknown = True
+                continue
+            if row.get("state") == "pending" and row.get("self_resolvable"):
                 continue
             if kind in ("ci", "publication_ci"):
                 if row.get("state") not in ("pending", "receipt_bound"):

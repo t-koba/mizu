@@ -246,7 +246,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
         if not isinstance(current, str) or not DIGEST.fullmatch(current):
             return result("unknown", "snapshot_unavailable")
         due = current != wait["digest"]
-        if holder is not None and writer_roles == {holder}:
+        if not due and holder is not None and writer_roles == {holder}:
             self_resolvable = "sole_writer_code_change"
         return result("due" if due else "pending", "condition_met" if due else "condition_pending")
     except MissingPublicationPrerequisite:
@@ -255,25 +255,3 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
         return result("unknown", "publication_receipt_missing")
     except (Busy, ConfigError, Denied, OSError, ValueError, TypeError, AttributeError, KeyError, LimitExceeded, RecursionError):
         return result("unknown", "unreadable")
-
-
-#: Witness states that may prove a wait is holder-only. A due or terminal wait
-#: needs no classifier; ``unknown`` and other non-pending states fail closed.
-_HOLDER_ONLY_STATES = ("pending", "receipt_bound")
-
-def holder_only(store, item, snapshot, *, writer_roles, ci_unreachable=None) -> str | None:
-    """Positive witness for a pending wait only its holder can release."""
-    try:
-        if (not isinstance(item, dict) or item.get("status") not in ("blocked", "doing")
-                or not item.get("holder")):
-            return None
-        wait = item.get("wait") or {}
-        if wait.get("kind") not in ("ci", "publication_ci"):
-            if not isinstance(writer_roles, (set, frozenset)) or writer_roles != {item["holder"]}:
-                return None
-        observed = _liveness(store, wait, snapshot, item=item, writer_roles=writer_roles,
-                             ci_unreachable=ci_unreachable)
-        if observed["state"] in _HOLDER_ONLY_STATES:
-            return observed.get("self_resolvable")
-    except (Denied, KeyError, TypeError, AttributeError, ValueError, OSError):
-        return None

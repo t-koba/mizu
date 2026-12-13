@@ -45,6 +45,25 @@ class ReadyWorkTests(Fixture):
         self.project.snapshots.publish(snapshot)
         return snapshot
 
+    def test_ready_measures_once_and_plain_open_measures_never(self):
+        store = self.project.work_items
+        self.item('older-open')
+        item = self.item('code', 'blocked', {'kind': 'code_change'})
+        with patch.object(work_items_module, 'liveness', wraps=work_items_module.liveness) as observe:
+            ready = store.page_ready(role_name='worker')
+            observe.assert_called_once()
+            observe.reset_mock()
+            diagnostic = store.blocked_liveness_readonly()
+            observe.assert_called_once()
+            self.assertEqual(diagnostic['counts']['pending'], 1)
+            observe.reset_mock()
+            plain = store.page_open()
+            observe.assert_not_called()
+        for page in (plain, ready):
+            self.assertEqual([row['status'] for row in page['items']], ['blocked', 'open'])
+            self.assertEqual(page['items'][0]['id'], item['id'])
+        self.assertNotIn('wait_liveness', plain['items'][0])
+
     def test_open_and_doing_ready_work_does_not_wake_done_wait_or_no_progress(self):
         for outcome in ("done", "wait", "continue", "bounded"):
             snapshot = self.parked(outcome)
@@ -366,11 +385,14 @@ class SatisfiedWorkWaitTests(Fixture):
     def test_holder_only_code_wait_is_ready_until_published_change_makes_it_due(self):
         self.parked('done')
         item = self.item('code', 'blocked', {'kind': 'code_change'})
-        # A holder-only code wait has no external wake: it reads as ordinary
-        # held-open ready work from the start, while the ledger stays blocked.
+        # A holder-only code wait has no external wake: it stays an exact
+        # blocked row in the ready set from the start, while the ledger stays blocked.
         page = self.project.work_items.page_ready()
         self.assertEqual(page['total'], 1)
-        self.assertEqual(page['items'][0]['status'], 'open')
+        self.assertEqual(page['items'][0]['status'], 'blocked')
+        self.assertEqual(page['items'][0]['wait_liveness']['state'], 'pending')
+        self.assertEqual(page['items'][0]['wait_liveness']['self_resolvable'], 'sole_writer_code_change')
+        self.assertIn('blocked_since', page['items'][0])
         self.assertEqual(self.project.work_items.get(item['id'])['status'], 'blocked')
         (self.project.workspace / 'changed.txt').write_text('changed\n')
         self.parked('done')
@@ -380,6 +402,7 @@ class SatisfiedWorkWaitTests(Fixture):
         self.assertEqual(page['total'], 1)
         self.assertEqual(page['items'][0]['status'], 'blocked')
         self.assertEqual(page['items'][0]['wait_liveness']['state'], 'due')
+        self.assertIsNone(page['items'][0]['wait_liveness']['self_resolvable'])
 
 
 class ReadyProjectionTests(Fixture):

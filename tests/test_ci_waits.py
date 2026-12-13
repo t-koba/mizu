@@ -19,9 +19,8 @@ from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu.runtime import (Context, Engine, _ready_work_observation, _role_events_due,
+from mizu.runtime import (Context, Engine, _ready_work_observation, _role_events_due, _writer_wait_sources,
                           poll_project_vcs, refresh_poll_state, should_run)
-from mizu.work_item_waits import holder_only
 
 SHA = "b" * 40
 
@@ -2933,13 +2932,14 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             reader = Mock(return_value=self.empty_inventory())
             _, reader = self.poll(reader=reader)
             reader.assert_called_once()
-            page = self.store.page_ready(role_name="worker")
-            self.assertEqual(page["total"], 2, page)
-            self.assertEqual({(row["id"], row["status"]) for row in page["items"]},
-                             {(item["id"], "open") for item in items})
+            self.assert_readiness(items, True)
+            blocked = self.store.blocked_liveness_readonly()
+            self.assertEqual(blocked["counts"]["pending"], 2)
+            self.assertEqual({row["id"] for row in blocked["items"]}, {item["id"] for item in items})
             self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
             for item in items:
                 self.assertEqual(self.store.get(item["id"]), item)
+            self.assertIs(_writer_wait_sources(self.project, self.config.roles["worker"]), False)
             adapter.assert_not_called()
 
     def observe(self, **changes):
@@ -2948,12 +2948,23 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         return reader
 
     def assert_readiness(self, items, ready):
+        from mizu.work_item_waits import liveness
         page = self.store.page_ready(role_name="worker")
         self.assertTrue(page["coverage_complete"], page)
         self.assertEqual(page["total"], len(items) if ready else 0, page)
+        rows = {row["id"]: row for row in page["items"]}
         for item in items:
-            self.assertEqual(holder_only(self.store, item, None, writer_roles=None),
-                             "sole_requester_ci" if ready else None)
+            if not ready:
+                live = liveness(self.store, item["wait"], None, item=item)
+                self.assertIsNone(live.get("self_resolvable"))
+                continue
+            row = rows[item["id"]]
+            self.assertEqual(row["status"], "blocked")
+            self.assertEqual(row["wait"], item["wait"])
+            self.assertEqual(row["blocked_since"], item["blocked_since"])
+            live = row["wait_liveness"]
+            self.assertEqual(live["state"], "pending")
+            self.assertEqual(live["self_resolvable"], "sole_requester_ci")
 
     def test_same_live_wait_rewrite_is_immediately_ready_without_adapter_calls(self):
         items = self.block_both()

@@ -418,10 +418,15 @@ class WorkOrderTests(Fixture):
             self.assertEqual(aged["ready_work"]["total"], 1)
             ready = aged["ready_work"]["items"][0]
             self.assertEqual(ready["id"], item["id"])
-            self.assertEqual(ready["status"], "open")
-            for absent in ("wait", "wait_liveness", "wait_satisfied"):
-                self.assertNotIn(absent, ready)
-            self.assertEqual(aged["open_work_items"]["items"][0]["blocked_age_seconds"], 10**9)
+            self.assertEqual(ready["status"], "blocked")
+            self.assertEqual(ready["wait"], item["wait"])
+            self.assertIs(ready["wait_satisfied"], False)
+            self.assertEqual(ready["wait_liveness"]["state"], "pending")
+            self.assertEqual(ready["wait_liveness"]["blocked_age_seconds"], 10**9)
+            raw, = aged["open_work_items"]["items"]
+            self.assertEqual(raw["status"], "blocked")
+            self.assertEqual(raw["blocked_age_seconds"], 10**9)
+            self.assertNotIn("wait_liveness", raw)
             self.assertEqual(plan._frozen_generation(context), generation)
             self.assertEqual(store.get(item["id"]), item)
 

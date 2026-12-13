@@ -186,7 +186,7 @@ For other outcomes, it checks inbox generation; role-routed decision/terminal
 events and due structured waits (`_role_events_due`); due CI reds for opted-in
 roles (`_ci_due_for`); expired `wait` `wake_at`; and finally a structurally valid writer handoff for configured
 `continue`/`bounded` outcomes. Writers no longer self-admit on a no-progress
-timer: holder-only waits surface as open role-eligible ready work, and a
+timer: holder-only waits stay blocked but surface as holder-eligible ready rows, and a
 `next_step` requests an immediate self-continuation without a progress test.
 Repeated steps are valid. Automatic self-continuations observe the effective
 role daemon-spacing bound; progress alone does not schedule a run.
@@ -242,9 +242,10 @@ check-job policy changes here.
 A held `code_change` wait is holder-only when its holder is the only
 project-assigned `workspace = "write"` role with an independent dispatch route
 (`event_wakes`, `daemon`, `interval_seconds` or `calendar`). A delegated-only
-second writer does not make the wait external. Holder-only code-change work is
-open in the holder's ready projection; this does not transition the stored item
-or grant a timer wake. Held CI waits use a separate [exact absence and requester
+second writer does not make the wait external. In that case a pending blocked
+row stays visible to its holder as ready with `wait_liveness.self_resolvable`.
+The wait, status and age remain intact. A pending doing wait is not ready.
+Held CI waits use a separate [exact absence and requester
 test](#exact-sha-work-item-ci-waits).
 
 A role asks the operator by appending to the declared `questions` queue; the
@@ -510,9 +511,10 @@ or substantively conflicting, a held CI/publication_ci wait whose pinned commit 
 or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
 item retain `receipt_bound`; status scans have the current item and validate its
-exact route. The local liveness classifier can report `self_resolvable` as
-`sole_writer_code_change` or `sole_requester_ci`. Status omits those effectively
-open items from the blocked view. The witness does not change the stored wait
+exact route. The local liveness classifier reports `self_resolvable` as
+`sole_writer_code_change` (pending code-change waits only) or `sole_requester_ci`
+on the exact blocked row. Status keeps those rows in the blocked view with
+unchanged counts. The witness does not change the stored wait
 or grant timer re-admission.
 `coverage_complete` reports inventory/observation completeness; `truncated` and
 `overflow_count` separately identify omitted diagnostic rows. An incomplete
@@ -696,11 +698,11 @@ An explicitly declared [host publisher outcome](shared-records.md#declared-host-
 can also wake this exact waiter when its route enables wake: `refused` with a bounded reason, or `superseded`
 with the exact newer retained snapshot. These use the existing holder/revision
 delivery and explicit acknowledgement path, never automatic work completion.
-A held `ci` or `publication_ci` wait is effectively open for its holder only
+A pending blocked `ci` or `publication_ci` wait is actionable by its holder
 when that holder is the project's only independently dispatched role with the
 `vcs_request` capability and adapter request grant, the local CI request
 ledger is completely known and has no unresolved attempt, and an exact poll
-has established zero provider runs. This is a ready-set change, not CI success,
+has established zero provider runs. This keeps the exact blocked row in the holder's ready set, not CI success,
 a delivery event, an acknowledgement, or a ledger transition. A still-valid
 observation applies immediately to the same held wait. Missing evidence leaves
 ordinary blocked and terminal handling unchanged.

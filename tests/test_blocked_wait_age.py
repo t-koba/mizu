@@ -45,21 +45,19 @@ class BlockedWaitAgeTests(Fixture):
         with clock(7):
             item = self.change(item, "blocked", wait=CODE)
             self.assertEqual(item["blocked_since"], start)
-            # Holder-only work reads as ordinary held-open work, including
+            # Holder-only work stays an exact blocked row in the ready set, including
             # in the unscoped ready read.
             self.assertEqual(self.store.page_ready()["total"], 1)
         with clock(10**9):
             live = self.store.blocked_liveness_readonly()["items"][0]
             self.assertEqual((live["state"], live["reason"]), ("pending", "condition_pending"))
             self.assertEqual(live["blocked_age_seconds"], 10**9)
-            # An ancient wait stays pending, but a holder-only code_change
-            # wait has no external resolver, so the item reads as ordinary
-            # held-open ready work for its holder.
-            ready = self.store.page_ready(role_name="worker")
-            self.assertEqual(ready["total"], 1)
-            self.assertEqual(ready["items"][0]["status"], "open")
-            for absent in ("wait", "wait_liveness", "blocked_since", "blocked_age_seconds"):
-                self.assertNotIn(absent, ready["items"][0])
+            row, = self.store.page_ready(role_name="worker")["items"]
+            self.assertEqual(row["status"], "blocked")
+            self.assertEqual(row["wait"], item["wait"])
+            self.assertEqual(row["blocked_since"], start)
+            self.assertEqual(row["blocked_age_seconds"], 10**9)
+            self.assertEqual(row["wait_liveness"]["state"], "pending")
             self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
             self.assertEqual(self.store.get(item["id"]), item)
             item = self.change(item, "doing")
@@ -113,9 +111,15 @@ class BlockedWaitAgeTests(Fixture):
         with clock(10**9), patch("mizu.work_items.lock", side_effect=AssertionError("read-only lock")):
             row = self.store.page_open_readonly()["items"][0]
             self.assertEqual(row["blocked_age_seconds"], 10**9)
+            self.assertEqual(row["status"], "blocked")
+            self.assertEqual(row["wait"], item["wait"])
+            self.assertNotIn("wait_liveness", row)
             diagnostic = self.project.status()["blocked_work"]
-            self.assertEqual(diagnostic["counts"]["pending"], 0)
-            self.assertEqual(diagnostic["items"], [])
+            self.assertEqual(diagnostic["counts"]["pending"], 1)
+            blocked, = diagnostic["items"]
+            self.assertEqual(blocked["id"], item["id"])
+            self.assertEqual(blocked["blocked_age_seconds"], 10**9)
+            self.assertEqual(blocked["self_resolvable"], "sole_writer_code_change")
         after = {p.relative_to(self.project.root): p.read_bytes()
                  for p in self.project.root.rglob("*") if p.is_file()}
         self.assertEqual(after, before)
@@ -125,9 +129,13 @@ class BlockedWaitAgeTests(Fixture):
             delta = json.loads(prompt_delta_for(context))
             for prompt in (full, delta):
                 self.assertEqual(prompt["ready_work"]["total"], 1)
-                self.assertEqual(prompt["ready_work"]["items"][0]["status"], "open")
-                self.assertNotIn("wait_liveness", prompt["ready_work"]["items"][0])
-                self.assertNotIn("wait_satisfied", prompt["ready_work"]["items"][0])
+                ready, = prompt["ready_work"]["items"]
+                self.assertEqual(ready["status"], "blocked")
+                self.assertEqual(ready["wait"], item["wait"])
+                self.assertEqual(ready["wait_liveness"]["blocked_age_seconds"], 10**9)
+                self.assertEqual(ready["wait_liveness"]["state"], "pending")
+                self.assertEqual(ready["wait_liveness"]["self_resolvable"], "sole_writer_code_change")
+                self.assertIs(ready["wait_satisfied"], False)
             self.assertEqual(self.store.get(item["id"]), item)
 
     def test_legacy_history_derives_first_block_and_rejects_reset_claim(self):

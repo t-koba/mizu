@@ -383,7 +383,7 @@ nothing here specially.
   normally excludes the waiter without coverage loss. For a **blocked** waiter
   only, when `writer_roles` contains exactly its holder's project role name,
   there is no independent writer to release that wait: the projection instead
-  presents it as held-open work (`open` status, wait omitted), still subject to
+  includes the recorded blocked row with its wait, still subject to
   doing capacity. This does not apply to held-doing waiters; omitting
   `writer_roles` never infers sole-writer status. `wait_outcomes.pending`
   continues to count the recorded waiter. Missing, malformed, unavailable,
