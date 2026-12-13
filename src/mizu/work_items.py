@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import functools
 import hashlib
 import heapq
 import json
@@ -33,7 +32,7 @@ from . import lock_diagnostics
 from . import work_item_retirement, work_notices
 from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
                               blocked_age, ci_wait_identity, PUBLISHED_CONTENT_KIND,
-                              published_digest, subscribed, visible_to_role)
+                              current_snapshot_once, published_digest, subscribed, visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
 from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
@@ -1406,9 +1405,7 @@ class WorkItems:
         active = self._active_rows(locked=not readonly)
         held_pending_waits = 0
 
-        @functools.cache
-        def current_published():
-            return self.snapshots.get()
+        current_published = current_snapshot_once(self)
 
         selected = []
         counts = {state: 0 for state in

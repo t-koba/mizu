@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import cache
 
 from .errors import (Busy, ConfigError, Denied, LimitExceeded,
                      MissingPublicationPrerequisite, MissingPublicationReceipt)
@@ -22,6 +23,18 @@ def published_digest(snapshot):
     if not isinstance(value, str) or not DIGEST.fullmatch(value):
         raise ValueError("No published code digest")
     return value
+
+
+def current_snapshot_once(store):
+    """One lazy advisory observation per page or reconciliation, including failure."""
+    @cache
+    def current():
+        try:
+            return store.snapshots.get()
+        except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
+            return None  # published_digest rejects unavailable observations
+
+    return current
 
 
 def published_content_due(wait, snapshot):

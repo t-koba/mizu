@@ -549,6 +549,26 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(sum(self.store.get(i['id'])['status'] == 'open' for i in items), 1)
         self.assertEqual(self.store.get(other['id']), other)
 
+    def test_multiple_pending_code_change_waits_share_one_published_observation(self):
+        snapshots = self.project.snapshots
+
+        with patch.object(snapshots, 'get', wraps=snapshots.get) as current:
+            self.reconcile()
+            current.assert_not_called()
+        pending = [self.block(f'pending-{n}') for n in range(3)]
+        for failure in (None, Denied('Unavailable')):
+            with patch.object(snapshots, 'get', wraps=snapshots.get, side_effect=failure) as current:
+                self.reconcile()
+                current.assert_called_once_with()
+                current.reset_mock()
+                self.store.page_ready(role_name='worker')
+                current.assert_called_once_with()
+        changed = self.snapshot('changed')
+        self.reconcile()
+        for row in pending:
+            opened = self.store.get(row['id'])
+            self.assertEqual(opened['wait_resolution']['evidence']['snapshot_id'], changed['id'])
+
     def assert_pending_prefix_does_not_starve(self, kind):
         item = self.block('resolvable', kind=kind)
         newer = self.snapshot()

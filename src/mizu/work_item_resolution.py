@@ -7,27 +7,28 @@ from .errors import (Busy, ConfigError, Denied, LimitExceeded,
                      MissingPublicationPrerequisite, MissingPublicationReceipt)
 from .fs import DIGEST, canonical, digest
 from .snapshot import SnapshotNotDescendant
-from .work_item_waits import PUBLISHED_CONTENT_KIND, published_content_due, subscribed
+from .work_item_waits import (PUBLISHED_CONTENT_KIND, current_snapshot_once,
+                              published_content_due, subscribed)
 
 
 def _digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
-def observe(store, item, *, receipt_cache=None, receipt_keys=None):
+def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=None):
     """Return exact local proof, or no resolution; never request CI.
 
     Candidate and receipt discovery reuse the existing bounded CI mechanisms.
     Ancestry checkers live only for this observation; manifests and exact receipts
     are still validated per candidate. Discovery is advisory; transition repeats
-    it uncached under the publication lock.
+    it with a fresh read under the publication lock.
     """
     wait = store._stored_wait(item['wait'])
     if wait['kind'] == 'object_resolved':
         from .object_waits import observe as observe_object
         return observe_object(store, wait, item)
     if wait['kind'] == PUBLISHED_CONTENT_KIND:
-        snapshot = store.snapshots.get()
+        snapshot = published() if published is not None else store.snapshots.get()
         if not published_content_due(wait, snapshot):
             return None
         return {'kind': 'due', 'evidence': {
@@ -201,6 +202,7 @@ def reconcile(project, role_name, *, limit):
     from .ci_waits import _receipt_keys
     receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
     receipt_keys = _receipt_keys(store)
+    published = current_snapshot_once(store)
     for item in candidates:
         if attempts == limit:
             break
@@ -209,7 +211,8 @@ def reconcile(project, role_name, *, limit):
                 or (item.get('wait') or {}).get('kind') not in kinds):
             continue
         try:
-            proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys)
+            proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys,
+                            published=published)
         except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
             # Missing/corrupt/ambiguous evidence confers no transition authority.
             continue
