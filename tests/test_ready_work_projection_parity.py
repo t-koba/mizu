@@ -117,7 +117,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
             return {"id": snapshot_id, "code_digest": self.CURRENT_DIGEST}
 
         with patch.object(self.store.snapshots, "get",
-                          return_value={"code_digest": self.CURRENT_DIGEST}):
+                          return_value={"id": self.SNAPSHOT_ID, "code_digest": self.CURRENT_DIGEST}):
             stored = self.store.page_ready(limit=10, role_name=ROLE,
                                            writer_roles={ROLE, "reviewer"})
         projected = project_ready(

@@ -27,12 +27,13 @@ import re
 import stat
 from pathlib import Path
 
+from . import published_content
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
 from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
-                              blocked_age, ci_wait_identity, PUBLISHED_CONTENT_KIND,
-                              current_snapshot_once, published_digest, subscribed, visible_to_role)
+                              blocked_age, ci_wait_identity,
+                              current_snapshot_once, visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
 from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
@@ -579,9 +580,9 @@ class WorkItems:
 
     def _published_digest(self) -> str:
         """Current published code digest: the baseline of a new code_change wait."""
-        if not subscribed(self.wait_settings(), "register"):
+        if not published_content.subscribed(self.wait_settings(), "register"):
             raise Denied("Published-content change registration is not subscribed")
-        return published_digest(self.snapshots.get())
+        return published_content.snapshot_field(self.snapshots.get())
 
     def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
         """Replay the explicit binding, without consulting mutable history/config."""
@@ -1818,7 +1819,7 @@ class WorkItems:
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
-                            and wait.get("kind") in ("publication_ci", PUBLISHED_CONTENT_KIND))
+                            and wait.get("kind") in ("publication_ci", published_content.KIND))
         # Peek at the target alone before locking: a held CI waiter needs an
         # adapter answer, and that answer must be gathered without records.lock.
         # The peek never scans other items or repairs the index. An unavailable

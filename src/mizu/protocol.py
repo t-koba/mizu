@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from . import published_content
 from . import reviews
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -10,7 +11,6 @@ from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
 from .work_item_seed import MAX_ORIGIN_CHARS
-from .work_item_waits import PUBLISHED_CONTENT_KIND
 from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS, STATUSES
 from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
@@ -244,7 +244,7 @@ SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 
 #: Work-item wait arguments; store-side normalization validates each kind.
 WORK_ITEM_WAIT_SCHEMA = obj({
-    "kind": {"type": "string", "enum": [PUBLISHED_CONTENT_KIND, "object_resolved", "ci",
+    "kind": {"type": "string", "enum": [published_content.KIND, "object_resolved", "ci",
                                                  "publication_ci", "proposal_merged"]},
     "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},

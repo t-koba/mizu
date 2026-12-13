@@ -11,6 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
+from . import published_content
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -169,7 +170,7 @@ class ProjectSettings:
         except ConfigError:
             self._clear_settings()
             raise
-        settings.setdefault("published_content_change", PUBLISHED_CONTENT_CHANGE_DEFAULT.copy())
+        settings.setdefault(published_content.SETTING, published_content.DEFAULT.copy())
         self.settings = settings
         self.roles = roles
         self.verify = verify
@@ -499,25 +500,15 @@ def check_recorded_batches(value) -> dict[str, tuple[str, ...]]:
     return batches
 
 
-PUBLISHED_CONTENT_CHANGE_DEFAULT = {"register": True, "reopen": True,
-                                    "sole_writer_actionable": True}
-
-
 def check_project_settings(
         settings) -> tuple[list[str], tuple[str, ...], dict[str, tuple[str, ...]], dict | None]:
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
                     "ci_acceptance", "acceptance", "work_item_wait_resolution",
-                    "published_content_change"}, "project")
+                    published_content.SETTING}, "project")
     if settings.get("work_item_wait_resolution", "reopen") not in ("reopen", "manual"):
         raise ConfigError("project.work_item_wait_resolution must be reopen or manual")
-    if "published_content_change" in settings:
-        subscription = settings["published_content_change"]
-        if (not isinstance(subscription, dict)
-                or subscription.keys() != PUBLISHED_CONTENT_CHANGE_DEFAULT.keys()
-                or not all(type(flag) is bool for flag in subscription.values())):
-            raise ConfigError("project.published_content_change requires exactly the booleans "
-                              "register, reopen and sole_writer_actionable")
+    published_content.validate(settings)
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")

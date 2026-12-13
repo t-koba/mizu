@@ -74,7 +74,8 @@ class BlockedWaitAgeTests(Fixture):
         with clock(0):
             item = self.block()
         self.assertEqual(item["wait"]["digest"], baseline)
-        with clock(10**9), patch.object(self.store.snapshots, "get", return_value={"code_digest": "f" * 64}):
+        changed = {"id": "e" * 64, "code_digest": "f" * 64}
+        with clock(10**9), patch.object(self.store.snapshots, "get", return_value=changed):
             live = self.store.page_ready(role_name="worker")["items"][0]["wait_liveness"]
             self.assertEqual(live["state"], "due")
             doing = self.change(item, "doing")

@@ -316,12 +316,7 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id']), opened)
         self.assertEqual(self.store.page_open()['items'][0]['wait_resolution'], proof)
         # Replay uses the original binding even with an explicit opt-out and after a revert.
-        (self.project.workspace / 'change.txt').unlink()
-        snapshots = self.project.snapshots
-        reverted = snapshots.create(snapshots.capture_files(self.project.workspace), goal='Goal',
-                                    state='State', run=None, outcome='wait', summary='Revert')
-        snapshots.publish(reverted)
-        self.assertEqual(reverted['code_digest'], self.baseline['code_digest'])
+        self.revert()
         (self.project.root / 'project.toml').write_text(
             'roles = ["worker"]\n[published_content_change]\n'
             'register = false\nreopen = false\nsole_writer_actionable = false\n')
@@ -330,6 +325,27 @@ class WaitResolutionTests(Fixture):
         with self.assertRaisesRegex(Denied, 'not subscribed'):
             fresh.transition(item['id'], expected_rev=opened['rev'], status='blocked',
                              actor='worker', wait={'kind': 'code_change'})
+
+    def revert(self):
+        (self.project.workspace / 'change.txt').unlink()
+        snapshots = self.project.snapshots
+        reverted = snapshots.create(snapshots.capture_files(self.project.workspace), goal='Goal',
+                                    state='State', run=None, outcome='wait', summary='Revert')
+        snapshots.publish(reverted)
+        self.assertEqual(reverted['code_digest'], self.baseline['code_digest'])
+
+    def test_locked_recheck_rejects_change_reverted_after_discovery(self):
+        item = self.block()
+        self.snapshot()
+        transition = self.store.transition
+
+        def race(*args, **kwargs):
+            self.revert()
+            return transition(*args, **kwargs)
+
+        with patch.object(self.store, 'transition', side_effect=race):
+            self.assertEqual(self.reconcile(), 1)
+        self.assertEqual(self.store.get(item['id']), item)
 
     def test_handoff_prevents_automatic_wait_resolution(self):
         item = self.block()
@@ -731,10 +747,13 @@ class WaitResolutionTests(Fixture):
     @unittest.skipIf(IS_WINDOWS, 'Projection reuse is disabled on Windows')
     @unittest.skipIf(IS_WINDOWS, 'Sidecar reuse is disabled on Windows')
     @unittest.skipIf(IS_WINDOWS, 'Projection reuse is disabled on Windows')
-    def test_unknown_and_corrupt_snapshot_proof_stay_pending(self):
+    def test_unavailable_or_incomplete_snapshot_cannot_resolve_wait(self):
         item = self.block()
-        with patch.object(self.project.snapshots, 'get', side_effect=Denied('Unavailable')):
-            self.reconcile()
+        for failure in (Denied('Unavailable'), {'code_digest': 'e' * 64}):
+            with patch.object(self.project.snapshots, 'get', side_effect=[failure, failure]):
+                self.assertEqual(self.reconcile(), 0)
+                live = self.store.blocked_liveness_readonly()['items'][0]
+                self.assertEqual((live['state'], live['reason']), ('unknown', 'snapshot_unavailable'))
         self.assertEqual(self.store.get(item['id']), item)
         snapshot = self.snapshot()
         path = self.project.root / 'snapshots' / (snapshot['id'] + '.json')

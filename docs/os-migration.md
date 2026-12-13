@@ -54,10 +54,14 @@ Transferred (shipped runtime, authoritative):
   [project declaration](configuration.md#work-item-wait-resolution) controls
   registration, automatic reopening and sole-writer actionability. A holder
   can resume pending work directly without claiming that content changed.
+  The subscription compares the stored `code_change` digest with a selected
+  snapshot. A match is pending; a change requires exact snapshot ID and code
+  digest evidence. Unavailable evidence is unknown, never a reason to reopen.
 
-Still native: interpreting the `code_change` wire predicate, generating
-proofs and projecting readiness. The subscription does not replace those
-parts of the lifecycle writer.
+Still native: snapshot selection and retention, readiness projection and the
+lifecycle writer. Discovery shares one lazy observation; transition rechecks
+under lock. Replay checks the recorded snapshot binding, not current policy
+or head. Other wait predicates and proof producers remain native.
 
 ## Why
 

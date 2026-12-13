@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import datetime as dt
 
+from . import published_content
 from .errors import (Busy, ConfigError, Denied, LimitExceeded,
                      MissingPublicationPrerequisite, MissingPublicationReceipt)
 from .fs import DIGEST, canonical, digest
 from .snapshot import SnapshotNotDescendant
-from .work_item_waits import (PUBLISHED_CONTENT_KIND, current_snapshot_once,
-                              published_content_due, subscribed)
+from .work_item_waits import current_snapshot_once
 
 
 def _digest(value):
@@ -27,12 +27,9 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
     if wait['kind'] == 'object_resolved':
         from .object_waits import observe as observe_object
         return observe_object(store, wait, item)
-    if wait['kind'] == PUBLISHED_CONTENT_KIND:
+    if wait['kind'] == published_content.KIND:
         snapshot = published() if published is not None else store.snapshots.get()
-        if not published_content_due(wait, snapshot):
-            return None
-        return {'kind': 'due', 'evidence': {
-            'snapshot_id': snapshot['id'], 'code_digest': snapshot['code_digest']}}
+        return published_content.proof(wait, snapshot)
     if wait['kind'] != 'publication_ci' or not item.get('delivery'):
         return None
     from .ci_waits import _candidates, _receipt_keys, _resolved
@@ -112,12 +109,12 @@ def validate(store, previous, record, *, allow_missing_proof=False):
             or not all(_digest(v) for v in evidence.values())):
         raise Denied('Invalid wait resolution evidence')
     snapshot = store.snapshots.binding(evidence['snapshot_id'])
-    if snapshot['code_digest'] != evidence['code_digest']:
-        raise Denied('Wait resolution snapshot digest mismatch')
-    if wait['kind'] == PUBLISHED_CONTENT_KIND:
-        if value['kind'] != 'due' or not published_content_due(wait, snapshot):
+    if wait['kind'] == published_content.KIND:
+        if published_content.proof(wait, snapshot) != {'kind': value['kind'], 'evidence': evidence}:
             raise Denied('Wait resolution does not prove code change')
     elif publication:
+        if snapshot['code_digest'] != evidence['code_digest']:
+            raise Denied('Wait resolution snapshot digest mismatch')
         delivery = previous.get('delivery')
         if (value['kind'] != 'superseded' or not delivery
                 or snapshot['code_digest'] in (wait['code_digest'], delivery['code_digest'])):
@@ -165,7 +162,7 @@ def automatic_kinds(store):
     if settings.get('work_item_wait_resolution', 'reopen') != 'reopen':
         return ()
     kinds = ('publication_ci', 'object_resolved')
-    return (*kinds, PUBLISHED_CONTENT_KIND) if subscribed(settings, 'reopen') else kinds
+    return (*kinds, published_content.KIND) if published_content.subscribed(settings, 'reopen') else kinds
 
 
 def _blocked_candidates(store, holder, kinds):
