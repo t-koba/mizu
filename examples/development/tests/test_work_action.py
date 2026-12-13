@@ -2360,8 +2360,10 @@ print((root / 'response').read_text())
             if wait["kind"] == "code_change":
                 self.project.snapshots.publish(self.changed_snapshot())
             reconcile(self.project, actor, limit=1)
-            self.assertEqual(native.get(item)["holder"], actor)
-            self.assertIn("wait_resolution", native.get(item))
+            current = native.get(item)
+            self.assertEqual(current["holder"], actor)
+            self.assertEqual(current["status"], "open")
+            self.assertIn("wait_resolution", current)
         _, plan = convert_work.chain_plan(self.project.root, item, convert_work.declaration())
         if plan_only:
             return item, key, plan
@@ -3042,6 +3044,14 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(action="read", item=item))
 
     def test_sealed_auto_reopen_refuses_other_holder(self):
+        # Import a real held-open proof from a second eligible writer.
+        text = self.file.read_text()
+        route = text[text.index("[queues.worker_resolutions]"):text.index("[queues.resolution_acks]")]
+        self.file.write_text(text + '\n[roles.auditor]\npolicy = "policies/worker.md"\nprofile = "primary"\nworkspace = "write"\n'
+                             'capabilities = ["verify", "work_order", "work_items_transition", "queues", "finish"]\n'
+                             + route.replace("worker", "auditor"))
+        settings = self.project.root / "project.toml"
+        settings.write_text(settings.read_text().replace('"consult"', '"consult", "auditor"'))
         _, request = self.imported_work("blocked", actor="auditor", wait={"kind": "code_change"}, auto_reopen=True)
         self.assert_import_refused(request)
 
