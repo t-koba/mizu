@@ -17,7 +17,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
 from mizu import work_item_resolution, work_item_retirement
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json as real_write_json
-from mizu.work_items import MAX_REVISIONS, history_inventory
+from mizu.work_items import MAX_REVISIONS, history_id, history_inventory
 
 SCOPE_A = "Keep the CI cell timeout at 30 minutes."
 SCOPE_B = "Raise the CI cell timeout to 60 minutes."
@@ -96,23 +96,35 @@ class MigrateScope(support.Fixture):
         item, _ = self.bound()
         blocked = self.transition(item, 3, "blocked", wait={"kind": "code_change"})
         (self.project.workspace / "changed").write_text("new content")
-        self.snapshot()
+        manual, head = self.bound()
+        held = self.transition(manual, 3, "blocked", wait={"kind": "code_change"})
         self.export()
         (self.store.root / "project.toml").write_text('roles = ["worker"]\n')
-        self.assertEqual(self.cli()["records"], 4)
+        self.assertEqual(self.cli()["records"], 8)
         self.cli("--apply")
         migrated = mig.Project(self.config, "sample")
         fresh = migrated.work_items
         self.assertEqual(fresh.get(item), blocked)
-        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 1)
+        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 2)
         self.assertEqual(work_item_resolution.reconcile(migrated, "worker", limit=20), 1)
         opened = fresh.get(item)
         self.assertEqual(opened["status"], "open")
         self.assertEqual(opened["wait_resolution"]["wait_rev"], blocked["rev"])
+        self.assertEqual(opened["wait_resolution"]["evidence"]["snapshot_id"], head["id"])
+        # A still-pending converted request uses the ordinary holder transition.
+        self.assertEqual(fresh.get(manual), held)
+        resumed = fresh.transition(manual, expected_rev=held["rev"], status="doing",
+                                   actor="worker", reason="continue review")
+        self.assertIsNone(resumed["wait"])
+        self.assertNotIn("wait_resolution", resumed)
+        self.assertEqual(resumed["delivery"], held["delivery"])
+        for request, successor in ((blocked, opened), (held, resumed)):
+            message = support.history_message(migrated, request["id"], successor["rev"])
+            self.assertEqual(message["refs"], [history_id(request["id"], request["rev"])])
         pending = fresh.transition(item, expected_rev=opened["rev"], status="blocked",
                                    actor="worker", wait={"kind": "code_change"})
         self.assertEqual(pending["wait"]["digest"], migrated.snapshots.get()["code_digest"])
-        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 1)
+        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 2)
 
     def test_stopped_history_prefix_intent_and_conflict(self):
         item, _ = self.bound()
