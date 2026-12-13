@@ -720,7 +720,9 @@ replay verify its proof against the preceding blocked wait. Code changes need
 the retained snapshot ID and changed code digest. Objects require the exact
 directly sealed v5 terminal target with matching revision, state and native
 record digest in a version-3 host seal, plus trusted completion verification
-for `done` as below. Older seals and missing facts cannot authorize adoption.
+for `done` as below. A rerun legacy seal may sit under that v3 on the same tail
+with shared validation and no conflicting seals. Older seals alone and missing
+facts cannot authorize adoption.
 Worker-held doing also accepts `bind` or, if already bound,
 direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits
@@ -742,7 +744,8 @@ For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the
 planner replays the terminal target; the writer checks evidence shape and
-subject. Only this direct target may include a sealed v5 prefix. A nonterminal
+subject. Only this direct target may include a sealed v5 prefix, or its rerun
+legacy-plus-v3 pair on the same tail. A nonterminal
 seal must lead to a terminal result through the same authenticated transitions
 as adopted work. A terminal seal admits no live suffix and must prove `dropped`
 or `done` from `doing` or `blocked`. For directly sealed `done`,

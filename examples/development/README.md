@@ -734,7 +734,10 @@ nothing here specially.
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
   Object waits require a replayed terminal target. Only the direct dependency
-  may include a sealed v5 prefix. A nonterminal prefix requires an authenticated
+  may include a sealed v5 prefix. Only a direct terminal dependency may have
+  two seals: one legacy seal immediately followed in its thread by a version-3
+  seal from a rerun. Both must validate against the same events and agree on
+  tail, count and reopen metadata. A nonterminal prefix requires an authenticated
   live continuation; a terminal seal permits no continuation. Directly sealed
   `done` requires completion from `doing` or `blocked` with a matching delivery
   and retained passing snapshot on resolution and replay.
@@ -748,8 +751,9 @@ nothing here specially.
   or the exact directly sealed v5 target for objects. Its version-3 manifest
   must match the original native proof by item, revision, status and digest;
   `done` also requires the same trusted passing completion as live resolution.
-  Older seals remain readable but cannot authorize this claim. There is no
-  native-ledger fallback. Live resolutions still use queue projection digests.
+  Only the version-3 seal proves the native record. Legacy seals alone remain
+  readable but cannot authorize this claim. There is no native-ledger fallback.
+  Live resolutions still use queue projection digests.
   A `blocked` code-change wait cannot resume
   directly with `doing`. Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires
