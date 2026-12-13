@@ -9,15 +9,17 @@ and ``detail`` (string holding the canonical JSON of the bounded closed-row
 payload including verified evidence). The declaration must also require an
 explicit host-only writer, ``retain_days = 0`` with no ``retain_last``,
 host-only ``remove``, no ``replace``, ``until_ack`` with a durable
-host ``ack_queue``, and a non-empty role ``read``/``wake`` recipient set.
-No role settings are consulted.
+host ``ack_queue`` that is host-write-only, host-readable and host-removable,
+and a non-empty role ``read``/``wake`` recipient set. No role settings are
+consulted.
 
 Message identity is deterministic by queue, item and revision so a stopped
 migration or diagnostic builds the identical body with :func:`message_for`.
 Exactly one pending intent (``work-notices-intent.json``) is staged before a
 terminal record commit and cleared after the queue publish; recovery replays
-the committed item and removes the superseded predecessor notice via host
-removal. Notices are never minted before commit; all failures close.
+the committed item, removes the superseded predecessor notice via host
+removal, then withdraws only its exact deterministic host ``AckSource``-bound
+receipts. Notices are never minted before commit.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from contextlib import contextmanager
 
 from .completion_evidence import VERIFIED_SNAPSHOT, recorded_policy
 from .errors import Denied, LimitExceeded
-from .kernel.queues import QueueStore, allows
+from .kernel.queues import AckSource, QueueStore, allows
 from .fs import DIGEST, canonical, digest, identifier, safe_read, sync_dir, write_json
 from . import work_item_retirement
 from .smoke_refs import record_lock
@@ -73,7 +75,8 @@ def notice_queues(store) -> dict:
         if (decl.write != ("host",) or decl.remove != ("host",) or decl.replace
                 or decl.retain_days or decl.retain_last is not None or not decl.until_ack
                 or not ack or ack.retain_days or ack.retain_last is not None
-                or ack.write != ("host",) or "host" not in ack.read):
+                or ack.write != ("host",) or "host" not in ack.read
+                or ack.remove != ("host",)):
             raise Denied(f"Queue {name} requires durable host-only notices and acknowledgements")
         if not decl.wake or any(not role.startswith("role:") or role == "role:*"
                                 or not allows(decl.read, role) for role in decl.wake):
@@ -163,13 +166,35 @@ def _request(name, mid, body):
     return dict(queue=name, id=mid, author="host", body=body, refs=[])
 
 
+def _withdraw(queues, request):
+    # Removing the source first closes settlement under the same queue lock
+    # that checks Source.append's expected reference. The reverse index is
+    # bounded by MAX_REFS and survives withdrawal while receipts refer to it.
+    mid = request["id"]
+    queues.remove(mid, actor="host", expected=request)
+    source = AckSource.bind(request, queues.queues[request["queue"]].ack_queue)
+    receipts = []
+    with queues._locked():
+        for _, queue, seq, _ in queues._referrer_entries(mid):
+            if queue != source.ack_queue:
+                continue
+            row = queues._message(queue, seq)
+            principal = row["body"].get("principal")
+            if isinstance(principal, str) and principal.startswith("role:"):
+                token = source.token(principal.removeprefix("role:"))
+                if source.matches(row, principal, token):
+                    receipts.append(row)
+    for receipt in receipts:
+        queues.remove(receipt["id"], actor="host", expected=receipt)
+
+
 def _publish(queues, old, new):
     for name, (mid, body) in new.items():
         result = queues.append(name, body, actor="host", id=mid)
         if "body" not in result:
             raise Denied("Work-notice identity was already withdrawn")
     for name, (mid, body) in old.items():
-        queues.remove(mid, actor="host", expected=_request(name, mid, body))
+        _withdraw(queues, _request(name, mid, body))
 
 
 def _plan(store, previous, current):

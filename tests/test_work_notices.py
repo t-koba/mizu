@@ -1,4 +1,5 @@
 """Producer-only terminal notices over declared native queues."""
+from dataclasses import replace
 import json
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from mizu.config import CompletionEvidence
 from mizu.errors import Denied
 from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.ledger import Ledger
+from mizu.message_acks import Source
 from mizu.work_items import WorkItems
 from mizu import work_notices as notices
 
@@ -195,6 +197,70 @@ class NoticeTests(unittest.TestCase):
         seed = store.create(idempotency_key="k1", title="T", actor="worker")["record"]["work_item"]
         item = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         self.assertEqual(item["status"], "dropped")
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def _ack(self, qs, mid):
+        source = Source.bind(qs._message_by_id(mid), "nack")
+        token = source.token("worker")
+        self.assertTrue(source.append(qs, "worker", token))
+        self.assertIsNotNone(qs._message_by_id(token[:32]))
+        return token[:32]
+
+    def test_ack_cleanup_survives_interruption_and_preserves_unrelated_refs(self):
+        other = parse_queues({"other": {"write": ["host"], "read": ["host"]}})
+        store = self.make_store({**queues_for(), **other}, CompletionEvidence(default="holder_attestation_v1"))
+        key = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]["id"]
+        store.transition(key, expected_rev=1, status="dropped", actor="worker", reason="bye")
+        qs = QueueStore(store.root, store.queues)
+        old = notices.message_id("nq", key, 2)
+        ack = self._ack(qs, old)
+        unrelated = qs.append("other", {"note": "unrelated"}, "host", refs=[old])
+        forged = qs.append("nack", {"source_queue": "nq", "source_id": old,
+                                      "source_digest": "0" * 64, "source_refs_digest": "0" * 64,
+                                      "ack_token": "0" * 64, "principal": "role:worker"},
+                           "host", refs=[old])
+        remove = QueueStore.remove
+
+        def interrupted(queues, message_id, **kwargs):
+            if message_id == ack:
+                raise OSError("interrupted receipt withdrawal")
+            return remove(queues, message_id, **kwargs)
+
+        with patch.object(QueueStore, "remove", interrupted), self.assertRaises(OSError):
+            store.transition(key, expected_rev=2, status="done", actor="worker",
+                             reason="fix", evidence={"statement": "verified"})
+        self.assertIsNone(qs._message_by_id(old))
+        self.assertIsNotNone(qs._message_by_id(ack))
+        new = notices.message_id("nq", key, 3)
+        current = self._ack(qs, new)
+        notices.recover(store)
+        self.assertIsNone(qs._message_by_id(ack))
+        self.assertIsNotNone(qs._message_by_id(current))
+        self.assertIsNotNone(qs._message_by_id(unrelated["id"]))
+        self.assertIsNotNone(qs._message_by_id(forged["id"]))
+        store.reopen(key, expected_rev=3, reason="why", actor="worker")
+        self.assertIsNone(qs._message_by_id(current))
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
+
+    def test_finish_loses_race_to_withdrawal(self):
+        store = self.make_store(queues_for(), CompletionEvidence(default="holder_attestation_v1"))
+        key = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]["id"]
+        store.transition(key, expected_rev=1, status="dropped", actor="worker", reason="bye")
+        qs = QueueStore(store.root, store.queues)
+        source = Source.bind(qs._message_by_id(notices.message_id("nq", key, 2)), "nack")
+        store.transition(key, expected_rev=2, status="done", actor="worker",
+                         reason="fix", evidence={"statement": "verified"})
+        token = source.token("worker")
+        self.assertFalse(source.append(qs, "worker", token))
+        self.assertIsNone(qs._message_by_id(token[:32]))
+
+    def test_requires_host_ack_removal(self):
+        queues = dict(queues_for())
+        queues["nack"] = replace(queues["nack"], remove=())
+        store = self.make_store(queues)
+        seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
+        with self.assertRaises(Denied):
+            store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
 

@@ -1826,17 +1826,21 @@ five required schema fields `item` (string), `rev` (integer),
 imported items, absent values allow any) and `detail` (string holding the
 canonical JSON of the bounded closed-row payload including verified evidence),
 plus host-only `write`/`remove`, `retain_days = 0` with no `retain_last`, no
-`replace`, `until_ack = true` with a durable host `ack_queue`, and a non-empty
-role `read`/`wake` recipient set. Message identity is deterministic by queue,
-item and revision. There is no `work_item_events`, `work_item_sources`,
-`work_item` wake kind, or per-role limit; the old settings are not consulted.
-Give recipients the `queues` capability and enable queue wakes. Reading is
-not settlement: include the offered handle or token in `finish.ack_events`.
-Until successful settlement the message remains eligible for bounded openings
-and implicit reads; acknowledgement does not remove history. Reopening or
-correcting a terminal head withdraws its superseded notice. Writable startup
-replays interrupted publication from `work-notices-intent.json` against the
-committed head; restore the matching queue declarations before retrying. The `detail` payload reports `routing` as
+`replace`, `until_ack = true` with a durable host `ack_queue` that is
+host-write-only, host-readable and host-removable (`remove = ["host"]`), and a
+non-empty role `read`/`wake` recipient set. Message identity is deterministic
+by queue, item and revision. There is no `work_item_events`,
+`work_item_sources`, `work_item` wake kind, or per-role limit; the old settings
+are not consulted. Give recipients the `queues` capability and enable queue
+wakes. Reading is not settlement: include the offered handle or token in
+`finish.ack_events`. Until successful settlement the message remains eligible
+for bounded openings and implicit reads; acknowledgement does not remove
+history. Reopening or correcting a terminal head withdraws its superseded
+notice and its exact host acknowledgements. Other references and current-head
+receipts survive. A late finish cannot acknowledge a withdrawn notice. Writable
+startup replays interrupted publication from `work-notices-intent.json`
+against the committed head; restore the matching queue declarations before
+retrying. The `detail` payload reports `routing` as
 `known` (seeded creator) or `unknown` (imported); creator `values` filter that
 sender, they do not re-route it. See the
 [upgrade note](#terminal-notice-upgrade) for the stopped migration, and
