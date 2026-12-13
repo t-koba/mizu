@@ -8,9 +8,11 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import support  # noqa: F401 (puts src on the path)
 from mizu.errors import ConfigError, Denied
+from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 
 NOW = "2026-01-01T00:00:00+00:00"
@@ -32,6 +34,7 @@ write = ["role:*", "host", "operator"]
 read = ["role:alpha"]
 wake = ["role:alpha"]
 independent_delivery = true
+remove = ["operator"]
 [queues.indep.schema]
 title = {type = "string", max = 40, required = true}
 """)["queues"]
@@ -120,6 +123,53 @@ class IndependentDelivery(unittest.TestCase):
         self.assertTrue(decl.independent_delivery)
         self.assertTrue(decl.fields["text"].required)
         self.assertEqual(decl.fields["text"].max, 2048)
+
+    def test_shared_idle_prefix_and_clock_bounds(self):
+        store, actor = self.store, "role:alpha"
+        for _ in range(2):
+            store.append("indep", BODY, "operator", now=NOW, deliver_at=EVEN_LATER)
+        self.assertFalse(store.due("indep", actor, now=NOW))
+        with patch.object(store, "_message", wraps=store._message) as reads:
+            self.assertEqual(store.next_delivery("indep", actor, now=NOW).isoformat(), EVEN_LATER)
+            self.assertEqual(reads.call_count, 1)
+            store.append("indep", BODY, "operator", now=NOW, deliver_at=LATER)
+            reads.reset_mock()
+            self.assertEqual(store.next_delivery("indep", actor, now=NOW).isoformat(), LATER)
+            self.assertEqual(reads.call_count, 2)  # old minimum plus append
+            reads.reset_mock()
+            self.assertFalse(store.due("indep", actor, now=SOONER))
+            reads.assert_called_once_with("indep", 3)
+            reads.reset_mock()
+            self.assertFalse(store.due("indep", actor, now=NOW))
+            self.assertEqual(reads.call_count, 3)  # rollback
+        self.assertEqual(store.next_delivery("indep", actor, now=LATER).isoformat(), EVEN_LATER)
+        self.assertTrue(store.due("indep", actor, now=LATER))
+
+    def test_idle_minimum_retired_by_another_store(self):
+        other = QueueStore(self.root, parse_queues(DECLS))
+        messages = [other.append("indep", BODY, "operator", now=NOW, deliver_at=at)
+                    for at in (SOONER, LATER, EVEN_LATER)]
+        self.assertFalse(self.store.due("indep", "role:alpha", now=NOW))
+        other.record_delivery("indep", 1, "role:alpha", "u", now=SOONER)
+        self.assertEqual(self.store.next_delivery("indep", "role:alpha", now=NOW).isoformat(), LATER)
+        other.remove(messages[1]["id"], "operator", now=NOW)
+        self.assertEqual(self.store.next_delivery("indep", "role:alpha", now=NOW).isoformat(),
+                         EVEN_LATER)
+
+    def test_notice_in_appended_suffix_only_suppresses_its_own_wake(self):
+        store, actor = self.store, "role:alpha"
+        store.append("indep", BODY, "operator", now=NOW, deliver_at=LATER)
+        self.assertFalse(store.due("indep", actor, now=NOW))
+        stub = store.append("indep", BODY, "operator", now=NOW)
+        store.record_prompt_notice("indep", 2, actor, "u", now=NOW, id=stub["id"],
+                                   body_digest=digest(canonical(BODY)),
+                                   refs_digest=digest(canonical([])))
+        store.append("indep", BODY, "operator", now=NOW)
+        self.assertTrue(store.due("indep", actor, now=NOW))
+        store.record_delivery("indep", 3, actor, "u", now=NOW)
+        self.assertFalse(store.due("indep", actor, now=NOW))
+        store._notice_path("indep", 2, actor).unlink()
+        self.assertTrue(store.due("indep", actor, now=NOW))
 
 
 if __name__ == "__main__":

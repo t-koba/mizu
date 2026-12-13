@@ -324,7 +324,10 @@ its policy meaning, and the source check and append are atomic.
   `next_delivery` returns the minimum future wake-eligible deadline. Skipped
   rows are never counted, delivered or exposed before they are due; an explicit
   `cursor` history page keeps head-of-line semantics and never exposes a future
-  body.
+  body. For explicitly wake-listed readers of independent queues, `due` and
+  `next_delivery` share a store-local idle prefix. Until its earliest deadline
+  or clock rollback, scans recheck that minimum and inspect only appended rows,
+  rescanning if the minimum retires. Prompt notices are always checked live.
   `cursor` is only a page position through history: it chooses where a read
   starts, and the rows any read returns are recorded delivered, cursor or
   not. Messages already removed by retention leave a gap that reads cross.

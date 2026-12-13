@@ -855,10 +855,18 @@ class ExpectedReferenceUnavailable(Denied):
     """The exact reference is gone, differs, or is no longer the guarded tail."""
 
 
+@dataclasses.dataclass(frozen=True)
+class _IdlePrefix:
+    head: int
+    observed: dt.datetime
+    earliest: tuple[dt.datetime, int] | None
+
+
 class QueueStore:
     def __init__(self, root: Path, queues: Mapping[str, Queue]):
         self.root = Path(root)
         self.queues = dict(queues)
+        self._idle_prefix: dict[tuple[str, str], _IdlePrefix] = {}
 
     # -- helpers -----------------------------------------------------------------------------
     def _decl(self, queue: Any) -> Queue:
@@ -2656,9 +2664,14 @@ class QueueStore:
         for ref in message["refs"]:
             self._updated_refs(ref, message)
 
-    def _due(self, message: Mapping, stamp: dt.datetime) -> bool:
+    @staticmethod
+    def _deadline(message: Mapping) -> dt.datetime | None:
         value = message.get("deliver_at")
-        return value is None or _instant(value, "deliver_at") <= stamp
+        return None if value is None else _instant(value, "deliver_at")
+
+    def _due(self, message: Mapping, stamp: dt.datetime) -> bool:
+        deadline = self._deadline(message)
+        return deadline is None or deadline <= stamp
 
     def _touch_wake(self, principal: str) -> None:
         """Touch one concrete role's wake directory; shared by append and removal."""
@@ -3597,38 +3610,75 @@ class QueueStore:
         read-pending; it just does not wake again. Read-only: no lock, no
         delivery, no body or index write.
         """
+        return self._scan_wakes(queue, actor, now, due_only=True)[0]
+
+    def _still_idle(self, prefix: _IdlePrefix, queue: str, actor: str, head: int,
+                    retained: int, stamp: dt.datetime) -> bool:
+        # Existing rows can only leave consideration (delivery, replacement,
+        # removal or retention). Only losing the minimum changes the answer.
+        if stamp < prefix.observed or head < prefix.head:
+            return False
+        if prefix.earliest is None:
+            return True
+        deadline, seq = prefix.earliest
+        if stamp >= deadline or seq <= retained:
+            return False
+        message = self._message(queue, seq)
+        return (message is not None and self._awaits(queue, seq, actor)
+                and self._deadline(message) == deadline)
+
+    def _scan_wakes(self, queue: str, actor: str, now, *,
+                    due_only: bool) -> tuple[bool, dt.datetime | None]:
+        """Stop at a wake for due(), or find the reachable deadline for next_delivery()."""
         declaration = self._grant(queue, actor, write=False)
-        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        head = self._head(declaration.name)
-        seq = max(self._retained(declaration.name), 0)
-        index = self._skip_index(declaration.name, actor, head, stamp=stamp)
-        # Scan to the head, stopping at the first not-yet-due message. A long
-        # delivered run is skipped, not counted, so it cannot hide a wake.
-        # An independent queue skips future rows instead of stopping.
+        stamp = _instant(now if now is not None else clock(), "now")
+        queue = declaration.name
+        head = self._head(queue)
+        seq = max(self._retained(queue), 0)
         independent = declaration.independent_delivery
+        # Explicit wake membership bounds the keys and makes eligibility
+        # independent of referenced messages in other queues. Concurrent scans
+        # publish whole immutable observations; each reuse validates its own.
+        cacheable = independent and actor in declaration.wake
+        key = (queue, actor)
+        earliest = None
+        if cacheable and (prefix := self._idle_prefix.get(key)) is not None:
+            if self._still_idle(prefix, queue, actor, head, seq, stamp):
+                seq = max(seq, prefix.head)
+                earliest = prefix.earliest
+            else:
+                self._idle_prefix.pop(key, None)
+        if seq < head:
+            index = self._skip_index(queue, actor, head, stamp=stamp)
         while seq < head:
             seq = self._skip_to(index, seq, stamp, independent=independent) + 1
             if seq > head:
                 break
-            message = self._message(declaration.name, seq)
-            if message is None or self._replaced_by(declaration.name, seq) is not None:
+            message = self._message(queue, seq)
+            if message is None or self._replaced_by(queue, seq) is not None:
                 continue
-            if not self._due(message, stamp):
-                if independent:
-                    continue  # skip: a later due message may still wake
-                return False  # head-of-line: a read stops here too
-            if (self._wakes(declaration, message, actor)
-                    and self._awaits(declaration.name, seq, actor)):
-                # A handed prompt-budget stub suppresses only its own repeat
-                # wake while the exact body is unchanged; it never counts as
-                # delivery and never hides a changed or corrupt body.
-                try:
-                    if self._has_valid_prompt_notice(declaration.name, seq, actor, message):
-                        continue
-                except (Denied, ValueError, RecursionError, OSError):
-                    pass
-                return True
-        return False
+            deadline = self._deadline(message)
+            if deadline is not None and deadline > stamp:
+                if ((not due_only or cacheable) and self._wakes(declaration, message, actor)
+                        and self._awaits(queue, seq, actor)):
+                    if earliest is None or deadline < earliest[0]:
+                        earliest = deadline, seq
+                if not independent:
+                    break  # FIFO stops even at a delivered or ineligible future row.
+                continue
+            if not due_only:
+                # Deadline queries need no delivery or notice reads for due rows.
+                if cacheable and self._wakes(declaration, message, actor):
+                    cacheable = False
+                continue
+            if self._wakes(declaration, message, actor) and self._awaits(queue, seq, actor):
+                # Never cache across a notice: its binding must be checked live.
+                if not self._has_valid_prompt_notice(queue, seq, actor, message):
+                    return True, None
+                cacheable = False
+        if cacheable:
+            self._idle_prefix[key] = _IdlePrefix(head, stamp, earliest)
+        return False, earliest[0] if earliest else None
 
     def delivered(self, queue: str, seq: int, actor: str) -> bool:
         """Whether ``actor`` has a delivery fact for message ``seq``; read-only."""
@@ -3741,34 +3791,7 @@ class QueueStore:
         corrupt ``deliver_at``. Read-only: no lock, no delivery, no body or
         index write.
         """
-        declaration = self._grant(queue, actor, write=False)
-        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        head = self._head(declaration.name)
-        seq = max(self._retained(declaration.name), 0)
-        index = self._skip_index(declaration.name, actor, head, stamp=stamp)
-        # As in ``due``, delivered rows are skipped without ending the scan,
-        # so a delivered run cannot hide a later actionable deadline.
-        independent = declaration.independent_delivery
-        earliest: dt.datetime | None = None
-        while seq < head:
-            seq = self._skip_to(index, seq, stamp, independent=independent) + 1
-            if seq > head:
-                break
-            message = self._message(declaration.name, seq)
-            if message is None or self._replaced_by(declaration.name, seq) is not None:
-                continue
-            if not self._due(message, stamp):
-                if (self._wakes(declaration, message, actor)
-                        and self._awaits(declaration.name, seq, actor)):
-                    deadline = _instant(message["deliver_at"], "deliver_at")
-                    if not independent:
-                        return deadline
-                    if earliest is None or deadline < earliest:
-                        earliest = deadline
-                    continue
-                if not independent:
-                    return None  # head-of-line: no later deadline can be reached
-        return earliest if independent else None
+        return self._scan_wakes(queue, actor, now, due_only=False)[1]
 
     def _read_by_id(self, id: str, actor: str, stamp: dt.datetime) -> dict:
         """Grant-checked body lookup by id; callers decide its due contract.
