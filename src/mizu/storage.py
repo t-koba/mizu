@@ -883,6 +883,55 @@ def _snapshot_ancestry(manifests: dict[str, dict], roots: set[str],
     return protected, incomplete
 
 
+def _work_item_references(project: Project):
+    """Pin immutable history, but only project live waits onto receipt ancestry."""
+    from .work_item_retirement import project as project_current
+
+    ids: set[str] = set()
+    pending: dict[str, set[str]] = {}
+    resolved: dict[str, set[str]] = {}
+    skipped: set[Path] = set()
+    store = project.work_items
+    try:
+        for path in store.item_paths():
+            try:
+                references = set()
+                retirement = {}
+                current = None
+                for record in store.history(path.name, retirement=retirement):
+                    evidence = (record.get("wait_resolution") or {}).get("evidence", {})
+                    if "snapshot_id" in evidence:
+                        references.add(evidence["snapshot_id"])
+                        if ("publication_id" in evidence and current and current.get("delivery")
+                                and (current.get("wait") or {}).get("kind") == "publication_ci"):
+                            resolved.setdefault(evidence["publication_id"], set()).update(
+                                (current["wait"]["snapshot_id"], current["delivery"]["snapshot_id"]))
+                    wait = record.get("wait") or {}
+                    if wait.get("kind") == "publication_ci":
+                        references.add(wait["snapshot_id"])
+                    if record.get("delivery"):
+                        references.add(record["delivery"]["snapshot_id"])
+                    if record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT:
+                        snapshot = _audit_digest(record.get("snapshot_id"))
+                        if snapshot is None:
+                            raise Denied("Invalid completed snapshot reference")
+                        references.add(snapshot)
+                    current = record
+                current = project_current(current, retirement["record"])
+                wait = current.get("wait") or {}
+                if current["status"] in ("blocked", "doing") and wait.get("kind") == "publication_ci":
+                    anchors = pending.setdefault(wait["branch"], set())
+                    anchors.add(wait["snapshot_id"])
+                    if current.get("delivery"):
+                        anchors.add(current["delivery"]["snapshot_id"])
+                ids.update(references)
+            except (Denied, LimitExceeded, OSError, ValueError):
+                skipped.add(path)
+    except (Denied, OSError):
+        skipped.add(project.root / "work-items")
+    return ids, pending, resolved, skipped
+
+
 def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> dict:
     """Full reference-aware collection; internal helper for audit/reclaim.
 
@@ -1105,73 +1154,8 @@ def _audit_collect(project: Project, *, history_cutoff: float | None = None) -> 
             continue
         reference_dict(child / "evidence.json", "snapshot", artifact_ids,
                        required=True, must_exist=True)
-    work_item_ids: set[str] = set()
-    publication_waits: dict[str, set[str]] = {}
-    publication_resolutions: dict[str, set[str]] = {}
-    work_item_skipped_paths: set[Path] = set()
-    work_items_dir = root / "work-items"
-    try:
-        try:
-            work_items_info = work_items_dir.lstat()
-        except FileNotFoundError:
-            work_items_info = None
-        if work_items_info is not None:
-            if (stat.S_ISLNK(work_items_info.st_mode)
-                    or not stat.S_ISDIR(work_items_info.st_mode)):
-                work_item_skipped_paths.add(work_items_dir)
-            else:
-                with os.scandir(work_items_dir) as item_directories:
-                    for item_entry in item_directories:
-                        if (item_entry.is_symlink()
-                                or not item_entry.is_dir(follow_symlinks=False)):
-                            work_item_skipped_paths.add(work_items_dir / item_entry.name)
-                            continue
-                        try:
-                            # Immutable append events make the internal read
-                            # stable without taking the writer lock; reclaim
-                            # calls this again under project quiescence.
-                            item_references = set()
-                            current = None
-                            for record in project.work_items.history(item_entry.name):
-                                # Every historical binding stays replayable, even
-                                # after re-binding, dropping or history eviction.
-                                resolution = record.get("wait_resolution")
-                                if resolution is not None and "snapshot_id" in resolution["evidence"]:
-                                    evidence = resolution["evidence"]
-                                    item_references.add(evidence["snapshot_id"])
-                                    if ("publication_id" in evidence and current is not None
-                                            and (current.get("wait") or {}).get("kind") == "publication_ci"
-                                            and current.get("delivery")):
-                                        anchors = publication_resolutions.setdefault(evidence["publication_id"], set())
-                                        anchors.update((current["wait"]["snapshot_id"],
-                                                        current["delivery"]["snapshot_id"]))
-                                wait = record.get("wait") or {}
-                                if wait.get("kind") == "publication_ci":
-                                    item_references.add(wait["snapshot_id"])
-                                delivery = record.get("delivery")
-                                if delivery is not None:
-                                    item_references.add(delivery["snapshot_id"])
-                                if (record.get("status") == "done"
-                                        and recorded_policy(record) == VERIFIED_SNAPSHOT):
-                                    digest_id = _audit_digest(record.get("snapshot_id"))
-                                    if digest_id is None:
-                                        raise Denied("Invalid completed snapshot reference")
-                                    item_references.add(digest_id)
-                                current = record
-                            if current is not None:
-                                wait = current.get("wait") or {}
-                                if (current["status"] in ("blocked", "doing")
-                                        and wait.get("kind") == "publication_ci"):
-                                    anchors = publication_waits.setdefault(wait["branch"], set())
-                                    anchors.add(wait["snapshot_id"])
-                                    if current.get("delivery"):
-                                        anchors.add(current["delivery"]["snapshot_id"])
-                        except (Denied, LimitExceeded, OSError, ValueError):
-                            work_item_skipped_paths.add(work_items_dir / item_entry.name)
-                            continue
-                        work_item_ids.update(item_references)
-    except OSError:
-        work_item_skipped_paths.add(work_items_dir)
+    (work_item_ids, publication_waits, publication_resolutions,
+     work_item_skipped_paths) = _work_item_references(project)
     # Permanent declared host records retain exact candidate/replacement manifests.
     # A malformed source cannot authorize reclamation by hiding its references.
     from .host_records import store as host_record_store

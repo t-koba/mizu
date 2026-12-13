@@ -669,6 +669,19 @@ class CollectionTests(RetentionFixture):
                                       newest["publication_id"]})
         self.assertNotIn(middle["publication_id"], self.ids())
 
+    @patch("mizu.work_items.MAX_REVISIONS", 2)
+    def test_retired_publication_wait_pins_history_not_pending_ancestry(self):
+        from mizu.storage import _work_item_references
+
+        anchor = self.project.snapshots.get()["id"]
+        item = self.block("retire", {"kind": "publication_ci", "snapshot_id": anchor,
+                                     "checks": ["unit"]})
+        self.assertEqual(_work_item_references(self.project),
+                         ({anchor}, {item["wait"]["branch"]: {anchor}}, {}, set()))
+        self.project.work_items.transition(item["id"], expected_rev=2, status="dropped",
+                                           actor="worker", reason="Retire wait")
+        self.assertEqual(_work_item_references(self.project), ({anchor}, {}, {}, set()))
+
     def test_publication_wait_keeps_legacy_anchor_receipt_after_history_rollover(self):
         snapshots = self.project.snapshots
         snapshots.history_index = 8

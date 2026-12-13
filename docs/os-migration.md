@@ -46,8 +46,12 @@ Transferred (shipped runtime, authoritative):
   replace progress receipts and the separate proof wake. Admission and dispatch
   still use native wait proof producers.
 
-Next: move code-change waits to queue messages while preserving direct holder
-resumption as distinct from automatic resolution.
+Next: move the immutable revision log to a declared append-only queue and
+remove directory-based history discovery, writes and recovery. A subscription
+must name the exact revision it depends on: a separate request beside a
+file-backed block would leave two commit points. Keep the ledger as a derived
+index, not a second writer. Then move code-change waits to referring messages,
+preserving direct holder resumption as distinct from automatic resolution.
 
 ## Why
 

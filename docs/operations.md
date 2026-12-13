@@ -321,7 +321,9 @@ its active bounded history window, continuations/fences and all durable citation
 (runs, artifact evidence, queued/claimed editor
 submissions, historical work-item delivery, wait and done bindings, declared
 configured queue snapshot references, host publisher outcomes, and retained
-snapshot-bearing publication receipts).
+snapshot-bearing publication receipts). Pending publication-CI wait anchors
+follow the retirement-projected current work-item record, so a retired item's
+cleared wait pins no receipt ancestry while its historical bindings stay roots.
 The receipt index must prove the inventory complete; ambiguous receipts still
 retain their snapshots. GC also keeps the ancestry reads needed by those
 receipts for waits and recorded supersession proofs. Superseded

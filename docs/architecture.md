@@ -292,7 +292,9 @@ At the existing per-project automatic-prune boundary, `snapshot_retention_days`
 and unreferenced manifests; no timer or pause is added. Current history,
 continuations/fences, runs, artifacts, pending
 editor submissions/claims, and every historical work-item delivery/done citation
-remain roots. Recent superseded histories also pin their IDs until expiry.
+remain roots. Pending publication-CI wait anchors follow the retirement-projected
+current record, so a retired item keeps only its historical citations as roots.
+Recent superseded histories also pin their IDs until expiry.
 Generation age uses immutable file mtime; manifest age uses validated
 `created_at`, strictly older than cutoff. Every reference root and recent manifest
 also retains up to `history_index` parent edges for merge, using a cycle-safe,

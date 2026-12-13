@@ -374,8 +374,8 @@ class WorkItems:
                 write_json(directory / "create.json", record, exclusive=True)
             return {"record": record, "created": True}
 
-    def _iter_items(self, *, recover: bool, name_limit: int | None = None):
-        """Yield (item id, creation record, validated revisions) for every seeded item."""
+    def item_paths(self, *, name_limit: int | None = None):
+        """Yield unvalidated entries, including unseeded directories."""
         directory = self.root / "work-items"
         if not _directory(directory):
             return
@@ -383,18 +383,22 @@ class WorkItems:
             for count, entry in enumerate(entries, 1):
                 if name_limit is not None and count > name_limit:
                     raise LimitExceeded("Work-item directory scan exceeded its name bound")
-                if ITEM_ID.fullmatch(entry.name) is None or not _directory(directory / entry.name):
-                    raise Denied("Invalid work-item directory entry")
-                revisions = self._history_revisions(entry.name, recover=recover)
-                try:
-                    (directory / entry.name / "create.json").lstat()
-                except FileNotFoundError:
-                    # A failed first create can leave only a temporary or empty
-                    # directory. Validate/recover it, but never invent a seed.
-                    if revisions:
-                        raise Denied("Work-item history has no immutable seed")
-                    continue
-                yield entry.name, self._creation_record(entry.name), revisions
+                yield directory / entry.name
+
+    def _iter_items(self, *, recover: bool, name_limit: int | None = None):
+        """Yield (item id, creation record, validated revisions) for every seeded item."""
+        for path in self.item_paths(name_limit=name_limit):
+            if ITEM_ID.fullmatch(path.name) is None or not _directory(path):
+                raise Denied("Invalid work-item directory entry")
+            revisions = self._history_revisions(path.name, recover=recover)
+            creation = self._creation_record(path.name)
+            if creation is None:
+                # A failed first create can leave only a temporary or empty
+                # directory. Validate/recover it, but never invent a seed.
+                if revisions:
+                    raise Denied("Work-item history has no immutable seed")
+                continue
+            yield path.name, creation, revisions
 
     def _seed(self, item_id: str) -> dict:
         """Validate and return an item's immutable seed."""
@@ -946,10 +950,9 @@ class WorkItems:
         """Return the closed page and the current records of its rows."""
         return self._page_closed_impl(limit=limit, readonly=True, include_items=True)
 
-    def history(self, item_id: str):
+    def history(self, item_id: str, *, retirement=None):
         """Replay and validate one item's committed chain from its revision files."""
-        return self._iter_chain(item_id)
-
+        return self._iter_chain(item_id, retirement=retirement)
 
     def audit(self, *, repair: bool = False) -> dict:
         """Replay every chain strictly and compare it with the index.

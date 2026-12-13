@@ -145,6 +145,19 @@ class StorageAuditTests(Fixture):
         self.assertEqual(set(reclaim(project, apply=True)["snapshots"]),
                          {f"snapshots/{sid}.json" for sid in (parent, child)})
 
+    def test_unseeded_work_items_block_reclaim_without_recovery(self):
+        paths = ["work-items/wi_" + digit * 32 for digit in "01"]
+        empty, unsafe = (self.project.root / path for path in paths)
+        empty.mkdir(parents=True)
+        unsafe.mkdir()
+        seed = unsafe / "create.json"
+        seed.symlink_to("missing")
+        self.assertEqual(audit(self.project)["work_item_events_skipped_sample"], paths)
+        with self.assertRaises(Denied):
+            reclaim(self.project, apply=True)
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertTrue(seed.is_symlink())
+
     def completed_work_item(self):
         decision = {"work_item": self.project.work_items.create(
             idempotency_key="retain", title="Retain evidence", actor="worker")["record"]["work_item"]}
