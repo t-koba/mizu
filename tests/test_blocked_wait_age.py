@@ -4,7 +4,7 @@ import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
-from support import Fixture
+from support import external_wait, Fixture
 from mizu.errors import Denied
 from mizu.fs import read_json
 from support import history_write_json as write_json
@@ -13,17 +13,6 @@ from mizu.work_items import WorkItems
 
 START = dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc)
 CODE = {"kind": "code_change"}
-FUTURE = {"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"}
-
-
-def _external_wait(project):
-    """A blocked wait only another party can end (stays pending): another open item."""
-    import uuid
-    other = project.work_items.create(idempotency_key=uuid.uuid4().hex, title="External",
-                                      actor="maintainer")["record"]["work_item"]
-    project.work_items.transition(other["id"], expected_rev=1, status="blocked", actor="maintainer",
-                                  wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
-    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": other["id"]}}
 
 
 @contextmanager
@@ -100,28 +89,20 @@ class BlockedWaitAgeTests(Fixture):
             baseline = item["wait"]["digest"]
             item = self.change(item, "doing")
         with clock(10**9), patch.object(self.store.snapshots, "get", return_value={"code_digest": baseline}):
-            item = self.change(item, "blocked", wait=_external_wait(self.project))
+            item = self.change(item, "blocked", wait=external_wait(self.project))
             self.assertEqual(item["blocked_since"], start)
             self.assertEqual(self.store.page_ready()["total"], 0)
 
-    def test_explicit_deadline_is_independent_and_clock_rollback_clamps_age(self):
+    def test_clock_rollback_clamps_age(self):
         with clock(0):
-            item = self.block(wait=FUTURE)
+            item = self.block(wait=CODE)
         with clock(-1):
             row = self.store.page_open_readonly()["items"][0]
             self.assertEqual(row["blocked_age_seconds"], 0)
         with clock(10**9):
-            # A deadline is released by time, not by its holder: even the sole
-            # writer's future deadline stays blocked and out of the ready set.
-            self.assertEqual(self.store.page_ready()["total"], 0)
+            self.assertEqual(self.store.get(item["id"])["status"], "blocked")
             state = self.store.blocked_liveness_readonly()["items"][0]
             self.assertEqual((state["state"], state["blocked_age_seconds"]), ("pending", 10**9))
-            item = self.change(item, "doing")
-            item = self.change(item, "blocked", wait=FUTURE)
-        with clock(10**9):
-            self.block("due", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
-            live = self.store.page_ready()["items"][0]["wait_liveness"]
-            self.assertEqual((live["state"], live["reason"]), ("due", "condition_met"))
 
     def test_ancient_pending_status_full_delta_prompts_and_readonly_pages_do_not_write(self):
         with clock(0):
@@ -177,13 +158,14 @@ class BlockedWaitAgeTests(Fixture):
     def test_ancient_unknown_wait_stays_blocked_without_forcing_reopen(self):
         with clock(0) as start:
             item = self.block()
+        dependency = external_wait(self.project)
         with clock(10**9), patch.object(self.store.snapshots, "get", return_value={}):
-            live = self.store.blocked_liveness_readonly()["items"][0]
+            live = next(row for row in self.store.blocked_liveness_readonly()["items"] if row["id"] == item["id"])
             self.assertEqual(live["state"], "unknown")
             self.assertEqual(live["blocked_age_seconds"], 10**9)
             page = self.store.page_ready(role_name="worker")
             self.assertEqual((page["total"], page["unknown_blocked"]), (0, 1))
             self.assertEqual(self.store.get(item["id"]), item)
             item = self.change(item, "doing")
-            item = self.change(item, "blocked", wait=FUTURE)
+            item = self.change(item, "blocked", wait=dependency)
             self.assertEqual(item["blocked_since"], start)

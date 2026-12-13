@@ -58,6 +58,7 @@ retain_days = 30                         # body age, default 30; 0 disables age-
 # expire_unread = true                  # opt in to expiry without delivery facts
 # expire_with_ref_targets = ["evidence"]  # couple age expiry to refs into declared target queues
 # generic_write = true                  # explicit opt-in to model-facing generic queue_write; omission denies it
+# independent_delivery = true            # opt-in: each delayed message delivers on its own time; default false (FIFO head-of-line)
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # ack_queue = "handled"                  # optional declared destination for finish acknowledgements
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
@@ -316,6 +317,14 @@ its policy meaning, and the source check and append are atomic.
   run from the retained prefix, so a delayed message blocks later messages for
   that reader. A read stopped at one reports `delayed: true`, `next` at the last
   delivered message and `more: true`; wake on the message's due time to resume.
+  A queue may instead declare `independent_delivery = true` (boolean, default
+  `false`): each delayed message then delivers on its own time with no
+  head-of-line blocking. Pending/opening views, consuming reads, `due` and
+  `next_delivery` skip future rows instead of stopping at them, and
+  `next_delivery` returns the minimum future wake-eligible deadline. Skipped
+  rows are never counted, delivered or exposed before they are due; an explicit
+  `cursor` history page keeps head-of-line semantics and never exposes a future
+  body.
   `cursor` is only a page position through history: it chooses where a read
   starts, and the rows any read returns are recorded delivered, cursor or
   not. Messages already removed by retention leave a gap that reads cross.

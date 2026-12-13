@@ -6,733 +6,19 @@ is complete: the proposal, decision, question, answer, notice and receipt
 machinery was deleted from `src/mizu`, and those flows are declared queues and
 policy text. A stage is complete only when its dedicated code is deleted.
 
-Stage 3 is **not complete**. Verified pre-cutover slices include queue-backed
-conversion and replay, selected operator views, bounded readiness and
-per-consumer store-retirement proofs; these do not establish operator-read
-parity. The bounded corruption audit is page-local and advisory, and does not
-replace the full-history store audit, complete source-wide
-delivery/acknowledgement summaries, or audit/repair. The store-backed runtime
-projections and `mizu status` diagnostics, the authoritative writer and the
-cutover remain. `Project.work_items` and the `src/mizu/work_items.py`,
-`work_item_*`, and completion modules still own the authoritative lifecycle;
-runtime readiness and prompt projections still consume that store. The
-queue-backed `examples/development/work_ready.py` remains a conservative
-pre-cutover projection: it covers role-visible no-wait items and blocked or
-held-doing waiters with a bounded `object_resolved` slice, exact `code_change`
-slice, bounded exact `outside_fact` slice, `deadline` slice, bounded exact
-`ci` slice, bounded exact/strict-descendant `publication_ci` slice, or bounded exact
-`proposal_merged` slice.
-That object slice requires an explicit replay budget and exact non-consuming
-waiter/target replay; a terminal `done`/`dropped` target is due, an active
-target is pending, and absent, malformed or unavailable evidence is excluded
-with incomplete coverage. The `code_change` slice takes an explicit
-`current_snapshot_id` and uses only the injected trusted `snapshot_lookup` to
-fetch that exact snapshot. The stored wait must match the validated
-`code_change` shape (including optional validated `smoke_refs`); extra or
-malformed fields exclude with incomplete coverage. An equal `code_digest`
-proves pending and excludes without coverage loss; a different digest proves
-changed code and includes as due preserving the recorded `blocked`/`doing`
-status and wait. Missing, malformed, unavailable, mismatched or untrusted
-binding evidence excludes with incomplete coverage without spending replay
-budget or touching the queue. The `outside_fact` slice takes explicit queue
-declarations and a separate explicit `outside_fact_budget` (one unit per
-supported-queue observation attempt; unsupported or unconfigured declarations
-perform no query and spend no budget but still leave coverage incomplete, and
-require no budget/query when a supplied mapping shows no supported waiter; a
-missing mapping remains invalid configuration for a syntactically valid wait.
-Missing required budget/query for a supported waiter rejects the call) and uses only
-`work_outside_fact_liveness.observe_outside_fact_wait` with the injected
-trusted, authorized, non-consuming queue query to read the wait-named queue's
-declared `body.outside_fact_digest` index for the SHA-256 of the exact UTF-8
-observation; the message's stored `outside_fact_digest` and verbatim `body.body`
-must both match, and the author must be `host` or `operator`. Only exactly one due live match is due and
-included preserving the recorded `blocked`/`doing` status and wait; unknown, no
-match, missing or malformed index/digest, duplicate/ambiguous, removed/pending,
-or unavailable evidence excludes with incomplete coverage, never inferring
-source-wide absence or turning unknown into pending/due, and spending no `replay_budget`.
-The `deadline` slice takes an explicit timezone-aware `current_time` parsed once
-with the existing trusted instant parser (never wall-clock, time, or environment)
-and spends no budget or queue queries. The stored wait must equal its validated
-`deadline` shape (including optional validated `smoke_refs`); extra or malformed
-fields exclude with incomplete coverage. When `now >= wait.at` the candidate is due
-and included preserving the recorded `blocked`/`doing` status and wait, while a valid
-future deadline is pending and excluded without coverage loss. Missing, malformed, or
-unavailable `current_time` or wait evidence excludes with incomplete coverage while
-known no-wait results are kept. The `ci` slice takes a separate explicit
-`ci_budget` (one unit per visible valid candidate; missing required budget or
-lookup rejects the call) and uses only the injected trusted, authorized,
-non-consuming exact status lookup for the wait's publication ID; it never
-calls VCS or dispatches CI. The stored wait must contain the core `kind`,
-`publication_id`, `branch`, `sha` and sorted `checks`, with optional validated
-`smoke_refs` preserved by the outer `WorkItems._stored_wait` wrapper around
-`ci_waits.normalize(..., stored=True)`. Any other extra field or malformed refs
-is unsupported before lookup or budget use. The normalized lookup envelope
-must contain the matching immutable `publication` receipt (`publication_id`,
-`branch`, `published_sha`, valid `code_digest`), exact status `branch`/`sha`,
-and explicit complete-view markers (`complete=true`, `truncated=false`,
-`scan_stopped=false`, `cursor=null`). Exact check rows are parsed and assessed with the existing
-`ci_waits` semantics: one row per requested check at the pinned SHA, all
-`success`/`failure` means due, and a complete exact set with other observed
-states is pending. Missing, duplicated, wrong-SHA, malformed, incomplete,
-mismatched or unavailable evidence is unsupported with incomplete coverage.
-The CI slice spends neither `replay_budget` nor `outside_fact_budget`; those
-budgets likewise do not pay for CI lookups. The separate `publication_ci`
-slice uses an injected trusted, authorized, non-consuming exact snapshot and
-publication observer, never direct VCS/network calls, CI dispatch, queue reads,
-or status changes. It requires a valid configured `publication_ci_branch`, a
-callable lookup, an explicit positive `publication_ci_budget` (one unit per
-visible valid candidate, ordered with returned rows and independent of every
-other wait budget), and an explicit strict-boolean `ci_wait_descendants` policy
-(never a silent exact-only default). The stored wait accepts only `kind`, `snapshot_id`,
-`code_digest`, `branch`, sorted `checks`, and optional validated `smoke_refs`.
-The lookup request binds the snapshot/digest, branch, work-item id/revision/holder,
-canonical wait digest, and `ci_wait_descendants`. Its response has exactly `snapshot`,
-`publication_state`, `receipt_matches`, `publication`, `status`,
-`publication_outcome`, `complete`, `truncated`, `scan_stopped` and `cursor` when
-`ci_wait_descendants` is false, with no descendant section accepted; when true it
-carries exactly those exact fields plus a separate bounded `descendants` observation.
-Receipt-pinned `ci` semantics never change;
-`snapshot` is exactly `{id, code_digest}`. `receipt_matches` is the exhaustive
-count of immutable receipts matching the exact snapshot/digest/branch tuple; a
-count of one returns that unique receipt. Complete views require `complete=true`,
-`truncated=false`, `scan_stopped=false`, `cursor=null`. Only
-explicit `awaiting_review` or
-`approved_queued` with zero receipts and null receipt/status/outcome is pending;
-missing receipt or unknown state is unsupported. A published result requires exactly one receipt matching
-the configured branch, snapshot and digest (receipt has `publication_id`,
-`branch`, `published_sha`, `code_digest`, and optional `snapshot_id`), plus
-a status object with exactly `branch`, `sha`, complete-view fields and `checks`
-at the receipt SHA; terminal `success`/`failure` is due and a complete exact set
-of nonterminal rows is pending. A refusal/supersession is due only with a
-host-recorded outcome under a null `publication_state`, with zero receipts and
-null receipt/status, bound to the current item
-revision, holder, wait digest, snapshot and code digest. The outcome carries the
-exact `publication_result` fields, including
-its source-record id/digest and observation time; its payload is a refusal reason
-or an exact superseding snapshot/digest. The trusted observer authenticates and
-validates the host record and replacement ancestry. When `ci_wait_descendants`
-is false the exact-only contract above is preserved and any descendant section is
-rejected. When true the `descendants` section is a bounded strict-descendant
-observation from the same trusted observer (no VCS/network call, dispatch, status
-mutation, acknowledgement, or cutover) bound to the current item id/revision/holder,
-original snapshot id/digest/branch, canonical wait digest, and
-`ci_wait_descendants=true`, with its own `complete=true`, `truncated=false`,
-`scan_stopped=false`, `cursor=null` coverage and a strictly increasing snapshot id
-ordered `candidates` list (history order is never ancestry). Each
-candidate carries exactly `snapshot` strictly different from the original, a strictly
-positive `ancestry_distance`, an `ancestry_proof` digest from the observer's proof of
-the exact original-to-descendant relation (history order is never ancestry),
-`receipt_matches=1` with that descendant snapshot/digest and the configured branch
-(the receipt carries mandatory `snapshot_id` equal to the candidate snapshot id),
-and a complete `status` object at the receipt SHA validated with the same
-`mizu.ci_waits` terminal semantics. Every binding and check row is validated;
-duplicates, out-of-order ids, wrong-SHA rows, or any missing, ambiguous, malformed,
-incomplete, mismatched, or unavailable descendant evidence is unsupported. A verified
-exact terminal result is independently sufficient due even when descendant coverage is
-absent or invalid, and a fully verified strict-descendant terminal candidate is due
-even when the exact pin's state/status is unknown, provided the descendant section's
-own bindings, proof, receipt, and checks validate; exact pending alone is never pending
-when descendants are enabled, which additionally requires the complete descendant view
-to prove no terminal candidate (a complete empty view or all complete nonterminal
-views); missing or incomplete descendant data never justifies pending.
-An exact `approved_queued` pin with missing descendant coverage is unsupported, not
-pending. All ambiguity, incompleteness,
-mismatch, malformed or unavailable
-evidence stays unsupported with incomplete coverage. Other unimplemented wait
-kinds remain unsupported. The observer bounds its own
-receipt/status scans; `publication_ci_budget` bounds calls, one per valid visible
-candidate whose branch matches policy, with candidate ordering, pagination, and
-capacity preserved. Branch mismatches are unsupported without
-lookup; each candidate is observed at most once per invocation. Reads are
-synchronous and non-consuming with no durable request or cancellation state; a
-retry starts a fresh exact observation and can see newer evidence. Exceptions or
-incomplete responses are unsupported. The separate `proposal_merged` slice
-uses only an injected trusted, authorized, non-consuming exact proposal
-observer; it performs no VCS call, proposal mutation, queue delivery, status
-change or acknowledgement. Its stored wait is exactly `kind`, `publication_id`,
-`proposal_id`, pinned `head`/`base`, and optional validated `smoke_refs`. The
-lookup request carries item id/revision/holder, canonical wait digest,
-publication/proposal IDs and endpoint pins. Its exact response binds those
-fields plus a 32-hex `observation_id` and carries a complete exact proposal
-view `{id, state, head, base}` with `complete=true`, `truncated=false`,
-`scan_stopped=false`, `cursor=null`. The lookup revalidates the current item
-and immutable receipt, then reads the complete proposal inventory and exact
-observation without delivery. `merge_record=null` is valid only when
-`proposal_waits.evidence` reports clean absence; corruption or unavailable
-evidence is unsupported, not absence. Explicit `open`/`closed` state with that
-clean absence is pending. `merged` is due only with the current
-`proposal_waits.evidence` envelope (`schema=1`, id `proposal-wait:<item>:<rev>`,
-kind `proposal.wait`, writer `host.vcs`) whose subject and payload bind the
-current item id/revision/holder and exact wait, with `state=merged` and a
-matching canonical `record_digest`. Its `trust=external-untrusted` remains
-visible; host-record integrity does not upgrade the VCS fact. Acknowledgements
-settle delivery only and do not erase the current merge fact. Missing,
-ambiguous, malformed, incomplete, mismatched or unavailable evidence is
-unsupported, never inferred pending or due. A separate positive
-`proposal_merged_budget` charges one call per visible valid waiter in the same
-candidate order and is independent of all other budgets. Other unsupported
-wait kinds remain unsupported. `coverage_complete` describes only handling of the supplied validated catalog
-candidates; `source_coverage_proved` is always false because the advisory
-catalog does not prove a complete source inventory. For
-`done` targets, replay validates the recorded terminal structure and bundle
-format, not retained snapshot acceptance or CI; the dedicated store remains
-authoritative. The `outside_fact` slice never reuses or spends `replay_budget`, and
-`replay_budget` never pays for outside-fact queries. The `deadline` slice never
-consumes budget or queue queries; a later call with a valid `current_time`
-re-evaluates it without extra budget. The projection does not use
-standalone liveness/plan outputs as readiness authority, apply `reopen`/`manual`, append,
-change status, deliver, acknowledge, wake, or alter runtime readiness; it
-remains `runtime_parity=false` and is not a runtime switch or cutover. The
-catalog and exact replays are not one atomic snapshot; concurrent changes can
-stale the projection, so rerun before any separate action. The operator-only
-`work_view.py --catalog` mode exposes bounded, indexed active/stale/incomplete candidate evidence without
-scanning the global `work` queue. Its optional `--item WI_ID` form scopes every
-catalog query to the exact item index for targeted diagnostics; neither form
-proves source-wide catalog coverage or source presence for an item with no
-candidate. Each indexed query is consistently paged/bounded, but separate
-catalog, activation, and exact work-thread observations are not one atomic
-snapshot; concurrent changes can stale counts or omit a newly completed
-candidate, so rerun before acting. The `--catalog-summary` mode reuses the same
-bounded indexed evidence and validation and has the same non-atomic observation
-limit. The separate `verify_work_conversion.py --catalog-coverage` gate
-binds completeness to a quiesced source inventory. For candidates with
-`created_at`, it orders by status,
-normalized UTC-microsecond creation time, then item ID, matching the store's
-ready-page order. Legacy candidates without timestamps remain included after
-timestamped peers of the same status in item-ID order; `ordering_fallback_count`,
-`ordering_complete`, and per-row `ordering_fallback` make that limitation
-visible. Candidate coverage remains separate from ordering completeness, and
-`runtime_parity=false` because this bounded-slice projection is not full runtime
-readiness. The development queue converter,
-replay view, bounded-slice readiness projection, and verification gate are
-preparation, not a runtime switch or dual-write path. Completion requires an explicit,
-verified cutover to the declared work queue and deletion of the dedicated
-lifecycle implementation. The product's own `vcs_publish` and `vcs_dispose`
-merge paths require an accepted human `GO <branch>` approval bound to the
-exact code digest; this work does not use those tools. Within the product,
-reviewer approval alone publishes nothing. This host's external publisher
-moves reviewer-approved snapshots to `ci_branch` under its own rules; CI plus
-the verified cutover are the evidence. The operator promotes a green
-`ci_branch` and installs or applies shipped conversions after the work is done.
+## Stage 3 status
 
-Stage 3 must also preserve the documented operator CLI capabilities.
-`mizu work-items PROJECT` provides paged open/closed inventories, change scans,
-event-delivery summaries and full-history audit; each closed row also carries
-exact per-role terminal-event receipt states in `event_acknowledgements` (see
-the [work-item view operator guide](operations.md#work-item-view-read-only)).
-The operator-authorized `mizu work-items open` command reopens a blocked item
-using its expected revision and a reason. `mizu status PROJECT` also displays
-store-backed `blocked_work` and `work_order` freshness from `Project.status()`;
-preserve those status diagnostics too. On frozen roots see the
-[operator guide](operations.md#work-item-view-read-only) for the distinction
-between unavailable native status and retained inventory. The preparation-only `work_ready`
-`wait_outcomes` summary covers only role-visible wait-bearing candidates in the
-supplied catalog and keeps `source_coverage_proved=false`;
-`capacity_wait_outcomes` separately counts pending and unsupported waits among
-role-held doing waiters in that catalog, not the store-backed
-`held_pending_waits` result. Neither replaces the store-backed `blocked_work`
-view (see the [projection
-contract](../examples/development/README.md#work-ready-projection-contract)).
-Queue-backed `work_view.py` delivery facts record queue reads, not terminal-event
-acknowledgements. Delivery can show whether a role read one specific terminal
-event; it cannot show whether the read led to a completed unit, which roles
-subscribe to that status or source route, or the role's pending and acknowledged
-event counts. A queue-backed `event_delivery` therefore requires a separate
-host-recorded terminal receipt fact; reinterpreting delivery or the `work`
-thread cannot produce the store's summary. An exact queue receipt would be
-one host-authored message per role and terminal event, carrying the role, the
-exact `work_item:<id>:<rev>` identity, the digest of the canonical replayed
-terminal payload and the acknowledgement time. The host writes it only after a
-successful finish, for a role whose configured subscription and source route
-match that event; queue read access is not that route. A reader matches
-receipts to replayed terminal events by exact identity and digest and applies
-the role's current configured subscription and source when selecting events,
-so a receipt that persists through a later unsubscribe or source change does
-not keep an unmatched event in that role's count. A missing receipt is pending,
-never acknowledged. Malformed or ambiguous receipts—a matching identity with a
-wrong or stale binding, duplicate receipts, or an event the replay cannot
-establish—refuse the report as unsupported with incomplete coverage, never as
-pending; queue
-delivery stays a separate read fact. The schema and reader are defined in userland
-(`examples/development/work_receipts.py`); the reader digests the exact
-compact UTF-8 JSON terminal body, labels its result
-`replayed_terminal_events_only` with `source_coverage_proved=false`, and
-writes nothing. Its read-only CLI takes bounded terminal, receipt and role
-JSON/JSONL inputs and exits nonzero when the report is unsupported. Its `--plan
---acknowledged-at TIME` mode (and `plan()`) emits only the exact missing receipts for
-current lanes, labels the result `missing_receipts_for_current_lanes` with source coverage
-false, and writes nothing; the host still owns writing them. The same replay exposes
-`work_view.terminal_rows` and the read-only `work_view.py PROJECT
---terminal-rows [--pages N]` mode, which prints one JSONL row `{payload, creator}` per
-exact terminal chain for the receipt CLI; continued transitions are proven through the
-queue query before any row is emitted, and an inventory-only closed projection has no
-exact terminal event and yields no row. The host write point
-belongs to the finish path and is not part of this evidence slice. The
-queue-backed
-`examples/development/work_view.py` is a read-only proof reader, not a
-replacement for the complete interface. Its `--item` mode replays one exact
-indexed thread without scanning the queue, and `--catalog` exposes advisory
-indexed candidate evidence without proving source-wide coverage. `--deliveries`
-in `--item WI_ID` mode reports only the operator's per-event delivery booleans
-for that thread. `--deliveries-for PRINCIPAL` requires both `--deliveries` and
-`--item WI_ID`; it reports the same exact thread's target-principal delivery
-booleans only when the configured `work` queue `delivery_audit` policy
-authorizes the operator-target pair and both principals have queue `read`.
-`--delivery-audit` reports the operator's own facts plus each configured
-authorized target for that one exact thread, refusing the full report if any
-target is unavailable. Its coverage is limited to the selected thread and
-configured targets; it does not claim source-wide delivery or acknowledgement
-coverage. `--global-delivery-audit` is the bounded global counterpart over the
-complete `read_global_messages`/validated replay already bounded by `--pages`:
-it keeps the replayed `items` and reports exact per-event delivery facts for
-the operator plus all configured authorized `delivery_audit` targets for that
-same replayed history, with `coverage: replayed_history_events_only`,
-`replay_page_budget`/`replay_event_count` and `source_coverage_proved: false`,
-never claiming acknowledgements. The opt-in `--summary-only` flag is valid
-only with `--global-delivery-audit`, whose `--pages` budget remains 1-64: it
-reuses the same bounded replay and
-delivery validation, omits `items` and all per-event arrays, and returns only
-`global_delivery_summary` with the same coverage labels plus actor
-`delivered_count`/`not_delivered_count` and a configured-order `targets` list
-containing each target name and matching counts, still claiming no
-acknowledgement. `replay_page_budget` is the requested
-`--pages` bound, not pages consumed.
+Native work-item deadline waits are retired. Stored deadlines are inert
+history, not timers. The [offline migration](../examples/development/README.md)
+replaces current deadlines with delayed messages on `<holder>_reminders`,
+preserving `at` as `deliver_at` and merging wait smoke pins into the item.
+A blocked item without a wait remains visible. A reminder wakes its reader
+through the queue, not a work token, and never resolves the item.
 
-`--global-delivery-audit --audit-limit N [--audit-cursor TOKEN]` instead reads
-one descending `work` page (N = 1–64 raw rows; no `--pages` or `--summary-only`).
-Each distinct item on the page gets one bounded indexed thread replay through
-the same fence. `global_delivery_window` reports only page rows selected by
-that replay, **not** seals or superseded candidates. It includes `actor`,
-`authorization`, `coverage: validated_window_history_events_only`,
-`source_coverage_proved: false`, `replay_event_count`, operator `events`
-(`item`, `id`, `delivered`, ascending sequence within the page) and matching
-`targets` in configured order. After read preflight, each selected event costs
-one non-consuming `delivered` point read per principal, without the one-shot
-report's full delivery-relation cross-check.
-
-Resume with `next_cursor` and the same `--audit-limit` while `has_more`, even
-if `events` is empty. As in `--changes`, the advisory outer cursor binds
-`after`, `fence` (`high_water`), work content `generation`, `view_at`, position,
-native continuation and `limit`, plus a digest of the exact ordered audit targets.
-Reuse it verbatim. Invalid or stale cursors, changed targets, unavailable reads
-or invalid replay refuse the page without JSON. Retry from the last successful
-cursor or restart without one to resync. `window_complete` marks only exhaustion
-of this queue window; its checkpoint picks up later appends. Work rows stay
-pinned during a scan, but delivery has no exposed generation: facts are live,
-not atomic, and can change on retry. Restart from scratch to refresh old rows;
-new deliveries alone do not advance the work sequence. No source coverage,
-acknowledgement, parity or cutover is established.
-
-The separate opt-in `--inventory-summary` flag is valid
-only without any other view flag (`--pages` alone may accompany it): its
-explicit positive `--pages` budget may exceed 64 while `--pages` × 512 remains within the
-cursor-loop integer range. It reuses the same complete full-history replay and
-validation as the default full-history view,
-then omits `items` and all per-event arrays and returns only `inventory_summary`
-with `coverage: replayed_work_items_only`, `source_coverage_proved: false`, the
-requested `replay_page_budget`, `item_count`, and `status_counts` holding
-one entry for every declared status (including zero counts), still claiming no
-acknowledgement or delivery. Counts agree exactly with the detailed view. In
-particular `--status` cannot be combined with it: filtering stays a detailed-view
-concern. Delivery facts run one complete bounded non-consuming `deliveries`-relation scan per `exists`/`not_exists` partition
-and principal with no per-chunk `seq` filter; each scan's page bound is
-`ceil(2*history_rows/64)` from the exact history row count and the 64-row
-metadata page bound (one outer plus at most one delivery lookup row per history
-row against the 64-examined-row bound; metadata-only responses stay below the
-byte cap). Every scan row is checked against the same complete raw
-`read_global_messages` history (including validated seal rows) and facts are
-projected only for the replayed selected events, with the same read-only
-point-lookup cross-check shared with the selected thread; every target is
-preflighted and any incomplete,
-ambiguous, mismatched or unavailable evidence refuses the whole report. Reads
-stay non-consuming. The opt-in `--thread-audit` mode reports a body-free summary for one
-exact indexed thread: current revision/status, event ids/sequences/refs/kind/revision/status,
-and the direct seal id when present. Its `coverage` is `selected_thread_only`,
-`source_coverage_proved` is false, and an empty exact index result does not
-prove source-wide absence. It does not record delivery, report acknowledgement,
-repair history, or change state. When predecessor refs do not extend a native
-thread or live sealed chain, the refusal identifies the offending queue
-sequence and message id without exposing its body; this is a narrow diagnostic,
-not the full store-backed audit/repair interface. The global full-history and
-`--status` views use the same bounded, non-consuming `query_queue` pagination (512 work
-rows per `--pages` budget page, with at most 512 query pages of up to 64 rows
-and subject to the 256 KiB response limit, plus stable-view and cursor-chain
-checks) and likewise record no delivery. The
-selected-thread audits use metadata-only lookups; the global view selects
-message bodies for replay. Neither kind of view proves source-wide delivery or
-acknowledgement coverage. Consequently,
-`work_view.py` still does not provide the full store-backed CLI inventory,
-source-wide event-delivery and complete acknowledgement summaries, or audit/repair
-interface. `work_view.py --status` returns status-filtered rows from its
-bounded full-history replay labeled `coverage: replayed_work_items_only`,
-`source_coverage_proved=false`, and `replay_page_budget` (the requested
-`--pages` bound, not pages consumed); it is not
-a status-indexed page of closed items, and its scan cost follows retained
-history. The fast `--item` mode replays one exact known thread; the `work`
-queue exposes only its `item` query index, while `work_catalog` is an advisory
-active-candidate index. The separate `--inventory-summary` is aggregate-only
-(`replayed_work_items_only`, `source_coverage_proved=false`): it reports
-counts, not closed-item rows. These modes do not provide the store-backed
-paged closed inventory: the full-history path must replay history, while
-the fast item and catalog lookups cannot discover unknown closed IDs. The store-backed `mizu work-items PROJECT --changes` scan remains authoritative;
-no queue-backed view replaces it and parity/cutover are not established. The
-advisory `work_view.py --changes [--change-cursor TOKEN] [--limit N]` mode is a
-pre-cutover page-local incremental current-item view built on the published
-bounded `seq` window/`high_water`/`generation`. Each response scans one bounded
-global page (`seq > after`, `seq <= INTEGER_LIMIT`, `limit` rows) under a fixed
-fence; in-progress pages resume via the native continuation. The versioned
-outer cursor carries the prior watermark, fence, content generation, pinned
-view time, last sequence, continuation and limit. Completed checkpoints retain
-the generation, so retroactive changes between polls fail closed; resync cannot
-recover expired queue gaps. Coverage is checked incrementally per page, and
-each event is probed through the exact `body.item` index to emit only the
-latest event in the window. Selected threads and work-queue dependencies replay
-through the same fence and original visibility time; rows that become due
-later fail closed. Other queue facts used in replay are not one atomic
-cross-queue snapshot. Items contain only the validated current projection,
-including terminal items, in descending event sequence. `has_more` follows the
-native continuation even when a page coalesces to no items; `window_complete`
-marks exhaustion; this view never computes or reports a total. Appends above the
-fence belong to the next poll; identical in-progress cursors return identical
-pages, and resuming requires the same `--limit`. The outer cursor is advisory
-and unauthenticated; malformed or generation-stale cursors fail closed, but a
-manually altered completed checkpoint may select a different watermark. Reuse
-emitted tokens verbatim and never treat them as proof of source coverage.
-Coverage is page-local with `source_coverage_proved=false`; the store-backed scan remains
-authoritative, and this view claims no parity or cutover. Queue-level work-message
-replacements are not yet projected: any selected `replaces` or `replaced_by`
-fact refuses the whole page, including a fresh window, rather than returning a
-superseded item as current. The explicit read-only
-`work_view.py --changes --integrity-audit [--change-cursor TOKEN] [--limit N]`
-mode reuses that same fixed-fence cursor and bounded page scan but, instead of
-emitting current projections, validates each latest item thread in the page
-independently: a per-item full-replay failure or an individual replay-query
-denial without continuation/fence evidence is collected as a thread validation
-failure (never labeled proven corruption) while the scan continues with the
-other latest items in the page. A denied continuation, malformed or incomplete
-global page, cursor or generation/fence/view change, and other page-level
-evidence failures still refuse the whole report. The report carries only
-page-local `checked`/`validated`/`failed`
-item ids with bounded error diagnostics, `source_coverage_proved=false`, no
-consistency claim, and the same `next_cursor`/`window_complete` for resumption
-with the same `--limit`. It records no delivery facts and changes no queue state.
-
-A bounded query using the shipped `work` declaration represents a removed row
-only as a tombstone with `seq`, `id`, `removed_by` and `removed_at`, without
-`body.item` or message; a not-yet-due row exposes `deliver_at` while the body
-and message are null. The queue sets `retain_days=0` but leaves
-`operation_retain_days` at its 30-day default, after which removal facts may
-expire once live dependencies end. The queue also permits removal by `host`
-and `operator`, so a resync after such loss cannot prove missing work. No
-kernel extension or cutover is implied.
-
-The operator-only `--open-requests` mode requires one exact `--item`
-and uses only the declared `work_open_requests.body.item` index, with an exhaustive
-stable-view non-consuming query bounded by `--pages` (default 64, maximum 64).
-It validates every live operator request against that exact item and the
-query's stable `view_at`: `deliver_at` may be absent or at/before that time. A
-scheduled request whose deadline has passed is valid and listed; if a request
-is not yet due, the view refuses the entire report. Wait until its `deliver_at`
-time and rerun; do not remove or resubmit it. The view reports request ids,
-sequence/time, expected revision and reason, plus the
-request's deterministic result id and any live result bound to that request.
-It also returns `thread_found` and the current revision/status from that exact
-replayed thread when present; false/null means no thread was observed in that
-read, not source absence. Current state does not establish that a separate
-result was written. When a thread is present, refusal results carrying
-`observed_rev` must name a revision in its history; `nonblocked` must match a
-nonblocked status at that historical revision. Valid historical refusals remain
-visible after later thread advances. Without a thread, `result_state: live`
-means a live request-bound result was observed; its refusal outcome and
-`observed_rev` are not verified against history. The
-`missing` refusal outcome and an exact-index miss do not prove historical or
-source absence. A missing result is
-reported only as `result_state: not_present_at_read`, never inferred to be
-pending or absent from the source. The report uses
-`coverage: exact_item_request_index_only` and `source_coverage_proved: false`;
-removed, delayed, malformed, mismatched or
-unexhausted evidence refuses the whole output. Request-index, result and work
-thread observations are non-consuming but not atomic; rerun before acting. The
-mode does not submit, acknowledge or remove messages, or change work state or
-runtime authority. The separate operator-only `--open-request-result REQUEST_ID`
-mode reads one exact live open request and its deterministic result id,
-replaying the request's exact work thread. It validates the exact request/result
-binding. When the replayed
-thread is present, a refusal carrying `observed_rev` must name a revision in
-that history, and `nonblocked` must match a nonblocked status there. A later
-thread advance does not invalidate a valid historical refusal. If no thread
-is found, `result_state: live` means a live request-bound result was observed;
-its refusal outcome and `observed_rev` are not verified against history. The
-`missing` refusal outcome, `thread_found: false`, and
-an exact-index miss do not prove historical or source-wide absence. It reports
-the request item/revision, current thread revision/status
-when present, and either a live request-bound result summary or
-`result_state: not_present_at_read`; the latter is not an inference of pending
-work or source absence. Coverage is limited to those exact ids and the selected
-thread, with `source_coverage_proved: false`. The bounded work/request/result
-reads are non-consuming but not atomic; missing or removed requests and
-removed/malformed results fail closed without JSON. It does not submit requests,
-acknowledge/remove results, or change work state or runtime authority.
-Before removing these store-backed CLI projections, provide queue-backed or
-other userland equivalents for operator capabilities and define integrity
-auditing over replay (the queue path
-has no current-state index to repair); do not silently drop the documented
-inventory, diagnostics or authorized reopen capability. The queue work grant
-includes `operator`, but live replay still refuses native rows not authored by
-`role:worker`. The example implements a separate authenticated blocked-to-open
-[request and result](../examples/development/policies/messages.md#work_open_requests)
-that the worker applies at the exact expected revision. The separate userland
-`examples/development/submit_work_open_request.py` submits one request to the
-configured `work_open_requests` queue as `operator`, with an explicit 32-hex
-request id for byte-identical retries. It reuses the shared
-`work_open_requests.request_body`/`check_request_id` validation, appends to
-only that queue through the configured project store, and reports submission
-without claiming the item reopened; it does not write `work`,
-`work_open_results` or the dedicated store. The existing operator command
-still writes to the dedicated store, and queue authority is unchanged. Queue
-wakes cannot target the operator principal; the example result can be read
-explicitly.
-
-Stage 3 must also preserve the project-level `work_item_wait_resolution`
-choice (`reopen`, default, or `manual`), currently consumed by the generic
-kernel's `work_item_resolution.reconcile`. The development example carries this
-choice in `examples/development/work_policy.toml`; after cutover, the
-userland work-wait reconciliation policy owns it, not the generic kernel. The
-parity gate uses the same eligible holder and exact proven wait in both modes:
-`reopen` appends the evidence-bearing transition while preserving holder and
-scope; `manual` leaves the item blocked for explicit holder action. Read-only
-projections and signal/result delivery or acknowledgement must not change
-status. A migration that drops either mode or changes the default is incomplete.
-
-Stage 5 is **not complete**. Three slices have been delivered: the
-`[vcs] default_branch` policy removed the hardcoded `"main"` literals from
-kernel behaviour, the `ci_head_state` prompt facts moved to an observation
-driver, and the opt-in `ci_summary` aggregates moved to their own driver. Those
-deliveries are verified on their own scope, but they do not delete the
-dedicated VCS/CI code. Stage 3 owns the complete work-wait contract. The
-development policy and `work_view.py` encode holder proofs for `code_change`,
-`object_resolved` and `outside_fact`; receipt-backed `ci`, `publication_ci`
-and `proposal_merged` waits use exact result messages. These helpers remain
-preparation only: `work_wait_results.py` has no runtime caller, `daemon_runtime`
-still invokes the store-backed CI and proposal poll paths, and
-`work_item_resolution.reconcile` still reads `Project.work_items` to reopen
-blocked `code_change`, `object_resolved` and superseded `publication_ci` waits.
-The dedicated store's `object_waits` checks new `object_resolved` edges for
-cycles and refuses unavailable traversal; it proves a target missing only
-with a complete item index and no history. Separately, resolution evidence
-binds the target's selected terminal revision, state and canonical digest
-(including exhausted retirement). Replaying that historical proof is not a
-registration check.
-
-The queue-side `examples/development/work_object_waits.py` registration helper
-is used by the example writer. It replays targets through
-`work_view.project_thread` using exact `work.body.item` queries plus the exact
-`work_lineage.body.source_event` index needed for continuation proofs, and
-follows current blocked and held doing waits with exact work-item subjects. Continued
-items remain active and cannot make an object wait due. Callers supply the
-`object_wait_chain_limit` development policy (default 64 target hops) as
-`max_hops`. Self-edges, cycles, malformed active work-item waits, missing or
-unreplayable targets, and exhausted bounds refuse the whole check. The reads
-are non-consuming, not atomic across threads, and do not append a wait or
-change status.
-
-The operator-only `work_view.py PROJECT --item WI_ID --object-wait-liveness`
-mode calls `work_object_liveness.py` to observe a blocked work-item waiter
-and its target through bounded, exact work-item and continuation-proof index
-replay. A validated `continued` target remains pending. It returns just the
-project and an `object_wait_liveness` status and reason: a validated `done` or
-`dropped` target is `due`, another validated state is `pending`, and an empty
-exact target index is `unknown`, not proof of source absence. Invalid or
-unavailable evidence refuses the observation. This read-only, non-atomic
-diagnostic is neither a registration cycle check nor a historical resolution
-proof. It has no runtime caller, does not reopen or wake work, and does not
-extend the no-wait
-readiness projection. The dedicated store still owns live registration and
-resolution. The operator-only `work_view.py PROJECT --item WI_ID
---outside-fact-liveness` mode calls `work_outside_fact_liveness.py` to observe
-one validated blocked `outside_fact` waiter against its named queue. It replays
-that waiter through the exact `work` item index, then queries only the named
-queue through its exact `body.outside_fact_digest` index for the SHA-256
-digest of the exact UTF-8 `observation`. A queue is supported only when the
-project declaration has a string `body` field and indexes the digest field;
-the shipped `proposals` and `notices` declarations opt in. Other queues are
-`unknown` (`unsupported_queue`) without scanning. Writers make
-a message discoverable by storing `outside_fact_digest` alongside `body` as
-the 64-hex SHA-256 of the exact UTF-8 `body` text (for example
-`python3 -c "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode('utf-8')).hexdigest())" "text"`);
-the digest keeps the index fixed-size and is optional: indexing raw `body`
-would cost 733,184 extra bytes for 20 repeated 16-KiB bodies, so `body` itself
-is never indexed. The diagnostic verifies the verbatim `body.body` text after
-the digest lookup; a missing or mismatched digest, or a body mismatch, yields
-`unknown` without proving source-wide absence. It returns just the project and
-`outside_fact_liveness`: `due` (`single_due_match`) with the exact message id
-only when exactly one due live `host`/`operator` message matches both digest
-and verbatim body, otherwise `unknown` (`no_live_match` for no match,
-delayed/pending, removed, missing or mismatched digest, body mismatch,
-role-authored only, or empty index; `ambiguous_match`; `unsupported_queue`).
-`unknown` never proves the source lacks the fact, including when the digest is
-absent. Both reads are bounded (64 pages of up to 64 rows), non-consuming, and
-not atomic across queues; the candidate is diagnostic only, not truth or a
-resolution proof, and implies no status, wake, readiness, or runtime-authority
-change. Invalid or unavailable evidence (including an unreadable observation
-query) refuses the output. The separate `examples/development/work_wait_resolutions.py`
-planner turns a validated terminal target into the exact worker resolution
-transition (`open`, preserved holder and scope, `mizu:wait-resolution-v1`,
-wait digest, terminal revision/state/digest evidence and canonical proof
-bundle) without appending it. It uses the same exact index reads and refuses
-absent, nonterminal or malformed threads. It also requires an appendable
-selected tail: worker-authored tails and directly sealed converted tails pass
-this guard, while an unsealed host-authored archival tail is refused. This
-check is separate from liveness, which may report a terminal target without
-implying that the waiter can be extended. A later append still relies on replay
-to validate it; the planner has no runtime caller and changes no status.
-The separate `examples/development/work_outside_fact_resolutions.py` planner
-turns a validated blocked `outside_fact` waiter with a currently matching single
-due live `host`/`operator` candidate into the exact worker resolution transition
-(`open`, preserved holder and scope, `mizu:wait-resolution-v1`, wait revision and
-canonical digest, `{queue, message_id}` evidence and canonical proof bundle with
-refs `[current wait-event id, candidate id]`) without appending it. It reuses the
-same bounded exact-index waiter replay and digest-index liveness, requires a
-declaration-backed `body.outside_fact_digest` index, and refuses `unknown` liveness
-(absent, ambiguous, delayed, removed, unsupported or malformed evidence), a
-non-blocked or holderless waiter, or an unappendable tail. The operator-only
-`work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan` mode displays
-that candidate with the validated `work_item_wait_resolution` setting (`reopen` or
-`manual`); under `manual` it still prints the no-write candidate without applying it.
-The plan is neither external truth nor proof until appended and queue-replayed; the
-planner has no runtime caller and changes no status, wake, readiness, or authority.
-The operator-only `work_view.py PROJECT --item WI_ID --wait-results` mode calls
-`examples/development/work_wait_result_views.py` to report current live result
-candidates for one held `blocked`/`doing` receipt wait (`ci`, `publication_ci`, or
-`proposal_merged` with holder `role:worker`). It replays that waiter through the exact
-`work` item index, then queries only `work_wait_results` through its exact
-`body.wait_event` index for the current wait-event id (16 rows, 16 pages, exhaustive,
-stable-view, non-consuming). Each candidate is checked with
-`work_wait_results.validate_result` against the exact replayed wait event and holder;
-duplicate result kinds are refused. For each candidate it also queries only
-`work_wait_result_acks` through its exact `body.source_id` index (at most 16 rows in
-16 pages, exhaustive, stable-view, non-consuming, including removed rows). A live
-receipt must be host-authored with the exact acknowledgement schema, `source_queue`
-`work_wait_results`, `source_id` equal to the candidate id, refs `[candidate id]`,
-source and refs digests matching that candidate, the exact worker ack token and its
-`token[:32]` row id, a valid timestamp, no delayed delivery, and principal
-`role:worker`. Removed, malformed, duplicate, unexhausted or inconsistent acknowledgement
-evidence refuses the whole output.
-
-The view returns the current `wait_event`, `wait_kind`, `holder`, and live `candidates`
-(each `{id, kind, observed_at, source_digest, detail, acknowledgement}`, possibly empty)
-with `coverage: exact_current_wait_event_only`. Each candidate's `acknowledgement` is
-`{status: live_receipt, receipt, principal}` when its exact live receipt is verified,
-or `{status: no_live_receipt_observed}` otherwise. Aggregate
-`acknowledgement_proved` is true only when at least one candidate exists and every
-current candidate has a verified live receipt; false and `no_live_receipt_observed`
-never prove historical non-acknowledgement. `source_truth_proved`, `delivery_proved`,
-`resolution_proved`, and `historical_coverage_proved` remain false; the view covers
-only current live candidates for this exact wait, not removed or prior results. It never
-calls `message_read` (which would record delivery) and never writes, removes,
-acknowledges, wakes, or changes status, readiness, runtime, store, or authority. The
-work, result and acknowledgement observations are not one atomic snapshot; concurrent
-waiter changes can stale candidates, so rerun before any separate action. The
-`operator` read grants on `work_wait_results` and `work_wait_result_acks` support this
-inspection; it uses non-consuming `queue_query`, while other queue/message reads still
-record delivery. `host` remains the sole appender; the existing separate `operator`
-removal grants are unchanged and unused. No Stage 4/5/7 cutover or `src/mizu` change
-follows from it.
-
-Previously stored waits the current policy no longer evaluates remain bounded
-inert history (4096 bytes) and diagnose as `unknown`; new registrations are
-strict. Queue policy must not infer resolution or accept results for an
-unsupported wait kind.
-Result delivery and acknowledgement remain store-coupled too: `engine_dispatch`
-invokes `ci_waits.delivery` and `proposal_waits.delivery`, `unit_finish` validates
-selected wait tokens, and `engine_run` commits those acknowledgements through
-the result modules after successful completion. A queue-backed producer alone
-does not migrate this consumer path. `Project` constructs `WorkItems` and runs
-`work_item_events.index_roles` at startup and on role changes so newly
-subscribed roles can discover earlier terminal events; queue retention and
-references must preserve that history without the store side index. The same
-sidecar implements per-role terminal subscriptions: `work_item_events` is
-empty by default and selects `done`/`dropped`, `work_item_sources` selects
-`own`/`any` (default `own`), and `work_item_events_limit` bounds delivery
-(default 10; configurable from 1 to 100). `role_admission` checks for pending
-events, `engine_dispatch` adds role/payload-bound tokens, `unit_finish` validates
-selected tokens, and `engine_run` writes acknowledgements only after a durable
-successful result. Queue message delivery is not that acknowledgement; preserve
-the filters, bounds and separate post-success receipt without coupling it to
-item status.
-Other store-backed wait surfaces remain: `context_vcs_request_tools` registers
-request-covered CI waits; `context_vcs_read_tools` derives wait diagnostics;
-`role_admission` probes due receipt waits; and `storage.py` plus
-`publication_retention.py` preserve snapshots and publication receipts
-referenced by work-item histories. Queue equivalents must retain the exact
-wait-event and receipt bindings; this inventory is not proof of global
-coverage.
-Before cutover, verify exact queue/snapshot evidence for each active wait kind
-and complete full-source catalog coverage. This gate includes non-poller paths:
-`work_order` still reads `Project.work_items` for the open-order and ready
-projections used in prompts, while readiness, admission, CLI/finish and
-retention paths also remain store-backed. The role-facing `work_items_*`
-handlers (`work_item_operations` through `ContextWorkToolsMixin`) and operator
-`mizu work-items` command still read or mutate the store. Role reads include
-closed and by-ID history; role reopening requires the `work_items_reopen`
-capability and `completion_evidence.reopen_roles`. The CLI exposes
-inventory/change pages, event-delivery summaries, audit/repair and authorized
-operator reopening. The shared-store audit also invokes
-`check_job_index.audit` when the `check_jobs` domain exists, and `--repair` can
-rebuild that index; keep check-job auditing with its own owner if the work-item
-CLI is split. Conversion and proof-view examples do not by themselves replace
-those capabilities; the cutover needs bounded queue history/replay
-audit, operator management and policy-granted equivalents for role reads and
-transitions. Imports also keep the store module coupled: `protocol` and
-`unit_finish` use item schema/page limits; `work_order`, `object_waits` and
-`work_item_resolution` use lifecycle tokens or history/revision helpers;
-`ci_waits` and `proposal_waits` import timestamp, path or revision helpers.
-`check_job_index`, `ci_ancestry` and `host_records` borrow a page cap or
-directory validator. Move item-specific rules with queue/userland ownership
-and generic helpers to their owner; leave no dependency on `work_items.py` after
-cutover.
-`services.event_watches` also watches legacy `work-items` and `waits` paths as
-coarse wake hints; those hints do not establish a due event. `daemon_runtime` also reads
-`work_item_waits.next_deadline(Project.work_items)` to wake at the next future,
-role-visible deadline. `work_order` captures per-role deadline delivery
-tokens keyed by item ID and revision for the opening page; `engine_run` commits
-them to finish progress as delivery acknowledgements. The `ready_work_read`
-tool in `context_grant_read_tools` calls `WorkItems.page_ready`; this
-non-consuming observation is not opening-page delivery and does not retain
-signatures, consume wait-resolution tokens or advance prompt high-water. Its
-queue equivalent must also be non-consuming. Separately, queue delivery must
-preserve deadline identity and recheck the due time and current item revision;
-neither a wake nor its receipt resolves work status. Cutover must replace the
-store-path hints with declared queue wakes while preserving exact admission
-checks. These live consumer paths must use declared queue views and wakes, or
-be replaced with userland equivalents before the Stage-3 authority switch.
-The Stage-6 `work_order` deletion entry is only final removal of its kernel
-special case; it does not permit a runtime reader to retain a work-item store
-dependency after Stage 3. Likewise,
-`smoke_retention.collect_refs` replays work-item chains and retirement sidecars
-to pin item `smoke_refs` and `wait.smoke_refs` for nonterminal items.
-`engine_run` invokes `maintain_automatic_smoke_retention` as best-effort run
-maintenance, so this is a live retention path, not only an operator conversion
-utility. Its live pin calculation must use the declared queue or a userland
-equivalent before Stage 3 cutover; Stage 7's removal entry is final cleanup,
-not a deferral of this store dependency. The development example now includes
-`work_smoke_refs.collect_refs`, a pure projection over an exhausted validated
-global (`item=None`) work catalog; the result carries an explicit `item_filter`
-marker, and filtered per-item views are refused before applying the same
-active-item, item/wait occurrence, pair, and budget rules. It is not connected
-to runtime retention and does not replace the
-store-backed live path or authorize cutover. After cutover, existing CI/VCS pollers
-may remain only as queue-backed producers of receipt-bound messages referring
-to the exact wait event; they must not read or mutate the dedicated work-item
-store. This producer boundary has a named end in Stage 5, when declared driver
-operations replace it. The `ci_*` modules, publication-state
-projection through reviews in `unit_prompts.py`, `GO <branch>` title parsing
-and the pull-request model in `vcs` still make Stage 5 incomplete. Green CI on
-a narrow slice establishes that slice only, never the whole stage. The
-head-state CPU receipt is a generic wake-path control; stage 5 additionally
-needs a matched changed-case measurement with a configured CI branch, a role
-that receives the fixed key, witnessed rows on both paths and driver-child CPU
-accounting (see the stage-5 row below and the retained evidence).
+The dedicated ledger still owns work, other waits, completion and readiness.
+Conversion, replay and the isolated `work_action` driver do not transfer that
+authority. The queue examples below retain a `deadline` slice for rehearsal
+only; neither `work_ready.py` nor the example writer controls native timers.
 
 ## Why
 
@@ -859,7 +145,7 @@ not completion authorization: `work_view.py` validates proof format and digest
 but does not select the role's completion policy or verify retained snapshot
 acceptance/CI. The [development work policy](../examples/development/policies/messages.md#work)
 defines that contract; a queue-backed writer must enforce the same evidence
-bindings before cutover. The userland `work_writer.py` appends immutable seeds
+bindings before cutover. The rehearsal writer `work_writer.py` appends immutable seeds
 with the store's actor-scoped identity and converter validation, including
 string-only origins and retained-pair checks when smoke refs and a project root
 are supplied; an exact retry returns the committed queue timestamp. It appends
@@ -873,7 +159,7 @@ different retained snapshot without changing scope; repeating the same snapshot
 is refused, and the new exact snapshot remains the completion target. This
 verifies identity and code digest, not snapshot ancestry or CI acceptance. The
 writer also allows a stale carried binding to be replaced after a scope
-correction. It then appends one same-revision deadline,
+correction. In rehearsal it can append one same-revision deadline,
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, one doing-to-blocked transition carrying any of those waits in the same
 message, one transition resolving an inline blocked code-change, object,
@@ -903,7 +189,7 @@ The reader already accepts a terminal transition carrying its proof bundle in
 that same event and replays it as the archive transition plus completion pair;
 it also accepts a worker-authored dropped transition as its own completion,
 while an archived host chain still requires the separate completion message.
-The live writer now emits inline proof for done: holder attestation validates
+The rehearsal writer emits inline proof for done: holder attestation validates
 its evidence, and verified snapshot requires a prior live delivery binding, a
 trusted snapshot projection carrying the id, code digest and verification, and a
 caller-supplied trusted exact snapshot lookup confirming that id and code digest;
@@ -939,7 +225,8 @@ dedicated `work-items` directory moved aside:
 - object-wait liveness and resolution planning, and code-change resolution
   planning;
 - attested completion projection; and
-- ready selection for `deadline`, `object_resolved` and `code_change` waits.
+- rehearsal ready selection for `deadline`, `object_resolved` and `code_change` waits.
+
 Each returns the same supported result from the captured queue messages and
 snapshots. This is consumer independence from the
 store's current state, not source parity, completion authorization or a
@@ -1033,7 +320,7 @@ cutover.
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
-| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; a wait is either a delayed message or is reconsidered from a message referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
+| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
 | 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |
@@ -1055,6 +342,31 @@ after cutover, and ends when Stage 5 replaces it with declared drivers. That
 target is not yet the current authority: the dedicated
 `Project.work_items` ledger and its lifecycle code remain in use until the
 verified, approved cutover lands.
+
+Before removing the ledger, verify full source coverage and exact queue and
+snapshot evidence for every active wait. Unsupported history remains unknown,
+never proof. Cutover must preserve:
+
+- [Operator controls](operations.md#work-item-view-read-only): paged open and
+  closed inventories, changes, delivery and terminal receipt diagnostics,
+  `blocked_work`, `work_order` freshness, bounded full-history integrity audit
+  and repair of derived state. Keep check-job audit and repair with its owner.
+  Operator reopening requires the expected revision and reason; submitting a
+  [request](../examples/development/policies/messages.md#work_open_requests)
+  is not success. Preserve role history access and separate reopen grants.
+- `work_item_wait_resolution`: for the same eligible holder and proven wait,
+  `reopen` (default) records evidence and preserves holder and scope; `manual`
+  leaves the item blocked for holder action. Reads, wakes, delivery and
+  acknowledgement alone never transition work.
+- CI and proposal registration, dispatch coverage, observation, exact holder
+  admission and result delivery, including publication supersession and
+  configured strict-descendant proofs. Preserve terminal subscription filters,
+  bounds, history for new subscribers and separate post-success receipts for
+  selected events. Queue delivery is not acknowledgement.
+- Prompt, finish, scheduling and retention consumers, including snapshot and
+  publication references and live smoke pins. Later stages cannot defer a
+  ledger dependency. The operator owns conversion and promotion; product
+  publication and merge still require exact-digest human `GO <branch>` approval.
 
 ## End-state acceptance criteria
 

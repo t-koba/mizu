@@ -836,7 +836,7 @@ class WaitResolutionTests(Fixture):
             self.reconcile()
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_exact_ci_result_and_unrelated_wait_kinds_are_unchanged(self):
+    def test_exact_ci_result_and_unrelated_absent_wait_are_unchanged(self):
         from mizu import ci_waits
         item = self.block(kind='publication_ci')
         self.receipt(self.baseline)
@@ -848,11 +848,10 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), item)
         self.assertEqual(ci_waits.evidence(self.store, item), evidence)
-        deadline = self.store.create(actor='worker', idempotency_key='deadline', title='Deadline')['record']['work_item']
-        deadline = self.store.transition(deadline['id'], expected_rev=1, actor='worker', status='blocked',
-            wait={'kind': 'deadline', 'at': '2000-01-01T00:00:00+00:00'})
+        unrelated = self.store.create(actor='worker', idempotency_key='other', title='Other')['record']['work_item']
+        blocked = self.store.transition(unrelated['id'], expected_rev=1, actor='worker', status='blocked')
         self.reconcile()
-        self.assertEqual(self.store.get(deadline['id']), deadline)
+        self.assertEqual(self.store.get(blocked['id']), blocked)
 
     def test_exhausted_held_open_can_only_be_retired_by_its_holder(self):
         item = self.block()

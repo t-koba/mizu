@@ -243,9 +243,9 @@ SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 
 #: Work-item wait arguments; store-side normalization validates each kind.
 WORK_ITEM_WAIT_SCHEMA = obj({
-    "kind": {"type": "string", "enum": ["deadline", "code_change", "object_resolved", "ci",
+    "kind": {"type": "string", "enum": ["code_change", "object_resolved", "ci",
                                                  "publication_ci", "proposal_merged"]},
-    "smoke_refs": SMOKE_REFS_SCHEMA, "at": text(64),
+    "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},
                    ("type", "id")),
     "publication_id": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
@@ -530,9 +530,9 @@ DEFINITIONS = {
                               "attestation; inherited delivery does not count as proof. You do not "
                               "select the policy, and closing an item does not satisfy writer "
                               "finish verification.\n\n"
-                              "Choose a condition: new transitions to blocked require a supported "
-                              "observable wait. Use deadline with at (timezone-aware ISO timestamp), "
-                              "code_change, or a work-item or CI wait below. "
+                              "Choose a condition: new transitions to blocked may carry a supported "
+                              "observable wait or omit it. "
+                              "Use code_change, or a work-item or CI wait below. "
                               "For a terminal or impossible wait, move to "
                               "open with a reason before renewing it or moving through doing to "
                               "register another; terminal completion or drop still requires its own "

@@ -299,6 +299,7 @@ class Queue:
     expire_with_ref_targets: tuple[str, ...] = ()
     ack_queue: str | None = None
     generic_write: bool | None = None
+    independent_delivery: bool = False
     snapshot_refs: tuple[str, ...] = ()
     publication_refs: tuple[str, ...] = ()
     delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
@@ -405,6 +406,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                                "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
                                "expire_with_ref_targets", "ack_queue", "generic_write",
+                               "independent_delivery",
                                "delivery_audit", "snapshot_refs", "publication_refs"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
         read = _principals(spec.get("read"), f"{where}.read")
@@ -423,6 +425,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         generic_write = spec.get("generic_write")
         if "generic_write" in spec and type(generic_write) is not bool:
             raise ConfigError(f"{where}.generic_write must be a boolean")
+        independent_delivery = spec.get("independent_delivery", False)
+        if type(independent_delivery) is not bool:
+            raise ConfigError(f"{where}.independent_delivery must be a boolean")
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -494,6 +499,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
                              ack_queue=ack_queue, generic_write=generic_write,
+                             independent_delivery=independent_delivery,
                              delivery_audit=_delivery_audit(spec.get("delivery_audit"), f"{where}.delivery_audit", read))
     for name, decl in result.items():
         ack = decl.ack_queue
@@ -3332,13 +3338,16 @@ class QueueStore:
         return tuple(runs), gates
 
     @staticmethod
-    def _skip_to(index: tuple[tuple, tuple], seq: int, stamp: dt.datetime) -> int:
+    def _skip_to(index: tuple[tuple, tuple], seq: int, stamp: dt.datetime, *,
+                 independent: bool = False) -> int:
         """Skip delivered, due messages starting at ``seq + 1``.
 
         A delivered message with a future ``deliver_at`` is a head-of-line
         boundary at this observation time, so the scan stops just before it.
         All other messages in a delivered run are due at every ``now`` and can
-        be crossed without changing what a scan sees.
+        be crossed without changing what a scan sees. With ``independent``
+        an opt-in independent queue skips delivered runs without gate
+        head-of-line checks: future rows never block later ones.
         """
         runs, gates = index
         for start, end in runs:
@@ -3346,6 +3355,8 @@ class QueueStore:
                 continue
             if start > seq + 1:
                 break
+            if independent:
+                return end
             for gate_seq, deadline in gates:
                 if gate_seq > end:
                     break
@@ -3420,7 +3431,10 @@ class QueueStore:
 
         ``cursor`` is only a page position; without it the scan starts at the
         retained prefix and skips messages already delivered to ``actor``.
-        ``unit`` names the consuming operation when delivery is recorded.
+        By default a future row ends the page (head-of-line); an opt-in
+        independent queue skips future rows instead, while an explicit cursor
+        keeps head-of-line history semantics. ``unit`` names the consuming
+        operation when delivery is recorded.
         """
         declaration = self._grant(queue, actor, write=False)
         if type(limit) is not int or not 1 <= limit <= PAGE_MAX:
@@ -3445,10 +3459,15 @@ class QueueStore:
             rows, delayed = [], False
             # Bound the page by rows returned, not by positions examined:
             # already-delivered rows are skipped and must never push a later
-            # undelivered message out of reach. The scan still stops at a
-            # not-yet-due message (head-of-line) and at the queue head.
+            # undelivered message out of reach. By default the scan still
+            # stops at a not-yet-due message (head-of-line) and at the queue
+            # head. An opt-in independent queue instead skips future rows so
+            # an earlier deadline never blocks a later due message; explicit
+            # cursor pages keep head-of-line history semantics and never
+            # expose a future body.
+            independent = declaration.independent_delivery and cursor is None
             while seq < head and len(rows) < limit:
-                seq = self._skip_to(index, seq, stamp)
+                seq = self._skip_to(index, seq, stamp, independent=independent)
                 if seq >= head:
                     break
                 candidate = seq + 1
@@ -3458,6 +3477,9 @@ class QueueStore:
                     seq = candidate  # replaced: never delivered, never a head-of-line gate
                     continue
                 if message is not None and not self._due(message, stamp):
+                    if independent:
+                        seq = candidate  # skip: no delivery, no body, no gate
+                        continue
                     delayed = True  # head-of-line: no page may cross it
                     break
                 seq = candidate
@@ -3499,7 +3521,8 @@ class QueueStore:
 
         The scan starts at the retained prefix, skips gaps and messages already
         delivered to ``actor``, and ends at a not-yet-due message (head-of-line)
-        or the queue head. A delivered prefix is skipped, not counted, so it
+        or the queue head. An opt-in independent queue instead skips future
+        rows to the head, so an earlier deadline never blocks later due rows. A delivered prefix is skipped, not counted, so it
         cannot hide a later undelivered message. By default, ``messages`` holds
         the oldest ``newest`` (0..PAGE_MAX) counted messages. With
         ``prefer_unnoticed``, messages without a valid prompt notice are selected
@@ -3520,9 +3543,13 @@ class QueueStore:
         count, rows, noticed = 0, [], []
         # Count undelivered messages, not examined positions: a delivered
         # run of any length cannot hide the next undelivered message.
-        # A not-yet-due message still ends the contiguous run (head-of-line).
+        # By default a not-yet-due message still ends the contiguous run
+        # (head-of-line). An independent queue skips future rows instead so
+        # an earlier deadline never hides a later due message; skipped rows
+        # are neither counted nor exposed.
+        independent = declaration.independent_delivery
         while seq < head:
-            seq = self._skip_to(index, seq, stamp)
+            seq = self._skip_to(index, seq, stamp, independent=independent)
             if seq >= head:
                 break
             candidate = seq + 1
@@ -3531,6 +3558,9 @@ class QueueStore:
                 seq = candidate  # replaced: as a read, skip it without gating
                 continue
             if message is not None and not self._due(message, stamp):
+                if independent:
+                    seq = candidate  # skip: no count, no body, no gate
+                    continue
                 break  # head-of-line: a read stops here too, so do not cross it
             seq = candidate
             if message is None or not self._awaits(declaration.name, candidate, actor):
@@ -3574,14 +3604,18 @@ class QueueStore:
         index = self._skip_index(declaration.name, actor, head, stamp=stamp)
         # Scan to the head, stopping at the first not-yet-due message. A long
         # delivered run is skipped, not counted, so it cannot hide a wake.
+        # An independent queue skips future rows instead of stopping.
+        independent = declaration.independent_delivery
         while seq < head:
-            seq = self._skip_to(index, seq, stamp) + 1
+            seq = self._skip_to(index, seq, stamp, independent=independent) + 1
             if seq > head:
                 break
             message = self._message(declaration.name, seq)
             if message is None or self._replaced_by(declaration.name, seq) is not None:
                 continue
             if not self._due(message, stamp):
+                if independent:
+                    continue  # skip: a later due message may still wake
                 return False  # head-of-line: a read stops here too
             if (self._wakes(declaration, message, actor)
                     and self._awaits(declaration.name, seq, actor)):
@@ -3695,15 +3729,17 @@ class QueueStore:
 
         Schema: returns an aware ``datetime`` or None; ``now`` is an ISO time
         used for the due comparison. Bounds: scans exactly the range ``due``
-        scans, from the retained prefix to the head, skipping retention gaps,
-        stopping at the first not-due message (head-of-line), and examining at
-        the queue head. Only messages that would wake ``actor``
-        (see ``_wakes``) and have no delivery fact for it count. Trust:
-        ``deliver_at`` is validated through ``_instant`` and the read grant is
-        checked. Retry/cancellation: none. Evidence: the message's stored
-        ``deliver_at`` field. Failure: raises ``Denied`` for an undeclared
-        queue, an invalid actor, a missing read grant or a corrupt
-        ``deliver_at``. Read-only: no lock, no delivery, no body or index write.
+        scans, from the retained prefix to the head, skipping retention gaps.
+        By default it stops at the first not-due message (head-of-line) and
+        examines at the queue head; an opt-in independent queue instead scans
+        to the head and returns the minimum future deadline. Only messages
+        that would wake ``actor`` (see ``_wakes``) and have no delivery fact
+        for it count. Trust: ``deliver_at`` is validated through ``_instant``
+        and the read grant is checked. Retry/cancellation: none. Evidence:
+        the message's stored ``deliver_at`` field. Failure: raises ``Denied``
+        for an undeclared queue, an invalid actor, a missing read grant or a
+        corrupt ``deliver_at``. Read-only: no lock, no delivery, no body or
+        index write.
         """
         declaration = self._grant(queue, actor, write=False)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
@@ -3712,8 +3748,10 @@ class QueueStore:
         index = self._skip_index(declaration.name, actor, head, stamp=stamp)
         # As in ``due``, delivered rows are skipped without ending the scan,
         # so a delivered run cannot hide a later actionable deadline.
+        independent = declaration.independent_delivery
+        earliest: dt.datetime | None = None
         while seq < head:
-            seq = self._skip_to(index, seq, stamp) + 1
+            seq = self._skip_to(index, seq, stamp, independent=independent) + 1
             if seq > head:
                 break
             message = self._message(declaration.name, seq)
@@ -3722,9 +3760,15 @@ class QueueStore:
             if not self._due(message, stamp):
                 if (self._wakes(declaration, message, actor)
                         and self._awaits(declaration.name, seq, actor)):
-                    return _instant(message["deliver_at"], "deliver_at")
-                return None  # head-of-line: no later deadline can be reached
-        return None
+                    deadline = _instant(message["deliver_at"], "deliver_at")
+                    if not independent:
+                        return deadline
+                    if earliest is None or deadline < earliest:
+                        earliest = deadline
+                    continue
+                if not independent:
+                    return None  # head-of-line: no later deadline can be reached
+        return earliest if independent else None
 
     def _read_by_id(self, id: str, actor: str, stamp: dt.datetime) -> dict:
         """Grant-checked body lookup by id; callers decide its due contract.

@@ -249,13 +249,13 @@ class ContextTests(Fixture):
         self.assertEqual((result["rev"], result["status"], result["actor"]), (2, "doing", "worker"))
         self.assertEqual(self.project.work_items.get(item["id"]), result)
 
-    def test_work_items_transition_refuses_blocked_without_wait(self):
+    def test_work_items_transition_refuses_retired_deadline_wait(self):
         item = self._accepted_work_item()
         ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "supported observable wait"):
-            ctx.handle("work_items_transition", {"id": item["id"],
-                                                "expected_rev": item["rev"],
-                                                "status": "blocked"})
+        for wait in ({"kind": "deadline"}, {"kind": "code_change", "at": "2030-01-01T00:00:00Z"}):
+            with self.subTest(wait=wait), self.assertRaises(Denied):
+                ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": item["rev"],
+                                                     "status": "blocked", "wait": wait})
         self.assertEqual(self.project.work_items.get(item["id"]), item)
         self.assertFalse((self.project.root / "waits").exists())
 
@@ -308,9 +308,8 @@ class ContextTests(Fixture):
         ctx = self.context("worker")
         blocked = ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": 1,
                                                         "status": "blocked",
-                                                        "wait": {"kind": "deadline",
-                                                                 "at": "2030-01-01T00:00:00+00:00"}})
-        self.assertEqual(blocked["wait"], {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+                                                        "wait": {"kind": "code_change"}})
+        self.assertEqual(blocked["wait"], {"kind": "code_change", "digest": self.project.snapshots.get()["code_digest"]})
         self.assertFalse((self.project.root / "waits" / f"{item['id']}.json").exists())
         with self.assertRaisesRegex(Denied, "snapshot"):
             ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": 2,

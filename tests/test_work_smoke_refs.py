@@ -85,13 +85,13 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
 
     def source_refs(self):
         store = WorkItems(self.project, None, Ledger(self.project))
-        store.create(idempotency_key="open", title="Open", actor="worker",
-                     smoke_refs=[self.ids["a"], self.ids["b"]])
+        other = store.create(idempotency_key="open", title="Open", actor="worker",
+                     smoke_refs=[self.ids["a"], self.ids["b"]])["record"]["work_item"]
         blocked = store.create(idempotency_key="blocked", title="Blocked", actor="worker",
                                smoke_refs=[self.ids["b"], self.ids["c"]])["record"]["work_item"]
         store.transition(blocked["id"], expected_rev=1, status="blocked", actor="worker",
                          smoke_refs=[self.ids["b"], self.ids["c"]], wait={
-                             "kind": "deadline", "at": "2035-01-02T00:00:00+00:00",
+                             "kind": "object_resolved", "subject": {"type": "work_item", "id": other["id"]},
                              "smoke_refs": [self.ids["c"], self.ids["d"]],
                          })
         dropped = store.create(idempotency_key="dropped", title="Dropped", actor="worker",
@@ -109,7 +109,7 @@ class WorkSmokeReferenceProjection(unittest.TestCase):
         self.append("transition", ITEM_B, status="blocked", holder="role:worker",
                     smoke_refs=[self.ids["b"], self.ids["c"]])
         self.append("wait", ITEM_B, status="blocked", body=canonical({
-            "kind": "deadline", "at": "2035-01-02T00:00:00+00:00",
+            "kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_A},
             "smoke_refs": [self.ids["c"], self.ids["d"]],
         }).decode("utf-8"))
         dropped = "wi_" + "c" * 32

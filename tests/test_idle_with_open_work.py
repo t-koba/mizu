@@ -356,12 +356,14 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertEqual(self.status_idle()["snapshot"], snap["id"])
         self.assertFalse(self.status_idle()["active"])
         # Nor can a blocked wait becoming satisfied.
-        self.item("blocked-after", "blocked", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        with patch.object(self.project.work_items, "_published_digest", return_value="a" * 64):
+            self.item("blocked-after", "blocked", {"kind": "code_change"})
         self.assertEqual(self.status_idle()["reason"], "no_ready_work")
         self.assertFalse(self.status_idle()["active"])
 
     def test_blocked_due_at_finish_records_ready(self):
-        self.item("blocked-due", "blocked", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        with patch.object(self.project.work_items, "_published_digest", return_value="a" * 64):
+            self.item("blocked-due", "blocked", {"kind": "code_change"})
         snap = self.run_writer("continue", with_progress=True)
         self.assertIs(snap["progress"]["ready_work"], True)
         self.assertEqual(self.status_idle()["reason"], "has_progress")

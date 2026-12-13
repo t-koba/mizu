@@ -239,3 +239,12 @@ source_rev = {type = "integer", min = 1, max = 256, required = true}
 target_item = {type = "string", max = 35, required = true}
 target_event = {type = "id", required = true}
 target_rev = {type = "integer", min = 1, max = 256, required = true}
+
+[queues.worker_reminders] # stage-3 reminders: independent delayed delivery, no head-of-line blocking
+write = ["role:worker", "host"]
+read = ["role:worker"]
+wake = ["role:worker"]
+generic_write = true
+independent_delivery = true
+[queues.worker_reminders.schema]
+text = {type = "string", max = 2048, required = true}

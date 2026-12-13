@@ -34,7 +34,7 @@ class DaemonFacts:
     # evaluator returns which fact to collect, preserving short-circuit I/O.
     goal_changed: bool | None = None
     operator_woke: bool | None = None
-    # Newly observed exact wait proof or due item-deadline fact.
+    # Newly observed exact wait proof.
     wait_fact_due: bool | None = None
     # Ready-set change is an admission fact only for observer roles.
     ready_work_changed: bool | None = None

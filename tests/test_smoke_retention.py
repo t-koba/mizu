@@ -301,7 +301,8 @@ class SmokeRetentionTests(unittest.TestCase):
         self.assertEqual(self.run_retention()['candidates'], [self.a])
         with self.assertRaises(Denied):
             work.transition(item['id'], expected_rev=3, status='open', actor='worker', smoke_refs=[])
-        wait = {'kind': 'deadline', 'at': '2027-01-01T00:00:00+00:00'}
+        other = work.create(idempotency_key='other', title='Other', actor='worker')['record']['work_item']
+        wait = {'kind': 'object_resolved', 'subject': {'type': 'work_item', 'id': other['id']}}
         work.transition(item['id'], expected_rev=3, status='blocked', actor='worker', wait=wait)
         work.transition(item['id'], expected_rev=4, status='blocked', actor='worker',
                         wait={**wait, 'smoke_refs': [self.a]})

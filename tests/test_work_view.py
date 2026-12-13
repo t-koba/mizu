@@ -324,20 +324,19 @@ class WorkView(DevelopmentWorkFixture):
         dropped = self.make_item("view-dropped", "Dropped view", "Dropped description")
         self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
                               reason="No longer needed")
-        live_wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        snapshot = self.make_snapshot("view-run")
+        live_wait = {"kind": "code_change", "digest": snapshot["code_digest"]}
         blocked = self.make_item("view-blocked", "Blocked view", "Blocked description")
         self.store.transition(blocked, expected_rev=1, status="blocked", actor="worker",
-                              wait=live_wait, reason="Waiting for a wake")
+                              wait={"kind": "code_change"}, reason="Waiting for a wake")
         done = self.make_item("view-done", "Done view", "Done description",
                               scope="Done scope", origin="done-origin")
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
         self.store.transition(done, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
         self.store.transition(done, expected_rev=2, status="blocked", actor="worker",
-                              wait=wait, reason="Waiting")
+                              wait={"kind": "code_change"}, reason="Waiting")
         self.store.transition(done, expected_rev=3, status="doing", actor="worker",
                               reason="Resumed")
-        snapshot = self.make_snapshot("view-run")
         bind_delivery(self.project, done, snapshot["id"], expected_rev=4)
         self.store.transition(done, expected_rev=5, status="done", actor="worker",
                               reason="Finished", snapshot_id=snapshot["id"])
@@ -393,10 +392,10 @@ class WorkView(DevelopmentWorkFixture):
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
+        self.make_snapshot("view-retire-baseline")
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
-                              wait={"kind": "deadline",
-                                    "at": "2099-01-01T00:00:00+00:00"},
-                              reason="Wait for deadline")
+                              wait={"kind": "code_change"},
+                              reason="Wait for code change")
         self.convert_chain_in_process(item)
         modes = (("--item", item), ())
         before = [self.view(*args) for args in modes]
@@ -2886,11 +2885,12 @@ outside_fact_digest = {type = "digest"}
         queue = self.configure_open_request_queues()
         requests = VIEW.work_open_requests
         item = self.make_item("open-result-pending-mutation", "Blocked item", "Description")
+        self.make_snapshot("open-result-pending-mutation-run")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
         self.store.transition(
             item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
-            wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change"})
         converted = self.convert_chain_in_process(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
 
@@ -2943,11 +2943,12 @@ outside_fact_digest = {type = "digest"}
                                   reason="Claimed")
             self.store.transition(
                 item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
-                wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+                wait={"kind": "code_change"})
             converted = self.convert_chain_in_process(item)
             self.assertEqual(converted.returncode, 0, converted.stderr)
             return item
 
+        self.make_snapshot("open-result-run")
         pending_item = blocked_item("open-result-pending")
         pending_id = "a" * 32
         pending_request = queue.append(
@@ -3087,8 +3088,7 @@ outside_fact_digest = {type = "digest"}
                                       reason="Claimed")
                 self.store.transition(
                     item_id, expected_rev=2, status="blocked", actor="worker",
-                    reason="Waiting", wait={"kind": "deadline",
-                                             "at": "2035-01-01T00:00:00+00:00"})
+                    reason="Waiting", wait={"kind": "code_change"})
             converted = self.convert_chain_in_process(item_id)
             self.assertEqual(converted.returncode, 0, converted.stderr)
             return item_id
@@ -3129,10 +3129,10 @@ outside_fact_digest = {type = "digest"}
         result_for(nonblocked_item, nonblocked_id, 1, "nonblocked", 1)
         self.store.transition(nonblocked_item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
+        self.make_snapshot("open-request-scope-run")
         self.store.transition(
             nonblocked_item, expected_rev=2, status="blocked", actor="worker",
-            reason="Waiting", wait={"kind": "deadline",
-                                     "at": "2035-01-01T00:00:00+00:00"})
+            reason="Waiting", wait={"kind": "code_change"})
         converted = self.convert_chain_in_process(nonblocked_item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         exact = self.view("--open-request-result", nonblocked_id)
@@ -3196,11 +3196,12 @@ outside_fact_digest = {type = "digest"}
                                   reason="Claimed")
             self.store.transition(
                 item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
-                wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+                wait={"kind": "code_change"})
             converted = self.convert_chain_in_process(item)
             self.assertEqual(converted.returncode, 0, converted.stderr)
             return item
 
+        self.make_snapshot("open-requests-run")
         item = blocked_item("open-requests-main")
         empty_names = ("work", requests.REQUESTS, requests.RESULTS)
         empty_heads = {name: queue._stored_head(name) for name in empty_names}

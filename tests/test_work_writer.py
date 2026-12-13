@@ -215,7 +215,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(retry["record"], binding["record"])
 
     def test_blocked_items_reopen_or_resume_without_a_proof_bundle(self):
-        deadline = "2036-01-01T00:00:00+00:00"
+        snapshot = self.make_snapshot("blocked-reopen-run")
+        code_wait = {"kind": "code_change", "digest": snapshot["code_digest"]}
         stored = self.project.work_items.create(
             actor="worker", idempotency_key="blocked-reopen",
             title="Blocked reopen")["record"]["work_item"]
@@ -223,7 +224,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             stored["id"], expected_rev=1, status="doing", actor="worker")
         self.project.work_items.transition(
             stored["id"], expected_rev=2, status="blocked", actor="worker",
-            reason="Wait for deadline", wait={"kind": "deadline", "at": deadline})
+            reason="Wait for code change", wait={"kind": "code_change"})
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
             idempotency_key="blocked-reopen", title="Blocked reopen",
@@ -237,16 +238,16 @@ class WorkWriterTests(DevelopmentWorkFixture):
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for deadline",
-            wait={"kind": "deadline", "at": deadline})
+            actor="worker", reason="Wait for code change",
+            wait=code_wait)
         stored_open = self.project.work_items.transition(
             stored["id"], expected_rev=3, status="open", actor="worker",
-            reason="Deadline passed")
+            reason="Code changed")
         previous = work_view.project(self.messages(), SCHEMA)[0]
         opened = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
-            status="open", actor="worker", reason="Deadline passed",
+            status="open", actor="worker", reason="Code changed",
             now=stored_open["updated_at"])
         expected = next(message["body"] for message in convert_work.chain_plan(
             self.project.root, stored["id"], SCHEMA)[1]
@@ -264,7 +265,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             second["id"], expected_rev=1, status="doing", actor="worker")
         self.project.work_items.transition(
             second["id"], expected_rev=2, status="blocked", actor="worker",
-            reason="Wait for deadline", wait={"kind": "deadline", "at": deadline})
+            reason="Wait for code change", wait={"kind": "code_change"})
         second_seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
             idempotency_key="blocked-resume", title="Blocked resume",
@@ -280,14 +281,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
         second_blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=second_view,
             previous_event_id=second_doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for deadline",
-            wait={"kind": "deadline", "at": deadline})
+            actor="worker", reason="Wait for code change",
+            wait=code_wait)
         second_view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == second["id"])
         resumed = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=second_view,
             previous_event_id=second_blocked["message"]["id"], expected_rev=3,
-            status="doing", actor="worker", reason="Resume after deadline")
+            status="doing", actor="worker", reason="Resume after code change")
         view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == second["id"])
         self.assertEqual((view["rev"], view["status"], view.get("wait")),
@@ -296,7 +297,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         retry = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=second_view,
             previous_event_id=second_blocked["message"]["id"], expected_rev=3,
-            status="doing", actor="worker", reason="Resume after deadline",
+            status="doing", actor="worker", reason="Resume after code change",
             now="2036-01-02T00:00:00+00:00")
         self.assertEqual(retry["message"], resumed["message"])
         self.assertEqual(retry["record"], resumed["record"])
@@ -855,7 +856,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         resumed = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=blocked["message"]["id"], expected_rev=3,
-            status="doing", actor="worker", reason="Resume after deadline")
+            status="doing", actor="worker", reason="Resume after code change")
         self.assertEqual(resumed["message"]["refs"], [blocked["message"]["id"]])
         final = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((final["rev"], final["status"]), (4, "doing"))
@@ -1705,18 +1706,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
             and message["body"]["rev"] == 5)
         self.assertEqual(resumed["message"]["body"], expected)
 
-        deadline = "2036-01-01T00:00:00+00:00"
         stored_blocked = self.project.work_items.transition(
             stored_seed["id"], expected_rev=5, status="blocked",
             actor="worker", reason="Blocked held work",
-            wait={"kind": "deadline", "at": deadline})
+            wait={"kind": "code_change"})
         previous = work_view.project(self.messages(), SCHEMA,
                                      snapshot_lookup=lookup)[0]
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=previous,
             previous_event_id=resumed["message"]["id"], expected_rev=5,
             actor="worker", reason="Blocked held work",
-            wait={"kind": "deadline", "at": deadline},
+            wait={"kind": "code_change", "digest": snapshot["code_digest"]},
             now=stored_blocked["updated_at"])
         _, messages = convert_work.chain_plan(
             self.project.root, stored_seed["id"], SCHEMA)
@@ -1793,9 +1793,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker", idempotency_key="complete-att", title="Complete att",
             description="Complete att description", scope="Complete scope",
         )["record"]["work_item"]
-        wait = {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}
+        snapshot = self.make_snapshot("complete-att-run")
+        wait = {"kind": "code_change", "digest": snapshot["code_digest"]}
         stored_doing = self.project.work_items.transition(
-            stored_seed["id"], expected_rev=1, status="doing", actor="worker", wait=wait)
+            stored_seed["id"], expected_rev=1, status="doing", actor="worker",
+            wait={"kind": "code_change"})
         stored_done = self.project.work_items.transition(
             stored_seed["id"], expected_rev=2, status="done", actor="worker",
             evidence=evidence)
@@ -2438,6 +2440,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
 
     def test_drop_matches_store_and_replays_as_one_completion(self):
+        snapshot = self.make_snapshot("drop-run")
         for suffix, state in (("open", None), ("doing", "doing"), ("wait", "doing"), ("blocked", "blocked")):
             with self.subTest(state=suffix):
                 key = "drop-" + suffix
@@ -2445,19 +2448,21 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     actor="worker", idempotency_key=key, title="Drop title",
                     description="Drop description", scope="Drop scope",
                 )["record"]["work_item"]
-                wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+                wait = {"kind": "code_change", "digest": snapshot["code_digest"]}
+                store_wait = {"kind": "code_change"}
                 stored_previous = stored_seed
                 stored_doing = None
                 if state in ("doing", "blocked"):
                     stored_doing = self.project.work_items.transition(
                         stored_seed["id"], expected_rev=1, status="doing",
-                        actor="worker", reason="Claimed", wait=wait if suffix == "wait" else None)
+                        actor="worker", reason="Claimed",
+                        wait=store_wait if suffix == "wait" else None)
                     stored_previous = stored_doing
                 if state == "blocked":
                     stored_previous = self.project.work_items.transition(
                         stored_seed["id"], expected_rev=stored_previous["rev"],
                         status="blocked", actor="worker", reason="blocked",
-                        wait=wait)
+                        wait=store_wait)
                 reason = "No longer needed"
                 stored_drop = self.project.work_items.transition(
                     stored_seed["id"], expected_rev=stored_previous["rev"],
@@ -2701,130 +2706,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 previous_event_id=seed["message"]["id"], expected_rev=1,
                 status="doing", actor="worker", scope="Changed scope")
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
-
-    def test_deadline_wait_matches_store_and_replays(self):
-        at = "2035-01-01T00:00:00+00:00"
-        stored_seed = self.project.work_items.create(
-            actor="worker", idempotency_key="wait-key", title="Wait title",
-            scope="Wait scope",
-        )["record"]["work_item"]
-        stored_doing = self.project.work_items.transition(
-            stored_seed["id"], expected_rev=1, status="doing",
-            actor="worker", reason="start", wait={"kind": "deadline", "at": at},
-        )
-        seed = work_writer.append_seed(
-            self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="wait-key", title="Wait title",
-            scope="Wait scope", now=stored_seed["created_at"],
-        )
-        doing_view = work_view.project(self.messages(), SCHEMA)[0]
-        doing = work_writer.append_transition(
-            self.project.kernel_queues, SCHEMA, previous=doing_view,
-            previous_event_id=seed["message"]["id"], expected_rev=1,
-            status="doing", actor="worker", reason="start",
-            now=stored_doing["updated_at"],
-        )
-        current = work_view.project(self.messages(), SCHEMA)[0]
-        written = work_writer.append_wait(
-            self.project.kernel_queues, SCHEMA, previous=current,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", wait={"kind": "deadline", "at": at},
-            now=stored_doing["updated_at"],
-        )
-        _, messages = convert_work.chain_plan(
-            self.project.root, stored_seed["id"], SCHEMA)
-        expected = next(message["body"] for message in messages
-                        if message["body"]["kind"] == "wait")
-        self.assertEqual(written["message"]["body"], expected)
-        self.assertEqual(written["message"]["refs"], [doing["message"]["id"]])
-
-        waited = work_view.project(self.messages(), SCHEMA)[0]
-        self.assertEqual(waited["rev"], 2)
-        self.assertEqual(waited["status"], "doing")
-        self.assertEqual(waited["holder"], "role:worker")
-        self.assertEqual(waited["wait"], {"kind": "deadline", "at": at})
-
-        self.assertEqual(written["record"]["updated_at"],
-                         written["message"]["at"])
-        retry = work_writer.append_wait(
-            self.project.kernel_queues, SCHEMA, previous=current,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", wait={"kind": "deadline", "at": at},
-            now="2036-01-01T00:00:00+00:00",
-        )
-        self.assertEqual(retry["message"], written["message"])
-        self.assertEqual(retry["record"], written["record"])
-        self.assertEqual(len(self.messages()), 3)
-
-    def test_blocked_inline_wait_matches_store_and_replays(self):
-        at = "2035-01-01T00:00:00+00:00"
-        stored_seed = self.project.work_items.create(
-            actor="worker", idempotency_key="blocked-key", title="Blocked title",
-            scope="Blocked scope",
-        )["record"]["work_item"]
-        stored_doing = self.project.work_items.transition(
-            stored_seed["id"], expected_rev=1, status="doing",
-            actor="worker", reason="start",
-        )
-        stored_blocked = self.project.work_items.transition(
-            stored_seed["id"], expected_rev=2, status="blocked",
-            actor="worker", reason="blocked",
-            wait={"kind": "deadline", "at": at},
-        )
-        seed = work_writer.append_seed(
-            self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="blocked-key", title="Blocked title",
-            scope="Blocked scope", now=stored_seed["created_at"],
-        )
-        doing_view = work_view.project(self.messages(), SCHEMA)[0]
-        doing = work_writer.append_transition(
-            self.project.kernel_queues, SCHEMA, previous=doing_view,
-            previous_event_id=seed["message"]["id"], expected_rev=1,
-            status="doing", actor="worker", reason="start",
-            now=stored_doing["updated_at"],
-        )
-        current = work_view.project(self.messages(), SCHEMA)[0]
-        written = work_writer.append_blocked(
-            self.project.kernel_queues, SCHEMA, previous=current,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="blocked",
-            wait={"kind": "deadline", "at": at},
-            now=stored_blocked["updated_at"],
-        )
-        _, messages = convert_work.chain_plan(
-            self.project.root, stored_seed["id"], SCHEMA)
-        expected_transition = next(
-            message["body"] for message in messages
-            if message["body"]["kind"] == "transition"
-            and message["body"]["rev"] == 3)
-        expected_wait = next(
-            message["body"] for message in messages
-            if message["body"]["kind"] == "wait"
-            and message["body"]["rev"] == 3)
-        body = dict(written["message"]["body"])
-        inline = body.pop("wait")
-        self.assertEqual(body, expected_transition)
-        self.assertEqual(inline, expected_wait["body"])
-
-        waited = work_view.project(self.messages(), SCHEMA)[0]
-        self.assertEqual(waited["rev"], 3)
-        self.assertEqual(waited["status"], "blocked")
-        self.assertEqual(waited["holder"], "role:worker")
-        self.assertEqual(waited["wait"], {"kind": "deadline", "at": at})
-        self.assertEqual(waited["reason"], "blocked")
-
-        self.assertEqual(written["record"]["updated_at"],
-                         written["message"]["at"])
-        retry = work_writer.append_blocked(
-            self.project.kernel_queues, SCHEMA, previous=current,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="blocked",
-            wait={"kind": "deadline", "at": at},
-            now="2036-01-01T00:00:00+00:00",
-        )
-        self.assertEqual(retry["message"], written["message"])
-        self.assertEqual(retry["record"], written["record"])
-        self.assertEqual(len(self.messages()), 3)
 
     def test_object_resolution_waits_match_store_and_replay(self):
         target = self.project.work_items.create(

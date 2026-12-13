@@ -1013,7 +1013,7 @@ class ImportedWorkTests(Fixture):
                             actor="worker")["record"]["work_item"]
         store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
         store.transition(item["id"], expected_rev=2, status="blocked", actor="worker",
-                         wait={"kind": "deadline", "at": "2099-12-31T00:00:00Z"})
+                         wait={"kind": "code_change"})
         env = dict(os.environ)
         env["PYTHONPATH"] = (str(ROOT / "src") + os.pathsep + str(ROOT / "tests")
                              + os.pathsep + env.get("PYTHONPATH", ""))

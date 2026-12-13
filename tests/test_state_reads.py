@@ -83,18 +83,18 @@ class StateReadTests(Fixture):
                 ctx.handle("ready_work_read", args)
 
     def test_ready_role_filter_and_wait_resolution_without_delivery_or_transition(self):
-        from mizu.fs import now
+        from unittest.mock import patch
         free = self.create("free")
         owned = self.create("owned")
         other = self.create("other")
         for item, actor in ((owned, "worker"), (other, "searcher")):
             self.project.work_items.transition(item, expected_rev=1, status="doing", actor=actor)
-        self.project.work_items.transition(
-            owned, expected_rev=2, status="blocked", actor="worker",
-            wait={"kind": "deadline", "at": now()})
+        with patch.object(self.project.work_items, "_published_digest", return_value="a" * 64):
+            self.project.work_items.transition(owned, expected_rev=2, status="blocked", actor="worker",
+                                               wait={"kind": "code_change"})
         ctx = self.reader()
         before = self.state_files()
-        # Time wait is ready for reassessment, not implicitly completed/reopened.
+        # A changed baseline permits reassessment without an implicit transition.
         page = ctx.handle("ready_work_read", {})
         self.assertEqual({row["id"] for row in page["items"]}, {free, owned})
         blocked = next(row for row in page["items"] if row["id"] == owned)

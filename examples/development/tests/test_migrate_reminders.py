@@ -1,0 +1,217 @@
+"""Exercise the offline CLI against real queue, history and ledger files."""
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+DEVELOPMENT = Path(__file__).resolve().parents[1]
+with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
+    import support
+    import migrate_reminders as mig
+
+AT = "2026-01-02T00:00:00+09:00"
+
+
+class MigrateReminders(support.Fixture):
+    def setUp(self):
+        super().setUp()
+        queues = (DEVELOPMENT / "queues.toml").read_text()
+        self.base = self.file.read_text() + "\n"
+        self.queue = queues[queues.index("[queues.worker_reminders]"):]
+        self.file.write_text(self.base + self.queue)
+        self.project = mig.Project(mig.load(self.file), self.project.name)
+        self.project.set_control(paused=True, armed=False)
+        self.args = ["--project-root", str(self.project.root), "--config", str(self.file)]
+
+    def deadline(self, status, **extra):
+        store = self.project.work_items
+        created = store.create(idempotency_key=status, title=status, actor="worker")
+        key = created["record"]["work_item"]["id"]
+        rec = store.transition(key, expected_rev=1, status="doing", actor="worker")
+        if status == "blocked":
+            rec = store.transition(key, expected_rev=2, status=status, actor="worker")
+        tail = self.project.root / "work-items" / key / f"{rec['rev']}.json"
+        item = json.loads(tail.read_bytes())
+        item["wait"] = {"kind": "deadline", "at": AT, **extra}
+        support.history_write_json(tail, item)
+        store.audit(repair=True)
+        return tail, item
+
+    def cli(self, *args, fails=False):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = mig.main([*self.args, *args])
+        self.assertEqual(code, int(fails), err.getvalue())
+        if not fails:
+            return json.loads(out.getvalue())
+
+    def test_crash_on_both_sides_of_tail_write(self):
+        tail, item = self.deadline("blocked")
+        previous = tail.with_name("2.json").read_bytes()
+        snapshot = self.project.snapshots.get()
+        plan, = self.cli()["planned"]
+        lookup = self.project.kernel_queues._message_by_id
+        self.assertIsNone(lookup(plan["id"]))
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+        # Exit without unwinding the ledger context: even an exception would
+        # otherwise repair the intent in finally and hide the crash window.
+        for written in (False, True):
+            script = f"""
+import os, migrate_reminders as mig
+write = mig.write_json
+def interrupt(path, value):
+    if {written}:
+        write(path, value)
+    os._exit(42)
+mig.write_json = interrupt
+mig.main()
+"""
+            result = subprocess.run([sys.executable, "-B", "-c", script, *self.args, "--apply"],
+                                    cwd=DEVELOPMENT, timeout=30)
+            self.assertEqual(result.returncode, 42)
+            self.assertEqual(json.loads(tail.read_bytes()), dict(item, wait=None) if written else item)
+            audit = self.project.work_items.audit()
+            self.assertEqual(audit["index"], "interrupted")
+            self.assertEqual(audit["divergent_count"], int(written))
+            self.assertEqual(self.cli()["planned"], [] if written else [plan])
+            message = lookup(plan["id"])
+            self.assertEqual((message["queue"], message["author"], message["deliver_at"], message["seq"]),
+                             ("worker_reminders", "host", AT, 1))
+            self.assertEqual(message["body"], {"text": plan["text"]})
+            self.assertIn(item["id"], plan["text"])
+        result = subprocess.run([sys.executable, "-B", mig.__file__, *self.args, "--apply"],
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["migrated"], 0)
+        self.assertTrue(self.project.work_items.audit()["consistent"])
+        self.assertEqual(self.project.work_items.current(item["id"]), dict(item, wait=None))
+        self.assertEqual(lookup(plan["id"]), message)
+        self.assertEqual(tail.with_name("2.json").read_bytes(), previous)
+        self.assertEqual(self.project.snapshots.get(), snapshot)
+
+    def test_grants_and_pause_before_apply(self):
+        tail, item = self.deadline("doing")
+        for grant in ('wake = ["role:worker"]', 'read = ["role:worker"]', ', "host"'):
+            self.file.write_text(self.base + self.queue.replace(grant, ""))
+            self.cli("--apply", fails=True)
+        self.file.write_text(self.base + self.queue)
+        self.project.set_control(paused=False)
+        self.cli("--apply", fails=True)
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+        self.project.set_control(paused=True)
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        self.assertEqual(json.loads(tail.read_bytes()), dict(item, wait=None))
+        self.assertEqual(self.cli("--apply")["migrated"], 0)
+
+    def test_conflicting_message_cannot_clear_wait(self):
+        tail, item = self.deadline("doing")
+        plan, = self.cli()["planned"]
+        self.project.kernel_queues.append(plan["queue"], {"text": plan["text"]}, "host",
+                                          id=plan["id"], deliver_at="2026-01-02T00:00:00+00:00")
+        self.cli("--apply", fails=True)
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+
+    def test_deadline_smoke_refs_merged_into_item(self):
+        R1, R2, R3 = "a" * 32, "b" * 32, "c" * 32
+        tail, item = self.deadline("doing", smoke_refs=[R1, R2])
+        # Item already pins R2/R3: merge must dedup, keep item order then new wait refs.
+        current = json.loads(tail.read_bytes())
+        current["smoke_refs"] = [R2, R3]
+        support.history_write_json(tail, current)
+        self.project.work_items.audit(repair=True)
+        item = self.project.work_items.current(current["id"])
+        plan, = self.cli()["planned"]
+        self.assertEqual(plan["at"], AT)
+        self.assertIn("+09:00", plan["at"])
+        self.assertEqual(plan["smoke_refs"], [R1, R2])
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        migrated = json.loads(tail.read_bytes())
+        self.assertIsNone(migrated["wait"])
+        self.assertEqual(migrated["smoke_refs"], [R2, R3, R1])
+        self.assertEqual(self.project.work_items.current(item["id"]), migrated)
+        message = self.project.kernel_queues._message_by_id(plan["id"])
+        self.assertEqual(message["deliver_at"], AT)
+        self.assertEqual(message["body"], {"text": plan["text"]})
+
+    def test_empty_wait_refs_keep_absent_item_field(self):
+        tail, item = self.deadline("doing", smoke_refs=[])
+        plan, = self.cli()["planned"]
+        self.assertEqual(plan["smoke_refs"], [])
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        migrated = json.loads(tail.read_bytes())
+        self.assertIsNone(migrated["wait"])
+        self.assertNotIn("smoke_refs", migrated)
+
+    def test_malformed_wait_smoke_refs_fail_closed(self):
+        from mizu.errors import Denied
+        R1 = "a" * 32
+        tail, item = self.deadline("doing")
+        base = dict(item)
+        bad_waits = [
+            {"kind": "deadline", "at": AT, "smoke_refs": R1},
+            {"kind": "deadline", "at": AT, "smoke_refs": ["xyz"]},
+            {"kind": "deadline", "at": AT, "smoke_refs": [R1, R1]},
+            {"kind": "deadline", "at": AT, "smoke_refs": [None]},
+            {"kind": "deadline", "at": AT, "smoke_refs": ["A" * 32]},
+            {"kind": "deadline", "at": AT, "smoke_refs": ["a" * 31]},
+            {"kind": "deadline", "at": AT, "smoke_refs": [R1], "extra": 1},
+            {"kind": "deadline", "smoke_refs": [R1]},
+            {"kind": "deadline", "at": "not-a-time", "smoke_refs": [R1]},
+            {"kind": "deadline", "at": "2026-01-02T00:00:00", "smoke_refs": [R1]},
+        ]
+        for i, wait in enumerate(bad_waits):
+            with self.subTest(i=i):
+                with self.assertRaises(Denied):
+                    mig.reminder(self.project, dict(base, wait=wait))
+        # Malformed stored history also fails closed end to end without clearing.
+        bad = dict(base, wait={"kind": "deadline", "at": AT, "smoke_refs": ["xyz"]})
+        support.history_write_json(tail, bad)
+        self.cli(fails=True)
+        self.cli("--apply", fails=True)
+        self.assertEqual(json.loads(tail.read_bytes()), bad)
+
+    def test_merged_overflow_fails_closed(self):
+        full = ["%032x" % i for i in range(64)]
+        extra = "%032x" % 64
+        self.assertNotIn(extra, full)
+        tail, item = self.deadline("doing", smoke_refs=[extra])
+        current = json.loads(tail.read_bytes())
+        current["smoke_refs"] = full
+        support.history_write_json(tail, current)
+        self.project.work_items.audit(repair=True)
+        item = self.project.work_items.current(current["id"])
+        # Preview validates the merged union before any side effect.
+        self.cli(fails=True)
+        self.cli("--apply", fails=True)
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+        self.assertEqual(self.project.kernel_queues._message_by_id("0" * 32), None)
+        # Recovery: drop the retired pin from the wait, then the rerun succeeds.
+        item["wait"] = {"kind": "deadline", "at": AT}
+        support.history_write_json(tail, item)
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        self.assertEqual(json.loads(tail.read_bytes())["smoke_refs"], full)
+
+    def test_max_inert_wait_with_full_refs_fits_bound(self):
+        import sys as _sys
+        _sys.path.insert(0, str(DEVELOPMENT.parents[1] / "src"))
+        from mizu.fs import canonical as _canonical
+        from mizu.work_item_waits import MAX_INERT_WAIT_BYTES
+        refs = ["%032x" % i for i in range(64)]
+        wait = {"kind": "deadline", "at": AT, "smoke_refs": refs}
+        self.assertLessEqual(len(_canonical(wait)), MAX_INERT_WAIT_BYTES)
+        tail, item = self.deadline("doing", smoke_refs=refs)
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        self.assertEqual(json.loads(tail.read_bytes())["smoke_refs"], refs)
+
+    def test_illegal_deadline_fields(self):
+        tail, item = self.deadline("doing", unexpected=1)
+        self.cli("--apply", fails=True)
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -34,6 +34,17 @@ from mizu.project import initialize
 from mizu.runtime import Context
 
 
+def external_wait(project):
+    """An unresolved dependency held by another role, outside the worker ready set."""
+    import uuid
+    store = project.work_items
+    other = store.create(idempotency_key=uuid.uuid4().hex, title="External",
+                         actor="maintainer")["record"]["work_item"]
+    store.transition(other["id"], expected_rev=1, status="blocked", actor="maintainer",
+                     wait={"kind": "code_change"})
+    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": other["id"]}}
+
+
 def deadline_wait(stop, root, baseline, deadline, poll=None, config_file=None,
                   config_files=(), fallback_poll=None):
     """Stand-in for daemon_wake.wait that sleeps once to the deadline.

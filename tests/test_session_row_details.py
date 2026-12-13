@@ -21,7 +21,7 @@ class RowProjectionTests(Fixture):
         ctx = self.context('worker')
         ctx.role = dataclasses.replace(ctx.role, capabilities=(*ctx.role.capabilities, 'check_job'))
         work = {'items': [{'id': 'wi_' + 'a' * 32, 'title': 'Work', 'status': 'blocked',
-                          'rev': 3, 'wait': {'kind': 'deadline', 'at': '2099-01-01T00:00:00+00:00'},
+                          'rev': 3, 'wait': {"kind": "code_change", "digest": "a" * 64},
                           'description_preview': 'Long scope ' * 100, 'description_truncated': False,
                           'age_seconds': 5, 'doing_age_seconds': 10, 'blocked_age_seconds': 20, 'doing_stale': False}],
                 'total': 9, 'truncated': True, 'overflow_count': 8, 'coverage_complete': False}

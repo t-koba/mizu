@@ -14,13 +14,11 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from convert_work import ConversionError, canonical
     from work_wait_shapes import (
         validate_code_change_wait,
-        validate_deadline_wait,
         validate_outside_fact_wait,
     )
 
 from mizu.work_item_waits import stored_wait as kernel_stored_wait
 
-DUE_AT = "2025-01-01T00:00:00+00:00"
 DIGEST_OLD = "b" * 64
 
 
@@ -35,10 +33,7 @@ def kernel_accepts(wait):
 def stored_accepts(kind, wait):
     """Mirror work_ready's stored-form check: validated must equal input."""
     try:
-        if kind == "deadline":
-            validated = validate_deadline_wait(
-                dict(wait) if isinstance(wait, dict) else wait)
-        elif kind == "code_change":
+        if kind == "code_change":
             validated = validate_code_change_wait(
                 dict(wait) if isinstance(wait, dict) else wait)
         else:
@@ -52,60 +47,6 @@ def stored_accepts(kind, wait):
 
 def userland_accepts(kind, wait):
     return stored_accepts(kind, wait)
-
-
-class DeadlineParityTests(unittest.TestCase):
-    accepted = [
-        {"kind": "deadline", "at": DUE_AT},
-        {"kind": "deadline", "at": "2025-01-01T01:00:00+01:00"},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": ["b" * 32]},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": []},
-    ]
-    refused = [
-        {"kind": "deadline"},
-        {"kind": "deadline", "at": DUE_AT, "extra": 1},
-        {"kind": "deadline", "at": "2025-01-01T00:00:00"},
-        {"kind": "deadline", "at": "not-a-time"},
-        {"kind": "deadline", "at": 123},
-        {"kind": "deadline", "at": "2025-01-01T00:00:00.000+00:00"},
-        {"kind": "deadline", "at": "2025-01-01T00:00:00.000000+00:00"},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": ["bad"]},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": ["b" * 32, "b" * 32]},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": "b" * 32},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": None},
-        {"kind": "deadline", "at": DUE_AT, "smoke_refs": ["B" * 32]},
-        "not-a-dict",
-        None,
-    ]
-
-    def test_accepted_matches_kernel_and_is_normalized(self):
-        for wait in self.accepted:
-            with self.subTest(wait=wait):
-                kernel = kernel_accepts(wait)
-                userland = userland_accepts("deadline", wait)
-                self.assertIsNotNone(kernel, f"kernel refused accepted fixture {wait!r}")
-                self.assertIsNotNone(userland, f"userland refused {wait!r}")
-                self.assertEqual(userland, kernel)
-                self.assertEqual(userland, wait)
-
-    def test_refused_matches_kernel(self):
-        for wait in self.refused:
-            with self.subTest(wait=wait):
-                self.assertIsNone(kernel_accepts(wait), f"kernel accepted {wait!r}")
-                self.assertIsNone(userland_accepts("deadline", wait), f"userland accepted {wait!r}")
-
-    def test_non_normalized_form_is_refused_by_both(self):
-        # Same instant with fractional seconds is valid ISO but not stored form.
-        # Both validators normalize, so the stored-form check must refuse it.
-        wait = {"kind": "deadline", "at": "2025-01-01T00:00:00.000+00:00"}
-        self.assertIsNone(kernel_accepts(wait))
-        self.assertIsNone(stored_accepts("deadline", wait))
-        self.assertEqual(validate_deadline_wait(dict(wait)),
-                         {"kind": "deadline", "at": DUE_AT})
-        # Normalized re-encoding is accepted by both.
-        fixed = {"kind": "deadline", "at": DUE_AT}
-        self.assertIsNotNone(kernel_accepts(fixed))
-        self.assertEqual(stored_accepts("deadline", fixed), fixed)
 
 
 class CodeChangeParityTests(unittest.TestCase):
@@ -146,7 +87,8 @@ class CodeChangeParityTests(unittest.TestCase):
 
     def test_wrong_kind_is_refused(self):
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):
-            validate_code_change_wait({"kind": "deadline", "at": DUE_AT})
+            validate_code_change_wait({"kind": "outside_fact", "queue": "notices",
+                                       "observation": "hi"})
 
     def test_shared_validator_message_contract(self):
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):

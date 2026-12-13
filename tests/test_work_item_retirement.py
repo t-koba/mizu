@@ -54,7 +54,7 @@ class RetirementTests(Fixture):
             previous = record
         if blocked:
             self.last = self.change("blocked", expected_rev=MAX_REVISIONS - 1,
-                                    wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
+                                    wait={"kind": "code_change"})
         else:
             self.last = self.change("doing", expected_rev=MAX_REVISIONS - 1,
                                     snapshot_id=snapshot["id"])
@@ -284,7 +284,7 @@ class RetirementTests(Fixture):
         # Neither arbitrary continuation nor completion is an exhaustion escape.
         for changes in ({"status": "done"}, {"status": "open"}, {"status": "blocked"},
                         {"reason": " "}, {"reason": "x" * 4001}, {"expected_rev": 257},
-                        {"wait": {"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"}},
+                        {"wait": {"kind": "code_change"}},
                         {"snapshot_id": self.project.snapshots.get()["id"]}):
             with self.subTest(changes=changes), self.assertRaises(Denied):
                 self.change(**changes)

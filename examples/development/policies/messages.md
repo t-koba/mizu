@@ -37,6 +37,20 @@ A notice is a fact from the operator or host tooling, for example that an
 external service is down or that a release was installed. Take it into
 account; it needs no reply.
 
+## worker_reminders
+
+For a clock reminder use `queue_write` on your `<holder>_reminders` queue
+with `body.text` naming the item and `deliver_at` set to the desired instant.
+In the example `role:worker` and `host` may write `worker_reminders`; only
+`role:worker` reads and wakes. The queue requires `text` (string, at most
+2048 characters), allows generic writes and sets `independent_delivery = true`
+so earlier future messages cannot delay a due reminder.
+
+Native work no longer accepts deadline waits. A blocked item without a wait
+stays visible. A reminder asks you to re-read it, not to infer resolution.
+The deadline handling below belongs only to the non-authoritative queue
+rehearsal, including `work_ready.py` and `work_action`.
+
 ## work
 
 This is the queue-authoritative work protocol for stage 3. Until cutover, use

@@ -447,7 +447,7 @@ class WorkConversion(Fixture):
         self.store.transition(
             item, expected_rev=1, status="blocked", actor="worker",
             smoke_refs=[refs[2]],
-            wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+            wait={"kind": "code_change",
                   "smoke_refs": [refs[1]]})
 
         converter = load_script()
@@ -556,7 +556,7 @@ class WorkConversion(Fixture):
                     module.ConversionError, "smoke_refs"):
                 module.validate_seed(corrupted, item, imported=False)
         with self.assertRaisesRegex(module.ConversionError, "smoke_refs"):
-            module.wait_field({"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+            module.wait_field({"kind": "code_change", "digest": "a" * 64,
                                "smoke_refs": ["not-a-smoke-id"]})
 
     def test_reopen_marker_roundtrips_and_upgrades_an_existing_seal(self):
@@ -883,9 +883,9 @@ class WorkConversion(Fixture):
         item = self.make_item("chain", "Chain item", description, scope=scope)
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
-        self.store.transition(item, expected_rev=2, status="blocked", actor="worker",
-                              wait=wait, reason=reason)
+        blocked = self.store.transition(item, expected_rev=2, status="blocked", actor="worker",
+                                        wait={"kind": "code_change"}, reason=reason)
+        wait = blocked["wait"]
         self.store.transition(item, expected_rev=3, status="doing", actor="worker",
                               reason="Resumed")
         snapshot = self.make_snapshot("chain-run")
@@ -1072,7 +1072,7 @@ class WorkConversion(Fixture):
         item = self.make_item("imported", "Imported item", "Stored description")
         directory = self.project.root / "work-items" / item
         seed = json.loads((directory / "create.json").read_text())["work_item"]
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        wait = {"kind": "code_change", "digest": "a" * 64}
         cases = (
             ({"status": "open"}, ["item"], "open"),
             ({"status": "blocked", "wait": wait}, ["item", "wait"], "blocked"),

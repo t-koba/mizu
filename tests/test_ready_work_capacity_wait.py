@@ -1,5 +1,5 @@
 """Ready work is what a role can act on now: free doing slots and live waits."""
-from support import Fixture
+from support import external_wait, Fixture
 
 from mizu.errors import Denied
 from mizu.unit_prompts import _ready_work_projection
@@ -91,24 +91,18 @@ class ReadyWorkCapacityWaitTests(Fixture):
         self.assertEqual(recorded["status"], "doing")
         self.assertEqual(recorded["delivery"], waiting["delivery"])
 
-    def test_doing_waits_register_without_leaving_doing_and_blocked_still_needs_one(self):
+    def test_doing_waits_register_without_leaving_doing(self):
         self.store.doing_limits["worker"] = 2
-        deadline = self.item("deadline-waiter")
-        self.change(deadline, "doing")
-        recorded = self.change(deadline, "doing",
-                               wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
-        self.assertEqual((recorded["status"], recorded["wait"]["kind"]), ("doing", "deadline"))
+        dependent = self.item("dependent")
+        self.change(dependent, "doing")
+        recorded = self.change(dependent, "doing", wait=external_wait(self.project))
+        self.assertEqual((recorded["status"], recorded["wait"]["kind"]), ("doing", "object_resolved"))
         self.assertIsNone(recorded.get("blocked_since"))
 
         code = self.item("code-waiter")
         self.change(code, "doing")
         recorded = self.change(code, "doing", wait={"kind": "code_change"})
         self.assertEqual((recorded["status"], recorded["wait"]["kind"]), ("doing", "code_change"))
-
-        blocked = self.item("blocked-needs-wait")
-        with self.assertRaisesRegex(Denied, "New blocked transitions require a supported observable wait"):
-            self.change(blocked, "blocked")
-        self.assertEqual(self.store.get(blocked)["status"], "open")
 
         pending = self.store.page_ready(role_name="worker")
         self.assertEqual(pending["total"], 0)

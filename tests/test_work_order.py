@@ -80,10 +80,10 @@ class WorkOrderTests(Fixture):
         blocked = store.create(idempotency_key="status-blocked", title="Blocked status item",
                                actor="worker")["record"]["work_item"]
         store.transition(blocked["id"], expected_rev=1, status="doing", actor="worker")
-        store.transition(blocked["id"], expected_rev=2, status="blocked", actor="worker",
-                         wait={"kind": "deadline", "at": "2099-12-31T00:00:00Z"})
         ordered = store.create(idempotency_key="status-ordered", title="Ordered status item",
                                actor="worker")["record"]["work_item"]
+        store.transition(blocked["id"], expected_rev=2, status="blocked", actor="worker",
+                         wait={"kind": "object_resolved", "subject": {"type": "work_item", "id": ordered["id"]}})
         ctx = self.context("worker")
         generation = plan._frozen_generation(ctx)
         ctx.handle("work_order", {"items": [ordered["id"]], "rationale": "Preserve status output",
@@ -108,7 +108,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual((blocked_work["total"], blocked_work["coverage_complete"],
                           blocked_work["counts"]["pending"]), (1, True, 1))
         row = next(row for row in blocked_work["items"] if row["id"] == blocked["id"])
-        self.assertEqual((row["state"], row["wait_kind"]), ("pending", "deadline"))
+        self.assertEqual((row["state"], row["wait_kind"]), ("pending", "object_resolved"))
         self.assertEqual(output["work_order"]["status"], "current")
         self.assertEqual(output["work_order"]["items"], [ordered["id"]])
         self.assertEqual(contents(), before)

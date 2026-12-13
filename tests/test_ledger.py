@@ -128,7 +128,7 @@ class LedgerTests(Fixture):
             status = rng.choice(["doing", "open", "blocked", "dropped"])
             kwargs = {"reason": "Because"} if status in ("open", "dropped") else {}
             if status == "blocked":
-                kwargs["wait"] = {"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"}
+                kwargs["wait"] = {"kind": "code_change"}
             try:
                 self.store.transition(item["id"], expected_rev=item["rev"], status=status,
                                       actor=rng.choice(["worker", "reviewer"]), **kwargs)

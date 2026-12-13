@@ -6,7 +6,7 @@ Runtime re-exports these helpers to preserve its established call seam.
 """
 from __future__ import annotations
 
-from . import ci_waits, prompt_sections
+from . import ci_waits
 from .ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
 from .config import wait_writer_roles
 from .errors import Busy, Denied, LimitExceeded
@@ -25,13 +25,6 @@ def _has_ready_work(project, role=None) -> bool:
         return False
 
 
-def delivers_deadline_waits(role) -> bool:
-    """Only writers that receive the ready-work page can consume deadline wakes."""
-    return (getattr(role, "workspace", None) == "write"
-            and "work_items_transition" in role.capabilities
-            and "ready_work" in prompt_sections.included(role))
-
-
 def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool, bool]:
     """Return ready-set change, presence and a new underlying wait fact.
 
@@ -39,9 +32,8 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
     The full signature is an observation only. Resolution wakes require an
     exact holder-owned proof token not recorded as delivered in prior progress;
     legacy progress starts with an empty receipt set, so an extant proof is
-    surfaced once and then recorded by the next successful delivery. Deadline
-    wakes use independent receipts for the current revision of each due item.
-    An aggregate ready-set change neither authorizes nor renews either wake.
+    surfaced once and then recorded by the next successful delivery.
+    An aggregate ready-set change neither authorizes nor renews the wake.
     """
     if role is not None and "work_items_transition" not in role.capabilities:
         return False, False, False
@@ -51,7 +43,6 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
             validate_progress(previous)
         store = project.work_items if work_items is None else work_items
         ready_args = {"limit": 1}
-        deadline_delivery = delivers_deadline_waits(role)
         resolution_delivery = (role is not None and getattr(role, "workspace", None) == "write"
                               and {"work_order", "work_items_transition"} <= set(role.capabilities))
         if role is not None:
@@ -61,8 +52,6 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
                                   "wait_resolution_tokens", []))
             if resolution_delivery and "wait_resolution_high_water" in scoped:
                 ready_args["_wait_resolution_high_water"] = scoped["wait_resolution_high_water"]
-            if deadline_delivery:
-                ready_args["_delivered_deadline_waits"] = scoped.get("deadline_wait_delivery", {})
         page = store.page_ready(**ready_args)
         signature = page.get("signature")
         total = page.get("total")
@@ -80,10 +69,9 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
             changed = signature != previous["ready_work_signature"]
         resolution_changed = (page.get("_wait_resolution_undelivered", False)
                               if resolution_delivery else False)
-        deadline_changed = page.get("_deadline_wait_undelivered") if deadline_delivery else False
-        if type(resolution_changed) is not bool or type(deadline_changed) is not bool:
+        if type(resolution_changed) is not bool:
             return False, False, False
-        return changed, present, resolution_changed or deadline_changed
+        return changed, present, resolution_changed
     except Exception:
         return False, False, False
 

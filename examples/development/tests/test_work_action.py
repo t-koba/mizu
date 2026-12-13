@@ -2313,7 +2313,7 @@ print((root / 'response').read_text())
         seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
         item = seed["record"]["work_item"]["id"]
         if status == "blocked" and wait is None:
-            wait = {"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"}
+            wait = {"kind": "code_change"}
         if status != "open":
             native.transition(item, expected_rev=1, status="doing" if bind or status == "done" else status,
                               actor=actor, wait=None if bind else wait, scope="review" if bind else None, reason="start")
@@ -2358,7 +2358,7 @@ print((root / 'response').read_text())
                          work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
             request = dict(action="open_request", request_id=key)
         else:
-            action = "resolve" if status == "blocked" and fields["wait"]["kind"] != "deadline" else "doing"
+            action = "resolve" if status == "blocked" else "doing"
             request = dict(action=action, item=item, expected_rev=plan[-2]["body"]["rev"],
                            expected_event=plan[-2]["id"])
         self.lock_work_queue()
@@ -2622,8 +2622,7 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(request, action="dropped", reason="obsolete"))
 
     def test_doing_update_refuses_scope_change(self):
-        item, request = self.imported_work(
-            "doing", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        item, request = self.imported_work("doing", wait=dict(kind="code_change"))
         self.assert_import_refused(dict(request, scope="other", reason="change"))
         self.assert_import_refused(dict(request, action="resolve"))
         # A direct queue append with an unsealed scope change must not make
@@ -2634,44 +2633,26 @@ print((root / 'response').read_text())
         self.assertNotIn("wait", self.open_thread(item)["item"])
         self.assert_import_refused(dict(action="read", item=item))
 
-    def test_installed_sealed_deadline_resume(self):
-        self.check_held_resume(dict(kind="deadline", at="2020-01-01T00:00:00+00:00"))
-
     def test_installed_sealed_code_change_resume(self):
         self.check_held_resume(dict(kind="code_change"))
 
-    def test_installed_sealed_blocked_deadline_manual_doing(self):
-        self.check_held_resume(dict(kind="deadline", at="2020-01-01T00:00:00+00:00"), blocked=True)
-
-    def test_installed_sealed_pending_deadline_capacity(self):
-        _, request = self.imported_work("blocked", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
-        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
-        self.call(action="doing", item=filler, expected_rev=1)
-        self.assert_import_refused(request)
-        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
-        self.assertEqual(self.call(**request)["status"], "doing")
-
-    def check_held_resume(self, wait, *, blocked=False):
+    def check_held_resume(self, wait):
         from mizu.work_item_resolution import observe
         from mizu.work_item_waits import liveness
 
         pin = "cd" * 16
         self.smoke_pair(pin)
-        item, request = self.imported_work("blocked" if blocked else "doing", wait=wait, smoke_refs=[pin])
+        item, request = self.imported_work("doing", wait=wait, smoke_refs=[pin])
         native = self.project.work_items
         current = native.get(item)
         snapshot = self.project.snapshots.get()
-        deadline = wait["kind"] == "deadline"
-        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"],
-                         "due" if deadline else "pending")
+        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"], "pending")
         self.assertIsNone(observe(native, current))
-        if wait["kind"] in ("deadline", "code_change"):
+        if wait["kind"] == "code_change":
             catalog = self.catalog()
-            times = (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)) if deadline else ((None, 0),)
-            for at, total in times:
-                ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at,
-                                                 current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
-                self.assertEqual((ready["coverage_complete"], ready["total"]), (True, total))
+            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=None,
+                                             current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
+            self.assertEqual((ready["coverage_complete"], ready["total"]), (True, 0))
 
             missing = dict(action="doing", item=item, expected_rev=2)
             stale = dict(request, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
@@ -2686,7 +2667,7 @@ print((root / 'response').read_text())
         current = self.open_thread(item)["item"]
         self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [pin]))
         self.assertNotIn("wait", current)
-        if wait["kind"] in ("deadline", "code_change"):
+        if wait["kind"] == "code_change":
             self.assert_import_refused(stale)
         self.assertEqual(self.call(**request), resumed)
         self.assertEqual(len(self.messages()), len(before) + 1)
@@ -2870,7 +2851,7 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(action="read", item=request["item"]))
 
     def test_installed_sealed_blocked_open_reclaim(self):
-        item, resume = self.imported_work("blocked", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        item, resume = self.imported_work("blocked", wait=dict(kind="code_change"))
         request = dict(resume, action="open", reason="reclaim")
         wrong = convert_work.chain_message_id_v5(item, 2, "transition")
         for bad in (dict(resume, action="open"), dict(request, reason=" "),
@@ -2900,7 +2881,7 @@ print((root / 'response').read_text())
         self.check_doing_release(bind=True)
 
     def test_installed_sealed_doing_wait_open_release(self):
-        self.check_doing_release(wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        self.check_doing_release(wait=dict(kind="code_change"))
 
     def check_doing_release(self, **fields):
         item, resume = self.imported_work("doing", **fields)

@@ -665,6 +665,28 @@ nothing here specially.
   use caller ids chosen for idempotent retries, change no runtime authority
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
+- **Native work reminders.** Replace work-item deadline waits with delayed
+  messages on each holder's `<holder>_reminders` queue (see
+  [worker_reminders](policies/messages.md#worker_reminders)). Stored deadlines
+  are inert history, not timers. A blocked item may have no wait and stays
+  visible for replanning. The deadline slices in `work_ready.py`, `work_action`
+  and related queue helpers are non-authoritative rehearsals only.
+
+  Pause the project and stop all writers through verification. Lock probes
+  detect contention, not a running installation. Preview by default:
+
+  ```sh
+  python3 examples/development/migrate_reminders.py --config config.toml --project-root DATA/projects/NAME
+  ```
+
+  Repeat with `--apply`. For each current doing or blocked deadline the host
+  appends and verifies the reminder before clearing the wait at the same
+  revision. `deliver_at` preserves `at` verbatim, including its offset. The
+  item keeps its smoke pins, followed by any new `wait.smoke_refs` in order.
+  Malformed pins or a union over 64 distinct IDs stop migration before any
+  reminder append or tail rewrite; resolve the pin conflict before retrying.
+  After interruption rerun unchanged: message IDs are idempotent and ledger
+  intents protect tail updates.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;

@@ -20,7 +20,7 @@ from .role_admission import (_on_change_observed, _progress_self_admits,
                              _reconcile_work_item_waits)
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
-from .work_readiness import _ready_work_observation, delivers_deadline_waits
+from .work_readiness import _ready_work_observation
 
 if TYPE_CHECKING:
     from .runtime import Project
@@ -135,11 +135,10 @@ class EngineDispatchMixin:
                 project, snapshot if role.workspace == "write" else cursor, role,
                 work_items=work_items)
         elif (role.workspace == "write" and "work_items_transition" in role.capabilities
-              and (pending_resolution is not False or delivers_deadline_waits(role))):
+              and pending_resolution is not False):
             # Explicit-only event roles do not self-admit from ready-set
             # changes. Reconciliation may expose an exact undelivered
-            # wait-resolution; the delivered ready-work section may expose a
-            # due deadline even when this role lacks work_order.
+            # wait-resolution.
             _, _, wait_fact_due = _ready_work_observation(
                 project, snapshot, role, work_items=work_items)
         ready_work_changed = bool(ready_work_changed and role.workspace != "write")

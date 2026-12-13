@@ -2,10 +2,9 @@
 import dataclasses
 import datetime as dt
 import json
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver, forget_ledger
+from support import external_wait, Fixture, ScriptDriver, forget_ledger
 from test_ci_waits import CiWaitFixture, SHA
 from mizu.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
@@ -15,15 +14,6 @@ from support import history_write_json as write_json
 from mizu.runtime import (Engine, _progress_self_admits, _ready_work_observation,
                            _writer_wait_liveness, _writer_wait_sources, prompt_for, should_run)
 from mizu.work_item_waits import holder_only
-
-
-def deadline_reached(at):
-    """Clock view whose instant sits just after a stored deadline."""
-    class Reached(dt.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return dt.datetime.fromisoformat(at) + dt.timedelta(seconds=1)
-    return SimpleNamespace(datetime=Reached, timezone=dt.timezone)
 
 
 class WriterWaitTests(Fixture):
@@ -226,47 +216,6 @@ class HolderOnlyTests(Fixture):
                          'sole_writer_code_change')
         self.assertEqual(holder_only(store, fresh, snapshot, writer_roles=frozenset({'worker'})),
                          'sole_writer_code_change')
-
-    def test_holder_only_deadline_has_no_date_label_or_signal(self):
-        at = '2099-01-01T00:00:00+00:00'
-        item = self.block('deferred deadline', {'kind': 'deadline', 'at': at})
-        store = self.project.work_items
-        fresh = store.get(item['id'])
-        # A deadline is released by time, not by its holder; deferring one is
-        # not an abandonment and grants no holder-only ready projection.
-        self.assertIsNone(holder_only(store, fresh, self.project.snapshots.get(),
-                                      writer_roles={'worker'}))
-        ready = store.page_ready(role_name='worker')
-        self.assertEqual(ready['total'], 0)
-        self.assertEqual([row['id'] for row in ready['items']], [])
-        self.assertNotIn('_earliest_deferred_until', ready)
-        self.assertNotIn('_earliest_deferred_until', store.page_ready(role_name='reviewer'))
-        # The wait stays recorded: the by-ID read keeps blocked + wait, and the
-        # blocked inventory reports the live pending deadline to its holder.
-        self.assertEqual(fresh['status'], 'blocked')
-        self.assertEqual(fresh['wait'], {'kind': 'deadline', 'at': at})
-        blocked = [row for row in self.project.status()['blocked_work']['items']
-                   if row['id'] == item['id']]
-        self.assertEqual(len(blocked), 1)
-        self.assertEqual((blocked[0]['state'], blocked[0]['wait_kind']), ('pending', 'deadline'))
-        projected = json.loads(prompt_for(self.context()))['ready_work']['items']
-        self.assertNotIn(item['id'], [row['id'] for row in projected])
-        self.assertNotIn('deferred_until', json.dumps(projected))
-        self.assertEqual(store.get(item['id']), item)
-
-    def test_deadline_with_a_second_writer_stays_blocked(self):
-        at = '2099-01-01T00:00:00+00:00'
-        item = self.block('shared deadline', {'kind': 'deadline', 'at': at})
-        store = self.project.work_items
-        fresh = store.get(item['id'])
-        self.assertIsNone(holder_only(store, fresh, self.project.snapshots.get(),
-                                      writer_roles={'worker', 'reviewer'}))
-        page = store._page_open_impl(cursor=None, limit=25, readonly=True,
-                                     writer_roles={'worker', 'reviewer'})
-        row = next(row for row in page['items'] if row['id'] == item['id'])
-        self.assertEqual(row['status'], 'blocked')
-        self.assertEqual(row['wait'], {'kind': 'deadline', 'at': at})
-        self.assertNotIn('deferred_until', row)
 
     def test_holder_only_second_writer_denies(self):
         item = self.block('holder-only shared', {'kind': 'code_change'})
@@ -655,250 +604,66 @@ class WriterParkingTests(Fixture):
         engine = Engine(self.config, driver=ScriptDriver(finish_wait))
         engine.run(self.project, "worker")
         first = self.project.snapshots.get()
-        future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat(
-            timespec="seconds")
         self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
-                                           status="blocked", wait={"kind": "deadline", "at": future})
+                                           status="blocked", wait=external_wait(self.project))
         current = self.project.work_items.page_ready(role_name="worker")
         self.assertNotEqual(first["progress"]["ready_work_signature"], current["signature"])
         self.assertFalse(should_run(self.project, first, role_name="worker"))
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
 
-    def block_deadline(self, key, at):
-        item = self.ready(key)
-        return self.project.work_items.transition(
-            item["id"], expected_rev=item["rev"], actor="worker",
-            status="blocked", wait={"kind": "deadline", "at": at})
-
-    def test_future_holder_deadline_keeps_signature_and_counts_no_progress(self):
+    def test_delayed_queue_message_wakes_parked_writer_once_after_no_progress(self):
+        from mizu import daemon_runtime
         from mizu.project import idle_with_open_work
         from mizu.snapshot import no_progress_recovery_due
-        at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat(
-            timespec="seconds")
-        item = self.block_deadline("future deadline", at)
+
         store = self.project.work_items
+        item = store.transition(self.ready("pending dependency")["id"], expected_rev=1,
+                                actor="worker", status="blocked", wait=external_wait(self.project))
         self.quiet_baseline()
         before = store.page_ready(role_name="worker")
         self.assertEqual(before["total"], 0)
-        self.assertNotIn(item["id"], [row["id"] for row in before["items"]])
         self.assertNotIn("_earliest_deferred_until", before)
-        runs = []
+        openings = []
 
-        def finish_wait(ctx, *_):
-            runs.append(ctx.run_dir.name)
+        def finish_wait(ctx, prompt, *_):
+            openings.append([m["id"] for row in json.loads(prompt).get("queues", []) for m in row["messages"]])
             self.finish(ctx, "wait", state=ctx.snapshot["state"])
 
         engine = Engine(self.config, driver=ScriptDriver(finish_wait))
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        first = self.project.snapshots.get()
-        self.assertIs(first["progress"]["ready_work"], False)
-        self.assertEqual(first["progress"]["ready_work_signature"], before["signature"])
-        self.assertEqual(first["progress"]["no_progress_count"], 1)
-        record = {"progress": first["progress"], "role": "worker"}
-        self.assertEqual(_ready_work_observation(
-            self.project, record, self.config.roles["worker"]), (False, False, False))
-        self.assertFalse(should_run(self.project, first, role_name="worker"))
-
-        # A still-pending deadline keeps the same ready identity: the second
-        # unchanged finish advances the streak and parks the role.
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        second = self.project.snapshots.get()
-        self.assertEqual(second["progress"]["no_progress_count"], 2)
-        self.assertEqual(second["progress"]["ready_work_signature"], before["signature"])
-        self.assertTrue(no_progress_recovery_due(second["progress"], "wait", self.config, "worker"))
-        self.assertFalse(should_run(self.project, second, role_name="worker"))
-        idle = idle_with_open_work(second)
+        for count in (1, 2):
+            self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
+            parked = self.project.snapshots.get()
+            progress = parked["progress"]
+            self.assertIs(progress["ready_work"], False)
+            self.assertEqual(progress["ready_work_signature"], before["signature"])
+            self.assertEqual(progress["no_progress_count"], count)
+            self.assertEqual(_ready_work_observation(
+                self.project, parked, self.config.roles["worker"]), (False, False, False))
+            self.assertFalse(should_run(self.project, parked, role_name="worker"))
+        self.assertTrue(no_progress_recovery_due(progress, "wait", self.config, "worker"))
+        idle = idle_with_open_work(parked)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "no_ready_work")
-        after = store.page_ready(role_name="worker")
-        self.assertEqual(after["signature"], before["signature"])
-        self.assertEqual(store.get(item["id"])["status"], "blocked")
-        self.assertEqual(store.get(item["id"])["wait"], {"kind": "deadline", "at": at})
-        self.assertIsNone(holder_only(store, store.get(item["id"]), second,
-                                      writer_roles={"worker"}))
-        self.assertEqual(len(runs), 2)
+        self.assertIsNone(holder_only(store, item, parked, writer_roles={"worker"}))
 
-        # The deadline instant itself is the wake: the recorded wait is now
-        # due, so the item enters the eligible set and the signature changes.
-        with patch("mizu.work_item_waits.dt", deadline_reached(at)):
-            due = store.page_ready(role_name="worker")
-            self.assertIn(item["id"], [row["id"] for row in due["items"]])
-            self.assertEqual(due["items"][0]["wait_liveness"]["state"], "due")
-            self.assertNotEqual(due["signature"], before["signature"])
-            self.assertEqual(_ready_work_observation(
-                self.project, record, self.config.roles["worker"]), (True, True, True))
-        self.assertEqual(store.get(item["id"])["status"], "blocked")
-
-    def test_passed_holder_deadline_changes_ready_set_and_wakes(self):
-        from mizu.runtime import _progress_record
-        from mizu.snapshot import PROGRESS_SIGNALS
-        store = self.project.work_items
-        empty = store.page_ready(role_name="worker")
-        past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).isoformat(
-            timespec="seconds")
-        item = self.block_deadline("passed deadline", past)
-        page = store.page_ready(role_name="worker")
-        self.assertEqual([row["id"] for row in page["items"]], [item["id"]])
-        row = page["items"][0]
-        self.assertEqual(row["status"], "blocked")
-        self.assertEqual(row["wait"], {"kind": "deadline", "at": past})
-        self.assertEqual(row["wait_liveness"]["state"], "due")
-        self.assertNotIn("_earliest_deferred_until", page)
-        # Legacy progress has no deadline receipt. Even the same signature
-        # must expose the exact due token, until the host records delivery.
-        def record_for(signature, ready_work, **facts):
-            progress = _progress_record(
-                self.project.snapshots.get(), "worker", self.config.limits.progress_signals,
-                {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=ready_work,
-                ready_work_signature=signature, wait_resolution_tokens=[], **facts)
-            return {"progress": progress, "role": "worker"}
-
-        role = self.config.roles["worker"]
-        self.assertEqual(_ready_work_observation(
-            self.project, record_for(empty["signature"], False), role), (True, True, True))
-        self.assertEqual(_ready_work_observation(
-            self.project, record_for(page["signature"], True), role), (False, True, True))
-        receipts = store.page_ready(role_name="worker", _delivered_deadline_waits={})[
-            "_deadline_wait_delivery"]
-        record = record_for(page["signature"], True, deadline_wait_delivery=receipts)
-        self.assertEqual(_ready_work_observation(self.project, record, role), (False, True, False))
-        from mizu.snapshot import progress_projection, validate_progress
-        self.assertEqual(progress_projection(record["progress"])["deadline_wait_delivery"], receipts)
-        with self.assertRaises(Denied):
-            validate_progress({**record["progress"], "deadline_wait_delivery": {
-                **receipts, "tokens": receipts["tokens"] * 2}})
-        self.assertEqual(store.get(item["id"])["status"], "blocked")
-
-    def test_deadline_wake_is_delivered_once_per_revision(self):
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
-            self.config.limits, work_items_prompt=1))
-        # The ready-work prompt is capability-bound to work-item transitions;
-        # deadline delivery must not require the unrelated work_order grant.
-        role = self.config.roles["worker"]
-        self.config.roles["worker"] = dataclasses.replace(
-            role, capabilities=tuple(cap for cap in role.capabilities if cap != "work_order"))
-        self.project.config = self.config
-        store = self.project.work_items
-        at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
-        first_deadline = at.isoformat(timespec="seconds")
-        later_deadline = (at + dt.timedelta(hours=1)).isoformat(timespec="seconds")
-        unrelated_deadline = (at + dt.timedelta(hours=2)).isoformat(timespec="seconds")
-        item = self.block_deadline("one-shot deadline", first_deadline)
-        ordinary = self.ready("unrelated doing")
-        ordinary = store.transition(ordinary["id"], expected_rev=ordinary["rev"],
-                                    actor="worker", status="doing")
-        self.quiet_baseline()
-        prompts = []
-
-        def finish_wait(ctx, prompt, *_):
-            prompts.append(json.loads(prompt))
-            self.finish(ctx, state=ctx.snapshot["state"])
-
-        engine = Engine(self.config, driver=ScriptDriver(finish_wait))
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        pending = self.project.snapshots.get()
-        self.assertNotIn("deadline_wait_delivery", pending["progress"])
-        self.assertFalse(should_run(self.project, pending, role_name="worker"))
-
-        with patch("mizu.work_item_waits.dt", deadline_reached(first_deadline)):
-            self.assertTrue(should_run(self.project, pending, role_name="worker"))
-            self.assertEqual(store.page_ready(role_name="worker", limit=1)["items"][0]["id"],
-                             ordinary["id"])
+        queues = self.project.kernel_queues
+        now = dt.datetime.now(dt.timezone.utc)
+        delivery = (now + dt.timedelta(minutes=5)).isoformat()
+        message = queues.append("notices", {"body": "Recheck"}, "operator", deliver_at=delivery)
+        with (patch.object(daemon_runtime.time, "time", return_value=now.timestamp()),
+              patch.object(daemon_runtime.time, "monotonic", return_value=1000),
+              patch("mizu.probes.next_deadline", return_value=None),
+              patch.object(daemon_runtime, "vcs_poll_enabled", return_value=False)):
+            self.assertAlmostEqual(daemon_runtime._wake_deadline(
+                self.config, self.project, self.project.name, "worker", 0), 1300)
+        self.assertFalse(should_run(self.project, parked, role_name="worker"))
+        with patch("mizu.kernel.queues.clock", return_value=delivery):
+            self.assertTrue(should_run(self.project, parked, role_name="worker"))
             self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
-            delivered = self.project.snapshots.get()
-            shown = prompts[-1]["ready_work"]["items"]
-            self.assertEqual([row["id"] for row in shown], [item["id"]])
-            self.assertEqual(shown[0]["wait_liveness"]["state"], "due")
-            self.assertNotIn("deadline_wait_delivery", json.dumps(prompts[-1]))
-            self.assertEqual(delivered["progress"]["deadline_wait_delivery"]["tokens"],
-                             [f"{item['id']}:{item['rev']}"])
-
-            def assert_parked():
-                self.assertFalse(should_run(self.project, delivered, role_name="worker"))
-                self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"],
-                                 "no-event")
-
-            assert_parked()
-            self.ready("unrelated addition")
-            after_add = store.page_ready(role_name="worker")["signature"]
-            self.assertNotEqual(after_add, delivered["progress"]["ready_work_signature"])
-            assert_parked()
-            store.transition(ordinary["id"], expected_rev=ordinary["rev"], actor="worker",
-                             status="blocked", wait={"kind": "deadline", "at": unrelated_deadline})
-            after_remove = store.page_ready(role_name="worker")["signature"]
-            self.assertNotEqual(after_remove, after_add)
-            self.assertNotEqual(after_remove, delivered["progress"]["ready_work_signature"])
-            assert_parked()
-
-            reopened = store.transition(item["id"], expected_rev=item["rev"], actor="worker",
-                                        status="open", reason="Register a new wait")
-            renewed = store.transition(reopened["id"], expected_rev=reopened["rev"], actor="worker",
-                                       status="blocked", wait={"kind": "deadline", "at": later_deadline})
-            assert_parked()
-
-        with patch("mizu.work_item_waits.dt", deadline_reached(later_deadline)):
-            self.assertTrue(should_run(self.project, delivered, role_name="worker"))
-            self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
-            last = self.project.snapshots.get()
-            self.assertEqual(last["progress"]["deadline_wait_delivery"]["tokens"],
-                             [f"{renewed['id']}:{renewed['rev']}"])
-            self.assertFalse(should_run(self.project, last, role_name="worker"))
-        self.assertEqual(len(prompts), 3)
-
-    def test_deadline_high_water_covers_delivery_beyond_the_exact_bound(self):
-        from mizu.snapshot import MAX_WAIT_DELIVERY_TOKENS, validate_deadline_wait_delivery
-        from mizu.work_items import MAX_OPEN_PAGE_ROWS
-        store = self.project.work_items
-        current = dt.datetime.now(dt.timezone.utc)
-        past = (current - dt.timedelta(hours=1)).isoformat(timespec="seconds")
-        future = (current + dt.timedelta(hours=1)).isoformat(timespec="seconds")
-        items = [self.block_deadline(f"overflow deadline {index}", past)
-                 for index in range(MAX_WAIT_DELIVERY_TOKENS + 1)]
-        self.block_deadline("pending overflow neighbor", future)
-        foreign = self.ready("another holder's due deadline")
-        store.transition(foreign["id"], expected_rev=foreign["rev"], actor="reporter",
-                         status="blocked", wait={"kind": "deadline", "at": past})
-        expected = sorted(f"{item['id']}:{item['rev']}" for item in items)
-        receipts = {}
-        for offset in range(0, len(expected), MAX_OPEN_PAGE_ROWS):
-            page = store.page_ready(role_name="worker", limit=MAX_OPEN_PAGE_ROWS,
-                                    _delivered_deadline_waits=receipts)
-            self.assertTrue(page["_deadline_wait_undelivered"])
-            receipts = validate_deadline_wait_delivery(page["_deadline_wait_delivery"])
-            chunk = expected[offset:offset + MAX_OPEN_PAGE_ROWS]
-            shown = [f"{row['id']}:{row['rev']}" for row in page["items"][:len(chunk)]]
-            self.assertEqual(shown, chunk)
-            self.assertEqual(receipts["high_water"]["token"], chunk[-1])
-            self.assertEqual(len(receipts["tokens"]), min(offset + len(chunk), MAX_WAIT_DELIVERY_TOKENS))
-
-        self.ready("merge an unrelated ready item after overflow")
-        changed = store.page_ready(role_name="worker", limit=1, _delivered_deadline_waits=receipts)
-        self.assertNotEqual(changed["signature"], page["signature"])
-        self.assertFalse(changed["_deadline_wait_undelivered"])
-        self.assertEqual(changed["_deadline_wait_delivery"], receipts)
-
-    def test_future_sole_writer_deadline_admits_finish_and_due_wakes(self):
-        from mizu.runtime import _progress_record
-        from mizu.snapshot import PROGRESS_SIGNALS
-        at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat(
-            timespec="seconds")
-        item = self.block_deadline("only future deadline", at)
-        store = self.project.work_items
-        before = store.page_ready(role_name="worker")
-        self.assertEqual(before["total"], 0)
-        self.assertTrue(self.finish(self.context(), "continue")["sealed"])
-        progress = _progress_record(
-            self.project.snapshots.get(), "worker", self.config.limits.progress_signals,
-            {name: False for name in PROGRESS_SIGNALS}, "continue", ready_work=False,
-            ready_work_signature=before["signature"], wait_resolution_tokens=[])
-        record = {"progress": progress, "role": "worker"}
-        with patch("mizu.work_item_waits.dt", deadline_reached(at)):
-            after = store.page_ready(role_name="worker")
-            self.assertIn(item["id"], [row["id"] for row in after["items"]])
-            self.assertEqual(after["items"][0]["wait_liveness"]["state"], "due")
-            self.assertNotEqual(after["signature"], before["signature"])
-            self.assertEqual(_ready_work_observation(
-                self.project, record, self.config.roles["worker"]), (True, True, True))
+            self.assertTrue(queues.delivered("notices", message["seq"], "role:worker"))
+            self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+        self.assertEqual(openings, [[], [], [message["id"]]])
+        self.assertEqual(store.get(item["id"]), item)
 
     def test_finish_inventory_uses_api_bound_not_smaller_prompt_page(self):
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(

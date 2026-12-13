@@ -120,7 +120,7 @@ Another role's held work never admits it. Readiness is not a writer wake: a
 changed eligible set (including terminal evidence bindings below) cannot admit
 a writer, even after `done`, an unexpired run-level `wait`, or a no-progress
 park. Writers still wake through exact subscribed events, exact wait-resolution
-proofs, due deadline facts, goal/operator wakes and declared handoffs. Read-only
+proofs, due reminder messages, goal/operator wakes and declared handoffs. Read-only
 observer roles retain their configured `ready_work` admission. This distinction
 is independent of role/holder filtering before page selection and counting;
 unnamed diagnostic callers retain the aggregate project view.
@@ -134,7 +134,7 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 Full and resumed/delta inputs capture that scan's signature when the ready
-projection is built. Writer finish records store it in progress schema 8 or 9,
+projection is built. Writer finish records store it in progress schema 8,
 retaining the schema-3 signature and schema-4/5 resolution-delivery receipts
 when present; observer
 completion cursors store schema 3's `ready_work_signature` (64 lowercase hex,
@@ -147,8 +147,8 @@ stays intact except that a newly resolved wait resets it. The raw finish-time
 inventory is independent of that comparison. Finish-time `ready_work` is True
 or False from the complete inventory and null when evidence is unknown. The
 signature is diagnostic for writers; it cannot admit from generic readiness.
-Wait-resolution proofs and due deadlines each use their own undelivered-token
-test. Read-only observers may use readiness changes as their configured
+Wait-resolution proofs have their own undelivered-token test.
+Read-only observers may use readiness changes as their configured
 admission signal.
 
 A writable role with both `work_order` and `work_items_transition` records
@@ -174,28 +174,17 @@ the resolution fingerprint and cannot repeat an explicit-only resolution wake.
 The extra scan is needed only on invalidation; retained scan memory stays bounded
 by the prompt pages and exact receipts, not the full proof set.
 
-A writable role with `work_items_transition` that receives the `ready_work`
-section also gets one deadline wake for each exact `item_id:rev` not yet
-delivered. The current revision binds the wait and holder; a new revision is a
-new wake when due, even if the ready IDs do not change. The scan considers only
-role-eligible blocked or held doing rows whose registered deadline is actually
-due. Unseen deadline tokens sort with unseen resolution proofs ahead of
-ordinary ready work. A successful handoff of the `ready_work` section followed
-by a finish records the shown deadline tokens in schema-9
-`deadline_wait_delivery`: up to 200 exact `tokens` and a `high_water`
-`{signature, token}` for the shown prefix of that role's **due deadline** token
-set. This prefix is separate from the resolution prefix and the ready-set
-signature. Unrelated ready work cannot invalidate it or replay a deadline wake.
-As with resolution overflow, a change to the deadline token set invalidates the
-prefix, not still-current exact receipts; overflow may be shown again after
-that reset rather than risking a missed deadline. An opening that excludes
-`ready_work` does not consume or independently wake for these deadline facts.
+Clock reminders use ordinary delayed queue messages, not `ready_work` tokens
+or ledger waits. On a configured `<holder>_reminders` queue, independent
+delivery lets each due message wake its reader even behind a future message.
+The queue wake does not require the `ready_work` section, resolve the item or
+establish wait liveness. Offline migration clears the deadline wait; a blocked
+item without a wait remains visible even before the reminder arrives.
 
-Legacy progress schemas remain readable. Without deadline receipts, a current
-due revision is offered even if the old ready signature matches. Malformed
-receipts fail closed. Both receipt sets live in immutable snapshot progress,
-not in the model prompt or in a separate store. Busy admission and failed
-opening delivery leave unseen causes discoverable.
+Legacy progress schemas remain readable. Schema 9 validates retired
+`deadline_wait_delivery` receipts but projects schema 8 without them. Resolution receipts remain in
+immutable snapshot progress, not the model prompt or a separate store. Busy
+admission and failed opening delivery leave unseen causes discoverable.
 
 An unchanged set remains scheduling evidence after finish: the configured
 read-only no-progress policy and fresh-session recovery observe the same
@@ -270,8 +259,7 @@ handoff gate. A host-imposed bounded yield may retain ready work.
 Ready-work presence alone never authorizes a timed re-admission, for either
 `wait` or no-progress `continue`/`bounded` records. Read-only observers may use
 ready-set changes through `should_run` and their configured `ready_work` event
-subscription; writers may not. A writer deadline wait is scheduled by the exact
-clock deadline, and a due-wait probe qualifies that timer event. A
+subscription; writers may not. A
 drain-to-undrained control edge is also one operator wake, consumed by the next
 snapshot's wake-generation cursor. Independent CI, decision, code, work-item and
 wait events keep their existing routing and acknowledgement rules. Explicit
@@ -285,9 +273,7 @@ project-assigned `workspace = "write"` role with an independent dispatch route
 (`event_wakes`, `daemon`, `interval_seconds` or `calendar`). A delegated-only
 second writer does not make the wait external. Holder-only code-change work is
 open in the holder's ready projection; this does not transition the stored item
-or grant a timer wake. A deadline remains a time-based wait: it is scheduled to
-wake at its bound, and the due-wait fact—not generic readiness—qualifies that
-wake. Held CI waits use a separate [exact absence and requester
+or grant a timer wake. Held CI waits use a separate [exact absence and requester
 test](#exact-sha-work-item-ci-waits).
 
 A role asks the operator by appending to the declared `questions` queue; the
@@ -300,10 +286,8 @@ The host records `finish.wait_liveness` in the existing finish intent/result:
 held CI wait with an exact publication/SHA dispatch request and no terminal
 evidence; `false` for proven absence/terminal/self-resolvable sources; `null`
 for unknown evidence. Pending dependencies, pending object or proposal waits,
-future deadlines and code-change waits with another independently dispatched
-project writer remain external sources. A future deadline is time-released and
-has its own scheduled wake; when due, it becomes actionable through that clock
-fact rather than a ready-set-only admission.
+and code-change waits with another independently dispatched project writer
+remain external sources.
 Admission rechecks current liveness.
 Check discovery and the configured work-item prompt page bound the local reads;
 incomplete, ambiguous, corrupt or unreadable evidence cannot prove absence.
@@ -463,7 +447,7 @@ floored to integer seconds, clamps future timestamps to zero and saturates at
 produce JSON null, never a fabricated age. Age is display-only and does not
 prioritize admission.
 
-A blocked item with a satisfied `deadline`, `code_change`,
+A blocked item with a satisfied `code_change`,
 `object_resolved`, or `dependency` wait re-enters `ready_work` for reassessment.
 Imported blocked seeds may start unheld with one of these waits, with the wait
 recorded in the immutable seed. No per-task transition or wait registration
@@ -472,7 +456,7 @@ open work; a held blocked item is routed only to its holder. Dependency
 `recipient` keeps its existing condition semantics, not task assignment.
 Its prompt row includes the normalized `wait`, `wait_liveness` (`state`,
 `reason`, `wait_kind`), and `wait_satisfied: true` only for a due condition.
-Legacy blocks without a wait and confidently impossible object
+Blocks without a wait and confidently impossible object
 targets (missing or currently withdrawn) also re-enter for writer replanning,
 with `wait_satisfied: false`. A superseded decision is pending: the stable
 target ID follows its current revision, not the obsolete decision. Unsafe or
@@ -512,8 +496,8 @@ an `unknown` item is skipped while known ready rows are still returned, with
 `unknown_blocked` counting the skipped role-eligible blocked items. Retrying reads yields a new
 live view; admission and prompt reads are not a frozen transaction.
 
-New transitions to `blocked` require a supported observable wait; historical
-no-wait events remain readable and replayable, without rewriting history. A
+A `blocked` transition may omit the wait. If supplied, the wait must be
+supported and observable. A
 work-item-only `object_resolved` wait supports one durable subject:
 
 - `{type:"work_item", id}` is due only on validated target history with status
@@ -564,7 +548,7 @@ not a new authority or watcher. It never locks, recovers, writes, assigns or
 transitions work. Rows carry `id`, `rev`, `holder`, `wait_kind`, `state`, and a
 bounded reason code, plus `blocked_since`, `blocked_age_seconds` (integer seconds,
 clamped to zero after clock rollback). States are
-`absent` (legacy no-wait), `pending`, `due`, `impossible` (missing work-item target, an exact dependency revision superseded
+`absent` (no wait), `pending`, `due`, `impossible` (missing work-item target, an exact dependency revision superseded
 or substantively conflicting, a held CI/publication_ci wait whose pinned commit can never receive a run,
 or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
@@ -583,7 +567,7 @@ Blocked age is diagnostic only: elapsed time never changes liveness, ready-work
 membership or transition permissions. Pending and unknown releasers remain
 blocked indefinitely without exact due, terminal or impossible evidence, or an
 explicit holder/operator transition. Age never infers completion or remote
-failure. Explicit deadline waits become due only at their `at` timestamp.
+failure.
 
 The first blocked timestamp is recorded in new transition events as
 `blocked_since`. Legacy histories derive it by replay, including blocked decision
@@ -624,7 +608,7 @@ timestamps are unchanged; any changed, missing or unsafe path revalidates and
 fails closed. There is no cursor: use the existing
 work-item read/explain APIs for the authoritative ledger and full history.
 Retries simply observe a new live view; no external facts or new CI facts are
-polled. Deadline, published-code and exact dependency-result conditions retain
+polled. Published-code and exact dependency-result conditions retain
 their existing meaning. Object-question waits use the authenticated answer route described above.
 
 ### Externality of a blocker
@@ -661,7 +645,7 @@ is true. `done` never qualifies. Open work counts as ready only with a free
 doing slot; held doing and blocked items count when their releaser is due,
 absent, or confidently impossible.
 
-Current sealed writer progress (schema 8, or 9 with deadline delivery receipts)
+Current sealed writer progress (schema 8; retired schema-9 deadline receipts read as 8)
 records `ready_work` from the bounded full role-scoped finish inventory above:
 true when nonempty, false when empty, and null when unknown. An unknown inventory
 is not retried and does not prevent sealing. Legacy schemas 2 and 3 remain

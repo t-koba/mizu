@@ -8,7 +8,7 @@ import unittest
 from threading import Event
 from unittest.mock import patch
 
-from support import Fixture, deadline_wait, ScriptDriver, index_items
+from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
 from mizu.errors import Denied
 from mizu.config import load, role_no_progress_backoff_seconds
@@ -20,15 +20,6 @@ from mizu.runtime import (Engine, MAX_READY_WORK_AGE_SECONDS, _ready_work_age,
                           daemon, prompt_delta_for, prompt_for, should_run)
 from mizu.snapshot import PROGRESS_SIGNALS
 
-
-def _external_wait(project):
-    """A blocked wait only another party can end (stays pending): another open item."""
-    import uuid
-    other = project.work_items.create(idempotency_key=uuid.uuid4().hex, title="External",
-                                      actor="maintainer")["record"]["work_item"]
-    project.work_items.transition(other["id"], expected_rev=1, status="blocked", actor="maintainer",
-                                  wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
-    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": other["id"]}}
 
 class ReadyWorkTests(Fixture):
     def item(self, key, status="open", wait=None):
@@ -64,10 +55,9 @@ class ReadyWorkTests(Fixture):
                     self.project.work_items.transition(item["id"], expected_rev=1,
                                                        status=status, actor="worker")
                 self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-            future = "2099-01-01T00:00:00+00:00"
             self.project.work_items.transition(
                 item["id"], expected_rev=rev, status="blocked", actor="worker",
-                wait={"kind": "deadline", "at": future})
+                wait=external_wait(self.project))
 
     def test_drain_bounded_finish_preserves_ready_work_for_next_independent_wake(self):
         item = self.item("drain-bound")
@@ -104,7 +94,7 @@ class ReadyWorkTests(Fixture):
 
     def test_blocked_rows_cannot_hide_ready_work_and_new_work_is_not_a_writer_wake(self):
         for key in range(3):
-            self.item(str(key), "blocked", wait=_external_wait(self.project))
+            self.item(str(key), "blocked", wait=external_wait(self.project))
         snapshot = self.parked("done")
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.assertEqual(self.project.work_items.page_ready(limit=1)["total"], 0)
@@ -116,7 +106,7 @@ class ReadyWorkTests(Fixture):
         self.assertEqual([row["id"] for row in page["items"]], [ready["id"]])
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.project.work_items.transition(ready["id"], expected_rev=1, actor="worker",
-            status="blocked", wait=_external_wait(self.project))
+            status="blocked", wait=external_wait(self.project))
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
 
     def test_store_ready_page_bounds_and_coverage(self):
@@ -175,8 +165,7 @@ class ReadyWorkTests(Fixture):
         page = self.project.work_items.page_ready(limit=1, role_name="reviewer")
         self.assertEqual([row["id"] for row in page["items"]], [own["id"]])
         self.assertEqual((page["total"], page["overflow_count"]), (1, 0))
-        self.project.work_items.transition(own["id"], expected_rev=2, status="blocked",
-            actor="reviewer", wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        self.project.work_items.transition(own["id"], expected_rev=2, status="blocked", actor="reviewer")
         opened = self.item("unheld")
         page = self.project.work_items.page_ready(limit=1, role_name="reviewer")
         self.assertEqual(page["total"], 2)
@@ -212,7 +201,7 @@ class ReadyWorkTests(Fixture):
 
     def test_prompt_ready_page_is_independent_bounded_and_shared(self):
         for index in range(3):
-            self.item(f"blocked-{index}", "blocked", wait=_external_wait(self.project))
+            self.item(f"blocked-{index}", "blocked", wait=external_wait(self.project))
         with patch("mizu.work_items.now", return_value="2026-01-01T01:00:00+01:00"):
             ready = [self.item(f"ready-{index}") for index in range(3)]
         ctx = self.context()
@@ -319,7 +308,7 @@ class ReadyWorkTests(Fixture):
         self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
         self.project.work_items.transition(
             open_item["id"], expected_rev=1, status="blocked", actor="worker",
-            wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
+            wait=external_wait(self.project))
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
@@ -370,21 +359,8 @@ class SatisfiedWorkWaitTests(Fixture):
     item = ReadyWorkTests.item
     parked = ReadyWorkTests.parked
 
-    def test_expired_deadline_wakes_and_preserves_blocked_revision(self):
-        self.parked('done')
-        original = self.item('expired', 'blocked', {'kind': 'deadline', 'at': '2000-01-01T00:00:00+00:00'})
-        before = self.project.work_items.get(original['id'])
-        page = self.project.work_items.page_ready(limit=1)
-        self.assertEqual(page['total'], 1)
-        self.assertEqual(page['items'][0]['status'], 'blocked')
-        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
-        self.assertEqual(self.project.work_items.get(original['id']), before)
-        ready = json.loads(prompt_for(self.context()))['ready_work']['items'][0]
-        self.assertTrue(ready['wait_satisfied'])
-        self.assertEqual(ready['wait']['kind'], 'deadline')
-
-    def test_unexpired_block_stays_out_of_ready_page(self):
-        self.item('future', 'blocked', _external_wait(self.project))
+    def test_pending_block_stays_out_of_ready_page(self):
+        self.item('future', 'blocked', external_wait(self.project))
         self.assertEqual(self.project.work_items.page_ready()['total'], 0)
 
     def test_holder_only_code_wait_is_ready_until_published_change_makes_it_due(self):
@@ -421,7 +397,7 @@ class ReadyProjectionTests(Fixture):
         other = work_items_module.WorkItems(store.root, store.snapshots, store._ledger)
         before = store.page_ready()
         other.transition(item["id"], expected_rev=1, actor="worker", status="blocked",
-                         wait=_external_wait(self.project))
+                         wait=external_wait(self.project))
         self.assertEqual(store.page_ready()["total"], 0)
         other.transition(item["id"], expected_rev=2, actor="worker", status="open")
         self.assertEqual(store.page_ready()["signature"], before["signature"])
@@ -528,7 +504,7 @@ class ReadySetChangeTests(Fixture):
         before = self.signature()
         self.project.work_items.transition(item['id'], expected_rev=1, actor='worker',
                                            status='blocked', reason='Needs reassessment',
-                                           wait=_external_wait(self.project))
+                                           wait=external_wait(self.project))
         self.assertNotEqual(self.signature(), before)
         self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
         self.assertEqual(engine._dispatch_state(
@@ -557,7 +533,7 @@ class ReadySetChangeTests(Fixture):
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
     def test_blocked_wait_satisfaction_admits_from_exact_resolution_proof(self):
-        blocked = self.item('waiting', 'blocked', _external_wait(self.project))
+        blocked = self.item('waiting', 'blocked', external_wait(self.project))
         engine = self.engine()
         self.assertEqual(engine.run(self.project, 'worker')['status'], 'completed')
         snapshot = self.project.snapshots.get()

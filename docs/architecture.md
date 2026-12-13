@@ -708,12 +708,10 @@ records its revision, update time, caller-supplied actor, from/to transition,
 and explicit reason/wait/snapshot/verification fields (null when absent).
 Actor is trusted internal attribution, not a new authorization grant. `doing`
 assigns the actor as holder, `blocked` preserves the holder or assigns the
-actor, and other statuses clear it. New transitions to `blocked` require a
-supported structured wait: a deadline, code-change or exact dependency-result wait,
-a work-item-only `object_resolved` wait on a work item (unknown evidence stays
-unknown), or a `ci` wait pinned to a completed immutable publication
-receipt. Historical blocked records without waits remain readable and are never
-rewritten or released automatically. These waits never assign work. Under configured wait-resolution policy,
+actor, and other statuses clear it. A `blocked` item may have no wait and remains visible for
+replanning in that case. For a clock reminder use a delayed queue message,
+not a work-item wait. Structured waits are optional and validated by kind.
+These waits never assign work. Under configured wait-resolution policy,
 proven object/code-change waits may reopen only their holder with immutable
 proof; read-only liveness itself never changes status or the target object. The CI wait wakes only
 its current holder on retained terminal evidence, without changing item status.
@@ -851,8 +849,8 @@ on a doing-to-doing transition with unchanged scope (the binding event stores
 `snapshot_id` as null); then close with
 `snapshot_id` exactly equal to that binding and valid embedded or retained
 acceptance proof. The live workspace may have advanced independently.
-`dropped` requires a reason, and new `blocked` transitions require the same
-deadline, code-change or exact dependency-result wait, a work-item-only
+`dropped` requires a reason. A `blocked` transition may omit the wait.
+Supported waits include code-change or exact dependency-result waits, an
 object wait (`{kind:"object_resolved", subject}` with `{type:"work_item",id}`),
 or a work-item-only CI wait (`{kind:"ci", publication_id, checks}` or
 `{kind:"publication_ci", snapshot_id, checks}`). Historical blocked

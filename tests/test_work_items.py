@@ -90,8 +90,8 @@ class WorkItemTests(Fixture):
         self.bind(historical)
         current_snapshot = self.snapshot("valid")
         self.bind(current_snapshot, expected_rev=3)
-        blocked = self.change("blocked", expected_rev=4,
-                              wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        with patch.object(self.store, "_published_digest", return_value="a" * 64):
+            blocked = self.change("blocked", expected_rev=4, wait={"kind": "code_change"})
         readers = self.status_readers()
         with patch("mizu.work_item_waits.now", return_value="2030-01-01T00:00:00+00:00"):
             expected = [reader() for reader in readers]
@@ -650,10 +650,10 @@ class WorkItemTests(Fixture):
         # the documented row bound accommodates the full byte-capped preview.
         reason = "\x01" * 1200
         self.change("blocked", reason=reason,
-                    wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+                    wait={"kind": "code_change"})
         page = self.store.page_open()
         row = next(row for row in page["items"] if row["id"] == self.item_id)
-        self.assertEqual(row["wait"], {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+        self.assertEqual(row["wait"], {"kind": "code_change", "digest": self.project.snapshots.get()["code_digest"]})
         self.assertEqual(len(row["reason_preview"].encode("utf-8")), 1024)
         self.assertTrue(row["reason_truncated"])
         self.assertLessEqual(len(canonical(row)), MAX_OPEN_ROW_BYTES)
@@ -699,7 +699,7 @@ class WorkItemTests(Fixture):
         self.change("doing")
         self.store.transition(self.item_id, expected_rev=2, status="blocked", actor="worker",
                               reason="Wait for evidence",
-                              wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+                              wait={"kind": "code_change"})
         expected = self.store.get(self.item_id)
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger)
         page = fresh.page_open_readonly(limit=100)

@@ -3355,13 +3355,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def test_transition_non_ci_has_no_request_state(self):
         seed = self.store.create(actor="worker", idempotency_key="plain", title="Plain")["record"]["work_item"]
         record = self._transition_via_ops(seed["id"], 1, status="blocked",
-                                          wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+                                          wait={"kind": "code_change"})
         self.assertNotIn("ci_request_state", record)
         self.assertEqual(self.store.get(seed["id"]), record)
         # Direct store transitions also carry no derived fact.
         seed2 = self.store.create(actor="worker", idempotency_key="plain2", title="Plain2")["record"]["work_item"]
         direct = self.store.transition(seed2["id"], expected_rev=1, status="blocked", actor="worker",
-                                       wait={"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+                                       wait={"kind": "code_change"})
         self.assertNotIn("ci_request_state", direct)
         self.assertEqual(self.store.get(seed2["id"]), direct)
 

@@ -2,7 +2,7 @@
 import dataclasses
 import json
 
-from support import Fixture, ScriptDriver
+from support import external_wait, Fixture, ScriptDriver
 from mizu.engine_config import effective, session_generation, session_record, save_session
 from mizu.errors import MissingFinish, ProtocolError
 from mizu.fs import read_json, write_json
@@ -11,16 +11,6 @@ from mizu.scoped_pause import is_paused, read_pauses
 
 
 FINISH = {"outcome": "wait", "summary": "Exact saved work", "state": "Next step is explicit.", "wait_seconds": 13}
-
-
-def external_wait(project):
-    """A blocked wait only another party can end (stays pending): another blocked item."""
-    import uuid
-    other = project.work_items.create(idempotency_key=uuid.uuid4().hex, title="External",
-                                      actor="reviewer")["record"]["work_item"]
-    project.work_items.transition(other["id"], expected_rev=1, status="blocked", actor="reviewer",
-                                  wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
-    return {"kind": "object_resolved", "subject": {"type": "work_item", "id": other["id"]}}
 
 
 class NoFinishDriver:

@@ -298,7 +298,7 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.waiting(WAITER, object_wait(TARGET_A))
         self.append(TARGET_A, "item", 1, "open")
         self.waiting(second_waiter, object_wait(TARGET_B))
-        self.waiting(TARGET_B, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        self.append(TARGET_B, "item", 1, "open")
         catalog = self.catalog([self.view_for_catalog(WAITER),
                                 self.view_for_catalog(second_waiter)])
 
@@ -326,7 +326,8 @@ class DuePendingAbsentTests(ReadyQueueCase):
 
     def test_pending_blocked_target_is_excluded(self):
         self.waiting(WAITER, object_wait(TARGET_A))
-        self.waiting(TARGET_A, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        self.waiting(TARGET_A, object_wait(TARGET_B))
+        self.append(TARGET_B, "item", 1, "open")
         catalog = self.catalog([self.view_for_catalog(WAITER)])
         page = self.ready(catalog)
         self.assertEqual(page["items"], [])
@@ -395,7 +396,7 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(page["unsupported_count"], 1)
 
     def test_non_object_waits_stay_unsupported_without_budget(self):
-        self.waiting(WAITER, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+        self.waiting(WAITER, {"kind": "code_change", "digest": "b" * 64})
         view = self.view_for_catalog(WAITER)
         catalog = self.catalog([view])
         page = work_ready.project_ready(catalog, role=WORKER, capacity_limit=10)
@@ -536,7 +537,7 @@ class BudgetVisibilityPropagationTests(ReadyQueueCase):
         self.assertEqual(page["items"][0]["status"], "doing")
         self.assertEqual(page["capacity_in_use"], 1)
         # At capacity with an unrelated held doing item, open stays gated but due doing stays.
-        self.waiting(TARGET_C, {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}, status="doing")
+        self.waiting(TARGET_C, object_wait(TARGET_B), status="doing")
         doing_view = self.view_for_catalog(TARGET_C)
         gated = self.catalog([waiter_view, open_view, doing_view])
         gated_page = work_ready.project_ready(
@@ -867,9 +868,8 @@ class KernelStoreParityTests(ReadyQueueCase):
         future = store.create(idempotency_key="capacity-future-waiter", title="Future",
                               actor="worker")["record"]["work_item"]
         store.transition(future["id"], expected_rev=1, status="doing", actor="worker")
-        deadline = {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}
         store.transition(future["id"], expected_rev=2, status="doing", actor="worker",
-                         wait=deadline)
+                         wait={"kind": "code_change"})
         opening = store.create(idempotency_key="capacity-open", title="Open",
                                actor="worker")["record"]["work_item"]
         # Model a policy limit reduction while already-held work remains active.
@@ -878,15 +878,14 @@ class KernelStoreParityTests(ReadyQueueCase):
 
         self.close(target["id"], "dropped")
         self.waiting(waiter["id"], object_wait_record, status="doing")
-        self.waiting(future["id"], deadline, status="doing")
         self.append(opening["id"], "item", 1, "open")
+        self.waiting(future["id"], object_wait(opening["id"]), status="doing")
         catalog = self.catalog([self.view_for_catalog(waiter["id"]),
                                 self.view_for_catalog(future["id"]),
                                 self.view_for_catalog(opening["id"])])
 
         stored = store.page_ready(limit=10, role_name="worker")
-        projected = self.ready(catalog, capacity_limit=1,
-                               current_time="2025-01-01T00:00:00+00:00")
+        projected = self.ready(catalog, capacity_limit=1)
         self.assert_pages(stored, projected, [(waiter["id"], "doing")],
                           due=1, pending=1, wait=object_wait_record)
         self.assertEqual(projected["capacity_wait_outcomes"], {

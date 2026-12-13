@@ -261,7 +261,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         steps = {}
         for count in (256, 4096):
             with self.subTest(count=count):
-                blocker = {**self.item, "wait": {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"}}
+                blocker = {**self.item, "wait": {"kind": "code_change", "digest": "a" * 64}}
                 extras = [{**blocker, "id": f"wi_{index:032x}"} for index in range(1, count + 1)]
                 index_items(self.project.root, [self.item, *extras], replace=True)
                 counted = [0]

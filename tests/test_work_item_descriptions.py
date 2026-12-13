@@ -62,7 +62,7 @@ class WorkItemDescriptionTests(Fixture):
         history_bytes = (path.parent / "2.json").read_bytes()
         self.assertEqual(self.event_fields(doing), DELIVERY_EVENT_FIELDS)
         blocked = self.store.transition(seed["id"], expected_rev=2, status="blocked", actor="worker",
-                wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
+                wait={"kind": "code_change"})
         self.assertEqual(self.event_fields(blocked), DELIVERY_EVENT_FIELDS)
         self.assertEqual(self.store.get(seed["id"]), blocked)
         self.assertEqual(self.create(), {"record": first["record"], "created": False})
@@ -101,7 +101,7 @@ class WorkItemDescriptionTests(Fixture):
                 item_id = seed["id"]
                 doing = self.store.transition(item_id, expected_rev=1, status="doing", actor="worker")
                 blocked = self.store.transition(item_id, expected_rev=2, status="blocked", actor="worker",
-                wait={"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"})
+                wait={"kind": "code_change"})
                 self.assertEqual(self.event_fields(blocked), DELIVERY_EVENT_FIELDS | ({"description"} if version == 2 else set()))
                 if version == 2:
                     self.assertEqual(blocked["description"], "Scope")

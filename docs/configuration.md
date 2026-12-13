@@ -1376,7 +1376,7 @@ masked before the dispatch gate: an `--event` run for that wake exits with
 nothing, so the record, event, wait, CI failure or cursor stays pending for
 whichever role or run may consume it. `ready_work` admits only read-only
 observer roles; writers never wake from derived ready-set changes. Writers use
-exact subscribed events and wait facts, including due deadline facts. An empty
+subscribed events (including queue wakes) and exact wait facts. An empty
 list means no wake starts the role standalone, and `mizu service` renders no event service, path or timer
 unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
@@ -3632,3 +3632,11 @@ See [trusted CI acceptance](ci-acceptance.md) for all fields, bounds, review gat
 and the operator-only retention command. `vcs_read` remains read-only; green
 status and ordinary CI waits do not establish equivalence.
 
+## Work-item reminders
+
+For clock reminders instead of native work-item deadline waits, declare a
+`<holder>_reminders` queue per holder as in
+[worker_reminders](../examples/development/policies/messages.md#worker_reminders).
+Use `independent_delivery = true` so each delayed message can wake its reader
+when due. [Offline migration](../examples/development/README.md) previews by
+default; `--apply` writes host reminders and clears current deadline waits.

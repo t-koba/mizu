@@ -526,8 +526,7 @@ class CutoverGate(DevelopmentWorkFixture):
         item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
                                  smoke_refs=pins[:2])["record"]["work_item"]["id"]
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
-                              wait={"kind": "deadline", "smoke_refs": pins[1:],
-                                    "at": "2035-01-02T00:00:00+00:00"})
+                              wait={"kind": "code_change", "smoke_refs": pins[1:]})
         converted = self.convert_chain(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         self.write_catalog_candidate(item)
@@ -612,8 +611,7 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(json.loads(passed.stdout), {
             "project": "sample", "checked": 1, "pins": 1, "smoke_parity": True})
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
-                              smoke_refs=[], wait={"kind": "deadline", "smoke_refs": [pin],
-                                                   "at": "2035-01-02T00:00:00+00:00"})
+                              smoke_refs=[], wait={"kind": "code_change", "smoke_refs": [pin]})
         with patch.object(GATE.QueueStore, "_maintain_operations", side_effect=AssertionError):
             self.assertIn("smoke pin ownership mismatch for " + item, refuse())
 
@@ -628,7 +626,7 @@ class CutoverGate(DevelopmentWorkFixture):
         # still establish complete index membership and validate the chain.
         doing_record["checks"] = ["gate-check"]
         doing_path.write_bytes(canonical(doing_record))
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
+        wait = {"kind": "code_change"}
         blocked = self.make_item("gate-blocked", "Blocked", "Blocked description")
         self.store.transition(blocked, expected_rev=1, status="blocked", actor="worker",
                               wait=wait, reason="Waiting")
@@ -730,7 +728,9 @@ class CutoverGate(DevelopmentWorkFixture):
     def test_native_status_respects_smoke_freeze(self):
         item = self.make_item("gate-frozen", "Blocked", "Description")
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker", reason="Wait",
-                              wait={"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"})
+                              wait={"kind": "code_change"})
+        (self.project.workspace / "gate-frozen-change.txt").write_text("changed", encoding="utf-8")
+        self.make_snapshot("gate-frozen-2")
         live = self.project.status()
         self.assertNotIn("native_source", live)
         self.assertNotIn("open_count", live)
@@ -759,7 +759,7 @@ class CutoverGate(DevelopmentWorkFixture):
             self.assertEqual(state(), before)
             return result
 
-        wait = {"kind": "deadline", "at": "2100-01-01T00:00:00+00:00"}
+        wait = {"kind": "code_change"}
         for status in ("blocked", "doing"):
             item = self.make_item("gate-status-" + status, status, "Description")
             self.store.transition(item, expected_rev=1, status=status, actor="worker", wait=wait, reason="Wait")
@@ -772,16 +772,16 @@ class CutoverGate(DevelopmentWorkFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["active"], 2)
-        self.assertEqual(report["blocked_by_kind"], {"deadline": 1})
-        self.assertEqual(report["held_doing_by_kind"], {"deadline": 1})
+        self.assertEqual(report["blocked_by_kind"], {"code_change": 1})
+        self.assertEqual(report["held_doing_by_kind"], {"code_change": 1})
         self.assertTrue(report["inventory_complete"])
         self.assertTrue(report["evidence_complete"])
         self.assertEqual(report["liveness_counts"],
                          {"due": 0, "pending": 2, "impossible": 0, "unknown": 0})
         self.assertFalse(report["truncated"])
         self.assertIn({"item": item, "status": "doing", "rev": 2, "holder": "role:worker",
-                       "kind": "deadline", "liveness": "pending",
-                       "liveness_reason": "deadline_pending"}, report["items"])
+                       "kind": "code_change", "liveness": "pending",
+                       "liveness_reason": "code_unchanged"}, report["items"])
         with patch.dict(os.environ, self.env()), patch.object(GATE, "INVENTORY_PAGE_ROWS", 1):
             page = GATE.catalog_status(self.project.root, SCHEMA, 1, 1)
         self.assertEqual(page, dict(report, items=[min(report["items"], key=lambda row: row["item"])],
@@ -867,17 +867,19 @@ outside_fact_digest = {type="digest"}
         target = self.make_item("gate-target", "Target", "Description")
         waiter = block("gate-object", {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
         code = block("gate-code", {"kind": "code_change"})
-        deadline = block("gate-deadline", {"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+        (self.project.workspace / "gate-change.txt").write_text("changed", encoding="utf-8")
+        self.make_snapshot("gate-live-run-2")
+        changed = block("gate-changed", {"kind": "code_change"})
         # target stays a native-only active item: never converted, so the
         # retained catalog cannot prove its absence.
         self.assertEqual(self.store.current(target)["status"], "open")
         report, reasons = inventory()
         states = {row["item"]: row["liveness"] for row in report["items"]}
-        self.assertEqual(states, {waiter: "unknown", code: "pending", deadline: "due"})
+        self.assertEqual(states, {waiter: "unknown", code: "due", changed: "pending"})
         self.assertFalse(report["evidence_complete"])
         self.assertEqual(report["liveness_counts"], {"due": 1, "pending": 1, "impossible": 0, "unknown": 1})
-        self.assertEqual(reasons, {waiter: "target_absent_from_catalog", code: "code_unchanged",
-                                   deadline: "deadline_due"})
+        self.assertEqual(reasons, {waiter: "target_absent_from_catalog", code: "code_changed",
+                                   changed: "code_unchanged"})
 
         self.store.transition(target, expected_rev=1, status="dropped", actor="worker", reason="Closed")
         converted = self.convert_chain(target)
@@ -886,8 +888,8 @@ outside_fact_digest = {type="digest"}
         (self.project.root / "current.json").unlink()
         report, reasons = inventory()
         self.assertFalse(report["evidence_complete"])
-        self.assertEqual(report["liveness_counts"], {"due": 2, "pending": 0, "impossible": 0, "unknown": 1})
-        self.assertEqual(reasons, {waiter: "target_terminal", code: "missing_evidence", deadline: "deadline_due"})
+        self.assertEqual(report["liveness_counts"], {"due": 1, "pending": 0, "impossible": 0, "unknown": 2})
+        self.assertEqual(reasons, {waiter: "target_terminal", code: "missing_evidence", changed: "missing_evidence"})
 
     def test_retired_item_sidecar_projects_dropped_and_passes_the_gate(self):
         reason = "Retired at the revision limit"

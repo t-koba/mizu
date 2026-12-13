@@ -115,7 +115,7 @@ class UnitPromptSeamTests(Fixture):
         # Bounded synthetic pages, not provider/cache or scheduler measurements.
         opening["open_work_items"] = {
             "items": [{"id": "wi_" + f"{n:032x}", "title": "Scope", "status": "blocked", "rev": 3,
-                       "wait": {"kind": "deadline", "at": "2099-01-01T00:00:00+00:00"},
+                       "wait": {"kind": "code_change", "digest": "a" * 64},
                        **{key: "界" * 256 for key in
                           ("description_preview", "scope_preview", "reason_preview")},
                        "description_truncated": True, "doing_stale": False} for n in range(6)],

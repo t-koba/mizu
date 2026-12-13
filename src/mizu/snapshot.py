@@ -278,8 +278,9 @@ def progress_projection(value: dict | None) -> dict | None:
         projected["wait_resolution_tokens"] = list(value["wait_resolution_tokens"])
     if "wait_resolution_high_water" in value:
         projected["wait_resolution_high_water"] = dict(value["wait_resolution_high_water"])
-    if "deadline_wait_delivery" in value:
-        projected["deadline_wait_delivery"] = deepcopy(value["deadline_wait_delivery"])
+    # Content-addressed manifests remain immutable. Do not project retired receipts.
+    if value["schema"] == 9:
+        projected["schema"] = 8
     if "wait_conversion" in value:
         projected["wait_conversion"] = dict(value["wait_conversion"])
     for name in sorted(_PROGRESS_FACT_KEYS):

@@ -1271,7 +1271,7 @@ class WorkItems:
 
     def page_ready(self, *, limit=25, role_name=None, writer_roles=None,
                    _delivered_wait_resolution_tokens=None,
-                   _wait_resolution_high_water=None, _delivered_deadline_waits=None) -> dict:
+                   _wait_resolution_high_water=None) -> dict:
         """Return open/doing work and blocked work needing replanning.
 
         Same bounds, ordering, recovery, lock and fail-closed contract as
@@ -1289,12 +1289,7 @@ class WorkItems:
         prefix only while its role-eligible resolution-token-set signature matches;
         a mismatch or missing boundary retries selection without that prefix under
         the same lock. The returned high water is prospective: persist it only
-        when these pages have actually been delivered. Deadline delivery is separate:
-        ``_delivered_deadline_waits`` supplies prior receipts (or {} for none),
-        and the scan counts only due, role-eligible item revisions. It returns
-        the private ``_deadline_wait_undelivered`` fact and prospective
-        ``_deadline_wait_delivery`` receipts. Unseen deadline and resolution
-        tokens sort ahead of ordinary ready rows. Ordinary read pages omit
+        when these pages have actually been delivered. Ordinary read pages omit
         these private delivery fields and keep their normal ordering.
         It is independent of scan order, other row metadata and limit, with
         constant extra memory. It is change detection evidence, not authorization or a collision-free set proof. No state
@@ -1311,9 +1306,7 @@ class WorkItems:
         this page for reassessment, as do absent or confidently impossible
         releasers; they never imply completion. Holder-only waits that only
         their holder can release appear in the holder's page as ordinary
-        held-open work, without satisfying the registered wait. A deadline is
-        released by time, not by its holder: while pending it stays blocked with
-        its wait and outside the ready set, entering it only when due.
+        held-open work, without satisfying the registered wait.
         Code-change authority comes from writer_roles or the configured lookup.
         CI holder-only readiness requires the independent requester grant and
         fresh exact local absence evidence. Otherwise CI waits are ready
@@ -1336,40 +1329,20 @@ class WorkItems:
                 validate_wait_high_water(_wait_resolution_high_water)
                 if _delivered_wait_resolution_tokens is None or role_name is None:
                     raise Denied("Wait-resolution high water requires scoped delivery tokens")
-            if _delivered_deadline_waits is not None:
-                from .snapshot import validate_deadline_wait_delivery
-                if role_name is None:
-                    raise Denied("Deadline delivery requires a role")
-                if _delivered_deadline_waits != {}:
-                    validate_deadline_wait_delivery(_delivered_deadline_waits)
             if writer_roles is None and self.writer_roles_lookup is not None:
                 writer_roles = self.writer_roles_lookup()
             args = dict(cursor=None, limit=limit, readonly=False, ready_only=True,
                         role_name=role_name, writer_roles=writer_roles,
                         delivered_wait_resolution_tokens=_delivered_wait_resolution_tokens,
-                        delivered_deadline_waits=_delivered_deadline_waits,
                         ci_unreachable=ci_unreachable)
-            waters = {"wait_resolution_high_water": _wait_resolution_high_water,
-                      "deadline_wait_high_water": (_delivered_deadline_waits or {}).get("high_water")}
-            result = self._page_open_impl(**args, **waters)
-            while True:
-                reset = False
-                for kind in ("wait_resolution", "deadline_wait"):
-                    key = f"{kind}_high_water"
-                    prior = waters[key]
-                    if prior is not None and (
-                            result[f"_{key}"]["signature"] != prior["signature"]
-                            or not result[f"_{kind}_boundary_current"]):
-                        # A prefix from another token set cannot skip new rows.
-                        waters[key] = None
-                        reset = True
-                if not reset:
-                    break
-                result = self._page_open_impl(**args, **waters)
-            for kind in ("wait_resolution", "deadline_wait"):
-                result.pop(f"_{kind}_boundary_current", None)
-            if _delivered_deadline_waits is not None:
-                result["_deadline_wait_delivery"]["high_water"] = result.pop("_deadline_wait_high_water")
+            prior = _wait_resolution_high_water
+            result = self._page_open_impl(**args, wait_resolution_high_water=prior)
+            if prior is not None and (
+                    result["_wait_resolution_high_water"]["signature"] != prior["signature"]
+                    or not result["_wait_resolution_boundary_current"]):
+                # A prefix from another token set cannot skip new rows.
+                result = self._page_open_impl(**args)
+            result.pop("_wait_resolution_boundary_current", None)
             return result
 
 
@@ -1550,7 +1523,6 @@ class WorkItems:
                         blocked_only: bool = False, include_open_count: bool = False, writer_roles=None,
                         wait_resolution_role: str | None = None, _active_transform=None,
                         delivered_wait_resolution_tokens=None, wait_resolution_high_water=None,
-                        delivered_deadline_waits=None, deadline_wait_high_water=None,
                         ci_unreachable=None):
         """Collect the bounded open page from the index.
 
@@ -1566,7 +1538,7 @@ class WorkItems:
         if _active_transform is not None and not readonly:
             raise Denied("Lifecycle transform requires an unlocked read-only scan")
         cursor_key = _open_cursor_key(cursor)
-        resolutions = deadlines = None
+        resolutions = None
         if delivered_wait_resolution_tokens is not None:
             if (not isinstance(delivered_wait_resolution_tokens, (list, tuple, set, frozenset))
                     or len(delivered_wait_resolution_tokens) > MAX_DELIVERED_WAIT_RESOLUTION_TOKENS
@@ -1578,9 +1550,6 @@ class WorkItems:
                 raise Denied("Invalid delivered wait-resolution tokens")
             resolutions = _WaitDelivery("wait-resolution", role_name,
                                         delivered_wait_resolution_tokens, wait_resolution_high_water)
-        if delivered_deadline_waits is not None:
-            deadlines = _WaitDelivery("deadline-wait", role_name,
-                                      delivered_deadline_waits.get("tokens", ()), deadline_wait_high_water)
         if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
             raise Denied("Work-item page limit must be an integer in [1, 100]")
         active = self._active_rows(locked=not readonly)
@@ -1612,7 +1581,7 @@ class WorkItems:
                 doing_in_use += 1
             state = None
             wait_state = None
-            unseen_resolution = unseen_deadline = None
+            unseen_resolution = None
             if (wait_resolution_role is not None and item["status"] == "open"
                     and "wait_resolution" in item and item.get("holder") == wait_resolution_role):
                 wait_resolution_pending = True
@@ -1689,11 +1658,6 @@ class WorkItems:
                         wait_resolution_pending = True
                         if resolutions is not None:
                             unseen_resolution = resolutions.observe(wait_resolution_token(item))
-                live_wait = state if item["status"] == "blocked" else wait_state
-                if (deadlines is not None and live_wait is not None and live_wait["state"] == "due"
-                        and item["wait"]["kind"] == "deadline"):
-                    # The validated revision binds both the wait and the holder.
-                    unseen_deadline = deadlines.observe(f"{item['id']}:{item['rev']}")
                 ready_sum = (ready_sum + int(digest(leaf), 16)) % (1 << 256)
             total += 1
             sort_key, row = self._open_row(item, view, wait_liveness=(
@@ -1702,13 +1666,12 @@ class WorkItems:
                 sort_key = (state["state"] in ("pending", "receipt_bound"), *sort_key)
                 row = {key: item[key] for key in ("id", "rev", "holder")}
                 row.update(state)
-            if resolutions is not None or deadlines is not None:
-                unseen = unseen_resolution or unseen_deadline
-                sort_key = (0, unseen) if unseen else (1, *sort_key)
+            if resolutions is not None:
+                sort_key = (0, unseen_resolution) if unseen_resolution else (1, *sort_key)
             if cursor_key is not None and sort_key <= cursor_key:
                 continue
             eligible += 1
-            candidate = (_ReverseKey(sort_key), sort_key, row, unseen_resolution, unseen_deadline)
+            candidate = (_ReverseKey(sort_key), sort_key, row, unseen_resolution)
             if len(selected) < limit:
                 heapq.heappush(selected, candidate)
             elif sort_key < selected[0][1]:
@@ -1736,14 +1699,6 @@ class WorkItems:
             result["_wait_resolution_high_water"] = resolutions.high_water(
                 entry[3] for entry in selected if entry[3] is not None)
             result["_wait_resolution_boundary_current"] = resolutions.boundary_current
-        if deadlines is not None:
-            from .snapshot import MAX_WAIT_DELIVERY_TOKENS
-            shown = sorted(entry[4] for entry in selected if entry[4] is not None)
-            result["_deadline_wait_undelivered"] = deadlines.undelivered
-            result["_deadline_wait_high_water"] = deadlines.high_water(shown)
-            result["_deadline_wait_boundary_current"] = deadlines.boundary_current
-            result["_deadline_wait_delivery"] = {"tokens": sorted(
-                shown + sorted(deadlines.current)[:MAX_WAIT_DELIVERY_TOKENS - len(shown)])}
         if ready_only:
             if (type(doing_in_use) is not int or type(capacity_limit) is not int
                     or type(held_pending_waits) is not int or doing_in_use < 0
@@ -2127,8 +2082,6 @@ class WorkItems:
                 resolution = observe(self, current)
                 if resolution is None:
                     raise Denied("Wait has no exact resolution evidence")
-            if status == "blocked" and wait is None:
-                raise Denied("New blocked transitions require a supported observable wait")
             if blocked_waiter:
                 blocked_wait = blocked_waiter.get("wait")
                 if (isinstance(blocked_wait, dict)

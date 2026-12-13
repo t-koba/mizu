@@ -327,9 +327,9 @@ class WorkReadyProjectionTests(Fixture):
         items = [
             self.item("open"),
             self.item("doing-wait", status="doing",
-                      wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}),
+                      wait={"kind": "code_change"}),
             self.item("blocked", status="blocked", wait={
-                "kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}),
+                "kind": "code_change"}),
             self.item("doing-unknown", status="doing"),
         ]
         catalog = self.catalog(*items)
@@ -340,13 +340,22 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["unsupported_count"], 3)
         self.assertFalse(page["coverage_complete"])
 
-    def test_deadline_is_due_at_exact_deadline(self):
-        due_at = "2025-01-01T00:00:00+00:00"
-        wait = {"kind": "deadline", "at": due_at}
-        item = self.item("deadline-at-exact-time", status="blocked", wait=wait)
+    def test_code_change_is_due_when_digest_differs(self):
+        wait = {"kind": "code_change", "digest": "b" * 64}
+        item = self.item("code-change-due")
+        catalog = self.catalog(item)
+        view = dict(catalog["active"][0]["view"])
+        view.update({"status": "blocked", "rev": 2, "holder": "role:worker",
+                     "wait": wait})
+        catalog["active"][0]["view"] = view
+
+        def lookup(snapshot_id):
+            self.assertEqual(snapshot_id, "c" * 64)
+            return {"id": snapshot_id, "code_digest": "f" * 64}
+
         page = work_ready.project_ready(
-            self.catalog(item), role="role:worker", capacity_limit=1,
-            current_time=due_at)
+            catalog, role="role:worker", capacity_limit=1,
+            current_snapshot_id="c" * 64, snapshot_lookup=lookup)
 
         self.assertTrue(page["coverage_complete"])
         self.assertEqual(page["unsupported_count"], 0)
@@ -359,30 +368,44 @@ class WorkReadyProjectionTests(Fixture):
         open_item = self.item("wait-outcome-open")
         pending = self.item(
             "wait-outcome-pending", status="blocked",
-            wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change"})
         doing_pending = self.item(
             "wait-outcome-doing-pending", status="doing",
-            wait={"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change"})
         due = self.item(
             "wait-outcome-due", status="doing",
-            wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change"})
         unknown = self.item("wait-outcome-unknown", status="doing")
         invisible = self.item(
             "wait-outcome-invisible", actor="searcher", status="doing",
-            wait={"kind": "deadline", "at": "2000-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change"})
         items = (open_item, pending, doing_pending, due, unknown, invisible)
         catalog = {"active": [self.entry(item, candidate, seed)
                                for item, candidate, seed in zip(
                                    items, "abcdef", "012345")],
                    "stale": [], "incomplete": [],
                    "coverage_incomplete": False, "item_filter": None}
+        for entry, digest in (
+                (next(entry for entry in catalog["active"]
+                      if entry["item"] == pending["id"]), "f" * 64),
+                (next(entry for entry in catalog["active"]
+                      if entry["item"] == doing_pending["id"]), "f" * 64),
+                (next(entry for entry in catalog["active"]
+                      if entry["item"] == due["id"]), "b" * 64),
+                (next(entry for entry in catalog["active"]
+                      if entry["item"] == invisible["id"]), "b" * 64)):
+            entry["view"]["wait"] = {"kind": "code_change", "digest": digest}
         unknown_entry = next(entry for entry in catalog["active"]
                              if entry["item"] == unknown["id"])
         unknown_entry["view"]["wait"] = {"kind": "unknown-extension"}
 
+        def lookup(snapshot_id):
+            self.assertEqual(snapshot_id, "c" * 64)
+            return {"id": snapshot_id, "code_digest": "f" * 64}
+
         page = work_ready.project_ready(
             catalog, role="role:worker", capacity_limit=4,
-            current_time="2025-01-01T00:00:00+00:00")
+            current_snapshot_id="c" * 64, snapshot_lookup=lookup)
 
         self.assertEqual(page["wait_outcomes"], {
             "scope": "role_visible_supplied_catalog_waiters",
@@ -581,7 +604,8 @@ class WorkReadyProjectionTests(Fixture):
 
         rejects("blocked_without_wait", view_changes={"status": "blocked"},
                 remove_wait=True)
-        rejects("open_with_wait", view_changes={"wait": {"kind": "deadline"}})
+        rejects("open_with_wait", view_changes={"wait": {"kind": "code_change",
+                                                           "digest": "b" * 64}})
         rejects("doing_without_holder", view_changes={"status": "doing", "holder": None})
 
     def test_duplicate_candidate_ids_fail_before_wait_observers(self):

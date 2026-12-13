@@ -25,7 +25,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                                                 "work_catalog", "work_catalog_activations",
                                                 "work_catalog_activation_aborts",
                                                 "work_catalog_retirements", "work_lineage", "work_open_requests",
-                                                "work_open_results"})
+                                                "work_open_results", "worker_reminders"})
 
         # Questions are threads: the operator may answer, with no wake list.
         self.assertEqual(shipped["questions"], example["questions"])
@@ -96,6 +96,13 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(retirements.fields["kind"].values, ("retirement",))
         self.assertEqual(example["work_lineage"].query_indexes,
                          ("source_event", "source_item", "target_item"))
+        reminders = example["worker_reminders"]
+        self.assertEqual((reminders.write, reminders.read, reminders.wake),
+                         (("role:worker", "host"), ("role:worker",), ("role:worker",)))
+        self.assertTrue(reminders.generic_write)
+        self.assertTrue(reminders.independent_delivery)
+        self.assertTrue(reminders.fields["text"].required)
+        self.assertEqual(reminders.fields["text"].max, 2048)
         open_requests = example["work_open_requests"]
         self.assertEqual((open_requests.write, open_requests.read, open_requests.wake),
                          (("operator",), ("role:worker", "operator", "host"), ("role:worker",)))

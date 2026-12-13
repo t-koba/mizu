@@ -66,7 +66,7 @@ def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = Non
     """Project the recorded idle-with-open-work diagnostic from durable facts.
 
     The published snapshot carries the outcome and progress record. Current
-    writer records (schema 8 or 9) derive ``ready_work`` from the bounded full
+    writer records (schema 8) derive ``ready_work`` from the bounded full
     role-scoped finish inventory: True for nonempty, False for empty, and None
     for unknown. Legacy schemas 2 and 3 also carry the existence observation,
     historically from a one-row probe or a validated nonempty parking inventory
