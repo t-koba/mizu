@@ -1379,20 +1379,17 @@ class WorkItems:
     def _page_open_impl(self, *, cursor, limit, readonly: bool, ready_only: bool = False,
                         role_name: str | None = None, order_fingerprint: bool = False,
                         blocked_only: bool = False, include_open_count: bool = False, writer_roles=None,
-                        _active_transform=None, ci_unreachable=None):
+                        ci_unreachable=None):
         """Collect the bounded open page from the index.
 
         Callers hold records.lock when ``readonly`` is False; the read-only
         path never locks or writes. Locked ready callers supply pre-gathered
         ``ci_unreachable`` hints so no adapter runs under that lock. Cursor,
         limit, ordering, overflow and byte
-        bounds match :meth:`page_open`. Host-only opening orchestration
-        can supply an active transform on the unlocked readonly path; public
-        read entry points never do. The returned state is used before selection,
-        counting and fingerprints, so transitions cannot leave a stale page.
+        bounds match :meth:`page_open`. The page never transitions items;
+        wait reconciliation runs first through its own holder-indexed scan and
+        this page is captured fresh once afterwards.
         """
-        if _active_transform is not None and not readonly:
-            raise Denied("Lifecycle transform requires an unlocked read-only scan")
         cursor_key = _open_cursor_key(cursor)
         if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
             raise Denied("Work-item page limit must be an integer in [1, 100]")
@@ -1410,12 +1407,6 @@ class WorkItems:
         order_sum = 0
         for entry in active:
             item, since = self._decode(*entry)
-            if _active_transform is not None:
-                transformed = _active_transform(item)
-                if transformed is not item:
-                    item, since = transformed, None
-                if item["status"] not in ("open", "doing", "blocked"):
-                    continue
             state = None
             wait_state = None
             view = {"item": item, **self._hold_projection(since), **blocked_age(item)}

@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 def _reconcile_work_item_waits(project, role, config):
-    """Produce notices before queue capture; return any fresh order projection."""
+    """Produce holder notices before queue capture, independently of order rendering."""
     from .work_item_resolution import authorized, reconcile
     try:
         if authorized(role):
@@ -38,7 +38,6 @@ def _reconcile_work_item_waits(project, role, config):
     except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError,
             OverflowError, RecursionError):
         # A failed proof/read cannot reopen a waiter or suppress other wakes.
-        # Any successful append before the failure remains durably discoverable.
         return None
 
 

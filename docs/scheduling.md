@@ -107,7 +107,7 @@ and receipt-bound waits stay held. A doing-to-doing transition can register a
 wait while keeping its delivery binding, and a doing wait keeps its slot.
 Automatic wait reopening retains the holder; see
 [project wait-resolution policy](configuration.md#work-item-wait-resolution).
-The authoritative daemon `should_run` gate reconciles supported exact waits at admission/dispatch. A proven superseded publication wait can reopen the holder's item, but readiness alone never wakes a writer; the wake is the holder's resolution-queue message below.
+The authoritative daemon `should_run` gate reconciles supported exact holder waits at admission/dispatch through the holder index, without building or decoding an open/order page. A proven superseded publication wait can reopen the holder's item, but readiness alone never wakes a writer; the wake is the holder's resolution-queue message below.
 Reconciliation failure supplies no proof and does not suppress unrelated wakes.
 Public status, ready/open pages and read tools remain side-effect free.
 Satisfied or dead blocked and held doing waits below are ready

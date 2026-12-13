@@ -158,12 +158,25 @@ def authorized(role):
             and {'work_order', 'work_items_transition', 'queues'} <= set(role.capabilities))
 
 
-def reconcile(project, role_name, *, limit):
-    """Resolve proven waits during open/order capture, or skip without a scan.
+_KINDS = ('code_change', 'publication_ci', 'object_resolved')
 
-    Only an assigned writer with a deliverable holder route may auto-resolve.
-    Pending evidence consumes no transition budget; each append repeats proof
-    under publication/record locks and CAS. Delivery is solely via the queue.
+
+def _blocked_candidates(store, holder):
+    """Materialize one holder's requests before any CAS can change the index."""
+    from .ledger import rows
+    slots = ','.join('?' for _ in _KINDS)
+    with store._ledger.read('items', locked=False) as db:
+        found = rows(db,
+            "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
+            f" WHERE status='blocked' AND wait_kind IN ({slots}) AND holder=? ORDER BY id",
+            (*_KINDS, holder))
+    return [store._decode(*entry)[0] for entry in found]
+
+
+def reconcile(project, role_name, *, limit):
+    """Produce notices for proven waits. Only CAS attempts consume the budget;
+    pending evidence must not starve a later candidate. Each append repeats
+    proof under publication and record locks. Public projections never call here.
     """
     from . import queue_facts, work_notices
     from .work_items import MAX_REVISIONS, MAX_OPEN_PAGE_ROWS
@@ -181,35 +194,33 @@ def reconcile(project, role_name, *, limit):
     if not any(name in waking and decl.fields['holder'].values == (role_name,)
                for name, decl in work_notices.resolution_queues(store).items()):
         return None
+    candidates = _blocked_candidates(store, role_name)
     attempts = 0
     from .ci_waits import _receipt_keys
     receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
     receipt_keys = _receipt_keys(store)
-
-    def resolve(item):
-        nonlocal attempts
-        if (attempts == limit or item['status'] != 'blocked'
-                or item['holder'] != role_name or item['rev'] == MAX_REVISIONS
-                or (item.get('wait') or {}).get('kind') not in ('code_change', 'publication_ci', 'object_resolved')):
-            return item
+    for item in candidates:
+        if attempts == limit:
+            break
+        if (item['status'] != 'blocked' or item['holder'] != role_name
+                or item['rev'] == MAX_REVISIONS
+                or (item.get('wait') or {}).get('kind') not in _KINDS):
+            continue
         try:
             proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys)
         except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
             # Missing/corrupt/ambiguous evidence confers no transition authority.
-            return item
+            continue
         if proof is None:
-            return item
+            continue
         # Even an uncertain write may have committed. Bound all CAS attempts.
         attempts += 1
         try:
-            return store.transition(
+            store.transition(
                 item['id'], expected_rev=item['rev'], status='open', actor=role_name,
                 reason='Automatically resolved recorded wait', _resolve_wait=True)
         except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
             # CAS refusal or an uncertain write may follow a competing append;
-            # use a fresh validated projection, never the scanned stale record.
-            return store.get(item['id'])
-
-    return store._page_open_impl(cursor=None, limit=limit, readonly=True,
-                                 order_fingerprint=True,
-                                 _active_transform=resolve)
+            # the fresh state stays discoverable through the normal reads.
+            continue
+    return attempts

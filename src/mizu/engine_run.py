@@ -584,7 +584,6 @@ class EngineRunMixin:
                         project.snapshots.materialize(snapshot, workspace)
                 context = Context(self.config, project, role, run_dir, snapshot, workspace,
                                   stop=self.stop, consult=self.consult, delegate=self.delegate)
-                context._order_page = dispatch_state['order_page']
                 context.external_check_wake_facts = [
                     dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
                 if role.workspace == "write":

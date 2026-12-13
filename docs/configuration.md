@@ -3530,9 +3530,14 @@ Under `reopen`, admission and dispatch reconcile an assigned writer's own
 held waits before capturing queue inputs. The writer needs `work_order`,
 `work_items_transition`, `queues`, the queues prompt section, `queue` event
 wakes and a declared resolution queue. Without that route no automatic
-transition occurs. Read tools, status and prompt-only projections never reopen
-work. A scan attempts at most `limits.work_items_prompt` transitions; pending
-or unknown evidence consumes no attempt. Each append rechecks proof under
+transition occurs. Read tools, status and prompt-only
+projections never reopen work. Reconciliation snapshots only blocked rows for
+that exact holder with a supported wait kind through the
+`items_ci_wait(status, wait_kind, holder)` index, so unrelated work is never
+decoded; admission builds no open/order page. Work-order rendering captures its own
+fresh page only when requested. A scan attempts at most
+`limits.work_items_prompt` transitions; pending or unknown evidence consumes
+no attempt and never starves a later due wait. Each append rechecks proof under
 locks and revision CAS. Supported resolutions are:
 
 - `object_resolved`: `{kind:"object_resolved", subject}` with

@@ -366,6 +366,17 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(page['total'], 2)
         self.assertTrue(queue_facts.due(self.project, 'worker'))
 
+    def test_idle_admission_never_decodes_unrelated_items(self):
+        from mizu.runtime import should_run
+        self.store.create(actor='worker', idempotency_key='unrelated-open',
+                          title='Unrelated open work')
+        self.block('other-holder', actor='reviewer')
+        parked = self.parked(self.store.page_ready(role_name='worker')['signature'],
+                             outcome='wait')
+        with patch.object(self.store, '_decode', wraps=self.store._decode) as decode:
+            self.assertFalse(should_run(self.project, parked, role_name='worker'))
+            decode.assert_not_called()
+
     def test_daemon_unproven_wait_and_reconciliation_failure_preserve_other_wakes(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
@@ -393,7 +404,7 @@ class WaitResolutionTests(Fixture):
             self.config = dataclasses.replace(self.config, queues=queues)
             self.project = Project(self.config, 'sample')
             self.store = self.project.work_items
-            with patch.object(self.store, '_active_rows') as scan:
+            with patch.object(resolution, '_blocked_candidates') as scan:
                 self.assertIsNone(self.reconcile())
                 scan.assert_not_called()
         finally:
@@ -503,16 +514,17 @@ class WaitResolutionTests(Fixture):
         # Supersession is not a terminal CI result and is absent from ready pages.
         if kind == 'publication_ci':
             self.assertNotIn(item['id'], {row['id'] for row in self.store.page_ready()['items']})
-        scan = self.store._active_rows
+        real_candidates = resolution._blocked_candidates
 
-        def pending_first(**kwargs):
-            rows = list(scan(**kwargs))
-            rows.sort(key=lambda row: json.loads(row[0])['id'] not in pending_ids)
-            return iter(rows)
+        def pending_first(store, holder):
+            rows = real_candidates(store, holder)
+            rows.sort(key=lambda entry: entry['id'] not in pending_ids)
+            return rows
 
-        with patch.object(self.store, '_active_rows', side_effect=pending_first), \
+        with patch.object(resolution, '_blocked_candidates', side_effect=pending_first), \
                 patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
-            page, _ = resolution.reconcile(self.project, 'worker', limit=2)
+            resolution.reconcile(self.project, 'worker', limit=2)
+            page, _ = self.store.page_open_for_order(limit=2)
         self.assertEqual(transition.call_count, 1)
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
         self.assertEqual(len(page['items']), 2)
@@ -673,7 +685,8 @@ class WaitResolutionTests(Fixture):
             transition(item_id, expected_rev=item['rev'], status='open', actor='worker', reason='Manual replan')
             return transition(item_id, **kwargs)
         with patch.object(self.store, 'transition', side_effect=race):
-            page, _ = resolution.reconcile(self.project, 'worker', limit=20)
+            resolution.reconcile(self.project, 'worker', limit=20)
+            page, _ = self.store.page_open_for_order(limit=20)
         current = self.store.get(item['id'])
         self.assertEqual(current['rev'], item['rev'] + 1)
         self.assertIsNone(current['holder'])
@@ -694,7 +707,8 @@ class WaitResolutionTests(Fixture):
             return transition(item_id, **kwargs)
 
         with patch.object(self.store, 'transition', side_effect=race):
-            page, _ = resolution.reconcile(self.project, 'worker', limit=20)
+            resolution.reconcile(self.project, 'worker', limit=20)
+            page, _ = self.store.page_open_for_order(limit=20)
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
         self.assertEqual(page['items'], [])
 

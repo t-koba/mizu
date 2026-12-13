@@ -253,10 +253,7 @@ def _capture_opening(context) -> dict:
         config = context.config
         limit_open = config.limits.work_items_prompt
         if "work_order" in caps:
-            # Only the locked dispatch capture is reusable, never preflight.
-            order_page = getattr(context, "_order_page", None)
-            open_work_items, order_inventory = (
-                order_page or project.work_items.page_open_for_order(limit=limit_open))
+            open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
         else:
             open_work_items = project.work_items.page_open(limit=limit_open)
             order_inventory = None

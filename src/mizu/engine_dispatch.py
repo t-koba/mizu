@@ -51,7 +51,8 @@ class EngineDispatchMixin:
             cursor, snapshot, exact_snapshot=review_holder,
             project=project if review_holder else None,
             config=self.config if review_holder else None, role_name=role_name)
-        order_page = _reconcile_work_item_waits(project, role, self.config) if reconcile else None
+        if reconcile:
+            _reconcile_work_item_waits(project, role, self.config)
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
         work_items = project.work_items
@@ -195,7 +196,7 @@ class EngineDispatchMixin:
         if _dispatch.skipped == "unchanged":
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
-        return {'order_page': order_page, 'next_task': next_task, 'ci_manifest': ci_manifest,
+        return {'next_task': next_task, 'ci_manifest': ci_manifest,
                 'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
