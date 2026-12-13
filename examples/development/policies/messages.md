@@ -722,9 +722,13 @@ For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the
 planner replays the terminal target; the writer checks evidence shape and
-subject. Only this direct target may substitute a sealed v5 `dropped` chain
-without live descendants for a live-only dependency. Replay checks the
-wait proof and snapshot binding or terminal digest even after later transitions.
+subject. Only this direct target may substitute a sealed v5 chain without
+live descendants for a live-only dependency. It must be `dropped` or have
+an ordinary `done` completion from `doing` or `blocked`. For sealed `done`,
+the action checks the split completion proof against the transition delivery
+and retained snapshot with passing verification on resolution and replay;
+holder attestations and drop corrections fail. Replay checks the wait proof
+and snapshot binding or terminal digest even after later transitions.
 The resulting held `open` accepts an exact resolution retry or a normal
 `doing` claim. Other sealed waits cannot use this resolution path.
 The direct seal and host

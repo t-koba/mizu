@@ -2198,11 +2198,14 @@ print((root / 'response').read_text())
         if status == "blocked" and wait is None:
             wait = {"kind": "deadline", "at": "2040-01-01T00:00:00+00:00"}
         if status != "open":
-            native.transition(item, expected_rev=1, status=status, actor=actor, wait=wait,
-                              scope="review" if bind else None, reason="start")
+            native.transition(item, expected_rev=1, status="doing" if status == "done" else status,
+                              actor=actor, wait=wait, scope="review" if bind else None, reason="start")
         if bind:
             native.transition(item, expected_rev=2, status="doing", actor=actor,
                               snapshot_id=self.project.snapshots.get()["id"])
+        if status == "done":
+            native.transition(item, expected_rev=3, status="done", actor=actor,
+                              snapshot_id=self.project.snapshots.get()["id"], reason="finished")
         _, plan = convert_work.chain_plan(self.project.root, item, convert_work.declaration())
         if leftover:
             store.append("work", plan[0]["body"], "host",
@@ -2502,12 +2505,20 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(action="read", item=item))
 
     def test_installed_sealed_object_resolution(self):
+        self.sealed_object_resolution("dropped", 2)
+
+    def test_installed_sealed_done_resolution(self):
+        self.sealed_object_resolution("done", 4)
+
+    def sealed_object_resolution(self, status, rev):
         command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
         self.file.write_text(self.file.read_text() +
                              f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
         self.install(slots=1)
         store = self.project.kernel_queues
-        target, _, chain = self.import_chain("dropped", key="dropped")
+        if status == "done":
+            _, verified, _ = self.publish_verified()
+        target, _, chain = self.import_chain(status, key=status, bind=status == "done")
         active, _, _ = self.import_chain(key="active")
 
         def waiter(subject):
@@ -2523,17 +2534,29 @@ print((root / 'response').read_text())
         self.lock_work_queue()
         write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
         self.assert_import_refused(refused)
+        if status == "done":
+            self.publish_verified()  # Keep a valid current snapshot throughout.
+            manifest = self.project.root / "snapshots" / f"{verified['id']}.json"
+            original = manifest.read_bytes()
+            manifest.unlink()
+            self.assert_import_refused(request)
+            manifest.write_bytes(original)
 
         opened = self.call(**request)
         self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
         row = self.messages()[-1]
         self.assertEqual(row["refs"], [request["expected_event"]])
         self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"], dict(
-            event=target, rev=2, state="dropped",
+            event=target, rev=rev, state=status,
             digest=work_view.terminal_digest_of(self.open_thread(target)["item"])))
         self.assertEqual(self.call(**request), opened)
         doing = self.call(action="doing", item=request["item"], expected_rev=3, expected_event=opened["event"])
         self.assertEqual(doing["status"], "doing")
+
+        if status == "done":
+            manifest.unlink()
+            self.assert_import_refused(dict(action="read", item=request["item"]))
+            return
 
         # Replay accepts this correction's format, but a live suffix on the
         # converted target must not bypass check_done at the seal boundary.

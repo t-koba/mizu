@@ -720,7 +720,11 @@ nothing here specially.
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
   Object waits require a replayed terminal live target or a directly sealed
-  v5 `dropped` target with no live suffix.
+  v5 target without live descendants. Sealed targets may be `dropped` or
+  `done` from `doing` or `blocked`. For sealed `done`, resolution and replay
+  also require the completion proof to match the delivery and a retained
+  snapshot with passing verification. Attestations and drop corrections
+  do not qualify.
   An exact retry at `open` returns the same event; claim it with `doing` and
   continue normally. A `doing` code-change wait permits neither resume nor
   resolution. Updating held work uses its existing slot and carries the delivery

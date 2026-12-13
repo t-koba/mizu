@@ -48,12 +48,12 @@ def passing(record):
         return proof
 
 
-def check_done(body, lookup, receipt, *, correction):
+def check_done(body, lookup, receipt, *, correction, transition=None):
     # Validate immutable facts, not today's acceptance selection or policy.
     if correction and not work_writer._checked_reason(body.get("reason")):
         raise ValueError
     bundle = work_view.checked_completion_bundle(body)
-    delivery = work_view.delivery_value(body)
+    delivery = work_view.delivery_value(transition if transition is not None else body)
     if bundle.get("completion_policy") == HOLDER_ATTESTATION:
         expected = dict(delivery_schema=1, completion_policy=HOLDER_ATTESTATION,
                         completion_evidence=bundle["completion_evidence"])
@@ -68,7 +68,9 @@ def check_done(body, lookup, receipt, *, correction):
     code = delivery["code_digest"]
     expected = dict(delivery=delivery, delivery_schema=1, delivered_tree=code,
                     completion_policy=VERIFIED_SNAPSHOT)
-    proof = None if correction else passing(lookup(sid))
+    proof = None if correction else passing(work_writer._trusted_snapshot(lookup, sid, code, "completion"))
+    if transition is not None and proof is None:
+        raise ValueError
     if proof is None or proof.get("source") == "retained_acceptance":
         rid = bundle["verification"]["receipt_id"]
         _, expected["verification_scope"] = work_writer._trusted_acceptance(receipt, rid, code, sid)
@@ -94,23 +96,23 @@ def check_fact_source(store, actor, wait):
 
 
 def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
-    """Allow a marked import and its directly sealed dropped object target."""
+    """Allow a marked import and its directly sealed terminal object target."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
-    sealed_tail = sealed_target = None
+    sealed_tail = sealed_target = sealed_done = None
     newer_open = False
     claim_seal = {}
 
     def query(args):
-        nonlocal newer, sealed_tail, sealed_target, newer_open
+        nonlocal newer, sealed_done, sealed_tail, sealed_target, newer_open
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
         item = scope["value"]
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
-            newer = sealed_tail = None
+            newer = sealed_done = sealed_tail = None
             newer_open = False
             if item == selected:
                 sealed_target = None
@@ -121,6 +123,24 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 # Newest first: exactly one seal, then only current-generation
                 # events. work_view proves its manifest and the operator link.
                 if sealed_tail:
+                    if sealed_done is not None:
+                        # Native completions split the proof and delivery over
+                        # two rows. Replay proves their linkage and scope.
+                        if sealed_done.get("reason") == convert_work.CHAIN_SEAL_REASON:
+                            if (row["id"] != sealed_tail or body["kind"] != "completion"
+                                    or body["status"] != "done" or "snapshot" not in body):
+                                raise ValueError
+                            sealed_done = body
+                        elif sealed_done["kind"] == "completion":
+                            if body["kind"] != "transition" or body.get("snapshot") != sealed_done["snapshot"]:
+                                raise ValueError
+                            check_done(sealed_done, lookup, receipt, correction=False, transition=body)
+                            sealed_done = body
+                        else:
+                            # A drop correction requires different verification.
+                            if body["status"] not in ("doing", "blocked"):
+                                raise ValueError
+                            sealed_done = None
                     # Scope the exception to the selected split wait, never
                     # to an arbitrary proof bundle or an older converted wait.
                     wait = None
@@ -165,8 +185,12 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership):
                         raise ValueError
                     if item != selected:
-                        if item != sealed_target or newer is not None or status != "dropped":
+                        if item != sealed_target or newer is not None or status not in ("done", "dropped"):
                             raise ValueError
+                        if status == "done":
+                            if sealed_tail != convert_work.chain_message_id_v5(item, rev, "completion"):
+                                raise ValueError
+                            sealed_done = body
                         continue
                     if status not in ("blocked", "open", "doing"):
                         raise ValueError
