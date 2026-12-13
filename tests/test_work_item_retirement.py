@@ -82,11 +82,10 @@ class RetirementTests(Fixture):
     def tree(self):
         return {p.name: p.read_bytes() for p in self.directory.iterdir()}
 
-    def test_boundary_history_projection_slot_release_and_terminal_event(self):
+    def test_boundary_history_projection_independent_hold_and_terminal_event(self):
         self.exhaust()
         other = self.store.create(idempotency_key="next", title="Next work", actor="worker")["record"]["work_item"]
-        with self.assertRaisesRegex(Denied, "slots full"):
-            self.store.transition(other["id"], expected_rev=1, status="doing", actor="worker")
+        claimed = self.store.transition(other["id"], expected_rev=1, status="doing", actor="worker")
         before = self.tree()
         with patch.object(self.store, "_publish_wake", wraps=self.store._publish_wake) as wake:
             retired = self.change(reason="  Retire exhausted tracking; not completion  ")
@@ -126,7 +125,7 @@ class RetirementTests(Fixture):
             self.assertNotIn(self.item_id, [r["id"] for r in page["items"]])
         self.assertEqual(self.store.page_closed_readonly()["items"][0]["id"], self.item_id)
         self.assertEqual(work_item_events.pending(self.store, "worker", ["dropped"])["pending"], 1)
-        claimed = self.store.transition(other["id"], expected_rev=1, status="doing", actor="worker")
+        self.assertEqual(self.store.get(other["id"]), claimed)
         self.assertEqual(claimed["holder"], "worker")
 
     def test_exact_retry_and_concurrent_conflicts_are_immutable(self):
