@@ -32,6 +32,7 @@ import work_catalog as catalog
 from work_completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, validate_attestation
 from work_code_change_resolutions import build_code_change_resolution
 from work_outside_fact_resolutions import build_outside_fact_resolution
+from work_object_waits import object_wait_target
 from work_wait_resolutions import build_object_wait_resolution
 from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
 import work_open_requests
@@ -93,33 +94,42 @@ def check_fact_source(store, actor, wait):
 
 
 def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
-    """Keep dependencies live-only; allow one marked sealed import on the selected item."""
+    """Allow a marked import and its directly sealed dropped object target."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
-    sealed_prefix = newer_open = False
+    sealed_tail = sealed_target = None
+    newer_open = False
     claim_seal = {}
 
     def query(args):
-        nonlocal newer, sealed_prefix, newer_open
+        nonlocal newer, sealed_tail, sealed_target, newer_open
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
         item = scope["value"]
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
-            newer = None
-            sealed_prefix = newer_open = False
+            newer = sealed_tail = None
+            newer_open = False
+            if item == selected:
+                sealed_target = None
         for row in page["rows"]:
             body = row["message"]["body"]
             rev = body["rev"]
             if row.get("author") == "host":
                 # Newest first: exactly one seal, then only current-generation
                 # events. work_view proves its manifest and the operator link.
-                if sealed_prefix:
-                    # Check the converted holder beneath any overlay, not the
-                    # holderless seal. Only a split code wait may lead to a
-                    # resolution; project_thread authenticates its proof.
+                if sealed_tail:
+                    # Scope the exception to the selected split wait, never
+                    # to an arbitrary proof bundle or an older converted wait.
+                    wait = None
+                    if row["id"] == sealed_tail and body["kind"] == "wait" and not newer_open:
+                        wait = work_view.parsed_wait(body.get("body"), schema)
+                        if (item == selected and body["status"] == "blocked" and body.get("holder") == catalog.WORKER
+                                and (newer or (action == "resolve" and request["expected_event"] == sealed_tail))):
+                            sealed_target = object_wait_target(wait)
+                    # Check the converted holder beneath any overlay.
                     if newer and not newer_open:
                         resolving = newer["status"] == "open"
                         holder = catalog.WORKER if body["status"] in ("doing", "blocked") else None
@@ -127,7 +137,8 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                 or (newer["kind"] == "wait" and newer.get("scope") != body.get("scope"))):
                             raise ValueError
                         if body["kind"] == "wait":
-                            wait = work_view.parsed_wait(body.get("body"), schema)
+                            if wait is None:
+                                raise ValueError
                             delivery = work_view.delivery_value(newer)
                             expected = "blocked" if resolving else "doing"
                             if (newer["status"] not in ("open", "doing")
@@ -148,9 +159,16 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         raise ValueError
                 else:
                     status = body["status"]
-                    if (item != selected or item == request.get("target_item")
-                            or body["kind"] != "transition" or status not in ("blocked", "open", "doing")
-                            or body.get("reason") != convert_work.CHAIN_SEAL_REASON):
+                    sealed_tail = work_view.checked_seal(
+                        dict(id=row["id"], refs=row["message"]["refs"]), body)["last"]
+                    if (item == request.get("target_item") or config is None or smoke_retention._marker_name(
+                            smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership):
+                        raise ValueError
+                    if item != selected:
+                        if item != sealed_target or newer is not None or status != "dropped":
+                            raise ValueError
+                        continue
+                    if status not in ("blocked", "open", "doing"):
                         raise ValueError
                     if status == "blocked":
                         if newer is None:
@@ -172,12 +190,8 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                     claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                             elif newer["status"] != "done" or status != "doing":
                                 raise ValueError
-                    if config is None or smoke_retention._marker_name(
-                            smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership:
-                        raise ValueError
-                    sealed_prefix = True
                 continue
-            if sealed_prefix:
+            if sealed_tail:
                 raise ValueError
             overlay = body["kind"] == "wait"
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
@@ -864,7 +878,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     item = current["item"]
     seal_event = thread.get("seal_event")
     if seal_event is not None:
-        if kind != "code_change":
+        if kind not in work_writer.SEALED_RESOLUTIONS:
             raise ValueError
         require_sealed_activation(store, schema, thread, event, facts)
     if kind == "publication_ci":

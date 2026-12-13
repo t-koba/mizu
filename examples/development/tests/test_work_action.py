@@ -19,6 +19,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_catalog
     import work_open_requests
     import work_ready
+    import work_transitions
     import work_view
     import work_writer
 
@@ -2190,9 +2191,8 @@ print((root / 'response').read_text())
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
     def import_chain(self, status="open", *, complete=True, leftover=False, smoke_refs=None,
-                     actor="worker", wait=None, bind=False):
+                     actor="worker", wait=None, bind=False, key="ab" * 16):
         native, store = self.project.work_items, self.project.kernel_queues
-        key = "ab" * 16
         seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
         item = seed["record"]["work_item"]["id"]
         if status == "blocked" and wait is None:
@@ -2500,6 +2500,52 @@ print((root / 'response').read_text())
         # Later reads still authenticate the resolution, not just its reason.
         (self.project.root / "snapshots" / f"{changed['id']}.json").unlink()
         self.assert_import_refused(dict(action="read", item=item))
+
+    def test_installed_sealed_object_resolution(self):
+        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
+        self.file.write_text(self.file.read_text() +
+                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
+        self.install(slots=1)
+        store = self.project.kernel_queues
+        target, _, chain = self.import_chain("dropped", key="dropped")
+        active, _, _ = self.import_chain(key="active")
+
+        def waiter(subject):
+            wait = dict(kind="object_resolved", subject=dict(type="work_item", id=subject))
+            item, _, plan = self.import_chain("blocked", wait=wait, key="wait-" + subject)
+            candidate = work_catalog.existing_candidate_write(
+                work_action.catalog_query(store), convert_work.declaration(), item,
+                snapshot_lookup=self.project.snapshots.binding, message_lookup=work_action.catalog_lookup(store))
+            store.append(**candidate, actor=work_catalog.WORKER)
+            return dict(action="resolve", item=item, expected_rev=2, expected_event=plan[-2]["id"])
+
+        request, refused = waiter(target), waiter(active)
+        self.lock_work_queue()
+        write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
+        self.assert_import_refused(refused)
+
+        opened = self.call(**request)
+        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
+        row = self.messages()[-1]
+        self.assertEqual(row["refs"], [request["expected_event"]])
+        self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"], dict(
+            event=target, rev=2, state="dropped",
+            digest=work_view.terminal_digest_of(self.open_thread(target)["item"])))
+        self.assertEqual(self.call(**request), opened)
+        doing = self.call(action="doing", item=request["item"], expected_rev=3, expected_event=opened["event"])
+        self.assertEqual(doing["status"], "doing")
+
+        # Replay accepts this correction's format, but a live suffix on the
+        # converted target must not bypass check_done at the seal boundary.
+        done = work_transitions.transition_body(self.open_thread(target)["item"],
+                                                status="done", reason="delivered")
+        proof = canonical(dict(delivery_schema=1, delivery=None, completion_policy=work_writer.HOLDER_ATTESTATION,
+                               completion_evidence=dict(statement="checked")))
+        done.update(proof_bundle=proof.decode(), proof=hashlib.sha256(proof).hexdigest())
+        store.append("work", done, work_catalog.WORKER, refs=[chain[-2]["id"]],
+                     id=work_writer._message_id(target, 3, "transition"))
+        self.assertEqual(self.open_thread(request["item"])["item"]["status"], "doing")
+        self.assert_import_refused(dict(action="read", item=request["item"]))
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

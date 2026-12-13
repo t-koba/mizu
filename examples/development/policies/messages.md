@@ -718,10 +718,13 @@ direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` deadline instead permits only `doing` at unchanged scope, pinning
 `expected_event` to the same-revision wait overlay even on retry. Pending
 or due, the wait clears without resolution evidence.
-For a worker-held blocked `code_change` import, `resolve` pins the converted
-host wait event, not the same-revision transition (live blocks stay inline).
-The published snapshot must differ from the baseline in code digest. Replay
-checks the exact wait proof and snapshot binding even after later transitions.
+For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
+pins the converted wait event, not the same-revision transition. Code changes
+require a published snapshot with a different code digest. For objects the
+planner replays the terminal target; the writer checks evidence shape and
+subject. Only this direct target may substitute a sealed v5 `dropped` chain
+without live descendants for a live-only dependency. Replay checks the
+wait proof and snapshot binding or terminal digest even after later transitions.
 The resulting held `open` accepts an exact resolution retry or a normal
 `doing` claim. Other sealed waits cannot use this resolution path.
 The direct seal and host

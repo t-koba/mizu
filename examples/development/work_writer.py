@@ -6,13 +6,13 @@ doing-to-doing retained-snapshot delivery binding, a sealed direct verified-snap
 code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
 doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
-blocked wait, a done transition carrying its completion proof inline, a
+or sealed split blocked wait, a done transition carrying its completion proof inline, a
 dropped transition that is its own completion, and a revision-ceiling
 retirement completion. Each append validates the converter's body rules and
 binds the exact predecessor event; the store remains authoritative until
-cutover. The writer validates cross-item target history and cycles through a
-caller-supplied trusted exact work-history query; without it object waits fail
-closed. Result production/source truth and retained acceptance/publication
+cutover. For registration the writer checks object history and cycles through
+a trusted exact query. For resolution the planner replays the target.
+Result production/source truth and retained acceptance/publication
 remain store-backed; the caller's snapshot lookup confirms existence and code
 digest, embedded verification is matched exactly, and a retained-acceptance
 verification is checked through a caller-supplied trusted exact-acceptance
@@ -315,9 +315,13 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
     return {"item": seed, "message": message}
 
 
+SEALED_RESOLUTIONS = ("code_change", "object_resolved")
+
+
 def sealed_overlay(status, wait):
-    if (_normalized_wait(wait) != wait or (status, wait["kind"]) not in
-            (("doing", "deadline"), ("blocked", "code_change"))):
+    if (_normalized_wait(wait) != wait or not (
+            (status == "doing" and wait["kind"] == "deadline")
+            or (status == "blocked" and wait["kind"] in SEALED_RESOLUTIONS))):
         raise ConversionError("invalid sealed wait overlay")
     return status, canonical(wait).decode().removesuffix("\n")
 
@@ -1351,8 +1355,9 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     exact current wait event and deterministic refs plus the exact trusted
     host fact identity, body binding and availability through trusted
     authorized lookups. A missing or unavailable lookup fails closed and
-    caller evidence is never trusted. A sealed code-change resolution also
-    requires the trusted snapshot binding and exact host wait overlay.
+    caller evidence is never trusted. For sealed waits the writer checks
+    the split overlay and, for code changes, the snapshot binding. For objects
+    it checks evidence shape and subject; the planner must replay the target.
     A refused first attempt appends nothing so a corrected retry can succeed.
     """
     if not isinstance(previous, dict):
@@ -1390,7 +1395,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
             raise ConversionError("previous event does not match the replayed revision")
         if _normalized_wait(wait) != wait:
             raise ConversionError("wait resolution does not match an exact local wait")
-        _refuse_self_object_wait(item, wait)
+    _refuse_self_object_wait(item, wait)
     superseded = evidence is None and wait["kind"] == "publication_ci"
     if superseded:
         evidence = work_view.supersession_evidence(snapshot_lookup, previous, wait, previous_event_id)
@@ -1442,7 +1447,8 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         refs.append(evidence["result_id"])
     guard = {}
     if seal_event is not None:
-        _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
+        if wait["kind"] == "code_change":
+            _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
         guard = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)
     if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
         existing = _existing_live_event(

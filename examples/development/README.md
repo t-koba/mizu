@@ -716,17 +716,19 @@ nothing here specially.
   can resume: use `doing` with unchanged scope and `expected_event` set to
   the wait overlay, not its same-revision transition. The deadline affects
   readiness, not permission to resume. Resume clears it without `resolve`.
-  For a worker-held blocked `code_change` import, use `resolve` with the
-  blocked `expected_rev` and the split wait’s `expected_event`. Only a
-  published snapshot with a different code digest can reopen it. An exact
-  retry at `open` returns the same event; claim it with `doing` and continue
-  normally. A `doing` code-change wait permits neither resume nor resolution.
-  Updating held work uses its existing slot and carries the delivery binding.
-  The write references the converted tail and requires
+  For worker-held blocked `code_change` or `object_resolved` imports, use
+  `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
+  Code changes require a published snapshot with a different code digest.
+  Object waits require a replayed terminal live target or a directly sealed
+  v5 `dropped` target with no live suffix.
+  An exact retry at `open` returns the same event; claim it with `doing` and
+  continue normally. A `doing` code-change wait permits neither resume nor
+  resolution. Updating held work uses its existing slot and carries the delivery
+  binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
   match the current completion and repair catalog retirement. `doing` and `bind` retries
   compare the complete transition reconstructed from that prefix, even after
-  a successor. Dependency threads remain live-only. Writing the marker does
+  a successor. Other dependency threads remain live-only. Writing the marker does
   not run the activation gate or transfer authority.
 
   A new `doing` claim (including a return from `blocked`) must fit the
