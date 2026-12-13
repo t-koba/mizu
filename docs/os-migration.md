@@ -49,20 +49,23 @@ Transferred (shipped runtime, authoritative):
   records to `work_history`. The ledger is a derived index. Native transition
   validation still applies; the rehearsal `work` queue is not the writer.
 
-- Published-content subscriptions: `published_content` owns the `code_change`
-  request (`register`: policy plus trusted baseline under lock) and its pure
-  ready witness (pending/due, sole-writer, unknown on missing evidence). A
-  `work_history` revision carries the baseline; a proof-bearing successor
-  refers to that exact request. The
-  [project declaration](configuration.md#work-item-wait-resolution) controls
-  registration, automatic reopening and sole-writer actionability. A match is
-  pending; a change needs exact snapshot ID and code digest evidence.
-  Unavailable evidence is unknown, never a reason to reopen.
+Next transfer: published-content subscriptions (still native).
 
-Still native: snapshot selection and retention, wait orchestration (one lazy
-observation, locked recheck, result envelope) and the lifecycle writer.
-Replay checks the recorded binding, not current policy or head. Other wait
-predicates and proof producers remain native.
+`work_history` stores the baseline and links a proof-bearing successor to
+its request. Holder queues deliver the result. Neither decides whether to
+reopen. The [project flags](configuration.md#work-item-wait-resolution)
+configure native `code_change` registration, automatic reopening and
+sole-writer readiness. `src/mizu/published_content.py` implements the
+predicate; native admission still initiates reconciliation.
+
+Move the decision to a shipped development handler over those same requests
+and authenticated publication facts. It must catch up after restart, leave
+missing observations unknown, distinguish manual resumption from proof, and
+revalidate the selected head and request at commit. Replay uses the recorded
+binding, never the latest head or current flags. At that switch delete the
+native subscription module and its branches in registration, wait projection,
+proof production, replay and admission. Keep one writer, not a second copy of
+the request in a driver queue.
 
 ## Why
 
