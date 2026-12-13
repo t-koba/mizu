@@ -638,7 +638,8 @@ authorized writer.
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
 selects `reopen` (the default) or `manual`. Native `work_item_resolution.reconcile`
-remains authoritative: under `reopen` it can act on proven `code_change`,
+remains authoritative: under `reopen` it can act on proven `code_change` (with
+`published_content_change.reopen`),
 `object_resolved` and superseded `publication_ci` waits.
 
 The opt-in queue rehearsal reads the same project setting. Under `reopen`,

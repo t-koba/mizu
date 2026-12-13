@@ -1,5 +1,6 @@
-# Current project.toml setting (not shared daemon configuration).
+# Current project.toml settings (not shared daemon configuration).
 work_item_wait_resolution = "reopen" # alternative: "manual"
+published_content_change = { register = true, reopen = true, sole_writer_actionable = true }
 
 # The example writer and readiness projection use this bound for registration
 # and replay. Pass explicitly as check_object_wait_registration

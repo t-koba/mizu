@@ -147,7 +147,8 @@ class BlockedWaitAgeTests(Fixture):
             record = history_record(self.project, item["id"], rev)
             record.pop("blocked_since")
             corrupt_history_record(self.project, item["id"], rev, record=record)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger,
+                          queues=self.project.config.queues, wait_settings=lambda: self.project.settings)
         self.store = fresh
         self.assertNotIn("blocked_since", fresh.get(item["id"]))
         self.assertEqual(fresh.projection(item["id"])["blocked_since"], start)

@@ -3474,7 +3474,7 @@ The generation binds semantic unit-opening inputs, captured once per unit and re
 ## Project metadata
 
 `projects/NAME/PROJECT.md` is the human goal. `project.toml` has `roles`,
-repeatable `verify` command strings, optional `attributes`, `work_item_wait_resolution`, per-project `vcs`, `acceptance`, and an optional `recorded_batches` table
+repeatable `verify` command strings, optional `attributes`, `work_item_wait_resolution`, `published_content_change`, per-project `vcs`, `acceptance`, and an optional `recorded_batches` table
 of operator-owned named custom batches. These are outside the workspace and
 are not exposed as writable model tools. Alter them as operator while paused.
 
@@ -3524,7 +3524,18 @@ in **project.toml**, not the shared daemon configuration:
 roles = ["worker"]
 verify = ["python -m compileall -q src"]
 work_item_wait_resolution = "reopen" # alternative: "manual"
+
+[published_content_change]
+register = true
+reopen = true
+sole_writer_actionable = true
 ```
+
+New projects include the `published_content_change` table shown above.
+Existing projects can opt in by adding it while paused. If present, it must
+contain exactly these three booleans. Omission disables all three actions,
+without changing live wait truth, historical proofs or manual transitions.
+Global `manual` overrides the table's `reopen` flag.
 
 Under `reopen`, admission and dispatch reconcile an assigned writer's own
 held waits before capturing queue inputs. The writer needs `work_order`,
@@ -3532,7 +3543,7 @@ held waits before capturing queue inputs. The writer needs `work_order`,
 wakes and a declared resolution queue. Without that route no automatic
 transition occurs. Read tools, status and prompt-only
 projections never reopen work. Reconciliation snapshots only blocked rows for
-that exact holder with a supported wait kind through the
+that exact holder with an enabled wait kind through the
 `items_ci_wait(status, wait_kind, holder)` index, so unrelated work is never
 decoded; admission builds no open/order page. Work-order rendering captures its own
 fresh page only when requested. A scan attempts at most
@@ -3546,8 +3557,10 @@ locks and revision CAS. Supported resolutions are:
   refuses self-dependency, cycles and uncertain work-item traversal. Missing
   is impossible only when established; unavailable/corrupt is unknown. Older
   object subjects remain inert stored history and replay without rewriting.
-- `code_change`: a validated observed snapshot ID and code digest differ from
-  the wait's stored code-digest baseline.
+- `code_change`: the current published code digest differs from the stored
+  `digest` (replay checks the exact recorded snapshot). `register` permits
+  new waits, `reopen` permits automatic resolution and `sole_writer_actionable`
+  lets a sole writer act on its own pending wait.
 - `publication_ci`: a retained, strict descendant of both the bound delivery
   snapshot and the pinned wait snapshot has a different code digest from both,
   with exactly one validated retained publication receipt on the wait's pinned

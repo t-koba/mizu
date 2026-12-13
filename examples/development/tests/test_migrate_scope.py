@@ -92,6 +92,19 @@ class MigrateScope(support.Fixture):
         if not fails:
             return json.loads(out.getvalue())
 
+    def test_active_code_change_migrates_without_subscription_or_rebasing(self):
+        item, _ = self.bound()
+        blocked = self.transition(item, 3, "blocked", wait={"kind": "code_change"})
+        (self.project.workspace / "changed").write_text("new content")
+        self.snapshot()
+        self.export()
+        (self.store.root / "project.toml").write_text('roles = ["worker"]\n')
+        self.assertEqual(self.cli()["records"], 4)
+        self.cli("--apply")
+        fresh = mig.Project(self.config, "sample").work_items
+        self.assertEqual(fresh.get(item), blocked)
+        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 1)
+
     def test_stopped_history_prefix_intent_and_conflict(self):
         item, _ = self.bound()
         self.export()

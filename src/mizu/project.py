@@ -193,6 +193,7 @@ class Project(ProjectSettings):
                                     queues=config.queues,
                                     completion_evidence=config.completion_evidence,
                                     writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
+                                    wait_settings=lambda: self.settings,
                                     ci_wait_settings=self.vcs_settings,
                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
                                     record_kinds=config.record_kinds,
@@ -501,9 +502,17 @@ def check_project_settings(
         settings) -> tuple[list[str], tuple[str, ...], dict[str, tuple[str, ...]], dict | None]:
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
-                    "ci_acceptance", "acceptance", "work_item_wait_resolution"}, "project")
+                    "ci_acceptance", "acceptance", "work_item_wait_resolution",
+                    "published_content_change"}, "project")
     if settings.get("work_item_wait_resolution", "reopen") not in ("reopen", "manual"):
         raise ConfigError("project.work_item_wait_resolution must be reopen or manual")
+    if "published_content_change" in settings:
+        subscription = settings["published_content_change"]
+        if (not isinstance(subscription, dict)
+                or subscription.keys() != {"register", "reopen", "sole_writer_actionable"}
+                or not all(type(flag) is bool for flag in subscription.values())):
+            raise ConfigError("project.published_content_change requires exactly the booleans "
+                              "register, reopen and sole_writer_actionable")
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
@@ -856,7 +865,9 @@ def initialize(config: Config, name: str, source: Path, goal_file: Path,
                     _import_plain_directory(source, stage / "workspace", stage, config,
                                             exclude_dirs=exclude_dirs)
                 atomic_write(stage / "PROJECT.md", goal.encode())
-                text = "roles = " + json.dumps(roles) + "\nverify = " + json.dumps(verification) + "\n"
+                text = (f"roles = {json.dumps(roles)}\nverify = {json.dumps(verification)}\n"
+                        "published_content_change = { register = true, reopen = true, "
+                        "sole_writer_actionable = true }\n")
                 atomic_write(stage / "project.toml", text.encode())
                 write_json(stage / "control.json", {"armed": armed, "paused": not armed,
                                                     "draining": False,

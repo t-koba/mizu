@@ -512,7 +512,8 @@ or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
 item retain `receipt_bound`; status scans have the current item and validate its
 exact route. The local liveness classifier reports `self_resolvable` as
-`sole_writer_code_change` (pending code-change waits only) or `sole_requester_ci`
+`sole_writer_code_change` (a sole writer’s pending code-change wait with
+`sole_writer_actionable` enabled) or `sole_requester_ci`
 on the exact blocked row. Status keeps those rows in the blocked view with
 unchanged counts. The witness does not change the stored wait
 or grant timer re-admission.

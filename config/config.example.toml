@@ -7,6 +7,8 @@
 # include = []
 # Per-project policy belongs in projects/NAME/project.toml, not this file:
 # work_item_wait_resolution = "reopen" (default); "manual" disables automatic reopening.
+# Omission disables all three published-content actions in existing projects:
+# published_content_change = { register = true, reopen = true, sole_writer_actionable = true }
 data_dir = "~/.local/state/mizu"
 timezone = "UTC"
 # Default consulted role when the caller names none.

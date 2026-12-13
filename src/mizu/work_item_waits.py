@@ -8,14 +8,25 @@ from .errors import (Busy, ConfigError, Denied, LimitExceeded,
 from .smoke_refs import validate_refs
 from .fs import DIGEST, canonical, digest, now
 
-#: Locally observable conditions, reevaluated from recorded state. Receipt
-#: routes (``ci``, ``publication_ci``, ``proposal_merged``) and work-item
-#: subjects (``object_resolved``) have their own normalizers.
-WAIT_KINDS = ("code_change",)
-#: Every kind the product evaluates. A stored wait of any other kind stays as
-#: written: it is inert, never resolves on its own and replays unchecked.
-EVALUATED_KINDS = frozenset({*WAIT_KINDS, "ci", "publication_ci",
+PUBLISHED_CONTENT_KIND = "code_change"
+EVALUATED_KINDS = frozenset({PUBLISHED_CONTENT_KIND, "ci", "publication_ci",
                              "object_resolved", "proposal_merged"})
+
+
+def subscribed(settings, action):
+    return settings.get("published_content_change", {}).get(action) is True
+
+
+def published_digest(snapshot):
+    value = snapshot.get("code_digest") if isinstance(snapshot, dict) else None
+    if not isinstance(value, str) or not DIGEST.fullmatch(value):
+        raise ValueError("No published code digest")
+    return value
+
+
+def published_content_due(wait, snapshot):
+    """Compare the stored baseline with a caller-selected current or exact binding."""
+    return wait["digest"] != published_digest(snapshot)
 
 
 def evaluated(wait) -> bool:
@@ -42,20 +53,15 @@ def _normalize_wait(wait, baseline=None) -> dict | None:
     """Normalize a raw work-item wait; capture the code baseline only on creation."""
     if wait is None:
         return None
-    if not isinstance(wait, dict):
-        raise Denied(f"Unsupported wait; supported kinds: {', '.join(WAIT_KINDS)}")
-    kind = wait.get("kind")
-    if kind not in WAIT_KINDS:
-        raise Denied(f"Unsupported wait; supported kinds: {', '.join(WAIT_KINDS)}")
-    # code_change has no fields beyond kind; its baseline is the current
-    # published digest.
+    if not isinstance(wait, dict) or wait.get("kind") != PUBLISHED_CONTENT_KIND:
+        raise Denied(f"Unsupported wait; supported kinds: {PUBLISHED_CONTENT_KIND}")
     if set(wait) - {"kind"}:
         raise Denied("A code_change wait takes no fields")
     try:
         baseline = baseline()
     except (OSError, ValueError, TypeError, AttributeError):
         raise Denied("A code_change wait needs a published snapshot baseline")
-    return {"kind": kind, "digest": baseline}
+    return {"kind": PUBLISHED_CONTENT_KIND, "digest": baseline}
 
 
 #: Bound of a stored wait the product no longer evaluates.
@@ -76,7 +82,7 @@ def _stored_wait(value) -> dict:
     if kind == "object_resolved" and evaluated(value):
         from .object_waits import normalize
         return normalize(value)
-    if kind == "code_change":
+    if kind == PUBLISHED_CONTENT_KIND:
         baseline = value.get("digest")
         if set(value) != {"kind", "digest"} or not isinstance(baseline, str) or not DIGEST.fullmatch(baseline):
             raise Denied("Invalid stored code-change wait")
@@ -242,11 +248,14 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             return result(state, reason)
         if snapshot is None:
             snapshot = store.snapshots.get()
-        current = snapshot.get("code_digest") if isinstance(snapshot, dict) else None
-        if not isinstance(current, str) or not DIGEST.fullmatch(current):
+        elif callable(snapshot):
+            snapshot = snapshot()
+        try:
+            due = published_content_due(wait, snapshot)
+        except ValueError:
             return result("unknown", "snapshot_unavailable")
-        due = current != wait["digest"]
-        if not due and holder is not None and writer_roles == {holder}:
+        if (not due and holder is not None and writer_roles == {holder}
+                and subscribed(store.wait_settings(), "sole_writer_actionable")):
             self_resolvable = "sole_writer_code_change"
         return result("due" if due else "pending", "condition_met" if due else "condition_pending")
     except MissingPublicationPrerequisite:

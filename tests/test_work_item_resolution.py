@@ -252,9 +252,12 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         path = self.project.root / 'project.toml'
         original = path.read_text()
-        path.write_text('work_item_wait_resolution = "manual"\n' + original)
+        path.write_text(original + 'work_item_wait_resolution = "manual"\n')
         self.project.refresh_settings()
         self.assertIsNone(self.reconcile())
+        with self.assertRaisesRegex(Denied, 'not subscribed'):
+            self.store.transition(item['id'], expected_rev=item['rev'], status='open',
+                                  actor='worker', _resolve_wait=True)
         self.assertEqual(self.store.get(item['id']), item)
         path.write_text(original)
         self.project.refresh_settings()
@@ -263,6 +266,30 @@ class WaitResolutionTests(Fixture):
         for bad in ('unknown', True, [], {}):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 check_project_settings({'roles': ['worker'], 'work_item_wait_resolution': bad})
+
+    def test_published_content_subscription_reload(self):
+        path = self.project.root / 'project.toml'
+        policy = ('roles = ["worker"]\n[published_content_change]\n'
+                  'reopen = false\nsole_writer_actionable = false\n')
+        path.write_text(policy + 'register = true\n')
+        self.project.refresh_settings()
+        item = self.block()
+        self.assertEqual(self.store.page_ready(role_name='worker', writer_roles={'worker'})['total'], 0)
+        self.snapshot()
+        self.assertEqual(self.store.page_ready(role_name='worker')['total'], 1)
+        with patch.object(self.store, '_decode', wraps=self.store._decode) as decode:
+            self.assertEqual(self.reconcile(), 0)
+            decode.assert_not_called()
+        with self.assertRaisesRegex(Denied, 'not subscribed'):
+            self.store.transition(item['id'], expected_rev=item['rev'], status='open',
+                                  actor='worker', _resolve_wait=True)
+        path.write_text(policy + 'register = false\n')
+        self.project.refresh_settings()
+        with self.assertRaisesRegex(Denied, 'not subscribed'):
+            self.block('disabled')
+        resumed = self.store.transition(item['id'], expected_rev=item['rev'], status='doing',
+                                        actor='worker', reason='Resume')
+        self.assertIsNone(resumed['wait'])
 
     def test_due_code_change_records_exact_proof_and_preserves_history_scope_and_holder(self):
         item = self.block()
@@ -288,6 +315,19 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), opened)
         self.assertEqual(self.store.page_open()['items'][0]['wait_resolution'], proof)
+        # Replay uses the original binding even without a subscription and after a revert.
+        (self.project.workspace / 'change.txt').unlink()
+        snapshots = self.project.snapshots
+        reverted = snapshots.create(snapshots.capture_files(self.project.workspace), goal='Goal',
+                                    state='State', run=None, outcome='wait', summary='Revert')
+        snapshots.publish(reverted)
+        self.assertEqual(reverted['code_digest'], self.baseline['code_digest'])
+        (self.project.root / 'project.toml').write_text('roles = ["worker"]\n')
+        fresh = Project(self.config, 'sample').work_items
+        self.assertEqual(fresh.explain(item['id'])['history'][-1], opened)
+        with self.assertRaisesRegex(Denied, 'not subscribed'):
+            fresh.transition(item['id'], expected_rev=opened['rev'], status='blocked',
+                             actor='worker', wait={'kind': 'code_change'})
 
     def test_handoff_prevents_automatic_wait_resolution(self):
         item = self.block()
@@ -520,8 +560,8 @@ class WaitResolutionTests(Fixture):
             self.assertNotIn(item['id'], {row['id'] for row in self.store.page_ready()['items']})
         real_candidates = resolution._blocked_candidates
 
-        def pending_first(store, holder):
-            rows = real_candidates(store, holder)
+        def pending_first(store, holder, kinds):
+            rows = real_candidates(store, holder, kinds)
             rows.sort(key=lambda entry: entry['id'] not in pending_ids)
             return rows
 

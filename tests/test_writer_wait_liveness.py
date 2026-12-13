@@ -50,11 +50,11 @@ class WriterWaitTests(Fixture):
         # read see it; other named roles do not.
         self.assertEqual(store.page_ready()['total'], 1)
         self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
-        # Bare stores retain their old behavior unless authority is supplied.
+        # Bare stores deny published-content actionability without a subscription.
         from mizu.work_items import WorkItems
         bare = WorkItems(store.root, self.project.snapshots, self.project.ledger, queues=store.queues)
         self.assertEqual(bare.page_ready(role_name='worker')['total'], 0)
-        self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 1)
+        self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 0)
 
         self.assertIs(_writer_wait_sources(self.project, self.role()), False)
         for outcome in ('wait', 'blocked'):
@@ -231,10 +231,16 @@ class WriterWaitTests(Fixture):
         live = _live(store, doing['wait'], None, item=doing, writer_roles={'worker'})
         self.assertEqual(live['state'], 'pending')
         self.assertEqual(live['self_resolvable'], 'sole_writer_code_change')
-        self.assertEqual(store.page_ready(role_name='worker')['total'], 0)
+        blocked = self.block('blocked wait', {'kind': 'code_change'})
+        with patch.object(store.snapshots, 'get', wraps=store.snapshots.get) as current:
+            self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
+            current.assert_not_called()
+            page = store.page_ready(role_name='worker', writer_roles={'worker'})
+            self.assertEqual([row['id'] for row in page['items']], [blocked['id']])
+            current.assert_called_once_with()
         opened = store.transition(item['id'], expected_rev=doing['rev'], actor='worker', status='open')
         self.assertIsNone(opened['wait'])
-        self.assertNotIn('wait_liveness', store.page_ready(role_name='worker')['items'][0])
+        self.assertNotIn('wait_liveness', store.page_ready(role_name='worker', writer_roles=set())['items'][0])
 
     def test_holder_only_ci_requires_more_than_no_terminal_evidence(self):
         store = self.project.work_items

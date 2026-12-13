@@ -10,6 +10,7 @@ from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
 from .work_item_seed import MAX_ORIGIN_CHARS
+from .work_item_waits import PUBLISHED_CONTENT_KIND
 from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS, STATUSES
 from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
@@ -243,7 +244,7 @@ SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 
 #: Work-item wait arguments; store-side normalization validates each kind.
 WORK_ITEM_WAIT_SCHEMA = obj({
-    "kind": {"type": "string", "enum": ["code_change", "object_resolved", "ci",
+    "kind": {"type": "string", "enum": [PUBLISHED_CONTENT_KIND, "object_resolved", "ci",
                                                  "publication_ci", "proposal_merged"]},
     "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},
@@ -532,7 +533,7 @@ DEFINITIONS = {
                               "finish verification.\n\n"
                               "Choose a condition: new transitions to blocked may carry a supported "
                               "observable wait or omit it. "
-                              "Use code_change, or a work-item or CI wait below. "
+                              "Use code_change when subscribed, or a work-item or CI wait below. "
                               "For a terminal or impossible wait, move to "
                               "open with a reason before renewing it or moving through doing to "
                               "register another; terminal completion or drop still requires its own "
@@ -554,7 +555,8 @@ DEFINITIONS = {
                               "can prove refusal with a reason or supersession by an exact retained "
                               "snapshot; terminal receipt-route evidence wakes the holder without "
                               "changing status. Project work_item_wait_resolution policy can reopen "
-                              "due object/code-change waits or publication waits superseded by an "
+                              "due object waits, subscribed published-content (code_change) waits "
+                              "or publication waits superseded by an "
                               "exact retained descendant publication, keeping the holder and "
                               "recording proof. Reopening does not infer a CI result.\n\n"
                               "Use a work-item-only wait {kind:proposal_merged, publication_id, proposal_id} "

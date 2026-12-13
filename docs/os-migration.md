@@ -49,8 +49,15 @@ Transferred (shipped runtime, authoritative):
   records to `work_history`. The ledger is a derived index. Native transition
   validation still applies; the rehearsal `work` queue is not the writer.
 
-Next: move code-change waits to messages referring to exact revisions,
-preserving direct holder resumption as distinct from automatic resolution.
+- Published-content subscriptions: a `work_history` revision carries the
+  baseline; a proof-bearing successor refers to that exact request. The
+  [project declaration](configuration.md#work-item-wait-resolution) controls
+  registration, automatic reopening and sole-writer actionability. A holder
+  can resume pending work directly without claiming that content changed.
+
+Still native: interpreting the `code_change` wire predicate, generating
+proofs and projecting readiness. The subscription does not replace those
+parts of the lifecycle writer.
 
 ## Why
 
@@ -209,7 +216,9 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
 - `work_item_wait_resolution`: for the same eligible holder and proven wait,
   `reopen` (default) records evidence and preserves holder and scope; `manual`
   leaves the item blocked for holder action. Reads, wakes, delivery and
-  acknowledgement alone never transition work.
+  acknowledgement alone never transition work. The project’s `published_content_change`
+  subscription controls registration, automatic reopening and sole-writer
+  actionability, never the meaning of a stored `code_change` wait or proof.
 - CI and proposal registration, dispatch coverage, observation, exact holder
   admission and result delivery, including publication supersession and
   configured strict-descendant proofs. Preserve terminal subscription filters,

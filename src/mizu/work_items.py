@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import heapq
 import json
@@ -31,8 +32,8 @@ from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
 from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
-                              blocked_age, ci_wait_identity,
-                              visible_to_role)
+                              blocked_age, ci_wait_identity, PUBLISHED_CONTENT_KIND,
+                              published_digest, subscribed, visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
 from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
@@ -344,11 +345,13 @@ class WorkItems:
     def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, effective_verification=None,
                  record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
+                 wait_settings=dict,
                  ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
                  completion_evidence: CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
+        self.wait_settings = wait_settings
         self.ci_wait_settings = ci_wait_settings
         self.ci_request_roles = ci_request_roles
         self.vcs = vcs or {}
@@ -576,11 +579,9 @@ class WorkItems:
 
     def _published_digest(self) -> str:
         """Current published code digest: the baseline of a new code_change wait."""
-        current = self.snapshots.get()
-        value = current.get("code_digest") if isinstance(current, dict) else None
-        if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
-            raise ValueError("No published code digest")
-        return value
+        if not subscribed(self.wait_settings(), "register"):
+            raise Denied("Published-content change registration is not subscribed")
+        return published_digest(self.snapshots.get())
 
     def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
         """Replay the explicit binding, without consulting mutable history/config."""
@@ -1395,7 +1396,11 @@ class WorkItems:
             raise Denied("Work-item page limit must be an integer in [1, 100]")
         active = self._active_rows(locked=not readonly)
         held_pending_waits = 0
-        published_snapshot = None
+
+        @functools.cache
+        def current_published():
+            return self.snapshots.get()
+
         selected = []
         counts = {state: 0 for state in
                   ("absent", "pending", "due", "impossible", "receipt_bound", "terminal", "unknown")}
@@ -1420,9 +1425,7 @@ class WorkItems:
                 continue
             if (ready_only or blocked_only) and item["status"] == "blocked":
                 wait = item.get("wait")
-                if wait and wait["kind"] == "code_change" and published_snapshot is None:
-                    published_snapshot = self.snapshots.get()
-                state = liveness(self, wait, published_snapshot, item=item,
+                state = liveness(self, wait, current_published, item=item,
                                  writer_roles=writer_roles, ci_unreachable=ci_unreachable)
                 if ready_only:
                     if state["state"] == "unknown":
@@ -1437,10 +1440,7 @@ class WorkItems:
             elif (ready_only and role_name is not None and item["status"] == "doing"
                   and item.get("wait") is not None):
                 wait = item.get("wait")
-                if (isinstance(wait, dict) and wait.get("kind") == "code_change"
-                        and published_snapshot is None):
-                    published_snapshot = self.snapshots.get()
-                wait_state = liveness(self, wait, published_snapshot, item=item,
+                wait_state = liveness(self, wait, current_published, item=item,
                                       writer_roles=writer_roles,
                                       ci_unreachable=ci_unreachable)
                 if wait_state["state"] in ("pending", "unknown", "receipt_bound"):
@@ -1812,7 +1812,7 @@ class WorkItems:
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
-                            and wait.get("kind") in ("publication_ci", "code_change"))
+                            and wait.get("kind") in ("publication_ci", PUBLISHED_CONTENT_KIND))
         # Peek at the target alone before locking: a held CI waiter needs an
         # adapter answer, and that answer must be gathered without records.lock.
         # The peek never scans other items or repairs the index. An unavailable
@@ -1855,7 +1855,9 @@ class WorkItems:
                         or status != "open" or any(value is not None for value in
                             (wait, snapshot_id, scope, smoke_refs))):
                     raise Denied("Automatic resolution requires the current held waiter")
-                from .work_item_resolution import observe
+                from .work_item_resolution import automatic_kinds, observe
+                if (current.get("wait") or {}).get("kind") not in automatic_kinds(self):
+                    raise Denied("Automatic wait reopening is not subscribed")
                 resolution = observe(self, current)
                 if resolution is None:
                     raise Denied("Wait has no exact resolution evidence")

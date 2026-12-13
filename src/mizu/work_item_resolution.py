@@ -7,6 +7,7 @@ from .errors import (Busy, ConfigError, Denied, LimitExceeded,
                      MissingPublicationPrerequisite, MissingPublicationReceipt)
 from .fs import DIGEST, canonical, digest
 from .snapshot import SnapshotNotDescendant
+from .work_item_waits import PUBLISHED_CONTENT_KIND, published_content_due, subscribed
 
 
 def _digest(value):
@@ -25,9 +26,9 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None):
     if wait['kind'] == 'object_resolved':
         from .object_waits import observe as observe_object
         return observe_object(store, wait, item)
-    if wait['kind'] == 'code_change':
+    if wait['kind'] == PUBLISHED_CONTENT_KIND:
         snapshot = store.snapshots.get()
-        if snapshot['code_digest'] == wait['digest']:
+        if not published_content_due(wait, snapshot):
             return None
         return {'kind': 'due', 'evidence': {
             'snapshot_id': snapshot['id'], 'code_digest': snapshot['code_digest']}}
@@ -112,8 +113,8 @@ def validate(store, previous, record, *, allow_missing_proof=False):
     snapshot = store.snapshots.binding(evidence['snapshot_id'])
     if snapshot['code_digest'] != evidence['code_digest']:
         raise Denied('Wait resolution snapshot digest mismatch')
-    if wait['kind'] == 'code_change':
-        if value['kind'] != 'due' or snapshot['code_digest'] == wait['digest']:
+    if wait['kind'] == PUBLISHED_CONTENT_KIND:
+        if value['kind'] != 'due' or not published_content_due(wait, snapshot):
             raise Denied('Wait resolution does not prove code change')
     elif publication:
         delivery = previous.get('delivery')
@@ -158,18 +159,23 @@ def authorized(role):
             and {'work_order', 'work_items_transition', 'queues'} <= set(role.capabilities))
 
 
-_KINDS = ('code_change', 'publication_ci', 'object_resolved')
+def automatic_kinds(store):
+    settings = store.wait_settings()
+    if settings.get('work_item_wait_resolution', 'reopen') != 'reopen':
+        return ()
+    kinds = ('publication_ci', 'object_resolved')
+    return (*kinds, PUBLISHED_CONTENT_KIND) if subscribed(settings, 'reopen') else kinds
 
 
-def _blocked_candidates(store, holder):
+def _blocked_candidates(store, holder, kinds):
     """Materialize one holder's requests before any CAS can change the index."""
     from .ledger import rows
-    slots = ','.join('?' for _ in _KINDS)
+    slots = ','.join('?' for _ in kinds)
     with store._ledger.read('items', locked=False) as db:
         found = rows(db,
             "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
             f" WHERE status='blocked' AND wait_kind IN ({slots}) AND holder=? ORDER BY id",
-            (*_KINDS, holder))
+            (*kinds, holder))
     return [store._decode(*entry)[0] for entry in found]
 
 
@@ -182,19 +188,15 @@ def reconcile(project, role_name, *, limit):
     from .work_items import MAX_REVISIONS, MAX_OPEN_PAGE_ROWS
     if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
         raise Denied('Invalid wait reconciliation limit')
-    policy = project.settings.get('work_item_wait_resolution', 'reopen')
-    if policy == 'manual':
-        return None
-    if policy != 'reopen':
-        raise Denied('Invalid wait resolution policy')
-    if role_name not in project.roles or not authorized(project.config.roles.get(role_name)):
-        return None
     store = project.work_items
+    kinds = automatic_kinds(store)
+    if not kinds or role_name not in project.roles or not authorized(project.config.roles.get(role_name)):
+        return None
     waking = queue_facts.waking(project.config, role_name)
     if not any(name in waking and decl.fields['holder'].values == (role_name,)
                for name, decl in work_notices.resolution_queues(store).items()):
         return None
-    candidates = _blocked_candidates(store, role_name)
+    candidates = _blocked_candidates(store, role_name, kinds)
     attempts = 0
     from .ci_waits import _receipt_keys
     receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
@@ -204,7 +206,7 @@ def reconcile(project, role_name, *, limit):
             break
         if (item['status'] != 'blocked' or item['holder'] != role_name
                 or item['rev'] == MAX_REVISIONS
-                or (item.get('wait') or {}).get('kind') not in _KINDS):
+                or (item.get('wait') or {}).get('kind') not in kinds):
             continue
         try:
             proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys)

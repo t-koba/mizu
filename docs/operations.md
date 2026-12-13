@@ -502,6 +502,11 @@ python3 examples/development/migrate_history.py --config config.toml --project-r
 python3 examples/development/migrate_history.py --config config.toml --project-root DATA/projects/NAME --apply
 ```
 
+Active `code_change` waits retain their original `digest` without rebasing.
+To keep registration, automatic reopening and sole-writer actionability,
+add the [published-content subscription](configuration.md#work-item-wait-resolution)
+to existing projects' `project.toml` before restarting.
+
 `--max-records` bounds the scan (default 100000). The tool needs the existing
 `locks/records.lock` and refuses unknown or temporary files. Staged validation
 replays the scope migration (`migrate_scope.Preview`), checks the destination

@@ -1960,10 +1960,11 @@ The declarations name `role:worker` and `role:auditor`; rename them to the
 roles of the deployment.
 
 Wait resolution is project-scoped, not part of the shared daemon config above.
-Copy `work_item_wait_resolution` from [`work_policy.toml`](work_policy.toml)
+Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](work_policy.toml)
 into the project's `project.toml`: `reopen` is the default; choose `manual`
-to leave proven waits blocked for an explicit holder transition. The
-remaining settings in that file are userland policy, not `project.toml` settings.
+to leave proven waits blocked for an explicit holder transition. Omit the latter
+to disable native code-change registration, reopening and sole-writer actionability.
+The remaining settings in that file are userland policy, not `project.toml` settings.
 
 Terminal delivery is a native queue fan-out, not a role setting.
 [`work_notices.toml`](work_notices.toml) declares the opt-in `worker_terminals`
