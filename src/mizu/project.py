@@ -169,6 +169,7 @@ class ProjectSettings:
         except ConfigError:
             self._clear_settings()
             raise
+        settings.setdefault("published_content_change", PUBLISHED_CONTENT_CHANGE_DEFAULT.copy())
         self.settings = settings
         self.roles = roles
         self.verify = verify
@@ -498,6 +499,10 @@ def check_recorded_batches(value) -> dict[str, tuple[str, ...]]:
     return batches
 
 
+PUBLISHED_CONTENT_CHANGE_DEFAULT = {"register": True, "reopen": True,
+                                    "sole_writer_actionable": True}
+
+
 def check_project_settings(
         settings) -> tuple[list[str], tuple[str, ...], dict[str, tuple[str, ...]], dict | None]:
     """Validate the complete operator-owned project.toml schema in one place."""
@@ -509,7 +514,7 @@ def check_project_settings(
     if "published_content_change" in settings:
         subscription = settings["published_content_change"]
         if (not isinstance(subscription, dict)
-                or subscription.keys() != {"register", "reopen", "sole_writer_actionable"}
+                or subscription.keys() != PUBLISHED_CONTENT_CHANGE_DEFAULT.keys()
                 or not all(type(flag) is bool for flag in subscription.values())):
             raise ConfigError("project.published_content_change requires exactly the booleans "
                               "register, reopen and sole_writer_actionable")
@@ -865,9 +870,7 @@ def initialize(config: Config, name: str, source: Path, goal_file: Path,
                     _import_plain_directory(source, stage / "workspace", stage, config,
                                             exclude_dirs=exclude_dirs)
                 atomic_write(stage / "PROJECT.md", goal.encode())
-                text = (f"roles = {json.dumps(roles)}\nverify = {json.dumps(verification)}\n"
-                        "published_content_change = { register = true, reopen = true, "
-                        "sole_writer_actionable = true }\n")
+                text = f"roles = {json.dumps(roles)}\nverify = {json.dumps(verification)}\n"
                 atomic_write(stage / "project.toml", text.encode())
                 write_json(stage / "control.json", {"armed": armed, "paused": not armed,
                                                     "draining": False,

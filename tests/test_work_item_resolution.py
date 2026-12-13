@@ -315,14 +315,16 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), opened)
         self.assertEqual(self.store.page_open()['items'][0]['wait_resolution'], proof)
-        # Replay uses the original binding even without a subscription and after a revert.
+        # Replay uses the original binding even with an explicit opt-out and after a revert.
         (self.project.workspace / 'change.txt').unlink()
         snapshots = self.project.snapshots
         reverted = snapshots.create(snapshots.capture_files(self.project.workspace), goal='Goal',
                                     state='State', run=None, outcome='wait', summary='Revert')
         snapshots.publish(reverted)
         self.assertEqual(reverted['code_digest'], self.baseline['code_digest'])
-        (self.project.root / 'project.toml').write_text('roles = ["worker"]\n')
+        (self.project.root / 'project.toml').write_text(
+            'roles = ["worker"]\n[published_content_change]\n'
+            'register = false\nreopen = false\nsole_writer_actionable = false\n')
         fresh = Project(self.config, 'sample').work_items
         self.assertEqual(fresh.explain(item['id'])['history'][-1], opened)
         with self.assertRaisesRegex(Denied, 'not subscribed'):

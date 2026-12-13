@@ -1514,7 +1514,7 @@ class CurrentFormatTests(Fixture):
         from support import ScriptDriver
         self.assertNotIn('schema',tomllib.loads(self.file.read_text()))
         self.assertEqual(set(tomllib.loads((self.project.root/'project.toml').read_text())),
-                         {'roles', 'verify', 'published_content_change'})
+                         {'roles', 'verify'})
         snapshot=self.project.snapshots.get()
         self.assertNotIn('schema',snapshot)
         result=Engine(self.config,driver=ScriptDriver()).run(self.project,'consult')

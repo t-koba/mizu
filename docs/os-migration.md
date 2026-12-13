@@ -217,8 +217,9 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
   `reopen` (default) records evidence and preserves holder and scope; `manual`
   leaves the item blocked for holder action. Reads, wakes, delivery and
   acknowledgement alone never transition work. The project’s `published_content_change`
-  subscription controls registration, automatic reopening and sole-writer
-  actionability, never the meaning of a stored `code_change` wait or proof.
+  subscription (omitted defaults to all true) controls registration, automatic
+  reopening and sole-writer actionability, never the meaning of a stored
+  `code_change` wait or proof.
 - CI and proposal registration, dispatch coverage, observation, exact holder
   admission and result delivery, including publication supersession and
   configured strict-descendant proofs. Preserve terminal subscription filters,

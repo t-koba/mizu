@@ -3531,11 +3531,10 @@ reopen = true
 sole_writer_actionable = true
 ```
 
-New projects include the `published_content_change` table shown above.
-Existing projects can opt in by adding it while paused. If present, it must
-contain exactly these three booleans. Omission disables all three actions,
-without changing live wait truth, historical proofs or manual transitions.
-Global `manual` overrides the table's `reopen` flag.
+Omitting `published_content_change` keeps all three actions enabled for new
+and existing projects. To opt out of any action, supply all three booleans
+and set that flag to `false`. Global `manual` overrides `reopen`. These flags
+never change live wait truth, historical proofs or manual transitions.
 
 Under `reopen`, admission and dispatch reconcile an assigned writer's own
 held waits before capturing queue inputs. The writer needs `work_order`,

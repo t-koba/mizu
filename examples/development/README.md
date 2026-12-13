@@ -1963,7 +1963,8 @@ Wait resolution is project-scoped, not part of the shared daemon config above.
 Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](work_policy.toml)
 into the project's `project.toml`: `reopen` is the default; choose `manual`
 to leave proven waits blocked for an explicit holder transition. Omit the latter
-to disable native code-change registration, reopening and sole-writer actionability.
+to keep the all-true default (registration, reopening and sole-writer actionability
+enabled); set any flag to `false` to opt out.
 The remaining settings in that file are userland policy, not `project.toml` settings.
 
 Terminal delivery is a native queue fan-out, not a role setting.
