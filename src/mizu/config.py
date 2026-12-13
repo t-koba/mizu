@@ -658,8 +658,6 @@ class Limits:
     work_items_prompt: int = 20
     #: Bulky unchanged row details in resumed persistent-session deltas.
     session_delta_details: str = "elide"
-    #: Active doing slots per role; blocked waits do not occupy a slot.
-    work_items_doing: int = 1
     #: Visibility only: uninterrupted doing age that warrants review.
     work_items_stale_seconds: int = 86400
     #: Operator-selected terminal work-item event window per dispatch
@@ -707,7 +705,7 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "smoke_retention_report_bytes": (1, TOML_INTEGER_MAX),
                  "queue_opening_messages": (0, 64),
                  "queue_opening_ref_bytes": (0, 16777216),
-                 "work_items_prompt": (1, 100), "work_items_doing": (1, 100),
+                 "work_items_prompt": (1, 100),
                  "work_items_stale_seconds": (1, 31536000),
                  "work_item_events_limit": (1, 100),
                  "wait_events_limit": (1, 100),
@@ -921,7 +919,6 @@ class Role:
     #: Per-role terminal work-item batch override. None inherits the
     #: project `[limits]` default; a set value must lie in 1-100.
     work_item_events_limit: int | None = None
-    work_items_doing: int | None = None
     #: Per-role no-progress timer-wake override. None inherits the project
     #: `[limits]` value; a set value must lie in 0-86400 like the project
     #: bound. Only this wake timer is per role; allowance, recovery and
@@ -2000,7 +1997,7 @@ def load(file: Path) -> Config:
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "work_items_doing", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2117,9 +2114,6 @@ def load(file: Path) -> Config:
         role_work_item_limit = role.get("work_item_events_limit")
         if role_work_item_limit is not None:
             number(role_work_item_limit, f"roles.{name}.work_item_events_limit", 1, 100)
-        role_doing = role.get("work_items_doing")
-        if role_doing is not None:
-            number(role_doing, f"roles.{name}.work_items_doing", 1, 100)
         role_backoff = role.get("no_progress_backoff_seconds")
         if role_backoff is not None:
             if workspace == "write":
@@ -2196,7 +2190,6 @@ def load(file: Path) -> Config:
                            wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,
                            run_seconds=role_seconds,
                            work_item_events_limit=role_work_item_limit,
-                           work_items_doing=role_doing,
                            no_progress_backoff_seconds=role_backoff,
                            cooldown_seconds=role_cooldown,
                            progress_signals=role_progress,

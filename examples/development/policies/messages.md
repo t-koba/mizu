@@ -745,6 +745,8 @@ direct verified-snapshot `done` without holder attestation. A worker-held
 manual resume with `doing` at unchanged scope. Pin `expected_event` to the split wait
 even on retry. Pending or due, the wait clears without resolution evidence; a `doing`
 wait never resolves. Resuming a blocked deadline requires a free doing slot.
+The queue driver uses `max_doing` from the worker policy part `work_limit.toml`
+(default 1 when absent). Native tools leave that decision to the holder.
 To release sealed `doing` (with or without a wait) or `blocked` (with a split
 wait), use `open` with a nonblank, nonreserved reason. Pin the exact tail
 (the wait if present); only its seal may already reference it. Release clears

@@ -280,7 +280,7 @@ def _ready_work_projection(page, *, context=None):
     """Display one captured ready page and retain its signature for the unit.
 
     The projection carries the bounded ``unknown_blocked`` count,
-    ``coverage_complete`` and the role's capacity facts from the ready scan,
+    ``coverage_complete`` and the role's held-pending fact from the ready scan,
     so an incomplete scan never reads as an exhaustive zero and a held item
     with a pending wait is explained without changing readiness authority.
     """
@@ -288,10 +288,8 @@ def _ready_work_projection(page, *, context=None):
         raise Denied("Invalid ready-work unknown count")
     if type(page.get("coverage_complete")) is not bool:
         raise Denied("Invalid ready-work coverage")
-    for key, minimum in (("capacity_in_use", 0), ("capacity_limit", 1),
-                         ("held_pending_waits", 0)):
-        if type(page.get(key)) is not int or page[key] < minimum:
-            raise Denied(f"Invalid ready-work {key}")
+    if type(page.get("held_pending_waits")) is not int or page["held_pending_waits"] < 0:
+        raise Denied("Invalid ready-work held_pending_waits")
     if context is not None:
         context.ready_work_signature = page["signature"]
     current_time = time.time()
@@ -307,7 +305,6 @@ def _ready_work_projection(page, *, context=None):
                       for row in page["items"]],
             **{key: page[key] for key in ("total", "overflow_count", "truncated",
                                          "coverage_complete", "unknown_blocked",
-                                         "capacity_in_use", "capacity_limit",
                                          "held_pending_waits")}}
 
 

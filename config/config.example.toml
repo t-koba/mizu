@@ -326,7 +326,6 @@ event_stream_bytes = 4194304  # Per-run engine event-stream retention in bytes (
 probe_executable_bytes = 268435456 # Maximum local executable size hashed for recovery-probe identity (default 256 MiB; host I/O policy).
 queue_opening_messages = 3       # Oldest due undelivered messages stated per readable queue in a unit opening (0-64); count always stated.
 queue_opening_ref_bytes = 65536 # Unique referenced message-body JSON bytes examined and added per opening (0-16 MiB; 0 disables); exact IDs remain readable.
-work_items_doing = 1             # Per-role active doing slots (1-100); blocked waits excluded.
 work_items_stale_seconds = 86400 # Doing-age review visibility only (1-31536000); never expires a hold.
 work_items_prompt = 20           # Open work-item rows per full/delta prompt (1-100; overflow is explicit).
 session_delta_details = "elide"  # full|elide: full/delta previews use exact read references only with that grant; shared-check details and row/liveness metadata stay explicit.
@@ -560,7 +559,6 @@ diagnostic_bytes = 2048      # Failed adapter stderr tail sent to the model; 0 d
 # compaction_summary_instructions = ""  # Pi engines: override profile; empty delegates to the SDK.
 # Optional per-role text in full and resumed openings. Omit or set "" for facts only.
 # unit_opening = "Finish with mizu_finish and a short state."
-# work_items_doing = 2          # Optional override of [limits].work_items_doing (1-100).
 profile = "primary"
 # Composed policy: string or list in order, e.g. ["policies/shared.md", "policies/worker.md"].
 # At most 16 files, each at most 64 KiB, 256 KiB total; missing/oversize fails.

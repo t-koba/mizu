@@ -1354,17 +1354,25 @@ Windows の匿名 pipe は既存の PeekNamedPipe 経路を使います。
 
 ### Active work holds and review age
 
-`[limits].work_items_doing` defaults to **1** active `doing` item per role;
-`roles.<name>.work_items_doing` may override it (integer **1–100**, the existing
-page-row ceiling). Entering `doing` or transferring an existing `doing` hold
-to a different role counts validated current holders across the ledger atomically
-with the transition CAS under `records.lock`. The actor comes from the role,
-never a tool argument. A denied claim appends nothing; re-read and release
-(`open`), block, complete or drop existing work before retrying. Blocked waits
-consume no doing slot. Lowering the cap never invalidates history: existing
-over-limit holds remain readable and can be released, blocked, completed or
-dropped. Same-holder scope/delivery revisions consume no new slot; a revision
-that transfers the hold checks the recipient's capacity as a claim.
+The ledger does not cap `doing` holds or hide open items behind them.
+This does not change exclusive writable-workspace access. To migrate existing
+settings, stop writers and edit the deployment configuration before restarting
+or running a migration that loads it:
+
+1. For each holder role, take its `roles.<name>.work_items_doing` value,
+   otherwise `[limits].work_items_doing`, otherwise 1. Remove both retired
+   keys wherever set, including in included files. The loader rejects them.
+2. To keep that target, copy [work_limit.toml](../examples/development/work_limit.toml)
+   into the role's policy directory and set `max_doing` to the effective value.
+   Append its path to the existing `policy` list (convert a single path to a
+   list first). Use distinct directories for different targets. For example:
+   `policy = ["policies/shared.md", "policies/worker.md", "worker/work_limit.toml"]`.
+3. Check that the composed policy has the intended target. With native tools
+   this is a holder instruction, **not** atomic admission. The development
+   `work_action` queue driver enforces it under its writer lock (default 1
+   without the file). It requires a single such policy part containing only
+   a positive integer `max_doing`; malformed settings fail claims and ready
+   reads. Existing holds and history need no rewrite.
 
 Open-work rows (including read-only CLI status), by-ID explanations, submitter
 status and ready-work prompt rows expose `doing_since`, `doing_age_seconds` and

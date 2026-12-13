@@ -46,7 +46,7 @@ class NoWaitReadyProjectionParityTests(Fixture):
             self.store.transition(item["id"], expected_rev=1, status="doing", actor=holder)
         return self.store.get(item["id"])
 
-    def test_role_visibility_capacity_and_first_page_order_match_for_no_wait_items(self):
+    def test_role_visibility_and_first_page_order_match_for_no_wait_items(self):
         entries = [
             self.add_item("open-old"),
             self.add_item("worker-doing", holder=ROLE),
@@ -56,29 +56,32 @@ class NoWaitReadyProjectionParityTests(Fixture):
         # The synthetic catalog keeps the candidate set identical on both
         # sides; this compares only no-wait eligibility and selection, not queue
         # extraction, wait evidence, source coverage, or runtime authority.
+        # The kernel keeps no doing-slot gate; the queue projection still
+        # enforces its caller-supplied capacity, so parity uses sufficient
+        # userland capacity and gating is asserted separately below.
         catalog = {"item_filter": None, "coverage_incomplete": False,
                    "incomplete": [], "active": [_catalog_entry(item) for item in entries],
                    "stale": []}
 
-        for capacity, expected_total in ((1, 1), (2, 3)):
-            with self.subTest(capacity=capacity):
-                self.store.doing_limit = capacity
-                self.store.doing_limits[ROLE] = capacity
-                stored = self.store.page_ready(limit=2, role_name=ROLE)
-                projected = project_ready(catalog, role=f"role:{ROLE}",
-                                          capacity_limit=capacity, limit=2)
+        stored = self.store.page_ready(limit=2, role_name=ROLE)
+        projected = project_ready(catalog, role=f"role:{ROLE}",
+                                  capacity_limit=10, limit=2)
 
-                self.assertEqual(stored["total"], expected_total)
-                self.assertEqual(projected["total"], expected_total)
-                self.assertEqual(
-                    [(row["id"], row["status"]) for row in stored["items"]],
-                    [(row["id"], row["status"]) for row in projected["items"]])
-                self.assertEqual(stored["overflow_count"], projected["overflow_count"])
-                self.assertEqual(stored["truncated"], projected["truncated"])
-                self.assertEqual(stored["capacity_in_use"], projected["capacity_in_use"])
-                self.assertEqual(stored["capacity_limit"], projected["capacity_limit"])
-                self.assertFalse(projected["runtime_parity"])
-                self.assertFalse(projected["source_coverage_proved"])
+        self.assertEqual(stored["total"], 3)
+        self.assertEqual(projected["total"], 3)
+        self.assertEqual(
+            [(row["id"], row["status"]) for row in stored["items"]],
+            [(row["id"], row["status"]) for row in projected["items"]])
+        self.assertEqual(stored["overflow_count"], projected["overflow_count"])
+        self.assertEqual(stored["truncated"], projected["truncated"])
+        self.assertFalse(projected["runtime_parity"])
+        self.assertFalse(projected["source_coverage_proved"])
+
+        gated = project_ready(catalog, role=f"role:{ROLE}",
+                              capacity_limit=1, limit=10)
+        self.assertEqual(gated["total"], 1)
+        self.assertEqual(gated["capacity_in_use"], 1)
+        self.assertEqual(gated["capacity_limit"], 1)
 
 
 class CodeChangeReadyProjectionParityTests(Fixture):
@@ -89,8 +92,6 @@ class CodeChangeReadyProjectionParityTests(Fixture):
     def setUp(self):
         super().setUp()
         self.store = self.project.work_items
-        self.store.doing_limit = 1
-        self.store.doing_limits[ROLE] = 1
 
     def add_waiter(self, key, baseline):
         item = self.store.create(idempotency_key=key, title=key,
@@ -130,8 +131,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                          [(due["id"], "blocked")])
         self.assertEqual((stored["total"], stored["overflow_count"]),
                          (projected["total"], projected["overflow_count"]))
-        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
-                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["capacity_limit"], 1)
         self.assertEqual(projected["wait_outcomes"], {
             "scope": "role_visible_supplied_catalog_waiters", "due": 1,
             "pending": 1, "unsupported": 0})
@@ -166,14 +166,12 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                          [(waiter["id"], "open")])
         self.assertNotIn("wait", stored["items"][0])
         self.assertNotIn("wait", projected["items"][0])
-        self.assertEqual((stored["total"], stored["capacity_in_use"],
-                          stored["capacity_limit"]),
-                         (projected["total"], projected["capacity_in_use"],
-                          projected["capacity_limit"]))
+        self.assertEqual(stored["total"], projected["total"])
+        self.assertEqual(projected["capacity_limit"], 1)
         self.assertFalse(projected["runtime_parity"])
         self.assertFalse(projected["source_coverage_proved"])
 
-    def test_held_open_single_writer_wait_remains_capacity_limited(self):
+    def test_held_doing_and_pending_single_writer_wait_share_ready_selection(self):
         doing_seed = self.store.create(idempotency_key="doing-slot", title="doing-slot",
                                        actor=ROLE)["record"]["work_item"]
         self.store.transition(doing_seed["id"], expected_rev=1, status="doing", actor=ROLE)
@@ -188,27 +186,33 @@ class CodeChangeReadyProjectionParityTests(Fixture):
             stored = self.store.page_ready(limit=10, role_name=ROLE,
                                            writer_roles={ROLE})
         projected = project_ready(
-            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            catalog, role=f"role:{ROLE}", capacity_limit=10, limit=10,
             current_snapshot_id=self.SNAPSHOT_ID,
             snapshot_lookup=lambda snapshot_id: {
                 "id": snapshot_id, "code_digest": self.CURRENT_DIGEST},
             writer_roles=frozenset({ROLE}))
 
         self.assertEqual([(row["id"], row["status"]) for row in stored["items"]],
-                         [(doing["id"], "doing")])
+                         [(doing["id"], "doing"), (waiter["id"], "open")])
         self.assertEqual([(row["id"], row["status"]) for row in projected["items"]],
+                         [(doing["id"], "doing"), (waiter["id"], "open")])
+        self.assertEqual(stored["total"], projected["total"])
+        self.assertEqual(projected["capacity_limit"], 10)
+
+        gated = project_ready(
+            catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
+            current_snapshot_id=self.SNAPSHOT_ID,
+            snapshot_lookup=lambda snapshot_id: {
+                "id": snapshot_id, "code_digest": self.CURRENT_DIGEST},
+            writer_roles=frozenset({ROLE}))
+        self.assertEqual([(row["id"], row["status"]) for row in gated["items"]],
                          [(doing["id"], "doing")])
-        self.assertEqual((stored["total"], stored["capacity_in_use"],
-                          stored["capacity_limit"]),
-                         (projected["total"], projected["capacity_in_use"],
-                          projected["capacity_limit"]))
+        self.assertEqual(gated["capacity_in_use"], 1)
 
 class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
     def setUp(self):
         super().setUp()
         self.store = self.project.work_items
-        self.store.doing_limit = 1
-        self.store.doing_limits[ROLE] = 1
 
     def add_item(self, key):
         item = self.store.create(idempotency_key=key, title=key,
@@ -281,8 +285,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
                          selected)
         self.assertEqual((stored["total"], stored["overflow_count"]),
                          (projected["total"], projected["overflow_count"]))
-        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
-                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["capacity_limit"], 1)
         self.assertEqual(projected["wait_outcomes"], {
             "scope": "role_visible_supplied_catalog_waiters", "due": 0,
             "pending": 1, "unsupported": 0})
@@ -342,8 +345,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
                          selected)
         self.assertEqual((stored["total"], stored["overflow_count"]),
                          (projected["total"], projected["overflow_count"]))
-        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
-                         (projected["capacity_in_use"], projected["capacity_limit"]))
+        self.assertEqual(projected["capacity_limit"], 1)
         self.assertEqual(projected["wait_outcomes"], {
             "scope": "role_visible_supplied_catalog_waiters", "due": 1,
             "pending": 0, "unsupported": 0})

@@ -641,8 +641,8 @@ check mechanically counts runs or closes a hypothesis.
 recorded ready-work observation, not a live admission decision. It is active
 only when the published snapshot's outcome has the configured `idle` effect
 (`wait` and `continue` by default), `has_progress` is false, and `ready_work`
-is true. `done` never qualifies. Open work counts as ready only with a free
-doing slot; held doing and blocked items count when their releaser is due,
+is true. `done` never qualifies. Visible open work counts as ready regardless of
+other holds; held doing and blocked items count when their releaser is due,
 absent, or confidently impossible.
 
 Current sealed writer progress (schema 8; retired schema-9 deadline receipts read as 8)

@@ -752,16 +752,12 @@ class KernelStoreParityTests(ReadyQueueCase):
         self.addCleanup(self.kernel_fixture.doCleanups)
         self.addCleanup(self.kernel_fixture.tearDown)
         self.kernel_store = self.kernel_fixture.project.work_items
-        self.kernel_store.doing_limit = 10
-        self.kernel_store.doing_limits["worker"] = 10
 
     def assert_pages(self, stored, projected, expected, *, due, pending, wait=None):
         for page in (stored, projected):
             rows = [(row["id"], row["status"]) for row in page["items"]]
             self.assertEqual(rows, expected)
         self.assertEqual(stored["total"], projected["total"])
-        self.assertEqual((stored["capacity_in_use"], stored["capacity_limit"]),
-                         (projected["capacity_in_use"], projected["capacity_limit"]))
         if wait is not None:
             self.assertEqual(stored["items"][0]["wait"], wait)
             self.assertEqual(projected["items"][0]["wait"], wait)
@@ -853,7 +849,7 @@ class KernelStoreParityTests(ReadyQueueCase):
     def test_dropped_final_target_resolves_only_middle_waiter(self):
         self.compare_chain(terminal=True)
 
-    def test_due_object_doing_survives_capacity_pressure(self):
+    def test_due_object_doing_ready_with_sufficient_capacity_and_userland_gating(self):
         store = self.kernel_store
         target = store.create(idempotency_key="capacity-target", title="Target",
                               actor="worker")["record"]["work_item"]
@@ -872,9 +868,6 @@ class KernelStoreParityTests(ReadyQueueCase):
                          wait={"kind": "code_change"})
         opening = store.create(idempotency_key="capacity-open", title="Open",
                                actor="worker")["record"]["work_item"]
-        # Model a policy limit reduction while already-held work remains active.
-        store.doing_limit = 1
-        store.doing_limits["worker"] = 1
 
         self.close(target["id"], "dropped")
         self.waiting(waiter["id"], object_wait_record, status="doing")
@@ -885,14 +878,18 @@ class KernelStoreParityTests(ReadyQueueCase):
                                 self.view_for_catalog(opening["id"])])
 
         stored = store.page_ready(limit=10, role_name="worker")
-        projected = self.ready(catalog, capacity_limit=1)
-        self.assert_pages(stored, projected, [(waiter["id"], "doing")],
+        projected = self.ready(catalog, capacity_limit=10)
+        self.assert_pages(stored, projected,
+                          [(waiter["id"], "doing"), (opening["id"], "open")],
                           due=1, pending=1, wait=object_wait_record)
         self.assertEqual(projected["capacity_wait_outcomes"], {
             "scope": "role_held_doing_waiters_in_supplied_active_catalog",
             "pending": 1, "unsupported": 0,
         })
         self.assertEqual(projected["capacity_in_use"], 2)
+        gated = self.ready(catalog, capacity_limit=1)
+        self.assertEqual([row["id"] for row in gated["items"]], [waiter["id"]])
+        self.assertEqual(gated["capacity_in_use"], 2)
 
 
 if __name__ == "__main__":

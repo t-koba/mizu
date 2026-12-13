@@ -1,0 +1,4 @@
+# Before claiming work: Respect max_doing across all
+# your own doing items, including doing waits whether pending or due;
+# blocked items hold no slot. Check all pages before claiming a new slot.
+max_doing = 1

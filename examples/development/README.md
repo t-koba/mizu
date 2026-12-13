@@ -790,10 +790,11 @@ nothing here specially.
   not run the activation gate or transfer authority.
 
   A new `doing` claim (including a return from `blocked`) must fit the
-  worker's `work_items_doing` override or, if unset, `[limits].work_items_doing`.
+  worker role-policy `work_limit.toml` (`max_doing`, default 1 when absent).
   Each worker-held `doing` item occupies one slot even with a pending or due
-  wait. Blocked items retain their holder but use no slot. Same-holder doing
-  edits, held-wait retries and releases need no new slot or global scan.
+  wait. Blocked items retain their holder but use no slot. The native
+  work-item store enforces no doing-slot limit; only this queue rehearsal does.
+  Same-holder doing edits, held-wait retries and releases need no new slot or global scan.
 
   Under the same writer lock, admission follows contiguous `work` changes,
   not the advisory catalog: even uncatalogued and converted holdings count.
@@ -845,7 +846,7 @@ nothing here specially.
   Otherwise `work_ready.project_ready(local_report=True)` collects the full
   bounded local selection for driver paging, not projection keyset paging.
   `capacity_in_use` counts worker-held doing items including waits;
-  `capacity_limit` uses worker `work_items_doing` or the global limit.
+  `capacity_limit` reads the worker role-policy `work_limit.toml` (`max_doing`, default 1).
   `rows` give `item`, projected `status` and `kind`:
 
   - `ready`: open if capacity remains, or held doing without a wait.

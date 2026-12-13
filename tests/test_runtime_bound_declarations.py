@@ -2023,8 +2023,6 @@ PARAMETER_DEFAULTS = {
         '100', 'policy', 'work-item events / caller-selected role summary count'),
     ('work_item_events.py', 'closed_page', 'limit'): (
         '10', 'policy', 'work-item events / caller-selected closed-item delivery page size'),
-    ('work_items.py', 'WorkItems.__init__', 'doing_limit'): (
-        '1', 'configured policy', 'work items / Project supplies [limits] work_items_doing'),
     ('work_items.py', 'WorkItems.__init__', 'stale_seconds'): (
         '86400', 'configured policy', 'work items / Project supplies [limits] work_items_stale_seconds'),
     ('work_items.py', 'WorkItems.explain', 'limit'): (
@@ -2851,8 +2849,6 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('work_items.py', 'WorkItems.__init__', 0, 0): (
         '1', 'configured policy', 'history-temporary cleanup / [limits].history_temporaries is a positive cap'),
     ('work_items.py', 'WorkItems.__init__', 0, 1): (
-        '1', 'configured policy', 'doing-slot cap / project and role work_items_doing values are positive'),
-    ('work_items.py', 'WorkItems.__init__', 0, 2): (
         '1', 'configured policy', 'stale visibility / [limits].work_items_stale_seconds is positive'),
     ('work_items.py', 'WorkItems._create_id', 0, 0): (
         '1', 'format', 'work-item create key / the caller-supplied idempotency key is nonempty'),

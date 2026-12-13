@@ -98,22 +98,21 @@ class WorkReadyProjectionTests(Fixture):
         return {"active": entries, "stale": [], "incomplete": [],
                 "coverage_incomplete": False, "item_filter": None}
 
-    def test_no_wait_candidates_match_store_membership_and_capacity(self):
+    def test_no_wait_candidates_match_store_membership_without_slot_gate(self):
         items = [
             self.item("open-one"),
             self.item("doing-worker", status="doing"),
             self.item("doing-searcher", actor="searcher", status="doing"),
             self.item("open-two"),
         ]
-        self.store.doing_limit = 2
         catalog = self.catalog(*items)
         store_page = self.store.page_ready(limit=100, role_name="worker")
         queue_all = work_ready.project_ready(
-            catalog, role="role:worker", capacity_limit=2, limit=100)
+            catalog, role="role:worker", capacity_limit=10, limit=100)
         self.assertEqual({row["id"] for row in queue_all["items"]},
                          {row["id"] for row in store_page["items"]})
         self.assertEqual(queue_all["total"], store_page["total"])
-        self.assertEqual(queue_all["capacity_in_use"], store_page["capacity_in_use"])
+        self.assertEqual(queue_all["capacity_in_use"], 1)
         self.assertEqual(
             queue_all["capacity_scope"],
             "role_held_doing_items_in_supplied_active_catalog")
@@ -128,9 +127,9 @@ class WorkReadyProjectionTests(Fixture):
         self.assertFalse(queue_all["runtime_parity"])
 
         first = work_ready.project_ready(
-            catalog, role="role:worker", capacity_limit=2, limit=1)
+            catalog, role="role:worker", capacity_limit=10, limit=1)
         second = work_ready.project_ready(
-            catalog, role="role:worker", capacity_limit=2, limit=1,
+            catalog, role="role:worker", capacity_limit=10, limit=1,
             cursor=first["next_cursor"])
         self.assertEqual([row["id"] for row in (first["items"] + second["items"])],
                          [row["id"] for row in queue_all["items"][:2]])
@@ -140,9 +139,13 @@ class WorkReadyProjectionTests(Fixture):
                          work_ready._cursor_token(first["items"][0], "role:worker"))
         reversed_catalog = {**catalog, "active": list(reversed(catalog["active"]))}
         reversed_page = work_ready.project_ready(
-            reversed_catalog, role="role:worker", capacity_limit=2, limit=100)
+            reversed_catalog, role="role:worker", capacity_limit=10, limit=100)
         self.assertEqual([row["id"] for row in queue_all["items"]],
                          [row["id"] for row in reversed_page["items"]])
+        gated = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=1, limit=100)
+        self.assertEqual(gated["capacity_in_use"], 1)
+        self.assertEqual(gated["total"], 1)
 
     def test_timestamp_order_normalizes_offsets_and_legacy_rows_remain_paginated(self):
         items = [self.item(f"timestamp-{index}") for index in range(4)]
@@ -194,9 +197,9 @@ class WorkReadyProjectionTests(Fixture):
         entries[items[1]["id"]]["view"]["created_at"] = "0001-01-01T00:00:00Z"
 
         first = work_ready.project_ready(
-            catalog, role="role:worker", capacity_limit=2, limit=1)
+            catalog, role="role:worker", capacity_limit=10, limit=1)
         second = work_ready.project_ready(
-            catalog, role="role:worker", capacity_limit=2, limit=1,
+            catalog, role="role:worker", capacity_limit=10, limit=1,
             cursor=first["next_cursor"])
 
         self.assertEqual(
@@ -323,7 +326,6 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["ordering_basis"], "status_created_at_item_id_v1")
 
     def test_waiting_and_blocked_work_are_never_promoted(self):
-        self.store.doing_limit = 3
         items = [
             self.item("open"),
             self.item("doing-wait", status="doing",
@@ -364,7 +366,6 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(page["items"][0]["wait"], wait)
 
     def test_wait_outcomes_count_due_pending_and_unsupported_catalog_waiters(self):
-        self.store.doing_limit = 3
         open_item = self.item("wait-outcome-open")
         pending = self.item(
             "wait-outcome-pending", status="blocked",

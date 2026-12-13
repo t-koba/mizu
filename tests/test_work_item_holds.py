@@ -1,4 +1,4 @@
-"""Atomic per-role doing slots and history-derived, visibility-only hold age."""
+"""Atomic claims and history-derived, visibility-only hold age."""
 import json
 import multiprocessing
 from pathlib import Path
@@ -82,59 +82,61 @@ class WorkItemHoldTests(Fixture):
             ready.close()
             results.close()
 
-    def test_concurrent_same_role_claims_share_one_slot(self):
+    def test_concurrent_same_role_claims_both_succeed_without_slot_gate(self):
         observed, items = self.race(["worker", "worker"])
-        self.assertEqual(sum(result == "claimed" for _, result in observed), 1)
-        self.assertEqual(sum("doing slots full" in result for _, result in observed), 1)
+        self.assertEqual(sum(result == "claimed" for _, result in observed), 2)
         states = [self.store.get(item_id) for item_id in items]
-        self.assertEqual(sorted(item["rev"] for item in states), [1, 2])
-        self.assertEqual(sum(item["status"] == "doing" for item in states), 1)
+        self.assertEqual(sorted(item["rev"] for item in states), [2, 2])
+        self.assertEqual(sum(item["status"] == "doing" for item in states), 2)
 
-    def test_concurrent_distinct_roles_have_independent_slots(self):
+    def test_concurrent_distinct_roles_both_claim(self):
         observed, items = self.race(["worker", "reviewer"])
         self.assertEqual(sorted(observed), [("reviewer", "claimed"), ("worker", "claimed")])
         self.assertEqual({self.store.get(item_id)["holder"] for item_id in items}, {"worker", "reviewer"})
 
-    def test_same_status_doing_transfer_checks_recipient_capacity(self):
+    def test_same_status_doing_transfer_succeeds_without_capacity_gate(self):
         worker_item = self.item("worker-held")
         reviewer_item = self.item("reviewer-held")
         self.change(worker_item, actor="worker")
         self.change(reviewer_item, actor="reviewer")
 
-        with self.assertRaisesRegex(Denied, "doing slots full for worker"):
-            self.change(reviewer_item, actor="worker", scope="Worker scope",
-                        reason="Transfer the active hold to worker")
-        unchanged = self.store.get(reviewer_item)
-        self.assertEqual((unchanged["rev"], unchanged["holder"]), (2, "reviewer"))
-
-        self.change(worker_item, "open")
         transferred = self.change(reviewer_item, actor="worker", scope="Worker scope",
-                                  reason="Transfer the active hold after releasing capacity")
+                                  reason="Transfer the active hold to worker")
         self.assertEqual(transferred["holder"], "worker")
         self.assertEqual(transferred["status"], "doing")
+        self.assertEqual(self.store.get(reviewer_item)["rev"], 3)
 
-    def test_blocked_items_do_not_count_and_denied_claim_is_not_appended(self):
+        self.change(worker_item, "open")
+        retransferred = self.change(worker_item, actor="reviewer", scope="Worker scope",
+                                    reason="Transfer the released hold")
+        self.assertEqual(retransferred["holder"], "reviewer")
+
+    def test_blocked_and_doing_holdings_coexist_and_stale_rev_is_rejected(self):
         first, second = self.item("first"), self.item("second")
         self.change(first)
         self.change(first, "blocked", wait={"kind": "code_change"})
         self.change(second)
-        with self.assertRaisesRegex(Denied, "doing slots full"):
-            self.change(first)
-        self.assertEqual(self.store.get(first)["rev"], 3)
-        self.change(second, "open")
+        # No slot gate: a blocked item can be re-held while another hold is active.
         self.change(first)
-        self.assertEqual(self.store.get(first)["holder"], "worker")
+        self.assertEqual(self.store.get(first)["status"], "doing")
+        self.assertEqual(self.store.get(second)["status"], "doing")
+        before = self.store.get(first)["rev"]
+        with self.assertRaises(Denied):
+            self.store.transition(first, expected_rev=before - 1, status="open",
+                                  actor="worker")
+        self.assertEqual(self.store.get(first)["rev"], before)
+        self.assertFalse((self.project.root / "work-items" / first
+                          / f"{before + 1}.json").exists())
 
-    def test_legacy_over_limit_recovery_and_same_doing_revisions(self):
-        self.store.doing_limit = 4
+    def test_many_holdings_allowed_and_same_doing_revisions(self):
         items = [self.item(f"legacy-{i}") for i in range(4)]
         for item_id in items:
             self.change(item_id)
-        self.store = Project(self.config, self.project.name).work_items  # Default one, existing four.
+        self.store = Project(self.config, self.project.name).work_items  # Existing four.
         self.assertEqual(self.store.page_open()["total"], 4)
         extra = self.item("extra")
-        with self.assertRaisesRegex(Denied, "doing slots full"):
-            self.change(extra)
+        self.change(extra)
+        self.assertEqual(self.store.get(extra)["status"], "doing")
         self.change(items[0], scope="Revised scope", reason="Clarify scope")
         self.change(items[0], "open")
         self.change(items[1], "blocked", wait={"kind": "code_change"})
@@ -142,7 +144,6 @@ class WorkItemHoldTests(Fixture):
         snapshot = self.snapshot()
         self.change(items[3], snapshot_id=snapshot["id"])
         self.change(items[3], "done", snapshot_id=snapshot["id"])
-        self.change(extra)
         self.assertEqual(self.store.get(extra)["status"], "doing")
 
     def test_scope_binding_and_rollback_do_not_reset_uninterrupted_age(self):
@@ -254,43 +255,40 @@ class WorkItemHoldTests(Fixture):
         write_json(path, original)
 
     def test_config_defaults_bounds_overrides_and_threshold(self):
-        self.assertEqual(self.config.limits.work_items_doing, 1)
+        self.assertFalse(hasattr(self.config.limits, "work_items_doing"))
         self.assertEqual(self.config.limits.work_items_stale_seconds, 86400)
-        self.assertIsNone(self.config.roles["worker"].work_items_doing)
+        self.assertFalse(hasattr(self.config.roles["worker"], "work_items_doing"))
         base = "\n".join(line for line in self.file.read_text().splitlines()
                          if not line.startswith(("work_items_doing =", "work_items_stale_seconds =")))
 
-        def configured(project_limit, role_limit, threshold):
-            self.file.write_text(base.replace("[limits]\n", f"[limits]\nwork_items_doing = {project_limit}\n"
-                                             f"work_items_stale_seconds = {threshold}\n")
-                                 .replace("[roles.worker]", f"[roles.worker]\nwork_items_doing = {role_limit}"))
+        def configured(threshold):
+            self.file.write_text(base.replace("[limits]\n",
+                                             f"[limits]\nwork_items_stale_seconds = {threshold}\n"))
             return load(self.file)
 
-        for limit in (1, 100):
-            config = configured(limit, limit, 31536000)
-            self.assertEqual(config.limits.work_items_doing, limit)
-            self.assertEqual(config.roles["worker"].work_items_doing, limit)
-        for bad in (0, -1, 101, "true", "1.5", '"2"'):
-            for project_limit, role_limit in ((bad, 1), (1, bad)):
-                with self.subTest(project=project_limit, role=role_limit), self.assertRaises(ConfigError):
-                    configured(project_limit, role_limit, 86400)
+        config = configured(31536000)
+        self.assertEqual(config.limits.work_items_stale_seconds, 31536000)
         for bad in (0, -1, 31536001, "true", "1.5", '"24"'):
             with self.subTest(threshold=bad), self.assertRaises(ConfigError):
-                configured(1, 1, bad)
-        config = configured(2, 1, 1)
+                configured(bad)
+        # The removed doing-slot keys are rejected as unknown configuration.
+        for section, key in (("[limits]\n", "work_items_doing = 1"),
+                             ("[roles.worker]\n", "work_items_doing = 1")):
+            with self.subTest(section=section.strip(), key=key):
+                self.file.write_text(base.replace(section, section + key + "\n"))
+                with self.assertRaisesRegex(ConfigError, "Unknown keys"):
+                    load(self.file)
+        config = configured(1)
         store = Project(config, self.project.name).work_items
-        self.assertEqual(store.doing_limit, 2)
-        self.assertEqual(store.doing_limits["worker"], 1)
-        config = configured(1, 2, 1)
-        store = Project(config, self.project.name).work_items
+        self.assertFalse(hasattr(store, "doing_limit"))
+        self.assertFalse(hasattr(store, "doing_limits"))
         first, second, third = [self.item(f"override-{i}") for i in range(3)]
-        for item_id in (first, second):
+        for item_id in (first, second, third):
             store.transition(item_id, expected_rev=1, status="doing", actor="worker")
-        with self.assertRaisesRegex(Denied, "doing slots full"):
-            store.transition(third, expected_rev=1, status="doing", actor="worker")
-        store.transition(third, expected_rev=1, status="doing", actor="reviewer")
+        store.transition(third, expected_rev=2, status="doing", actor="reviewer",
+                         scope="Scope", reason="Transfer hold")
         with patch("mizu.work_items.now", return_value="2030-01-01T00:00:00+00:00"):
-            store.transition(third, expected_rev=2, status="open", actor="reviewer")
-            store.transition(third, expected_rev=3, status="doing", actor="reviewer")
+            store.transition(third, expected_rev=3, status="open", actor="reviewer")
+            store.transition(third, expected_rev=4, status="doing", actor="reviewer")
         with patch("mizu.work_items.now", return_value="2030-01-01T00:00:01+00:00"):
             self.assertTrue(store.projection(third)["doing_stale"])

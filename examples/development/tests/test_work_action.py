@@ -427,11 +427,40 @@ class WorkAction(DevelopmentWorkFixture):
 
     def install(self, *, slots=None):
         if slots is not None:
-            self.file.write_text(self.file.read_text().replace(
-                "[roles.worker]", f"[roles.worker]\nwork_items_doing = {slots}"))
+            limit = self.file.parent / "policies" / "work_limit.toml"
+            limit.write_text(f"max_doing = {slots}\n", encoding="utf-8")
+            old = 'policy = ["policies/shared.md", "policies/worker.md"]'
+            new = old.replace('"]', '", "policies/work_limit.toml"]')
+            text = self.file.read_text(encoding="utf-8")
+            assert old in text
+            self.file.write_text(text.replace(old, new, 1), encoding="utf-8")
         install = self.install_work_action()
         self.open_work_driver()
         return install
+
+    def test_work_limit_policy(self):
+        self.install(slots=101)
+        self.assertEqual(work_action.capacity_limit(self.config, "worker"), 101)
+        ready = self.call(action="ready")
+        self.assertEqual((ready["capacity_limit"], ready["capacity_in_use"]), (101, 0))
+        limit = self.file.parent / "policies" / "work_limit.toml"
+        for bad in ("max_doing = true\n", "max_doing = 0\n", "max_doing = -1\n",
+                    "max_doing = 1.5\n", 'max_doing = "1"\n', "other = 1\n",
+                    "max_doing = 1\nextra = 1\n", "max_doing = 1\nmax_doing = 2\n",
+                    "not toml [[[\n", "", "# only a comment\n"):
+            with self.subTest(bad=bad):
+                limit.write_text(bad, encoding="utf-8")
+                with self.assertRaises(Denied):
+                    work_action.capacity_limit(self.config, "worker")
+        with self.assertRaises(Denied):
+            self.call(action="ready")
+        limit.write_text("max_doing = 2\n", encoding="utf-8")
+        self.assertEqual(self.call(action="ready")["capacity_limit"], 2)
+        role = self.config.roles["worker"]
+        stripped = replace(role, policy=tuple(
+            part for part in role.policy if Path(part).name != "work_limit.toml"))
+        config = replace(self.config, roles={**self.config.roles, "worker": stripped})
+        self.assertEqual(work_action.capacity_limit(config, "worker"), 1)
 
     def apply(self, **request):
         return work_action.apply(self.project.kernel_queues, convert_work.declaration(), "worker", request,

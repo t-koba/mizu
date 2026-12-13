@@ -726,7 +726,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                  or any(not isinstance(name, str) or ROLE.fullmatch(name) is None
                         for name in writer_roles))):
         raise ConversionError("invalid ready-work writer roles")
-    if type(capacity_limit) is not int or not 1 <= capacity_limit <= MAX_PAGE_ROWS:
+    if type(capacity_limit) is not int or capacity_limit < 1:
         raise ConversionError("invalid ready-work capacity limit")
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE_ROWS:
         raise ConversionError("invalid ready-work page size")

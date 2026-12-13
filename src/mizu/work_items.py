@@ -276,7 +276,7 @@ def _present(path: Path) -> bool:
 
 class WorkItems:
     def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, effective_verification=None,
-                 doing_limit=1, doing_limits=None, stale_seconds=86400, record_kinds=None,
+                 stale_seconds=86400, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  event_roles_lookup=None, ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
@@ -301,7 +301,6 @@ class WorkItems:
         # Optional proof+diagnostic callback; legacy proof-only callers keep
         # their existing contract. The selected callback runs once per attempt.
         self.effective_verification_projection = effective_verification_projection
-        self.doing_limit, self.doing_limits = doing_limit, dict(doing_limits or {})
         self.stale_seconds = stale_seconds
         if (type(history_temporaries) is not int
                 or not 1 <= history_temporaries <= MAX_HISTORY_TEMPORARIES):
@@ -309,9 +308,6 @@ class WorkItems:
         self.history_temporaries = history_temporaries
         self._ledger = ledger
         self._ledger.attach(ITEMS, self)
-        if any(type(value) is not int or not 1 <= value <= MAX_OPEN_PAGE_ROWS
-               for value in (doing_limit, *self.doing_limits.values())):
-            raise Denied("Work-item doing limit must be an integer in [1, 100]")
         if type(stale_seconds) is not int or not 1 <= stale_seconds <= 31536000:
             raise Denied("Work-item stale threshold must be an integer in [1, 31536000]")
 
@@ -319,16 +315,6 @@ class WorkItems:
     def event_roles(self) -> tuple[str, ...]:
         """Project roles known to the event index, read from live settings."""
         return tuple(sorted(set(self.event_roles_lookup() if self.event_roles_lookup else ())))
-
-    def _require_doing_capacity(self, actor: str) -> None:
-        """Count the actor's doing items in the index; caller holds records.lock."""
-        limit = self.doing_limits.get(actor, self.doing_limit)
-        with self._ledger.read("items", locked=True) as db:
-            count = _rows(db, "SELECT COUNT(*) FROM items WHERE status='doing' AND holder=?",
-                          (actor,))[0][0]
-        if count >= limit:
-            raise Denied(f"Work-item doing slots full for {actor}: {count}/{limit}; "
-                         "release or block held work before claiming another item")
 
     def _hold_projection(self, since: str | None) -> dict:
         """Visibility only; future starts clamp to zero and cannot be stale."""
@@ -1293,13 +1279,12 @@ class WorkItems:
         these private delivery fields and keep their normal ordering.
         It is independent of scan order, other row metadata and limit, with
         constant extra memory. It is change detection evidence, not authorization or a collision-free set proof. No state
-        transitions are performed. With role_name, an open item is ready only
-        while that role has a free doing slot; held doing items and blocked
+        transitions are performed. Held doing items and blocked
         items keep their own paths. A held doing item with a registered wait
         is ready only when that wait is due, impossible, absent or terminal;
-        pending, unknown and receipt-bound waits stay held. The capacity and
-        held-pending counts are display facts, not signature inputs; without a
-        role name the role-scoped counts are zero and the limit is the default.
+        pending, unknown and receipt-bound waits stay held. The
+        held-pending count is a display fact, not a signature input; without a
+        role name it is zero.
         Held-open
         ownership is also enforced at the transition boundary; other grant
         authorization is checked by the caller. Satisfied generic waits re-enter
@@ -1443,16 +1428,12 @@ class WorkItems:
         return sort_key, row
 
     def _active_rows(self, *, locked: bool, durable: bool = False):
-        """Stream every active row, doing rows first for capacity-aware reads.
-
-        The page orders its own rows; scan order is only evidence of which
-        holding slots are already in use before an open row is considered.
-        """
+        """Stream every active row."""
         with self._ledger.read("items", locked=locked, durable=durable) as db:
             yield from db.execute(
                 "SELECT item, doing_since, blocked_since FROM items"
                 " WHERE status IN ('open', 'doing', 'blocked')"
-                " ORDER BY (status = 'doing') DESC, id")
+                " ORDER BY id")
 
     def _ci_unreachable_hints(self, *, role_name=None) -> dict:
         """Ask the adapter about current CI waiters without records.lock.
@@ -1553,9 +1534,6 @@ class WorkItems:
         if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
             raise Denied("Work-item page limit must be an integer in [1, 100]")
         active = self._active_rows(locked=not readonly)
-        capacity_limit = (self.doing_limits.get(role_name, self.doing_limit)
-                          if role_name is not None else self.doing_limit)
-        doing_in_use = 0
         held_pending_waits = 0
         published_snapshot = None
         selected = []
@@ -1576,9 +1554,6 @@ class WorkItems:
                     item, since = transformed, None
                 if item["status"] not in ("open", "doing", "blocked"):
                     continue
-            if (ready_only and role_name is not None and item["status"] == "doing"
-                    and item.get("holder") == role_name):
-                doing_in_use += 1
             state = None
             wait_state = None
             unseen_resolution = None
@@ -1640,9 +1615,6 @@ class WorkItems:
                     continue
             elif blocked_only or (ready_only and item.get("wait") is not None):
                 continue
-            if (ready_only and role_name is not None and item["status"] == "open"
-                    and doing_in_use >= capacity_limit):
-                continue
             if ready_only:
                 # Order-independent fingerprint of IDs and terminal bindings,
                 # with no retained ID list. Domain-separated SHA-256 leaves summed
@@ -1700,14 +1672,8 @@ class WorkItems:
                 entry[3] for entry in selected if entry[3] is not None)
             result["_wait_resolution_boundary_current"] = resolutions.boundary_current
         if ready_only:
-            if (type(doing_in_use) is not int or type(capacity_limit) is not int
-                    or type(held_pending_waits) is not int or doing_in_use < 0
-                    or capacity_limit < 1 or held_pending_waits < 0):
-                raise Denied("Invalid ready-work capacity facts")
             complete = unknown_blocked == 0
             result["unknown_blocked"] = unknown_blocked
-            result["capacity_in_use"] = doing_in_use
-            result["capacity_limit"] = capacity_limit
             result["held_pending_waits"] = held_pending_waits
             result["coverage_complete"] = complete
             result["signature"] = digest(canonical(
@@ -2236,11 +2202,6 @@ class WorkItems:
             if registered is not None:
                 require_pairs(self.root, registered.get("smoke_refs", []))
             self._validate_transition(current, record)
-            # A same-status doing revision by another role transfers the
-            # holder, so it is a new claim against that role's active slots.
-            if (status == "doing"
-                    and (current["status"] != "doing" or current["holder"] != actor)):
-                self._require_doing_capacity(actor)
             if len(canonical(record)) > (MAX_EVENT_BYTES if resolution is not None else PREVIEW_BYTES):
                 raise LimitExceeded("Work-item event exceeds byte bound")
             marker = None

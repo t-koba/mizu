@@ -199,9 +199,6 @@ class Project(ProjectSettings):
                                     record_kinds=config.record_kinds,
                                     publication_evidence=config.publication_evidence,
                                     effective_verification_projection=self.effective_verification_projection,
-                                    doing_limit=config.limits.work_items_doing,
-                                    doing_limits={name: role.work_items_doing for name, role in config.roles.items()
-                                                  if role.work_items_doing is not None},
                                     stale_seconds=config.limits.work_items_stale_seconds,
                                     history_temporaries=config.limits.history_temporaries)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))

@@ -15,6 +15,10 @@ preserving `at` as `deliver_at` and merging wait smoke pins into the item.
 A blocked item without a wait remains visible. A reminder wakes its reader
 through the queue, not a work token, and never resolves the item.
 
+Work-in-progress limits now belong to [role policy](operations.md#active-work-holds-and-review-age).
+Native claims and ready reads no longer enforce a slot count. The development
+queue writer applies the same holder policy to its own claims and ready view.
+
 The dedicated ledger still owns work, other waits, completion and readiness.
 Conversion, replay and the isolated `work_action` driver do not transfer that
 authority. The queue examples below retain a `deadline` slice for rehearsal

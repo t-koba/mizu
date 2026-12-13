@@ -17,7 +17,7 @@ if __name__ == "__main__":
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
 from mizu import acceptance, ci_waits, proposal_waits, smoke_retention, vcs
-from mizu.config import load, wait_writer_roles
+from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
 from mizu.kernel.drivers import _loads, validate_request
@@ -690,8 +690,22 @@ def ci_result(evidence):
 
 
 def capacity_limit(config, actor):
-    override = config.roles[actor].work_items_doing
-    return config.limits.work_items_doing if override is None else override
+    role = config.roles[actor]
+    matches = [i for i, part in enumerate(role.policy) if Path(part).name == "work_limit.toml"]
+    if not matches:
+        return 1
+    if len(matches) > 1:
+        raise Denied("Invalid work limit")
+    try:
+        data = tomllib.loads(role_policy_parts(role)[matches[0]])
+    except tomllib.TOMLDecodeError as exc:
+        raise Denied("Invalid work limit") from exc
+    if set(data) != {"max_doing"}:
+        raise Denied("Invalid work limit")
+    value = data["max_doing"]
+    if type(value) is not int or value < 1:
+        raise Denied("Invalid work limit")
+    return value
 
 
 class AdmissionPending(Denied):
@@ -757,7 +771,7 @@ def require_capacity(store, schema, actor, config, lookup, current):
         raise Denied("Work-item doing slots full")
 
 
-def ready_rows(store, schema, view, lookup, config, result):
+def ready_rows(store, schema, view, lookup, config, result, slots):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
         return [], None  # Even the number of occupied slots is uncertain.
@@ -772,7 +786,7 @@ def ready_rows(store, schema, view, lookup, config, result):
     ci = lookup.ci_reader
     report = work_ready.project_ready(
         view, role=catalog.WORKER, local_report=True,
-        capacity_limit=capacity_limit(config, "worker"),
+        capacity_limit=slots,
         queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
         snapshot_lookup=lookup, message_lookup=catalog_lookup(store),
         current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
@@ -796,7 +810,7 @@ def ready_rows(store, schema, view, lookup, config, result):
 LIST_QUEUES = (work_view.QUEUE, *CATALOG_QUEUES)
 
 
-def projection_key(store, schema, config, action):
+def projection_key(store, schema, slots, action):
     # Negative activation-abort lookups use the global message id namespace:
     # even an append elsewhere can turn absence into a conflict or grant error.
     with store._locked(no_recovery=True):
@@ -808,7 +822,7 @@ def projection_key(store, schema, config, action):
                 raise Denied("Queue contains a message beyond its published head")
     # Bump the format version for changes to projection semantics.
     return hashlib.sha256(work_writer.canonical([
-        2, action, schema, repr(store.queues), capacity_limit(config, "worker"), heads, generations,
+        2, action, schema, repr(store.queues), slots, heads, generations,
     ])).digest()
 
 
@@ -916,7 +930,8 @@ def discover(store, schema, actor, request, snapshots, config):
     path = store.root / f"work-{action}.page"
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise Denied("Unsafe work projection")
-    key = projection_key(store, schema, config, action)
+    slots = capacity_limit(config, actor) if action == "ready" else None
+    key = projection_key(store, schema, slots, action)
     pin, start = None, 0
     if "cursor" in request:
         pin, offset = request["cursor"].split(":")
@@ -929,7 +944,7 @@ def discover(store, schema, actor, request, snapshots, config):
 
     view, lookup, result = live_catalog(store, schema, snapshots, config)
     if action == "ready":
-        rows, window = ready_rows(store, schema, view, lookup, config, result)
+        rows, window = ready_rows(store, schema, view, lookup, config, result, slots)
     else:
         window = (None, None)
         rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
@@ -941,7 +956,7 @@ def discover(store, schema, actor, request, snapshots, config):
     page = list_page(driver, visible, start, size, result, rows[start:start + size], len(rows))
     if ("next_cursor" in page and not lookup.consulted and not view["coverage_incomplete"]
             and window is not None
-            and key == projection_key(store, schema, config, action)):
+            and key == projection_key(store, schema, slots, action)):
         atomic_write(path, projection_bytes(key, visible, result, rows, window))
     else:
         path.unlink(missing_ok=True)
