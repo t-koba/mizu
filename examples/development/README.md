@@ -700,10 +700,16 @@ nothing here specially.
   appends and verifies the reminder before clearing the wait at the same
   revision. `deliver_at` preserves `at` verbatim, including its offset. The
   item keeps its smoke pins, followed by any new `wait.smoke_refs` in order.
-  Malformed pins or a union over 64 distinct IDs stop migration before any
-  reminder append or tail rewrite; resolve the pin conflict before retrying.
+  Every affected holder must stay assigned, keep the `queues` grant, and keep
+  its `<holder>_reminders` queue waking it (keep the `queues` prompt section
+  included); preview and apply both refuse before any append or tail rewrite
+  when the reminder could not wake its holder. Malformed pins or a union
+  over 64 distinct IDs stop migration before any reminder append or tail
+  rewrite; resolve the pin conflict before retrying.
   After interruption rerun unchanged: message IDs are idempotent and the legacy
-  tail is replaced atomically. Run before `migrate_history.py`.
+  tail is replaced atomically. Run before `migrate_history.py`: history
+  preview and apply refuse while a current doing/blocked deadline remains,
+  pointing back to this step, and never count retired or superseded history.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;

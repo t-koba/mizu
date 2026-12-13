@@ -493,7 +493,13 @@ with storage-backup safety; Stage 3 (`work` queue cutover) is not complete, so
    host-only history and the exact history schema`.
 3. For legacy deadline waits, [migrate reminders](../examples/development/README.md)
    now, before the queue becomes authoritative. Do not run the reminder tool
-   once history conversion has started.
+   once history conversion has started. `migrate_history.py` refuses preview
+   and apply before any writes or archiving while a current doing/blocked
+   item still carries a deadline wait (retired chains and superseded history
+   never block); run `migrate_reminders.py` first. The reminder tool refuses
+   preview and apply before any append or tail rewrite when a holder is not
+   assigned, lacks the `queues` grant, or its `<holder>_reminders` queue
+   cannot wake it (for example the `queues` prompt section is excluded).
 4. For projects with `work-items/`, preview, then apply (retry unchanged after interruption, including after the
    rename to `work-items.archive`):
 

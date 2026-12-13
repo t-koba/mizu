@@ -64,16 +64,14 @@ class MigrateReminders(support.Fixture):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = mig.main([*self.args, *args])
         self.assertEqual(code, int(fails), err.getvalue())
-        if not fails:
-            return json.loads(out.getvalue())
+        return err.getvalue() if fails else json.loads(out.getvalue())
 
     def history_cli(self, *args, fails=False):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = hist.main([*self.args, *args])
         self.assertEqual(code, int(fails), err.getvalue())
-        if not fails:
-            return json.loads(out.getvalue())
+        return err.getvalue() if fails else json.loads(out.getvalue())
 
     def test_crash_on_both_sides_of_tail_write(self):
         tail, item = self.deadline("blocked")
@@ -233,6 +231,47 @@ mig.main()
         tail, item = self.deadline("doing", unexpected=1)
         self.cli("--apply", fails=True)
         self.assertEqual(json.loads(tail.read_bytes()), item)
+
+    def test_history_refuses_pending_deadline_before_writes(self):
+        tail, item = self.deadline("blocked")
+        for args in ((), ("--apply",)):
+            self.assertIn("migrate_reminders.py", self.history_cli(*args, fails=True))
+        self.assertFalse((self.project.root / "queues/work_history").exists())
+        self.assertFalse((self.project.root / "work-items.archive").exists())
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+
+    def test_reminder_requires_a_working_handoff(self):
+        from mizu import queue_facts
+        tail, item = self.deadline("doing")
+        plan, = self.cli()["planned"]
+        self.file.write_text(self.base + self.queue + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        for args in ((), ("--apply",)):
+            self.assertIn("Cannot wake", self.cli(*args, fails=True))
+        self.assertIsNone(self.project.kernel_queues._message_by_id(plan["id"]))
+        self.assertEqual(json.loads(tail.read_bytes()), item)
+        self.file.write_text(self.base + self.queue)
+        self.assertEqual(self.cli("--apply")["migrated"], 1)
+        self.assertTrue(self.history_cli("--apply")["verified"])
+        self.assertTrue(queue_facts.due(self.project, "worker"))
+
+    def test_historical_deadline_does_not_block_history(self):
+        store = self.project.work_items
+        created = store.create(idempotency_key="historical", title="historical", actor="worker")
+        key = created["record"]["work_item"]["id"]
+        store.transition(key, expected_rev=1, status="doing", actor="worker")
+        store.transition(key, expected_rev=2, status="blocked", actor="worker")
+        self.export_legacy()
+        # A superseded deadline on a historical revision is inert history:
+        # only the current tail (here: no wait) gates cutover.
+        middle = self.project.root / "work-items" / key / hist.NAMES[2]
+        record = json.loads(middle.read_bytes())
+        record["wait"] = {"kind": "deadline", "at": AT}
+        middle.write_bytes(json.dumps(record, sort_keys=True).encode() + b"\n")
+        self.assertEqual(self.cli()["planned"], [])
+        self.assertEqual(self.history_cli()["records"], 3)
+        self.assertTrue(self.history_cli("--apply")["verified"])
+
+        self.assertEqual(store._history_record(key, 2)["wait"], record["wait"])
 
 
 if __name__ == "__main__":

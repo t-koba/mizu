@@ -3,6 +3,7 @@
 Preview with --config FILE --project-root DIR; repeat with --apply while all
 writers remain stopped. --max-records bounds the scan (default 100000).
 Retry unchanged after interruption, including after rename to work-items.archive.
+Run migrate_reminders.py first for current deadlines.
 """
 import argparse
 import json
@@ -85,6 +86,8 @@ class Legacy:
                 staged._append_history(item, ordinal, preview.creation if ordinal == 1 else record)
             if terminal["record"]:
                 staged._append_history(item, RETIRE, terminal["record"])
+            elif active_deadline(record):  # Last revision; retirement above clears the wait.
+                raise Denied(f"Current deadline on {item}; run migrate_reminders.py before migrate_history.py")
             if preview.changed or preview.rehashed:
                 plans.append({"item": item, "revisions": preview.changed, "retirement": preview.rehashed})
         # Replay exactly the staged bytes, keeping real snapshot, receipt and wait dependencies.
@@ -110,6 +113,11 @@ class Legacy:
                     _record(store, item, ordinal)) != canonical(staged._history_record(item, ordinal))):
                 raise Denied("Destination is not an exact prefix of legacy history")
         return head
+
+
+def active_deadline(item):
+    return (item["status"] in ("blocked", "doing")
+            and (item.get("wait") or {}).get("kind") == "deadline")
 
 
 class Destination(WorkItems):

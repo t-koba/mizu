@@ -30,10 +30,11 @@ from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import PREVIEW_BYTES, canonical, digest, lock, safe_read, write_json  # noqa: E402
 from mizu.kernel.queues import QueueField, _instant  # noqa: E402
+from mizu.queue_facts import waking  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.smoke_refs import validate_refs  # noqa: E402
 from mizu.work_items import _directory  # noqa: E402
-from migrate_history import NAMES, Legacy  # noqa: E402
+from migrate_history import NAMES, Legacy, active_deadline  # noqa: E402
 from migrate_scope import Preview  # noqa: E402
 
 
@@ -47,11 +48,14 @@ def reminder(project, item):
         raise Denied(f"Invalid deadline on {key}")
     wait_refs = list(validate_refs(wait["smoke_refs"])) if "smoke_refs" in wait else []
     name, owner = f"{holder}_reminders", f"role:{holder}"
-    queue = project.config.queues.get(name)
+    config = project.config
+    queue = config.queues.get(name)
     if (holder not in project.roles or not queue or not queue.independent_delivery
             or owner not in queue.read or owner not in queue.wake or "host" not in queue.write
             or queue.fields != {"text": QueueField("text", "string", required=True, max=2048)}):
         raise Denied(f"Missing or invalid reminder queue for {key}: {name}")
+    if "queues" not in config.roles[holder].capabilities or name not in waking(config, holder):
+        raise Denied(f"Cannot wake {holder} via {name}; enable the queues grant and prompt section")
     seed = json.dumps(["reminder-v1", key, rev, at], separators=(",", ":"))
     text = (f"Reminder for {key} rev {rev} holder {holder}: "
             f"deadline {at} elapsed; original deadline wait cleared by offline migration.")
@@ -81,16 +85,11 @@ def migrate(project, apply, limit):
     if not pending:
         raise Denied("Run migrate_reminders on work-items/ before migrate_history.py")
     source = Legacy(active, limit)
-    currents = {}
-    for item_id in sorted(source.slots):
-        currents[item_id] = _current(items, source, item_id)
     plans = []
     raws = {}
     for item_id in sorted(source.slots):
-        item = currents[item_id]
-        if item.get("status") not in ("doing", "blocked"):
-            continue
-        if (item.get("wait") or {}).get("kind") != "deadline":
+        item = _current(items, source, item_id)
+        if not active_deadline(item):
             continue
         plan = reminder(project, item)
         raws[item_id] = source.read(item_id, item["rev"])
