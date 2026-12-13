@@ -1,31 +1,21 @@
 """Exact unit-local queue handoffs and the deterministic acknowledgement append."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from .errors import Denied
-from .fs import canonical, digest
-from .kernel.queues import NAME, ExpectedReferenceUnavailable, _DIGEST, _id, allows
+from .fs import canonical
+from .kernel.queues import AckSource, NAME, ExpectedReferenceUnavailable, _DIGEST, _id, allows
 from .shared_records import MANIFEST_ROWS, ack_handle
 
 READS = frozenset({"queue_read", "message_read", "message_refs"})
 
 
-@dataclass(frozen=True)
-class Source:
-    queue: str
-    id: str
-    body_digest: str
-    refs_digest: str
-    ack_queue: str
-
-    def token(self, role):
-        return digest(canonical(["queue-message-ack-v1", role, self.queue, self.id,
-                                 self.body_digest, self.refs_digest]))
-
+class Source(AckSource):
     def append(self, store, role, token):
         if token != self.token(role):
             raise Denied("Acknowledgement token mismatch")
         principal = f"role:{role}"
         host = "host"
+        store._grant(self.queue, principal, write=False)
         source_decl = store._grant(self.queue, host, write=False)
         if source_decl.ack_queue != self.ack_queue:
             raise Denied("Acknowledgement queue no longer matches the delivery declaration")
@@ -35,10 +25,7 @@ class Source:
         store._grant(self.ack_queue, host, write=True)
         store._grant(self.ack_queue, host, write=False)
         try:
-            store.append(self.ack_queue, {"source_queue": self.queue, "source_id": self.id,
-                                         "source_digest": self.body_digest,
-                                         "source_refs_digest": self.refs_digest,
-                                         "ack_token": token, "principal": principal},
+            store.append(self.ack_queue, self.body(principal, token),
                          host, id=token[:32], refs=[self.id],
                          _expected_ref=(self.queue, self.body_digest, self.refs_digest))
         except ExpectedReferenceUnavailable:
@@ -92,8 +79,7 @@ class UnitHandoffs:
                 or not allows(dest.read, "host")):
             return
         role = context.role.name
-        source = Source(message["queue"], message["id"], digest(canonical(message["body"])),
-                        digest(canonical(message["refs"])), queue)
+        source = Source.bind(message, queue)
         token = source.token(role)
         if token not in offered and len(offered) == MANIFEST_ROWS:
             return

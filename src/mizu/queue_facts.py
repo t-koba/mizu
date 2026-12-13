@@ -43,7 +43,7 @@ def waking(config, role_name: str) -> list[str]:
 
 
 def due(project, role_name: str) -> bool:
-    """Whether a queue that wakes the role holds a due undelivered message for it.
+    """Whether a queue that wakes the role holds a due pending message for it.
 
     An unreadable queue counts as due: a fact that cannot be read must not
     leave its reader asleep.

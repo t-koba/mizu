@@ -6,6 +6,7 @@ Layout under the project root:
   queues/<queue>/delivery/<seq:020d>/<principal>.json  create-only delivery facts
   queues/<queue>/prompt_notice/<seq:020d>/<principal>.json  retrieval notice for a handed prompt-budget stub
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
+  queues/<queue>/skip/ack.<principal>.json derived acknowledged runs bound to destination revision
   queues/<queue>/{cursors,woken}/          legacy reader state converted on first use
   queues/delivery-migration.json           one-time cursor/woken conversion marker
   queues/<queue>/retain.json               prefix, scan, sweep and revision, with bounded
@@ -298,11 +299,15 @@ class Queue:
     expire_unread: bool = False
     expire_with_ref_targets: tuple[str, ...] = ()
     ack_queue: str | None = None
+    until_ack: bool = False
     generic_write: bool | None = None
     independent_delivery: bool = False
     snapshot_refs: tuple[str, ...] = ()
     publication_refs: tuple[str, ...] = ()
     delivery_audit: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+
+    def pending_ack(self, actor: str) -> str | None:
+        return self.ack_queue if self.until_ack and actor.startswith("role:") else None
 
     def reference_ids(self, body: Mapping, *, publications=False) -> Iterator[str]:
         # Historical events need not satisfy unrelated current schema fields.
@@ -405,7 +410,7 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                                "schema", "replace", "remove", "remove_wake", "removal_binding",
                                "operation_retain_days",
                                "query_indexes", "query_live_indexes", "expire_unread",
-                               "expire_with_ref_targets", "ack_queue", "generic_write",
+                               "expire_with_ref_targets", "ack_queue", "until_ack", "generic_write",
                                "independent_delivery",
                                "delivery_audit", "snapshot_refs", "publication_refs"}), where)
         write = _principals(spec.get("write"), f"{where}.write")
@@ -428,6 +433,9 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         independent_delivery = spec.get("independent_delivery", False)
         if type(independent_delivery) is not bool:
             raise ConfigError(f"{where}.independent_delivery must be a boolean")
+        until_ack = spec.get("until_ack", False)
+        if type(until_ack) is not bool:
+            raise ConfigError(f"{where}.until_ack must be a boolean")
         # Wake files are named for one concrete role. A wildcard or a
         # non-role principal cannot name one, so refuse it rather than
         # silently never waking anybody.
@@ -498,18 +506,18 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                              query_indexes=tuple(sorted(indexes)),
                              query_live_indexes=tuple(sorted(live_indexes)),
                              expire_unread=expire_unread, expire_with_ref_targets=tuple(ref_targets),
-                             ack_queue=ack_queue, generic_write=generic_write,
+                             ack_queue=ack_queue, until_ack=until_ack, generic_write=generic_write,
                              independent_delivery=independent_delivery,
                              delivery_audit=_delivery_audit(spec.get("delivery_audit"), f"{where}.delivery_audit", read))
     for name, decl in result.items():
         ack = decl.ack_queue
         if ack is None:
+            if decl.until_ack:
+                raise ConfigError(f"queues.{name}.until_ack needs ack_queue")
             continue
         if ack == name:
             raise ConfigError(f"queues.{name}.ack_queue must not name itself")
-        dest = result.get(ack) if hasattr(result, 'get') else result[ack]
-        if dest is None:
-            raise ConfigError(f"queues.{name}.ack_queue must name a declared queue")
+        dest = result[ack]
         if dest.ack_queue is not None:
             raise ConfigError(
                 f"queues.{ack} is an acknowledgement destination and must not set ack_queue")
@@ -526,6 +534,8 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
         if dest.retain_last is not None:
             raise ConfigError(
                 f"queues.{ack}.retain_last cannot be used for acknowledgement refs")
+        if decl.until_ack and dest.retain_days and name not in dest.expire_with_ref_targets:
+            raise ConfigError(f"queues.{ack} must retain acknowledgements while {name} is live")
         protocol_fields = {"source_queue": "string", "source_id": "id",
                            "source_digest": "digest", "source_refs_digest": "digest",
                            "ack_token": "digest", "principal": "principal"}
@@ -547,6 +557,35 @@ def parse_queues(raw: Any) -> Mapping[str, Queue]:
                     raise ConfigError(
                         f"queues.{ack}.schema.source_queue is too short for {name!r}")
     return MappingProxyType(result)
+
+
+@dataclasses.dataclass(frozen=True)
+class AckSource:
+    queue: str
+    id: str
+    body_digest: str
+    refs_digest: str
+    ack_queue: str
+
+    def token(self, role):
+        return digest(canonical(["queue-message-ack-v1", role, self.queue, self.id,
+                                 self.body_digest, self.refs_digest]))
+
+    @classmethod
+    def bind(cls, message, destination):
+        return cls(message["queue"], message["id"], digest(canonical(message["body"])),
+                   digest(canonical(message["refs"])), destination)
+
+    def body(self, actor, token):
+        return {"source_queue": self.queue, "source_id": self.id,
+                "source_digest": self.body_digest, "source_refs_digest": self.refs_digest,
+                "ack_token": token, "principal": actor}
+
+    def matches(self, receipt, actor, token):
+        return (receipt["queue"] == self.ack_queue and receipt["id"] == token[:32]
+                and receipt["author"] == "host" and receipt["refs"] == [self.id]
+                and receipt.get("deliver_at") is None and "replaces" not in receipt
+                and receipt["body"] == self.body(actor, token))
 
 
 def allows(principals: tuple[str, ...], actor: str) -> bool:
@@ -900,7 +939,7 @@ class QueueStore:
     def _query_fence_key_path(self, queue: str) -> Path:
         return self.root / self._relative(queue, "query-fence-key.json")
 
-    def _query_generation(self, queue: str) -> str:
+    def _query_generation(self, queue: str, *, create: bool = True) -> str:
         """Durable content-mutation token for bounded queue queries.
 
         The token is ``"<incarnation>:<counter>"`` where ``incarnation`` is a
@@ -918,6 +957,8 @@ class QueueStore:
         name = self._relative(queue, "query-generation.json")
         stored = self._retention_json(name, "Corrupt queue query generation")
         if stored is None:
+            if not create:
+                return ""
             incarnation = secrets.token_hex(16)
             atomic_write(self._query_generation_path(queue),
                          canonical({"incarnation": incarnation, "generation": 0}))
@@ -2527,10 +2568,33 @@ class QueueStore:
         by = self._replaced_by(message["queue"], message["seq"])
         return message if by is None else {**message, "replaced_by": by}
 
-    def _awaits(self, queue: str, seq: int, actor: str) -> bool:
-        """Whether ``seq`` still awaits delivery to ``actor``: not delivered, not replaced."""
-        return (not self.delivered(queue, seq, actor)
-                and self._replaced_by(queue, seq) is None)
+    def _awaits(self, message: Mapping, actor: str, ack: str | None) -> bool:
+        """Check a live, unreplaced candidate when no run covers it."""
+        if ack is None:
+            return not self.delivered(message["queue"], message["seq"], actor)
+        source = AckSource.bind(message, ack)
+        token = source.token(actor.removeprefix("role:"))
+        pointer = self._id_pointer(token[:32])
+        if pointer is None or pointer["queue"] != ack:
+            return True
+        receipt = self._message(ack, pointer["seq"])
+        return receipt is None or not source.matches(receipt, actor, token)
+
+    def _index_ack(self, message, receipt):
+        """Reuse the referenced body already read during append/recovery."""
+        queue = message["queue"]
+        declaration = self.queues[queue]
+        if not declaration.until_ack:
+            return
+        actor = receipt["body"].get("principal")
+        if not isinstance(actor, str) or not PRINCIPAL.fullmatch(actor) or actor == "role:*":
+            return
+        ack = declaration.pending_ack(actor)
+        if ack != receipt["queue"]:
+            return
+        source = AckSource.bind(message, ack)
+        if source.matches(receipt, actor, source.token(actor.removeprefix("role:"))):
+            self._extend_skip(queue, message["seq"], actor, ack=ack, message=message)
 
     def _replies_to(self, message: Mapping, actor: str) -> bool:
         """Whether ``message`` refers to a message ``actor`` wrote (a reply in its thread)."""
@@ -2729,7 +2793,7 @@ class QueueStore:
             except Denied:
                 author, at = None, None
             if author is not None and allows(declaration.read, author):
-                self._write_delivery(queue, seq, author, "append", at, replay=True)
+                self._write_delivery(queue, seq, author, "append", at, replay=True, message=message)
         if not self._due(message, stamp):
             # A future delivery writes no role wake, so a daemon caching its
             # next deadline would otherwise sleep through it. Bump the wake
@@ -2742,6 +2806,8 @@ class QueueStore:
                      if self._wakes(declaration, message, principal)]
             for ref in message["refs"]:
                 target = self._message_by_id(ref)
+                if target and len(message["refs"]) == 1:
+                    self._index_ack(target, message)
                 author = target.get("author") if target else None
                 if (isinstance(author, str) and author.startswith("role:") and author not in woken
                         and allows(declaration.read, author)
@@ -3073,7 +3139,7 @@ class QueueStore:
         return dict(stored)
 
     def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str, *,
-                        replay: bool = False) -> dict:
+                        replay: bool = False, message=None) -> dict:
         """Create one fact inside the lock; the first writer's bytes win."""
         if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
                 or "\x00" in unit):
@@ -3085,7 +3151,7 @@ class QueueStore:
                 directory = self._delivery_dir(queue, seq)
                 sync_dir(directory)
                 sync_dir(directory.parent)
-                self._extend_skip(queue, seq, actor)
+                self._extend_skip(queue, seq, actor, message=message)
             return existing
         # Retire joined continuations before the new fact becomes visible.
         self._invalidate_query_key(queue)
@@ -3093,7 +3159,7 @@ class QueueStore:
         self._write_once(self._delivery_path(queue, seq, actor), record)
         # Every fact write extends the derived runs; callers hold the queue
         # lock, so the index and the facts it summarizes move together.
-        self._extend_skip(queue, seq, actor)
+        self._extend_skip(queue, seq, actor, message=message)
         # A body delivery supersedes any prompt-budget retrieval notice for
         # the same message and reader: the notice never counts as delivery.
         try:
@@ -3281,16 +3347,24 @@ class QueueStore:
         directory.rmdir()
         sync_dir(directory.parent)
 
-    def _skip_path(self, queue: str, actor: str) -> Path:
+    def _skip_path(self, queue: str, actor: str, ack=None) -> Path:
+        prefix = "ack." if ack else ""
         return (self.root / self._relative(queue, "skip")
-                / (self._actor(actor).replace(":", "_") + ".json"))
+                / (prefix + self._actor(actor).replace(":", "_") + ".json"))
+
+    def _save_skip(self, path, runs, gates, ack):
+        latest = max(gates, key=lambda gate: _instant(gate[1], "deliver_at"), default=None)
+        data = {"runs": runs, "gates": gates, "until": latest[1] if latest else None}
+        if ack:
+            data["ack"] = [ack, self._query_generation(ack)]
+        atomic_write(path, canonical(data))
 
     def _skip_index(self, queue: str, actor: str, head: int, *,
                     stamp: dt.datetime | None = None,
-                    compact: bool = False) -> tuple[tuple, tuple]:
-        """Validated delivered runs and delayed gates for one reader.
+                    compact: bool = False, ack=None) -> tuple[tuple, tuple]:
+        """Validated delivery or acknowledgement runs and delayed gates for one reader.
 
-        Each run is ``(start, end)``: every message in it has a delivery fact
+        Each run is ``(start, end)``: every message in it has the selected fact
         for ``actor``. Each gate is ``(seq, deliver_at)`` for a delivered
         delayed message in a run. ``until`` is the maximum gate deadline, or
         None when there are no gates. Missing or malformed state fails closed
@@ -3300,9 +3374,13 @@ class QueueStore:
         rewriting. With ``compact=True`` a legacy file without ``until`` gains
         one while keeping every gate; no lookup ever drops a gate.
         """
-        name = self._relative(queue, "skip", self._actor(actor).replace(":", "_") + ".json")
+        path = self._skip_path(queue, actor, ack)
         try:
-            stored = self._optional_json(name)
+            stored = self._optional_json(path.relative_to(self.root).as_posix())
+            if ack and isinstance(stored, dict):
+                revision = self._query_generation(ack, create=False)
+                if not revision or stored.pop("ack", None) != [ack, revision]:
+                    return (), ()
         except (Denied, ValueError, RecursionError):
             return (), ()
         if (not isinstance(stored, Mapping)
@@ -3343,11 +3421,7 @@ class QueueStore:
             return (), ()
         gates = tuple((seq, deadline) for seq, deadline, _ in checked)
         if stamp is not None and compact and legacy:
-            until = max(checked, key=lambda entry: entry[2])[1] if checked else None
-            atomic_write(self._skip_path(queue, actor),
-                         canonical({"runs": [list(run) for run in runs],
-                                    "gates": [list(gate) for gate in gates],
-                                    "until": until}))
+            self._save_skip(path, runs, gates, ack)
         return tuple(runs), gates
 
     @staticmethod
@@ -3378,19 +3452,20 @@ class QueueStore:
             return end
         return seq
 
-    def _extend_skip(self, queue: str, seq: int, actor: str) -> None:
-        """Add one delivery to ``actor``'s runs; called under the lock.
+    def _extend_skip(self, queue: str, seq: int, actor: str, *, ack=None, message=None) -> None:
+        """Add one fact to ``actor``'s runs; called under the lock.
 
         An out-of-order by-ID handoff joins neighbouring runs when the gap is
         filled. Each fact write touches one small index file, not the retained
         bodies. A message we cannot summarize leaves no index to skip with.
         """
-        path = self._skip_path(queue, actor)
+        path = self._skip_path(queue, actor, ack)
         try:
-            message = self._message(queue, seq)
+            if message is None:
+                message = self._message(queue, seq)
             if message is None:
                 return
-            runs, gates = self._skip_index(queue, actor, self._head(queue))
+            runs, gates = self._skip_index(queue, actor, self._head(queue), ack=ack)
             if any(start <= seq <= end for start, end in runs):
                 sync_dir(path.parent)
                 return
@@ -3398,19 +3473,8 @@ class QueueStore:
             gates = [gate for gate in gates if gate[0] != seq]
             deadline = message.get("deliver_at")
             if deadline is not None:
-                _instant(deadline, "deliver_at")
                 gates.append((seq, deadline))
             gates.sort()
-            if gates:
-                latest: str | None = gates[0][1]
-                latest_dt = _instant(latest, "deliver_at")
-                for _, at in gates[1:]:
-                    at_dt = _instant(at, "deliver_at")
-                    if at_dt > latest_dt:
-                        latest, latest_dt = at, at_dt
-                until: str | None = latest
-            else:
-                until = None
             before = next((i for i, run in enumerate(runs) if run[1] == seq - 1), None)
             after = next((i for i, run in enumerate(runs) if run[0] == seq + 1), None)
             if before is not None and after is not None:
@@ -3423,9 +3487,7 @@ class QueueStore:
             else:
                 runs.append((seq, seq))
                 runs.sort()
-            atomic_write(path, canonical({"runs": [list(run) for run in runs],
-                                          "gates": [list(gate) for gate in gates],
-                                          "until": until}))
+            self._save_skip(path, runs, gates, ack)
             sync_dir(path.parent.parent)
         except (Denied, ValueError, RecursionError):
             path.unlink(missing_ok=True)  # a corrupt summary licenses no skip
@@ -3443,7 +3505,7 @@ class QueueStore:
         """Return one page of messages, recording delivery for the rows returned.
 
         ``cursor`` is only a page position; without it the scan starts at the
-        retained prefix and skips messages already delivered to ``actor``.
+        retained prefix and skips messages no longer pending for ``actor``.
         By default a future row ends the page (head-of-line); an opt-in
         independent queue skips future rows instead, while an explicit cursor
         keeps head-of-line history semantics. ``unit`` names the consuming
@@ -3466,7 +3528,8 @@ class QueueStore:
             seq = (cursor if cursor is not None
                    else max(self._retained(declaration.name), 0))
             # An explicit cursor pages history: delivered rows are returned.
-            index = (self._skip_index(declaration.name, actor, head,
+            ack = declaration.pending_ack(actor)
+            index = (self._skip_index(declaration.name, actor, head, ack=ack,
                                       stamp=stamp, compact=True)
                      if cursor is None else ((), ()))
             rows, delayed = [], False
@@ -3511,11 +3574,11 @@ class QueueStore:
                         rows.append({"id": message_id, "seq": candidate,
                                      "queue": declaration.name, "removed": fact})
                     continue
-                if cursor is None and not self._awaits(declaration.name, candidate, actor):
+                if cursor is None and not self._awaits(message, actor, ack):
                     continue
                 if unit is not None:
                     self._write_delivery(declaration.name, candidate, actor, unit,
-                                         stamp.isoformat(timespec="seconds"))
+                                         stamp.isoformat(timespec="seconds"), message=message)
                 rows.append(self._view(message))
             # Do not prune an undiscovered legacy body: it may be the only
             # durable source of an id and its dependencies. Appends already
@@ -3530,10 +3593,9 @@ class QueueStore:
 
     def pending(self, queue: str, actor: str, *, newest: int = PAGE_DEFAULT, now=None,
                 prefer_unnoticed: bool = False) -> dict:
-        """Count due undelivered messages and select a bounded opening view.
+        """Count due pending messages and select a bounded opening view.
 
-        The scan starts at the retained prefix, skips gaps and messages already
-        delivered to ``actor``, and ends at a not-yet-due message (head-of-line)
+        The scan starts at the retained prefix, skips gaps and settled rows, and ends at a not-yet-due message (head-of-line)
         or the queue head. An opt-in independent queue instead skips future
         rows to the head, so an earlier deadline never blocks later due rows. A delivered prefix is skipped, not counted, so it
         cannot hide a later undelivered message. By default, ``messages`` holds
@@ -3552,7 +3614,8 @@ class QueueStore:
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         head = self._head(declaration.name)
         seq = max(self._retained(declaration.name), 0)
-        index = self._skip_index(declaration.name, actor, head, stamp=stamp)
+        ack = declaration.pending_ack(actor)
+        index = self._skip_index(declaration.name, actor, head, stamp=stamp, ack=ack)
         count, rows, noticed = 0, [], []
         # Count undelivered messages, not examined positions: a delivered
         # run of any length cannot hide the next undelivered message.
@@ -3576,7 +3639,7 @@ class QueueStore:
                     continue
                 break  # head-of-line: a read stops here too, so do not cross it
             seq = candidate
-            if message is None or not self._awaits(declaration.name, candidate, actor):
+            if message is None or not self._awaits(message, actor, ack):
                 continue
             count += 1
             if not newest:
@@ -3601,7 +3664,7 @@ class QueueStore:
     def due(self, queue: str, actor: str, *, now=None) -> bool:
         """Whether a due, wake-eligible message awaiting delivery wakes ``actor``.
 
-        Delivery facts are the reader state that ends a wake; a handed
+        Delivery (or the selected acknowledgement) ends a wake; a handed
         prompt-budget stub additionally records a retrieval notice bound to
         the exact body so the same unchanged stub does not wake again. The
         notice never counts as delivery. Besides the queue's ``wake`` list,
@@ -3614,8 +3677,8 @@ class QueueStore:
 
     def _still_idle(self, prefix: _IdlePrefix, queue: str, actor: str, head: int,
                     retained: int, stamp: dt.datetime) -> bool:
-        # Existing rows can only leave consideration (delivery, replacement,
-        # removal or retention). Only losing the minimum changes the answer.
+        # Delivery facts are monotone. Ack removal can reopen work, so
+        # acknowledgement scans never reuse an idle prefix.
         if stamp < prefix.observed or head < prefix.head:
             return False
         if prefix.earliest is None:
@@ -3624,7 +3687,8 @@ class QueueStore:
         if stamp >= deadline or seq <= retained:
             return False
         message = self._message(queue, seq)
-        return (message is not None and self._awaits(queue, seq, actor)
+        return (message is not None and self._replaced_by(queue, seq) is None
+                and self._awaits(message, actor, None)
                 and self._deadline(message) == deadline)
 
     def _scan_wakes(self, queue: str, actor: str, now, *,
@@ -3639,7 +3703,8 @@ class QueueStore:
         # Explicit wake membership bounds the keys and makes eligibility
         # independent of referenced messages in other queues. Concurrent scans
         # publish whole immutable observations; each reuse validates its own.
-        cacheable = independent and actor in declaration.wake
+        ack = declaration.pending_ack(actor)
+        cacheable = independent and actor in declaration.wake and ack is None
         key = (queue, actor)
         earliest = None
         if cacheable and (prefix := self._idle_prefix.get(key)) is not None:
@@ -3649,7 +3714,7 @@ class QueueStore:
             else:
                 self._idle_prefix.pop(key, None)
         if seq < head:
-            index = self._skip_index(queue, actor, head, stamp=stamp)
+            index = self._skip_index(queue, actor, head, stamp=stamp, ack=ack)
         while seq < head:
             seq = self._skip_to(index, seq, stamp, independent=independent) + 1
             if seq > head:
@@ -3660,7 +3725,7 @@ class QueueStore:
             deadline = self._deadline(message)
             if deadline is not None and deadline > stamp:
                 if ((not due_only or cacheable) and self._wakes(declaration, message, actor)
-                        and self._awaits(queue, seq, actor)):
+                        and self._awaits(message, actor, ack)):
                     if earliest is None or deadline < earliest[0]:
                         earliest = deadline, seq
                 if not independent:
@@ -3671,7 +3736,7 @@ class QueueStore:
                 if cacheable and self._wakes(declaration, message, actor):
                     cacheable = False
                 continue
-            if self._wakes(declaration, message, actor) and self._awaits(queue, seq, actor):
+            if self._wakes(declaration, message, actor) and self._awaits(message, actor, ack):
                 # Never cache across a notice: its binding must be checked live.
                 if not self._has_valid_prompt_notice(queue, seq, actor, message):
                     return True, None
@@ -3703,17 +3768,14 @@ class QueueStore:
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if seq > self._head(declaration.name):
             raise Denied("delivery sequence is beyond the queue head")
-        message = self._message(declaration.name, seq)
-        if message is None:
-            raise Denied("No message to deliver")
-        if not handed and not self._due(message, stamp):
-            raise Denied("Cannot record delivery for an undelivered message")
-        if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
-        at = stamp.isoformat(timespec="seconds")
         with self._locked():
-            return self._write_delivery(declaration.name, seq, actor, unit, at)
+            message = self._message(declaration.name, seq)
+            if message is None:
+                raise Denied("No message to deliver")
+            if not handed and not self._due(message, stamp):
+                raise Denied("Cannot record delivery for an undelivered message")
+            return self._write_delivery(declaration.name, seq, actor, unit,
+                                        stamp.isoformat(timespec="seconds"), message=message)
 
     def _migrate_cursors(self) -> dict:
         """Convert cursors to facts once; called under the queue lock."""
@@ -3750,8 +3812,8 @@ class QueueStore:
         at = clock()
         for queue, principal, seq, path in pending:
             for candidate in range(1, min(seq, self._head(queue)) + 1):
-                if self._message(queue, candidate) is not None:
-                    self._write_delivery(queue, candidate, principal, "migration", at)
+                if (message := self._message(queue, candidate)) is not None:
+                    self._write_delivery(queue, candidate, principal, "migration", at, message=message)
             path.unlink()
         root = self.root / "queues"
         if root.is_dir():
@@ -3866,7 +3928,7 @@ class QueueStore:
                 raise Denied("Message is not due yet")
             if unit is not None:
                 self._write_delivery(message["queue"], message["seq"], actor, unit,
-                                     stamp.isoformat(timespec="seconds"))
+                                     stamp.isoformat(timespec="seconds"), message=message)
             return self._view(message)
 
     def peek_ref(self, id: str, actor: str, *, max_bytes: int, now=None) -> dict:
@@ -4006,7 +4068,7 @@ class QueueStore:
                     continue
                 if unit is not None:
                     self._write_delivery(referred["queue"], referred["seq"], actor, unit,
-                                         stamp.isoformat(timespec="seconds"))
+                                         stamp.isoformat(timespec="seconds"), message=referred)
                 rows.append(self._view(referred))
             more = head is not None and last is not None and last < head
             return {"messages": rows, "next": last, "head": head, "more": more}
@@ -4044,11 +4106,17 @@ class QueueStore:
         head = max(self._head(queue), seq)
         for path in sorted(directory.glob("*.json")):
             try:
-                actor = self._cursor_principal(path.stem)
+                ack = None
+                actor = self._cursor_principal(path.stem.removeprefix("ack."))
+                if path.stem.startswith("ack."):
+                    ack = self._decl(queue).pending_ack(actor)
+                    if not ack:
+                        path.unlink(missing_ok=True)
+                        continue
             except Denied:
                 path.unlink(missing_ok=True)  # an unnamed summary cannot be used
                 continue
-            runs, gates = self._skip_index(queue, actor, head)
+            runs, gates = self._skip_index(queue, actor, head, ack=ack)
             remaining = []
             for start, end in runs:
                 if seq < start or seq > end:
@@ -4060,8 +4128,7 @@ class QueueStore:
                     remaining.append((seq + 1, end))
             gates = [gate for gate in gates if gate[0] != seq]
             if remaining or gates:
-                atomic_write(path, canonical({"runs": [list(run) for run in remaining],
-                                              "gates": [list(gate) for gate in gates]}))
+                self._save_skip(path, remaining, gates, ack)
             else:
                 path.unlink(missing_ok=True)
 
@@ -4607,7 +4674,7 @@ class QueueStore:
             if any(reader == "role:*" for reader in declaration.read):
                 return "unknown"
             if (self._replaced_by(queue, seq) is None
-                    and any(not self.delivered(queue, seq, reader)
+                    and any(self._awaits(message, reader, declaration.pending_ack(reader))
                             for reader in declaration.read)):
                 return "undelivered"
             return "ready"

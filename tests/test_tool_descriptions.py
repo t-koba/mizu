@@ -70,7 +70,7 @@ PURPOSE_PREFIXES = {
                             "to recover Mizu-owned inputs after compaction or session rotation."),
     "input_history_read": "Read one of your role's private exact-input history records by opaque id without",
     "queue_write": "Append a message to a declared queue.",
-    "queue_read": "Read undelivered due messages from a declared queue, recording what you read",
+    "queue_read": "Read pending due messages from a declared queue, recording what you read",
     "queue_query": "Query one readable queue's retained message facts in descending sequence order without recording delivery.",
     "message_read": "Read one message by its 32-hex id if your role may read its queue.",
     "message_refs": "List messages referring to id, or that id refers to, in either direction",

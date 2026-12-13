@@ -61,6 +61,7 @@ retain_days = 30                         # body age, default 30; 0 disables age-
 # independent_delivery = true            # opt-in: each delayed message delivers on its own time; default false (FIFO head-of-line)
 operation_retain_days = 30               # operation age, default 30 with either body policy
 # ack_queue = "handled"                  # optional declared destination for finish acknowledgements
+# until_ack = true                       # opt-in: role readers stay pending until they acknowledge; default false
 # query_indexes = ["title"]              # exact candidate scopes on declared scalar fields
 # query_live_indexes = ["title"]         # optional subset for explicit removed=false queries
 # retain_last = 1                        # keep newest N (no wake or age-expiry options)
@@ -175,9 +176,24 @@ if the source body and refs have been removed; this checks the receipt's
 binding, not independent proof of delivery. The ack is a message, not a
 source change or a work-state transition. A consumer
 may read a retained source again in a later unit and select its token then;
-normal `queue_read` without a cursor still skips already delivered messages,
+by default `queue_read` without a cursor still skips already delivered messages,
 and a host-authored ack credits the host on append, so page ack history
 explicitly with a cursor.
+
+With `ack_queue`, `until_ack = true` (default `false`) makes each role's
+implicit reads, openings, wake scans and normal age retention wait for its
+exact host acknowledgement instead of delivery. Omit a token and the body
+remains pending for another unit. Prompt notices, delivery audit, explicit
+history, non-role readers and source removal, replacement and expiry rules
+are unchanged. Settlement rechecks the reader grant and destination.
+
+Keep receipts while the source is live: set destination `retain_days = 0`
+or include the source in `expire_with_ref_targets`. Separate acknowledgement
+runs bind the destination and its content revision. Without a valid run,
+the reader checks the host message by deterministic ID, body and reference.
+Removing a receipt or switching destinations can reopen work; the old ID
+remains reserved while its message or retry evidence survives, so drain
+live sources before changing destinations.
 
 ### Messages
 
@@ -312,7 +328,7 @@ its policy meaning, and the source check and append are atomic.
 
 - Each reader principal has one create-only delivery fact per delivered
   message, stored beside that message. A read delivers the oldest messages in
-  `seq` order that are due and have no fact for that reader, bounded per page.
+  `seq` order that are due and pending for that reader, bounded per page.
   `next` never crosses a message that is not due yet: delivery is a contiguous
   run from the retained prefix, so a delayed message blocks later messages for
   that reader. A read stopped at one reports `delayed: true`, `next` at the last
@@ -324,8 +340,8 @@ its policy meaning, and the source check and append are atomic.
   `next_delivery` returns the minimum future wake-eligible deadline. Skipped
   rows are never counted, delivered or exposed before they are due; an explicit
   `cursor` history page keeps head-of-line semantics and never exposes a future
-  body. For explicitly wake-listed readers of independent queues, `due` and
-  `next_delivery` share a store-local idle prefix. Until its earliest deadline
+  body. For explicitly wake-listed readers using delivery facts on independent
+  queues, `due` and `next_delivery` share a store-local idle prefix. Until its earliest deadline
   or clock rollback, scans recheck that minimum and inspect only appended rows,
   rescanning if the minimum retires. Prompt notices are always checked live.
   `cursor` is only a page position through history: it chooses where a read
@@ -338,8 +354,7 @@ its policy meaning, and the source check and append are atomic.
   other handoff.
 - Appending a due message, or a delayed message becoming due, touches
   `wake/<role>` for each role in the queue's `wake` list. A queue wakes while it
-  holds a due, wake-eligible message with no delivery fact for that reader;
-  delivery consumes the wake. A dispatched unit records delivery for exactly
+  holds a due, wake-eligible message pending for that reader. A dispatched unit records delivery for exactly
   the queue messages its serialized opening showed; a role whose prompt omits
   the optional `queues` section is handed no queue content, is not woken by
   queues, and credits nothing, so a shown message wakes once and an unshown
@@ -357,7 +372,8 @@ its policy meaning, and the source check and append are atomic.
 
 With positive `retain_days`, an aged message can be removed when no retained
 message refers to it. By default, every concrete reader in `read` must also have
-a delivery fact, unless a replacement fact says a newer version superseded it.
+a delivery fact (an acknowledgement for `until_ack` role readers), unless
+a replacement fact says a newer version superseded it.
 A replaced message is never delivered, so it can never gain a delivery fact; its
 replacement fact ends its lifetime without waiting for delivery. A `role:*`
 grant names no concrete reader and fails closed: it does not satisfy the default
@@ -619,7 +635,7 @@ These facts grant no ownership, review authority or publication right.
 | Tool | Effect |
 |---|---|
 | `queue_write(queue, body, refs?, deliver_at?, id?, replaces?)` | Append a message only to a queue with `generic_write = true` that the role may write to; `replaces` rewrites or withdraws the role's own latest message there. Trusted programmatic appends (`QueueStore.append` and the native work tools) stay governed by the `write` grant alone |
-| `queue_read(queue, cursor?, limit?)` | Read the oldest due messages undelivered to the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
+| `queue_read(queue, cursor?, limit?)` | Read the oldest due messages pending for the role, bounded, recording delivery; `cursor` only sets the page start (returned rows are still delivered); returns `next`, `head`, `more`, `delayed` |
 | `queue_query(queue, query?, cursor?)` | Query retained message facts in descending sequence order without recording delivery |
 | `message_read(id)` | Read one due message the role may read, recording delivery |
 | `message_refs(id, direction)` | List readable references bounded and paged; pending bodies are withheld, due bodies are recorded as delivered |

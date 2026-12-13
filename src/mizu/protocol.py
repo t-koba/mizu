@@ -750,8 +750,9 @@ DEFINITIONS = {
                          "deliver_at": text(64), "id": KERNEL_ID_SCHEMA,
                          "replaces": KERNEL_ID_SCHEMA},
                         ("queue", "body"))),
-    "queue_read": ("Read undelivered due messages from a declared queue, recording what you read "
-                   "as delivered to your role. Reads are bounded; next, head and more locate the "
+    "queue_read": ("Read pending due messages from a declared queue, recording what you read "
+                   "as delivered to your role. On until_ack queues, delivered messages remain "
+                   "pending until explicitly acknowledged. Reads are bounded; next, head and more locate the "
                    "page, including a delayed flag when delivery stops at a not-yet-due message. "
                    "cursor is only a page position through history; the rows it returns are "
                    "still recorded delivered, like any read. History pages may include minimal "

@@ -420,3 +420,75 @@ class MessageAckTests(Fixture):
         capped["retain_last"] = 1
         with self.assertRaisesRegex(ConfigError, "retain_last"):
             parse_queues({**QUEUES, "handled": capped})
+
+    def until_ack(self, **changes):
+        queues = dict(QUEUES, source=dict(QUEUES["source"], until_ack=True, wake=[ACTOR]) | changes,
+                      alternate=QUEUES["handled"])
+        self.config = dataclasses.replace(self.config, queues=parse_queues(queues))
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.kernel_queues
+
+    def test_until_ack_reopens_after_omission_and_settles_on_event_retry(self):
+        self.until_ack()
+        src = self.seed()
+
+        def dispatch(select):
+            def act(ctx, prompt, *_):
+                [row] = next(q["messages"] for q in json.loads(prompt)["queues"]
+                             if q["queue"] == "source")
+                self.assertEqual(row["ack_token"], token(src))
+                ctx.handle("finish", dict(FINISH, ack_events=[token(src)] if select else []))
+            result = Engine(self.config, driver=ScriptDriver(act)).run(
+                self.project, "worker", event_trigger=True)
+            self.assertEqual(result["status"], "completed")
+
+        dispatch(False)
+        self.assertTrue(self.store.delivered("source", src["seq"], ACTOR))
+        self.assertTrue(self.store.due("source", ACTOR))
+        self.assertEqual(self.store.read("source", ACTOR)["messages"][0]["id"], src["id"])
+        dispatch(True)
+        self.assertEqual(self.acks()[0]["id"], token(src)[:32])
+        with patch.object(self.store, "_message", side_effect=AssertionError("expected skip")):
+            self.assertFalse(self.store.due("source", ACTOR))
+        self.assertEqual(self.store.pending("source", "role:searcher")["count"], 1)
+        self.assertEqual(self.store.read("source", ACTOR, cursor=0)["messages"][0]["id"], src["id"])
+        self.store._skip_path("source", ACTOR, "handled").unlink()
+        self.assertEqual(self.store.pending("source", ACTOR)["count"], 0)
+
+    def test_until_ack_rechecks_grants_destination_and_retired_receipt(self):
+        src = self.seed()
+        self.store.message(src["id"], ACTOR, unit="before")
+        source = message_acks.Source.bind(src, "handled")
+        self.until_ack(read=["host", "role:searcher"], wake=["role:searcher"])
+        with self.assertRaises(Denied):
+            source.append(self.store, "worker", token(src))
+        self.until_ack()
+        self.assertTrue(self.store.due("source", ACTOR))
+        source.append(self.store, "worker", token(src))
+        self.assertFalse(self.store.due("source", ACTOR))
+        old = self.store
+        self.until_ack(ack_queue="alternate")
+        self.assertTrue(self.store.due("source", ACTOR))
+        with self.assertRaises(Denied):
+            source.append(self.store, "worker", token(src))
+        old.remove(token(src)[:32], "host")
+        self.assertTrue(old.due("source", ACTOR))
+        old.remove(src["id"], "host")
+        self.assertFalse(old.due("source", ACTOR))
+
+    def test_until_ack_delayed_delivery_and_mismatched_receipt(self):
+        self.until_ack()
+        early, due = "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"
+        src = self.seed(now=early, deliver_at=due)
+        self.store.read("source", ACTOR, now=due, unit="delivered")
+        self.assertIsNotNone(self.store.next_delivery("source", ACTOR, now=early))
+        source = message_acks.Source.bind(src, "handled")
+        wrong = source.body("role:searcher", token(src))
+        self.store.append("handled", wrong, "host", refs=[src["id"]], id=token(src)[:32])
+        self.assertTrue(self.store.due("source", ACTOR, now=due))
+
+    def test_until_ack_needs_retained_receipts(self):
+        with self.assertRaisesRegex(ConfigError, "needs ack_queue"):
+            parse_queues({"thread": dict(QUEUES["thread"], until_ack=True)})
+        with self.assertRaisesRegex(ConfigError, "retain acknowledgements"):
+            self.until_ack(ack_queue="thread")
