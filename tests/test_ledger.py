@@ -9,13 +9,15 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 from support import ROOT, Fixture, forget_ledger, history_record
 from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
-from mizu.errors import Denied
+from mizu.errors import Busy, Denied
+from mizu.fs import shared_lock
 from mizu.work_items import MAX_REVISIONS, WorkItems
 
 
@@ -303,6 +305,13 @@ from mizu.errors import Denied
 from mizu.project import Project
 project = Project(load(Path({str(self.file)!r})), {self.project.name!r})
 item_id, actor = sys.argv[1], sys.argv[2]
+if sys.argv[3] == "0":
+    append = project.work_items._append_history
+    def pause(*args):
+        sys.stdin.read(1)
+        project.work_items._append_history = append
+        append(*args)
+    project.work_items._append_history = pause
 for _ in range(12):
     current = project.work_items.get(item_id)
     status = "open" if current["status"] == "doing" else "doing"
@@ -312,28 +321,46 @@ for _ in range(12):
     except Denied:
         pass
 """
-        writers = [subprocess.Popen([sys.executable, "-c", script, items[n % 3]["id"], actor])
-                   for n, actor in enumerate(("worker", "reviewer", "worker", "searcher"))]
-        observed, errors, done = set(), set(), threading.Event()
+        root = self.project.root
+        done = threading.Event()
+        replay = threading.Event()
+
+        class Reader(WorkItems):
+            def ledger_item(self, *args, **kwargs):
+                replay.set()
+                return super().ledger_item(*args, **kwargs)
 
         def read():
-            root = self.project.root
-            store = WorkItems(root, self.project.snapshots, ledger_module.Ledger(root), queues=self.store.queues)
+            store = Reader(root, self.project.snapshots, ledger_module.Ledger(root), queues=self.store.queues)
+            samples = set()
             while not done.is_set():
-                try:
-                    for row in store.current_items():
-                        observed.add(json.dumps(row, sort_keys=True))
-                except Exception as exc:  # pragma: no cover - reported below
-                    errors.add(repr(exc))
+                samples.update(json.dumps(row, sort_keys=True) for row in store.current_items())
+            return samples
 
-        readers = [threading.Thread(target=read) for _ in range(2)]
-        for reader in readers:
-            reader.start()
-        for writer in writers:
-            self.assertEqual(writer.wait(timeout=120), 0)
-        done.set()
-        for reader in readers:
-            reader.join()
+        writers = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            readers = [pool.submit(read) for _ in range(2)]
+            try:
+                for n, actor in enumerate(("worker", "reviewer", "worker", "searcher")):
+                    args = [sys.executable, "-c", script, items[n % 3]["id"], actor, str(n)]
+                    writers.append(subprocess.Popen(args, stdin=subprocess.PIPE if not n else None))
+                    if not n:
+                        # First writer is paused between intent and append.
+                        self.assertTrue(replay.wait(30))
+                        with self.assertRaises(Busy), shared_lock(root / "locks/queues.lock", blocking=False):
+                            pass
+                writers[0].stdin.close()
+                for writer in writers:
+                    self.assertEqual(writer.wait(timeout=120), 0)
+            finally:
+                done.set()
+                for writer in writers:
+                    if writer.poll() is None:
+                        writer.kill()
+                    writer.wait()
+                    if writer.stdin:
+                        writer.stdin.close()
+            observed = set().union(*(reader.result() for reader in readers))
         self.assertTrue(observed)
         for raw in observed:
             row = json.loads(raw)
@@ -343,7 +370,6 @@ for _ in range(12):
             self.assertEqual(row, committed)
         incremental, rebuilt = self.rebuilt()
         self.assertEqual(incremental, rebuilt)
-        self.assertFalse(errors)
 
     def test_reads_never_open_history_or_manifests(self):
         item = self.item()

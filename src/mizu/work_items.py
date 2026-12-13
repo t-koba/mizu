@@ -40,7 +40,7 @@ from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorde
                                   validate_attestation)
 from .errors import Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, lock, now,
-                 shared_lock, text_preview)
+                 can_reuse_lock, reuse_owned_locks, shared_lock, text_preview)
 from .kernel import Queue, QueueField, QueueStore
 from .kernel.queues import MAX_MESSAGE_BYTES
 from .ledger import rows as _rows
@@ -119,7 +119,8 @@ def _queue_read_stable(root: Path):
     transaction while waiting (Ledger releases it before private replay).
     """
     path = root / "locks" / "queues.lock"
-    if _present(path):
+    # Replaying an object proof may follow another chain inside the writer.
+    if not can_reuse_lock(path) and _present(path):
         with shared_lock(path, create=False):
             yield
     else:
@@ -906,7 +907,15 @@ class WorkItems:
         self.require_native_writer()
         _history_decl(self.queues)
         self._recover_history()
-        return self._ledger.write("items", item_ids)
+        return self._commit_history(item_ids)
+
+    @contextlib.contextmanager
+    def _commit_history(self, item_ids):
+        # Take queues before publishing the intent: otherwise private replays
+        # can keep renewing shared locks while the append waits for exclusive.
+        path = self.root / "locks" / "queues.lock"
+        with lock(path), reuse_owned_locks((path,)), self._ledger.write("items", item_ids):
+            yield
 
     @staticmethod
     def _decode(raw, since=None, blocked_since=None):

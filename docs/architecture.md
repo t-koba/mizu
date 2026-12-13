@@ -507,6 +507,9 @@ retries use a shared storage/chain validator.
 Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
 replay of the item's queue chain; each change atomically appends the
 full state to `queues/work_history` at the next ordinal and updates its ledger index row.
+The writer takes `queues.lock` exclusively after `records.lock`, before marking
+the index dirty, and keeps it through append and index repair. This prevents
+readers replaying dirty keys under shared locks from starving the append.
 Reconstruction requires consecutive revisions, with at most 256 revisions
 including the seed and 128 KiB per seed/event record. Omitted scope inherits
 its prior value. A scope edit needs no reason and may stand alone, accompany

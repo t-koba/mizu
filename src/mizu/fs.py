@@ -587,16 +587,21 @@ def shared_lock(path: Path, *, blocking: bool = True,
     return _observed_lock(path, shared=True, blocking=blocking, create=create)
 
 
+def can_reuse_lock(path: Path) -> bool:
+    """Only a scoped, still-owned exclusive lock can protect nested work."""
+    if path not in _REUSED_LOCKS.get():
+        return False
+    key = _local_key(path)
+    with _LOCAL_GUARD:
+        local = _LOCAL_LOCKS.get(key)
+        return local is not None and local.owned_writer == threading.get_ident()
+
+
 @contextlib.contextmanager
 def _observed_lock(path: Path, *, shared: bool, blocking: bool, create: bool) -> Iterator[None]:
-    if not shared and path in _REUSED_LOCKS.get():
-        key = _local_key(path)
-        with _LOCAL_GUARD:
-            local = _LOCAL_LOCKS.get(key)
-            owned = local is not None and local.owned_writer == threading.get_ident()
-        if owned:
-            yield
-            return
+    if not shared and can_reuse_lock(path):
+        yield
+        return
     timeout = lock_timeout()
     retry_interval_ms = _lock_retry_interval_ms.get()
     observation = lock_diagnostics.begin(path.name)
