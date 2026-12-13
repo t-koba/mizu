@@ -173,6 +173,15 @@ def _scan(items, queues, routes, heads, selected, apply, marker):
     return result, plan, messages, acks
 
 
+def require_wake(project, name, recipient):
+    """A declared wake must reach an assigned role through its opening."""
+    role = project.config.roles.get(recipient)
+    if (recipient not in project.roles or role is None or "queues" not in role.capabilities
+            or "queue" not in role.event_wakes or name not in queue_facts.waking(project.config, recipient)):
+        raise Denied(f"Cannot wake {recipient} via {name}; check project assignment, queues grant, "
+                     "queues prompt section and queue wake")
+
+
 def _resolution_routes(project):
     routes = notices.resolution_queues(project.work_items)
     if project.settings.get("work_item_wait_resolution", "reopen") == "manual":
@@ -224,6 +233,10 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
     routes = _resolution_routes(project) if resolutions else notices.notice_queues(items)
     if not resolutions and not routes:
         raise Denied("Configure work-notice queues first")
+    if not report:
+        for name, decl in routes.items():
+            for actor in decl.wake:
+                require_wake(project, name, actor.removeprefix("role:"))
     queues = QueueStore(root, items.queues)
     with ExitStack() as stack:
         locks = [root / "locks" / name for name in ("records.lock", "queues.lock")]

@@ -1860,8 +1860,12 @@ configure the destination queues (see
 `examples/development/work_notices.toml`), then run
 `examples/development/work_receipts.py --config CONFIG --project-root
 DATA/projects/NAME` for a preview, repeat with `--apply`, and keep the project
-stopped until verified. Retry an interrupted apply unchanged; only matching
-current heads inherit receipts. The legacy `work-item-receipts` directory is
+stopped until verified. Preview and `--apply` check every declared terminal
+wake recipient before recovery or backfill. Assign the role to the project,
+enable its `queues` grant, include the `queues` prompt section and enable
+`queue` event wakes. Omit unwanted subscriptions. Retry an interrupted apply
+unchanged; only matching current heads inherit receipts.
+The legacy `work-item-receipts` directory is
 renamed to `work-item-receipts.backup` for audit and is never read as input
 again. `--report` (no pause needed) checks native identities only: it never
 consumes, repairs, or acknowledges, and it refuses while queue recovery is

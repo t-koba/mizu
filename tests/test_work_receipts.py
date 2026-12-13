@@ -260,3 +260,37 @@ class ReceiptTests(Fixture):
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
         self.assertEqual(self.cli("--resolutions")["planned"], dict(messages=0, acknowledgements=0))
+
+    def test_terminal_wake_requires_queues_section(self):
+        from mizu import queue_facts
+        self.drop("c", "reviewer")
+        config = self.file.read_text()
+        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        self.cli(error="queue wake")
+        worker_head = self.drop()
+        mid, _ = message_for(self.native, QUEUE, worker_head)
+        before = self.tree()
+        self.cli("--apply", error="queue wake")
+        self.assertEqual(self.tree(), before)
+        self.assertIsNone(self.queues._message_by_id(mid))
+        excluded = Project(load(self.file), self.project.name, read_only=True)
+        self.assertFalse(queue_facts.due(excluded, "worker"))
+        # Restoring the queues prompt section hands off: backfill verifies and wakes.
+        self.file.write_text(config)
+        self.assertEqual(self.cli()["planned"]["messages"], 1)
+        self.assertTrue(self.cli("--apply")["verified"])
+        restored = Project(load(self.file), self.project.name, read_only=True)
+        self.assertTrue(queue_facts.due(restored, "worker"))
+
+    def test_resolution_wake_requires_queues_section_manual(self):
+        self.resolutions(1)
+        settings = self.base / "project.toml"
+        settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
+        config = self.file.read_text()
+        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        before = self.tree()
+        self.cli("--resolutions", error="queue wake")
+        self.cli("--resolutions", "--apply", error="queue wake")
+        self.assertEqual(self.tree(), before)
+        self.file.write_text(config)
+        self.assertTrue(self.cli("--resolutions", "--apply")["verified"])

@@ -30,7 +30,7 @@ from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import PREVIEW_BYTES, canonical, digest, lock, safe_read, write_json  # noqa: E402
 from mizu.kernel.queues import QueueField, _instant  # noqa: E402
-from mizu.queue_facts import waking  # noqa: E402
+from work_receipts import require_wake  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.smoke_refs import validate_refs  # noqa: E402
 from mizu.work_items import _directory  # noqa: E402
@@ -54,8 +54,7 @@ def reminder(project, item):
             or owner not in queue.read or owner not in queue.wake or "host" not in queue.write
             or queue.fields != {"text": QueueField("text", "string", required=True, max=2048)}):
         raise Denied(f"Missing or invalid reminder queue for {key}: {name}")
-    if "queues" not in config.roles[holder].capabilities or name not in waking(config, holder):
-        raise Denied(f"Cannot wake {holder} via {name}; enable the queues grant and prompt section")
+    require_wake(project, name, holder)
     seed = json.dumps(["reminder-v1", key, rev, at], separators=(",", ":"))
     text = (f"Reminder for {key} rev {rev} holder {holder}: "
             f"deadline {at} elapsed; original deadline wait cleared by offline migration.")
