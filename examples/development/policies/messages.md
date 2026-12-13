@@ -154,8 +154,8 @@ format check does not validate role policy selection, retained completion
 snapshot receipts or CI results.
 
 For the shipped development configuration, `role:worker` uses
-`verified_snapshot_v1` by default: a `done` transition needs a prior binding
-to a retained snapshot with passing digest-bound
+`verified_snapshot_v1` by default: a `done` transition needs a delivery binding
+recorded before closure to a retained snapshot with passing digest-bound
 verification. `holder_attestation_v1` is an explicit per-role opt-in; replay
 validates bundle format but does not choose the role policy or establish
 retained-snapshot and CI facts.
