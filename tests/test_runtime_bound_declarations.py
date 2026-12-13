@@ -2503,8 +2503,6 @@ COMPARISON_BOUND_ARGUMENTS = {
         '4000', 'format', 'exhausted-item retirement reason / follows the bounded transition-reason field'),
     ('work_item_retirement.py', 'read', 1, 0): (
         '1', 'format', 'work-item retirement sidecar / require exact schema version one'),
-    ('work_item_waits.py', '_normalize_wait', 1, 0): (
-        '1', 'format', 'dependency wait / referenced insight revision is positive'),
     ('work_item_waits.py', '_liveness', 1, 0): (
         '1', 'format', 'wait target / current insight revision is positive'),
     ('work_item_waits.py', '_liveness', 0, 0): (

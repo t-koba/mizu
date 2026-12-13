@@ -46,19 +46,14 @@ def visible_to_role(item, role_name) -> bool:
         item["status"] == "blocked" and item.get("holder") is None)
 
 
-def _normalize_wait(wait, baseline=None) -> dict | None:
-    """Normalize a raw work-item wait; capture the code baseline only on creation."""
-    if wait is None:
-        return None
-    if not isinstance(wait, dict) or wait.get("kind") != published_content.KIND:
-        raise Denied(f"Unsupported wait; supported kinds: {published_content.KIND}")
-    if set(wait) - {"kind"}:
-        raise Denied("A code_change wait takes no fields")
-    try:
-        baseline = baseline()
-    except (OSError, ValueError, TypeError, AttributeError):
-        raise Denied("A code_change wait needs a published snapshot baseline")
-    return {"kind": published_content.KIND, "digest": baseline}
+def split_wait(wait):
+    """Keep independent smoke pins out of strict request validators."""
+    if not isinstance(wait, dict):
+        raise Denied("Unsupported wait; expected a structured wait")
+    if "smoke_refs" not in wait:
+        return wait, {}
+    raw = wait.copy()
+    return raw, {"smoke_refs": validate_refs(raw.pop("smoke_refs"))}
 
 
 #: Bound of a stored wait the product no longer evaluates.
@@ -88,34 +83,14 @@ def _stored_wait(value) -> dict:
         except (TypeError, ValueError, RecursionError) as exc:
             raise Denied("Invalid stored work-item wait") from exc
         return value
-    normalized = normalize_wait(value)
-    if value != normalized:
-        raise Denied("Invalid normalized work-item wait")
-    return normalized
-
-
-def normalize_wait(wait, baseline=None):
-    refs = wait.get("smoke_refs") if isinstance(wait, dict) else None
-    raw = {k: v for k, v in wait.items() if k != "smoke_refs"} if isinstance(wait, dict) else wait
-    result = _normalize_wait(raw, baseline)
-    if refs is not None:
-        result = {**result, "smoke_refs": validate_refs(refs)}
-    elif isinstance(wait, dict) and "smoke_refs" in wait:
-        validate_refs(refs)
-    return result
+    raise Denied("Invalid stored work-item wait")
 
 
 def stored_wait(value):
-    refs = value.get("smoke_refs") if isinstance(value, dict) else None
-    raw = {k: v for k, v in value.items() if k != "smoke_refs"} if isinstance(value, dict) else value
-    if not evaluated(raw):
+    if not evaluated(value):
         return _stored_wait(value)
-    result = _stored_wait(raw)
-    if refs is not None:
-        result = {**result, "smoke_refs": validate_refs(refs)}
-    elif isinstance(value, dict) and "smoke_refs" in value:
-        validate_refs(refs)
-    return result
+    raw, pins = split_wait(value)
+    return {**_stored_wait(raw), **pins}
 
 
 def blocked_start(since, record):
@@ -240,18 +215,16 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             from .object_waits import work_item_state
             state, reason = work_item_state(store, wait["subject"])
             return result(state, reason)
+        if kind != published_content.KIND:
+            return result("unknown", "unsupported_wait")
         if snapshot is None:
             snapshot = store.snapshots.get()
         elif callable(snapshot):
             snapshot = snapshot()
-        try:
-            due = published_content.proof(wait, snapshot) is not None
-        except ValueError:
-            return result("unknown", "snapshot_unavailable")
-        if (not due and holder is not None and writer_roles == {holder}
-                and published_content.subscribed(store.wait_settings(), "sole_writer_actionable")):
-            self_resolvable = "sole_writer_code_change"
-        return result("due" if due else "pending", "condition_met" if due else "condition_pending")
+        sole = published_content.subscribed(store.wait_settings(), "sole_writer_actionable")
+        state, reason, self_resolvable = published_content.witness(
+            wait, snapshot, holder=holder, writer_roles=writer_roles, sole_writer_actionable=sole)
+        return result(state, reason)
     except MissingPublicationPrerequisite:
         return result("unknown", "publication_prerequisite_missing")
     except MissingPublicationReceipt:

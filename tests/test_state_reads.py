@@ -89,7 +89,7 @@ class StateReadTests(Fixture):
         other = self.create("other")
         for item, actor in ((owned, "worker"), (other, "searcher")):
             self.project.work_items.transition(item, expected_rev=1, status="doing", actor=actor)
-        with patch.object(self.project.work_items, "_published_digest", return_value="a" * 64):
+        with patch.object(self.project.work_items.snapshots, "get", return_value={"id": "b" * 64, "code_digest": "a" * 64}):
             self.project.work_items.transition(owned, expected_rev=2, status="blocked", actor="worker",
                                                wait={"kind": "code_change"})
         ctx = self.reader()

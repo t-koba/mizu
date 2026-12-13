@@ -42,3 +42,29 @@ def proof(wait, snapshot):
         return None
     return {"kind": "due", "evidence": {"snapshot_id": snapshot_field(snapshot, "id"),
                                        "code_digest": code}}
+
+def register(wait, *, settings, baseline):
+    """Fresh request: policy plus trusted baseline (lazy snapshots.get under lock)."""
+    if not isinstance(wait, dict) or wait.get("kind") != KIND:
+        raise Denied(f"Unsupported wait; supported kinds: {KIND}")
+    if set(wait) - {"kind"}:
+        raise Denied("A code_change wait takes no fields")
+    if not subscribed(settings, "register"):
+        raise Denied("Published-content change registration is not subscribed")
+    try:
+        snapshot = baseline()
+        code = snapshot_field(snapshot)
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise Denied("A code_change wait needs a published snapshot baseline") from None
+    return {"kind": KIND, "digest": code}
+
+
+def witness(wait, snapshot, *, holder=None, writer_roles=None, sole_writer_actionable=False):
+    """Pure ready projection: (state, reason, self_resolvable)."""
+    try:
+        due = proof(wait, snapshot) is not None
+    except ValueError:
+        return ("unknown", "snapshot_unavailable", None)
+    if not due and holder is not None and writer_roles == {holder} and sole_writer_actionable:
+        return ("pending", "condition_pending", "sole_writer_code_change")
+    return ("due" if due else "pending", "condition_met" if due else "condition_pending", None)

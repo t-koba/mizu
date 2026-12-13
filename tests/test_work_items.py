@@ -85,7 +85,7 @@ class WorkItemTests(Fixture):
         self.bind(historical)
         current_snapshot = self.snapshot("valid")
         self.bind(current_snapshot, expected_rev=3)
-        with patch.object(self.store, "_published_digest", return_value="a" * 64):
+        with patch.object(self.store.snapshots, "get", return_value={"id": "b" * 64, "code_digest": "a" * 64}):
             blocked = self.change("blocked", expected_rev=4, wait={"kind": "code_change"})
         readers = self.status_readers()
         with patch("mizu.work_item_waits.now", return_value="2030-01-01T00:00:00+00:00"):

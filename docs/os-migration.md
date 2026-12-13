@@ -49,19 +49,20 @@ Transferred (shipped runtime, authoritative):
   records to `work_history`. The ledger is a derived index. Native transition
   validation still applies; the rehearsal `work` queue is not the writer.
 
-- Published-content subscriptions: a `work_history` revision carries the
-  baseline; a proof-bearing successor refers to that exact request. The
+- Published-content subscriptions: `published_content` owns the `code_change`
+  request (`register`: policy plus trusted baseline under lock) and its pure
+  ready witness (pending/due, sole-writer, unknown on missing evidence). A
+  `work_history` revision carries the baseline; a proof-bearing successor
+  refers to that exact request. The
   [project declaration](configuration.md#work-item-wait-resolution) controls
-  registration, automatic reopening and sole-writer actionability. A holder
-  can resume pending work directly without claiming that content changed.
-  The subscription compares the stored `code_change` digest with a selected
-  snapshot. A match is pending; a change requires exact snapshot ID and code
-  digest evidence. Unavailable evidence is unknown, never a reason to reopen.
+  registration, automatic reopening and sole-writer actionability. A match is
+  pending; a change needs exact snapshot ID and code digest evidence.
+  Unavailable evidence is unknown, never a reason to reopen.
 
-Still native: snapshot selection and retention, readiness projection and the
-lifecycle writer. Discovery shares one lazy observation; transition rechecks
-under lock. Replay checks the recorded snapshot binding, not current policy
-or head. Other wait predicates and proof producers remain native.
+Still native: snapshot selection and retention, wait orchestration (one lazy
+observation, locked recheck, result envelope) and the lifecycle writer.
+Replay checks the recorded binding, not current policy or head. Other wait
+predicates and proof producers remain native.
 
 ## Why
 

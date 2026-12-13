@@ -31,7 +31,7 @@ from . import published_content
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
-from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
+from .work_item_waits import (split_wait, stored_wait, liveness, blocked_start,
                               blocked_age, ci_wait_identity,
                               current_snapshot_once, visible_to_role)
 from .work_item_resolution import MAX_RESOLUTION_BYTES
@@ -560,29 +560,19 @@ class WorkItems:
         if not isinstance(value, dict):
             raise Denied("Blocked work items require a structured wait")
         kind = value.get("kind")
+        if kind not in ("proposal_merged", "ci", "publication_ci"):
+            return stored_wait(value)
+        raw, pins = split_wait(value)
         if kind == "proposal_merged":
             from .proposal_waits import normalize
-            refs = validate_refs(value.get("smoke_refs", []))
-            raw = {k: v for k, v in value.items() if k != "smoke_refs"}
             result = normalize(self, raw, stored=True)
-            return {**result, "smoke_refs": refs} if "smoke_refs" in value else result
-        if kind in ("ci", "publication_ci"):
-            refs = validate_refs(value.get("smoke_refs", []))
-            raw = {k: v for k, v in value.items() if k != "smoke_refs"}
-            if kind == "publication_ci":
-                from .ci_waits import normalize_publication
-                result = normalize_publication(raw, snapshots=self.snapshots, stored=True)
-            else:
-                from .ci_waits import normalize
-                result = normalize(self.root, raw, stored=True)
-            return {**result, "smoke_refs": refs} if "smoke_refs" in value else result
-        return stored_wait(value)
-
-    def _published_digest(self) -> str:
-        """Current published code digest: the baseline of a new code_change wait."""
-        if not published_content.subscribed(self.wait_settings(), "register"):
-            raise Denied("Published-content change registration is not subscribed")
-        return published_content.snapshot_field(self.snapshots.get())
+        elif kind == "publication_ci":
+            from .ci_waits import normalize_publication
+            result = normalize_publication(raw, snapshots=self.snapshots, stored=True)
+        else:
+            from .ci_waits import normalize
+            result = normalize(self.root, raw, stored=True)
+        return {**result, **pins}
 
     def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
         """Replay the explicit binding, without consulting mutable history/config."""
@@ -1895,38 +1885,35 @@ class WorkItems:
             if wait is not None:
                 if status not in ("blocked", "doing"):
                     raise Denied("Only blocked or doing work items carry waits")
-                if isinstance(wait, dict) and wait.get("kind") in ("ci", "publication_ci"):
+                raw, pins = split_wait(wait)
+                kind = raw.get("kind")
+                if kind in ("ci", "publication_ci"):
                     if not self.vcs.get("poll_enabled") or not self.vcs.get("command"):
                         raise Denied("CI waits require automatic VCS polling and an adapter")
-                    raw_wait = {k: v for k, v in wait.items() if k != "smoke_refs"}
-                    if wait["kind"] == "publication_ci":
+                    if kind == "publication_ci":
                         from .ci_waits import normalize_publication
-                        registered = normalize_publication(raw_wait, snapshots=self.snapshots,
-                                                           branch=self.vcs.get("ci_branch"))
+                        registered = normalize_publication(
+                            raw, snapshots=self.snapshots, branch=self.vcs.get("ci_branch"))
                     else:
                         from .ci_waits import normalize
-                        registered = normalize(self.root, raw_wait)
-                    if "smoke_refs" in wait:
-                        registered["smoke_refs"] = validate_refs(wait["smoke_refs"])
-                elif isinstance(wait, dict) and wait.get("kind") == "proposal_merged":
+                        registered = normalize(self.root, raw)
+                elif kind == "proposal_merged":
                     if (not self.vcs.get("poll_enabled")
                             or not self.vcs.get("poll_proposals_enabled")
                             or not self.vcs.get("command")):
                         raise Denied("Proposal waits require proposal polling, an adapter and a queue")
                     from .proposal_waits import normalize
-                    registered = normalize(self, {k: v for k, v in wait.items()
-                                                  if k != "smoke_refs"})
-                    if "smoke_refs" in wait:
-                        registered["smoke_refs"] = validate_refs(wait["smoke_refs"])
-                elif isinstance(wait, dict) and wait.get("kind") == "object_resolved":
+                    registered = normalize(self, raw)
+                elif kind == "object_resolved":
                     from .object_waits import normalize, require_acyclic
-                    refs = validate_refs(wait.get("smoke_refs", []))
-                    registered = normalize({k: v for k, v in wait.items() if k != "smoke_refs"})
+                    registered = normalize(raw)
                     require_acyclic(self, item_id, registered["subject"])
-                    if "smoke_refs" in wait:
-                        registered["smoke_refs"] = refs
+                elif kind == published_content.KIND:
+                    registered = published_content.register(
+                        raw, settings=self.wait_settings(), baseline=self.snapshots.get)
                 else:
-                    registered = normalize_wait(wait, self._published_digest)
+                    raise Denied("Unsupported wait kind")
+                registered = {**registered, **pins}
             verification = None
             verification_scope = None
             delivered_tree = None
