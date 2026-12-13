@@ -37,7 +37,7 @@ from pathlib import Path
 from . import lineage
 from .config import CiRequestEvidence
 from .errors import Busy, Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, lock, safe_read, sync_dir
+from .fs import canonical, digest, lock, safe_read, sync_dir
 
 #: Any of these means a reference could not be established: pin, never delete.
 UNCERTAIN = (Denied, LimitExceeded, OSError, ValueError, TypeError,
@@ -148,61 +148,34 @@ def _ci_requests(project_root: Path, policy, publication_ids):
         raise Uncertain from exc
 
 
-def _waits(items, policy):
-    """Pending work-item wait references as (kind, value) pairs."""
-    limit = min(100, policy.record_limit)
-    cursor, seen, refs = None, 0, set()
+def _work_item_refs(items, policy, candidates):
+    """Collect replay pins and live ancestry anchors in one validated pass.
+
+    Don't page the ledger: rebuilding it could wait for queues.lock under
+    publication.lock. Direct history reads refuse pending operations.
+    """
+    from .work_item_retirement import project
+    pinned, anchors, remaining = set(), set(), policy.record_limit
     try:
-        while True:
-            page = items.page_open_readonly(cursor=cursor, limit=limit)
-            for row in page["items"]:
-                wait = row.get("wait")
-                if not isinstance(wait, dict):
-                    continue
-                kind = wait.get("kind")
-                if kind == "ci":
-                    publication_id = wait.get("publication_id")
-                    if isinstance(publication_id, str) and DIGEST.fullmatch(publication_id):
-                        refs.add(("id", publication_id))
-                elif kind == "publication_ci":
-                    branch, code_digest = wait.get("branch"), wait.get("code_digest")
-                    if (isinstance(branch, str) and isinstance(code_digest, str)
-                            and DIGEST.fullmatch(code_digest)):
-                        refs.add(("snapshot", (branch, code_digest, wait["snapshot_id"])))
-                elif kind == "proposal_merged":
-                    # Stored proposal waits revalidate their exact receipt on
-                    # every transition replay, like ci waits do.
-                    publication_id = wait.get("publication_id")
-                    if isinstance(publication_id, str) and DIGEST.fullmatch(publication_id):
-                        refs.add(("id", publication_id))
-            seen += len(page["items"])
-            if not page["truncated"]:
-                return refs
-            if seen >= policy.record_limit or not page["next_cursor"]:
+        for item_id, _, revisions in items._iter_items(
+                recover=False, name_limit=policy.name_processing_limit):
+            remaining -= 1 + len(revisions)  # seed and ordinary revisions
+            if remaining < 0:
                 raise Uncertain
-            cursor = page["next_cursor"]
-    except UNCERTAIN as exc:
+            retirement = {}
+            for current in items._iter_chain(item_id, history_revisions=revisions,
+                                             retirement=retirement):
+                evidence = (current.get("wait_resolution") or {}).get("evidence")
+                for value in (current.get("wait"), evidence):
+                    if isinstance(value, dict) and value.get("publication_id") in candidates:
+                        pinned.add(value["publication_id"])
+            live = project(current, retirement["record"])
+            wait = live.get("wait") or {}
+            if live["status"] in ("doing", "blocked") and wait.get("kind") == "publication_ci":
+                anchors.add((wait["branch"], wait["code_digest"], wait["snapshot_id"]))
+    except (Busy, *UNCERTAIN) as exc:
         raise Uncertain from exc
-
-
-def _history_receipts(items, policy, candidates):
-    """Exact receipts still named by replayable work-item history."""
-    pinned, read = set(), 0
-    for item_id, _, revisions in items._iter_items(recover=False, name_limit=policy.name_processing_limit):
-        for record in items._iter_chain(item_id, history_revisions=revisions):
-            read += 1
-            if read > policy.record_limit:
-                raise Uncertain
-            wait = record.get("wait")
-            evidence = (record.get("wait_resolution") or {}).get("evidence")
-            for value in (wait, evidence):
-                publication_id = (value.get("publication_id")
-                                  if isinstance(value, dict) else None)
-                if publication_id in candidates:
-                    pinned.add(publication_id)
-                    if pinned == candidates:
-                        return pinned
-    return pinned
+    return pinned, anchors
 
 
 def _candidates(store, policy, entries, incoming):
@@ -298,17 +271,18 @@ def _references(store, policy, candidates):
     pinned.update(_ci_requests(project_root, policy,
                                [candidate["id"] for candidate in candidates]))
 
-    wait_keys, anchors, checkers = set(), {}, {}
+    history_candidates = {candidate["id"] for candidate in candidates} - pinned
+    if not history_candidates:
+        return pinned
     items = WorkItems(project_root, snapshots, Ledger(project_root),
                       queues={HISTORY_QUEUE: _HISTORY_DECL},
                       publication_evidence=policy)
-    for kind, value in _waits(items, policy):
-        if kind == "id":
-            pinned.add(value)
-        else:
-            branch, code_digest, sid = value
-            wait_keys.add((branch, code_digest))
-            anchors.setdefault(branch, set()).add(sid)
+    historical, live_anchors = _work_item_refs(items, policy, history_candidates)
+    pinned.update(historical)
+    wait_keys, anchors, checkers = set(), {}, {}
+    for branch, code_digest, sid in live_anchors:
+        wait_keys.add((branch, code_digest))
+        anchors.setdefault(branch, set()).add(sid)
     for candidate in candidates:
         record = candidate["record"] or {}
         if "snapshot_id" not in record:
@@ -329,16 +303,6 @@ def _references(store, policy, candidates):
     # Do not manufacture uniqueness by retiring another receipt of a wait's key.
     pinned.update(candidate["id"] for candidate in candidates
                   if (candidate["entry"]["branch"], candidate["entry"]["code_digest"]) in wait_keys)
-
-    history_candidates = {candidate["id"] for candidate in candidates
-                          if candidate["id"] not in pinned}
-    if history_candidates:
-        try:
-            pinned.update(_history_receipts(items, policy, history_candidates))
-        except (Busy, Uncertain, *UNCERTAIN):
-            # If bounded history discovery cannot prove non-reference, do not
-            # retire any receipt it might still name.
-            pinned.update(history_candidates)
 
     target = _project_lineage_target(project_root)
     if target is not None:
