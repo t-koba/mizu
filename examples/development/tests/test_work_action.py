@@ -2431,7 +2431,9 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(request, scope="other", reason="change"))
 
     def test_doing_update_refuses_other_wait(self):
-        item, request = self.imported_work("doing", wait=dict(kind="code_change"))
+        target = self.import_chain("open", key="other-target")[0]
+        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=target))
+        item, request = self.imported_work("doing", wait=wait)
         self.assert_import_refused(request)
         self.assert_import_refused(dict(request, action="resolve"))
         # A direct queue append must not make the same successor readable.
@@ -2442,21 +2444,30 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(action="read", item=item))
 
     def test_installed_sealed_deadline_resume(self):
+        self.check_held_resume(dict(kind="deadline", at="2020-01-01T00:00:00+00:00"))
+
+    def test_installed_sealed_code_change_resume(self):
+        self.check_held_resume(dict(kind="code_change"))
+
+    def check_held_resume(self, wait):
         from mizu.work_item_resolution import observe
         from mizu.work_item_waits import liveness
 
         pin = "cd" * 16
         self.smoke_pair(pin)
-        wait = dict(kind="deadline", at="2020-01-01T00:00:00+00:00")
         item, request = self.imported_work("doing", wait=wait, smoke_refs=[pin])
         native = self.project.work_items
         current = native.get(item)
         snapshot = self.project.snapshots.get()
-        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"], "due")
+        deadline = wait["kind"] == "deadline"
+        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"],
+                         "due" if deadline else "pending")
         self.assertIsNone(observe(native, current))
         catalog = self.catalog()
-        for at, total in (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)):
-            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at)
+        times = (("2019-12-31T23:59:59+00:00", 0), (wait["at"], 1)) if deadline else ((None, 0),)
+        for at, total in times:
+            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=at,
+                                             current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
             self.assertEqual((ready["coverage_complete"], ready["total"]), (True, total))
 
         missing = dict(action="doing", item=item, expected_rev=2)

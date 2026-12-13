@@ -317,10 +317,12 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
 
 SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
+SEALED_DOING_RESUMES = ("deadline", "code_change")
+
 
 def sealed_overlay(status, wait):
     if (_normalized_wait(wait) != wait or not (
-            (status == "doing" and wait["kind"] == "deadline")
+            (status == "doing" and wait["kind"] in SEALED_DOING_RESUMES)
             or (status == "blocked" and wait["kind"] in SEALED_RESOLUTIONS))):
         raise ConversionError("invalid sealed wait overlay")
     return status, canonical(wait).decode().removesuffix("\n")
@@ -405,7 +407,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     if seal_event is not None and "wait" in previous:
         overlay = sealed_overlay(previous["status"], previous["wait"])
         if scope is not None and scope != previous.get("scope"):
-            raise ConversionError("sealed deadline resume preserves scope")
+            raise ConversionError("sealed doing resume preserves scope")
 
     record = {
         "title": previous["title"],

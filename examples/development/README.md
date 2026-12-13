@@ -712,10 +712,10 @@ nothing here specially.
   a blocked import. Unheld open and worker-held doing imports without waits
   accept `doing`. Without a wait, worker-held doing imports also accept
   `bind` or, if already bound, direct verified-snapshot `done` without
-  inline attestation. With a wait, only the worker holding a doing deadline
-  can resume: use `doing` with unchanged scope and `expected_event` set to
-  the wait overlay, not its same-revision transition. The deadline affects
-  readiness, not permission to resume. Resume clears it without `resolve`.
+  inline attestation. For a held `doing` deadline or code-change wait,
+  resume with `doing` at unchanged scope and pin `expected_event` to the
+  wait overlay, not its same-revision transition. Pending or due, the wait
+  clears without `resolve`.
   For worker-held blocked `code_change` or `object_resolved` imports, use
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.
@@ -725,8 +725,8 @@ nothing here specially.
   `done` requires completion from `doing` or `blocked` with a matching delivery
   and retained passing snapshot on resolution and replay.
   An exact retry at `open` returns the same event; claim it with `doing` and
-  continue normally. A `doing` code-change wait permits neither resume nor
-  resolution. Updating held work uses its existing slot and carries the delivery
+  continue normally. A `blocked` code-change wait only resolves; it never
+  resumes. Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
   match the current completion and repair catalog retirement. `doing` and `bind` retries
