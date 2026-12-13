@@ -3478,7 +3478,7 @@ The generation binds semantic unit-opening inputs, captured once per unit and re
 ## Project metadata
 
 `projects/NAME/PROJECT.md` is the human goal. `project.toml` has `roles`,
-repeatable `verify` command strings, optional `attributes`, `work_item_wait_resolution`, `published_content_change`, per-project `vcs`, `acceptance`, and an optional `recorded_batches` table
+repeatable `verify` command strings, optional `attributes`, `work_item_wait_resolution`, `published_content_change`, `published_snapshot_identity_change`, per-project `vcs`, `acceptance`, and an optional `recorded_batches` table
 of operator-owned named custom batches. These are outside the workspace and
 are not exposed as writable model tools. Alter them as operator while paused.
 
@@ -3533,12 +3533,22 @@ work_item_wait_resolution = "reopen" # alternative: "manual"
 register = true
 reopen = true
 sole_writer_actionable = true
+
+[published_snapshot_identity_change]
+register = false
+reopen = false
+sole_writer_actionable = false
 ```
 
 Omitting `published_content_change` keeps all three actions enabled for new
 and existing projects. To opt out of any action, supply all three booleans
-and set that flag to `false`. Global `manual` overrides `reopen`. These flags
-never change live wait truth, historical proofs or manual transitions.
+and set that flag to `false`. `published_snapshot_identity_change` is a
+second opt-in subscription with the same three booleans but disabled by
+default: omitting it disables new registrations and automatic reopening.
+To opt in, supply all three booleans (for example all `true`). Global
+`manual` overrides every per-tag `reopen`. These flags never change live
+wait truth, historical proofs or manual transitions; replay uses the recorded
+binding, never current flags.
 
 Under `reopen`, admission and dispatch reconcile an assigned writer's own
 held waits before capturing queue inputs. The writer needs `work_order`,
@@ -3564,6 +3574,10 @@ locks and revision CAS. Supported resolutions are:
   `digest` (replay checks the exact recorded snapshot). `register` permits
   new waits, `reopen` permits automatic resolution and `sole_writer_actionable`
   lets a sole writer act on its own pending wait.
+- `snapshot_identity`: the current published snapshot id differs from the
+  stored `snapshot_id`, even when the code digest is unchanged. As with
+  `code_change`, supply only the kind (plus optional `smoke_refs`); the host
+  captures the baseline under the publication lock.
 - `publication_ci`: a retained, strict descendant of both the bound delivery
   snapshot and the pinned wait snapshot has a different code digest from both,
   with exactly one validated retained publication receipt on the wait's pinned

@@ -27,7 +27,7 @@ import re
 import stat
 from pathlib import Path
 
-from . import published_content
+from mizu_development import published_waits
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
@@ -556,7 +556,7 @@ class WorkItems:
         return revisions
 
     def _stored_wait(self, value) -> dict:
-        """Validate normalized waits without rebasing stored code-change evidence."""
+        """Validate normalized waits without rebasing stored wait evidence."""
         if not isinstance(value, dict):
             raise Denied("Blocked work items require a structured wait")
         kind = value.get("kind")
@@ -1183,7 +1183,7 @@ class WorkItems:
         releasers; they never imply completion. Pending waits only their holder can release stay in the holder's page
         as exact blocked rows with their wait and wait_liveness
         (``self_resolvable`` witness), without satisfying the registered wait.
-        Code-change authority comes from writer_roles or the configured lookup.
+        Sole-writer authority comes from writer_roles or the configured lookup.
         CI holder-only readiness requires the independent requester grant and
         fresh exact local absence evidence. Otherwise CI waits are ready
         only from their validated terminal route, independent of event ack.
@@ -1781,7 +1781,7 @@ class WorkItems:
         holder attestation instead records a bounded inline attachment. A doing
         transition carrying snapshot_id records that delivery binding (event
         snapshot_id stays null); done carrying snapshot_id must equal it.
-        Delivery binding and a code_change baseline validate retained
+        Delivery binding and a published-wait baseline validate retained
         membership under publication.lock
         and the owning project's record lock. Completion
         copies valid embedded proof or
@@ -1809,7 +1809,7 @@ class WorkItems:
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
-                            and wait.get("kind") in ("publication_ci", published_content.KIND))
+                            and wait.get("kind") in ("publication_ci", *published_waits.TABLE))
         # Peek at the target alone before locking: a held CI waiter needs an
         # adapter answer, and that answer must be gathered without records.lock.
         # The peek never scans other items or repairs the index. An unavailable
@@ -1908,9 +1908,9 @@ class WorkItems:
                     from .object_waits import normalize, require_acyclic
                     registered = normalize(raw)
                     require_acyclic(self, item_id, registered["subject"])
-                elif kind == published_content.KIND:
-                    registered = published_content.register(
-                        raw, settings=self.wait_settings(), baseline=self.snapshots.get)
+                elif isinstance(kind, str) and kind in published_waits.TABLE:
+                    registered = published_waits.register(
+                        raw, settings=self.wait_settings(), snapshots=self.snapshots)
                 else:
                     raise Denied("Unsupported wait kind")
                 registered = {**registered, **pins}

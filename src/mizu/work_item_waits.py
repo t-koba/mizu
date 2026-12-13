@@ -4,13 +4,13 @@ from __future__ import annotations
 import datetime as dt
 from functools import cache
 
-from . import published_content
+from mizu_development import published_waits
 from .errors import (Busy, ConfigError, Denied, LimitExceeded,
                      MissingPublicationPrerequisite, MissingPublicationReceipt)
 from .smoke_refs import validate_refs
 from .fs import canonical, digest, now
 
-EVALUATED_KINDS = frozenset({published_content.KIND, "ci", "publication_ci",
+EVALUATED_KINDS = frozenset({*published_waits.TABLE, "ci", "publication_ci",
                              "object_resolved", "proposal_merged"})
 
 
@@ -74,8 +74,8 @@ def _stored_wait(value) -> dict:
     if kind == "object_resolved" and evaluated(value):
         from .object_waits import normalize
         return normalize(value)
-    if kind == published_content.KIND:
-        return published_content.stored(value)
+    if kind in published_waits.TABLE:
+        return published_waits.stored(value)
     if not evaluated(value):
         try:
             if len(canonical(value)) > MAX_INERT_WAIT_BYTES:
@@ -215,15 +215,14 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             from .object_waits import work_item_state
             state, reason = work_item_state(store, wait["subject"])
             return result(state, reason)
-        if kind != published_content.KIND:
+        if kind not in published_waits.TABLE:
             return result("unknown", "unsupported_wait")
         if snapshot is None:
             snapshot = store.snapshots.get()
         elif callable(snapshot):
             snapshot = snapshot()
-        sole = published_content.subscribed(store.wait_settings(), "sole_writer_actionable")
-        state, reason, self_resolvable = published_content.witness(
-            wait, snapshot, holder=holder, writer_roles=writer_roles, sole_writer_actionable=sole)
+        state, reason, self_resolvable = published_waits.witness(
+            wait, snapshot, holder=holder, writer_roles=writer_roles, settings=store.wait_settings())
         return result(state, reason)
     except MissingPublicationPrerequisite:
         return result("unknown", "publication_prerequisite_missing")

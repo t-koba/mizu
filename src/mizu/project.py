@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from . import published_content
+from mizu_development import published_waits
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -170,7 +170,7 @@ class ProjectSettings:
         except ConfigError:
             self._clear_settings()
             raise
-        settings.setdefault(published_content.SETTING, published_content.DEFAULT.copy())
+        published_waits.apply_defaults(settings)
         self.settings = settings
         self.roles = roles
         self.verify = verify
@@ -505,10 +505,10 @@ def check_project_settings(
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
                     "ci_acceptance", "acceptance", "work_item_wait_resolution",
-                    published_content.SETTING}, "project")
+                    *published_waits.PROJECT_KEYS}, "project")
     if settings.get("work_item_wait_resolution", "reopen") not in ("reopen", "manual"):
         raise ConfigError("project.work_item_wait_resolution must be reopen or manual")
-    published_content.validate(settings)
+    published_waits.validate(settings)
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")

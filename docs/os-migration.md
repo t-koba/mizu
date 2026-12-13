@@ -43,29 +43,29 @@ Transferred (shipped runtime, authoritative):
 
 - Wait-resolution delivery: [holder queues](configuration.md#work-item-wait-resolution)
   replace progress receipts and the separate proof wake. Admission and dispatch
-  still use native wait proof producers.
+  still initiate reconciliation in the host.
 
 - Revision persistence: the host appends seeds, transitions and retirement
   records to `work_history`. The ledger is a derived index. Native transition
   validation still applies; the rehearsal `work` queue is not the writer.
 
-Next transfer: published-content subscriptions (still native).
+Published subscriptions (partial transfer):
 
-`work_history` stores the baseline and links a proof-bearing successor to
-its request. Holder queues deliver the result. Neither decides whether to
-reopen. The [project flags](configuration.md#work-item-wait-resolution)
-configure native `code_change` registration, automatic reopening and
-sole-writer readiness. `src/mizu/published_content.py` implements the
-predicate; native admission still initiates reconciliation.
+- Packaging and installation include
+  `src/mizu_development` alongside `src/mizu`. The host statically imports
+  `published_waits` from the release, not a project workspace. Its format
+  table defines `code_change` and opt-in `snapshot_identity`; development
+  policy handles registration, subscriptions and readiness witnesses.
+  Proof and replay use the recorded binding independently of current flags.
+  Native orchestration still selects eligible holders, applies the manual
+  veto, authenticates snapshots, projects readiness and rechecks under lock
+  before appending a revision and delivering its notice.
 
-Move the decision to a shipped development handler over those same requests
-and authenticated publication facts. It must catch up after restart, leave
-missing observations unknown, distinguish manual resumption from proof, and
-revalidate the selected head and request at commit. Replay uses the recorded
-binding, never the latest head or current flags. At that switch delete the
-native subscription module and its branches in registration, wait projection,
-proof production, replay and admission. Keep one writer, not a second copy of
-the request in a driver queue.
+Next transfer: move holder selection and reconciliation out of admission.
+A statically linked policy is not yet an independently configured queue
+consumer. Keep restart catch-up, the locked request and publication recheck,
+and one writer for the referring successor. Lifecycle and completion remain
+native.
 
 ## Why
 
@@ -224,10 +224,11 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
 - `work_item_wait_resolution`: for the same eligible holder and proven wait,
   `reopen` (default) records evidence and preserves holder and scope; `manual`
   leaves the item blocked for holder action. Reads, wakes, delivery and
-  acknowledgement alone never transition work. The project’s `published_content_change`
-  subscription (omitted defaults to all true) controls registration, automatic
-  reopening and sole-writer actionability, never the meaning of a stored
-  `code_change` wait or proof.
+  acknowledgement alone never transition work. The project’s
+  `published_content_change` subscription (omitted defaults to all true) and
+  the opt-in `published_snapshot_identity_change` subscription (omitted
+  defaults to all false) control registration, automatic reopening and
+  sole-writer actionability, never the meaning of a stored wait or proof.
 - CI and proposal registration, dispatch coverage, observation, exact holder
   admission and result delivery, including publication supersession and
   configured strict-descendant proofs. Preserve terminal subscription filters,

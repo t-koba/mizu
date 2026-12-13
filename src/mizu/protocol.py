@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import published_content
+from mizu_development import published_waits
 from . import reviews
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -244,7 +244,7 @@ SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 
 #: Work-item wait arguments; store-side normalization validates each kind.
 WORK_ITEM_WAIT_SCHEMA = obj({
-    "kind": {"type": "string", "enum": [published_content.KIND, "object_resolved", "ci",
+    "kind": {"type": "string", "enum": [*published_waits.TABLE, "object_resolved", "ci",
                                                  "publication_ci", "proposal_merged"]},
     "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},
@@ -533,7 +533,8 @@ DEFINITIONS = {
                               "finish verification.\n\n"
                               "Choose a condition: new transitions to blocked may carry a supported "
                               "observable wait or omit it. "
-                              "Use code_change when subscribed, or a work-item or CI wait below. "
+                              f"Use a subscribed published wait ({published_waits.TOOL_HELP}) "
+                              "or a work-item or CI wait below. "
                               "For a terminal or impossible wait, move to "
                               "open with a reason before renewing it or moving through doing to "
                               "register another; terminal completion or drop still requires its own "
@@ -555,7 +556,7 @@ DEFINITIONS = {
                               "can prove refusal with a reason or supersession by an exact retained "
                               "snapshot; terminal receipt-route evidence wakes the holder without "
                               "changing status. Project work_item_wait_resolution policy can reopen "
-                              "due object waits, subscribed published-content (code_change) waits "
+                              "due object waits, subscribed published waits "
                               "or publication waits superseded by an "
                               "exact retained descendant publication, keeping the holder and "
                               "recording proof. Reopening does not infer a CI result.\n\n"

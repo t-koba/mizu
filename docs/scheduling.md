@@ -239,7 +239,8 @@ run-level wait expiry and scheduled dispatch remain independent. Historical
 are no longer emitted or timer authority. No FIFO, affinity, CI-red or
 check-job policy changes here.
 
-A held `code_change` wait is holder-only when its holder is the only
+A held `code_change` or `snapshot_identity` wait is holder-only when
+`sole_writer_actionable` is enabled for that kind and its holder is the only
 project-assigned `workspace = "write"` role with an independent dispatch route
 (`event_wakes`, `daemon`, `interval_seconds` or `calendar`). A delegated-only
 second writer does not make the wait external. In that case a pending blocked
@@ -418,7 +419,7 @@ floored to integer seconds, clamps future timestamps to zero and saturates at
 produce JSON null, never a fabricated age. Age is display-only and does not
 prioritize admission.
 
-A blocked item with a satisfied `code_change`,
+A blocked item with a satisfied `code_change`, `snapshot_identity`,
 `object_resolved`, or `dependency` wait re-enters `ready_work` for reassessment.
 Imported blocked seeds may start unheld with one of these waits, with the wait
 recorded in the immutable seed. No per-task transition or wait registration
@@ -512,7 +513,8 @@ or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
 item retain `receipt_bound`; status scans have the current item and validate its
 exact route. The local liveness classifier reports `self_resolvable` as
-`sole_writer_code_change` (a sole writer’s pending code-change wait with
+`sole_writer_code_change` or `sole_writer_snapshot_identity` (a sole writer’s
+pending published wait with
 `sole_writer_actionable` enabled) or `sole_requester_ci`
 on the exact blocked row. Status keeps those rows in the blocked view with
 unchanged counts. The witness does not change the stored wait
@@ -574,7 +576,7 @@ their existing meaning. Object-question waits use the authenticated answer route
 ### Externality of a blocker
 
 A structured wait observes recorded state; it does not prove that an outside
-actor caused the condition. In particular, `code_change`, `object_resolved`,
+actor caused the condition. In particular, `code_change`, `snapshot_identity`, `object_resolved`,
 and `dependency` do not attest who produced the code change or resolution, and
 a dependency's `recipient` does not assign the task or restrict who may satisfy
 its condition. The task author should use `blocked` only when its condition is

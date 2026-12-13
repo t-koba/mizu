@@ -10,6 +10,8 @@
 # Omitted published_content_change defaults to all three actions enabled:
 # published_content_change = { register = true, reopen = true, sole_writer_actionable = true }
 # Set any flag to false while paused to opt out; global "manual" still overrides reopen.
+# Opt-in snapshot-identity waits stay disabled when omitted; set all three true to subscribe:
+# published_snapshot_identity_change = { register = true, reopen = true, sole_writer_actionable = true }
 data_dir = "~/.local/state/mizu"
 timezone = "UTC"
 # Default consulted role when the caller names none.

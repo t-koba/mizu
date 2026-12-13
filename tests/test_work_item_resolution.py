@@ -291,6 +291,39 @@ class WaitResolutionTests(Fixture):
                                         actor='worker', reason='Resume')
         self.assertIsNone(resumed['wait'])
 
+    def test_same_content_publication_resolves_only_opted_in_identity(self):
+        path = self.project.root / 'project.toml'
+        original = path.read_text()
+        with patch.object(self.store.snapshots, 'get', side_effect=AssertionError('early capture')):
+            with self.assertRaisesRegex(Denied, 'not subscribed'):
+                self.block('identity', 'snapshot_identity')
+        path.write_text(original + '\n[published_snapshot_identity_change]\n'
+                        'register = true\nreopen = true\nsole_writer_actionable = true\n')
+        self.project.refresh_settings()
+        before = self.snapshot()
+        identity = self.block('identity', 'snapshot_identity')
+        self.assertEqual(identity['wait'], {'kind': 'snapshot_identity', 'snapshot_id': before['id']})
+        ready, = self.store.page_ready(role_name='worker', writer_roles={'worker'})['items']
+        self.assertEqual(ready['wait_liveness']['self_resolvable'], 'sole_writer_snapshot_identity')
+        content = self.block()
+        after = self.snapshot()
+        self.assertNotEqual(before['id'], after['id'])
+        self.assertEqual(before['code_digest'], after['code_digest'])
+        ready, = self.store.page_ready(role_name='worker', writer_roles=set())['items']
+        self.assertEqual(ready['id'], identity['id'])
+        self.assertEqual(self.reconcile(), 1)
+        self.assertEqual(self.store.get(content['id']), content)
+        opened = self.store.get(identity['id'])
+        self.assertEqual(opened['wait_resolution']['evidence'],
+                         {'snapshot_id': after['id'], 'code_digest': before['code_digest']})
+        path.write_text(original)
+        self.snapshot('later')
+        fresh = Project(self.config, 'sample')
+        self.assertEqual(fresh.work_items.explain(identity['id'])['history'][-1], opened)
+        self.assertTrue(queue_facts.due(fresh, 'worker'))
+        from mizu.storage import _work_item_references
+        self.assertIn(after['id'], _work_item_references(fresh)[0])
+
     def test_due_code_change_records_exact_proof_and_preserves_history_scope_and_holder(self):
         item = self.block()
         original = canonical(item)

@@ -766,7 +766,7 @@ item's status or holder.
 
 ### Reopen a blocked item whose wait kind was retired
 
-The product evaluates only `deadline`, `code_change`, `ci`,
+The product evaluates only `code_change`, `snapshot_identity`, `ci`,
 `publication_ci`, `object_resolved`, and `proposal_merged` waits on work items.
 A blocked item whose stored wait names a removed kind (`insight_decided`,
 `dependency`, `record_closed`, or `object_resolved` on an insight or record)
