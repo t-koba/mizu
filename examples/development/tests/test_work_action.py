@@ -2191,7 +2191,7 @@ print((root / 'response').read_text())
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
     def import_chain(self, status="open", *, complete=True, leftover=False, smoke_refs=None,
-                     actor="worker", wait=None, bind=False, key="ab" * 16):
+                     actor="worker", wait=None, bind=False, key="ab" * 16, auto_reopen=False):
         native, store = self.project.work_items, self.project.kernel_queues
         seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
         item = seed["record"]["work_item"]["id"]
@@ -2206,6 +2206,12 @@ print((root / 'response').read_text())
         if status == "done":
             native.transition(item, expected_rev=3, status="done", actor=actor,
                               snapshot_id=self.project.snapshots.get()["id"], reason="finished")
+        if auto_reopen:
+            from mizu.work_item_resolution import reconcile
+            self.project.snapshots.publish(self.changed_snapshot())
+            reconcile(self.project, actor, limit=1)
+            self.assertEqual(native.get(item)["holder"], actor)
+            self.assertIn("wait_resolution", native.get(item))
         _, plan = convert_work.chain_plan(self.project.root, item, convert_work.declaration())
         if leftover:
             store.append("work", plan[0]["body"], "host",
@@ -2240,7 +2246,7 @@ print((root / 'response').read_text())
         if not complete or leftover:
             self.assert_import_refused(request)
             return
-        if status != "doing":
+        if status != "doing" and not fields.get("auto_reopen"):
             view = self.call(action="read", item=item)
             self.assertEqual((view["event"], view["status"]), (plan[-2]["id"], status))
             self.assert_import_refused(request)
@@ -2248,6 +2254,8 @@ print((root / 'response').read_text())
             work_action.catalog_query(store), convert_work.declaration(), item,
             snapshot_lookup=self.project.snapshots.binding, message_lookup=work_action.catalog_lookup(store))
         store.append(**candidate, actor=work_catalog.WORKER)
+        if fields.get("auto_reopen"):
+            return item, dict(request, action="doing")
         if status == "doing":
             return item, request
         marker.unlink()
@@ -2585,13 +2593,17 @@ print((root / 'response').read_text())
         key = self.publication()["publication_id"]
         self.check_held_resume(dict(kind="ci", publication_id=key, checks=["build"]))
 
+    def changed_snapshot(self):
+        snapshots = self.project.snapshots
+        (self.project.workspace / "app.py").write_text("VALUE = 4\n")
+        return snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                state="", run="update", outcome="wait", summary="Update", verification=None)
+
     def test_installed_sealed_code_change_resolution(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"})
         self.assert_import_refused(dict(request, action="doing"))
         snapshots = self.project.snapshots
-        (self.project.workspace / "app.py").write_text("VALUE = 4\n")
-        changed = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
-                                   state="", run="update", outcome="wait", summary="Update", verification=None)
+        changed = self.changed_snapshot()
         self.assert_import_refused(request)  # Changed but not published.
         snapshots.publish(changed)
         stale = dict(request, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
@@ -2753,6 +2765,37 @@ print((root / 'response').read_text())
         opened = self.call(**request)
         self.assertEqual(self.call(**request), opened)
         self.assert_import_refused(resolve)
+
+    def test_installed_sealed_code_change_auto_reopen_claim(self):
+        item, request = self.imported_work("blocked", wait={"kind": "code_change"}, auto_reopen=True)
+        unpinned = dict(request)
+        unpinned.pop("expected_event")
+        self.assert_import_refused(unpinned)
+        self.assert_import_refused(dict(request, action="dropped", reason="obsolete"))
+        self.assert_import_refused(dict(request, action="open", reason="release"))
+        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
+        self.call(action="doing", item=filler, expected_rev=1)
+        self.assert_import_refused(request)
+        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
+        changed, _, _ = self.publish_verified()  # Check the cited snapshot, not today's head.
+        path = self.project.root / "snapshots" / f"{changed['id']}.json"
+        saved = path.read_bytes()
+        path.unlink()
+        self.assert_import_refused(request)
+        path.write_bytes(saved)
+        doing = self.call(**request)
+        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
+        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
+        self.assertEqual(self.call(**request), doing)
+        self.assert_import_refused(unpinned)
+        self.assert_import_refused(dict(request, expected_event="0" * 32))
+        path.unlink()
+        self.assert_import_refused(request)
+        self.assert_import_refused(dict(action="read", item=item))
+
+    def test_sealed_auto_reopen_refuses_other_holder(self):
+        _, request = self.imported_work("blocked", actor="auditor", wait={"kind": "code_change"}, auto_reopen=True)
+        self.assert_import_refused(request)
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

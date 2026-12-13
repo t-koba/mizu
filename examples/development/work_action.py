@@ -100,19 +100,19 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
-    sealed_tail = sealed_target = sealed_done = None
+    sealed_tail = sealed_target = sealed_done = reopened = None
     newer_open = False
     claim_seal = {}
 
     def query(args):
-        nonlocal newer, sealed_done, sealed_tail, sealed_target, newer_open
+        nonlocal newer, reopened, sealed_done, sealed_tail, sealed_target, newer_open
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
         item = scope["value"]
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
-            newer = sealed_done = sealed_tail = None
+            newer = reopened = sealed_done = sealed_tail = None
             newer_open = False
             if item == selected:
                 sealed_target = None
@@ -149,6 +149,32 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         if (item == selected and body["status"] == "blocked" and body.get("holder") == catalog.WORKER
                                 and (newer or (action == "resolve" and request["expected_event"] == sealed_tail))):
                             sealed_target = object_wait_target(wait)
+                    # Replay binds the converted proof to the preceding split wait.
+                    # Only adoption needs the independent retained snapshot fact.
+                    if reopened is not None:
+                        if (body["kind"] != "wait" or body["status"] != "blocked"
+                                or body.get("holder") != catalog.WORKER):
+                            raise ValueError
+                        baseline = work_view.parsed_wait(body["body"], schema)
+                        if baseline.get("kind") != "code_change" or work_writer._normalized_wait(baseline) != baseline:
+                            raise ValueError
+                        evidence = work_writer._checked_resolution_evidence(baseline, reopened["evidence"])
+                        work_writer._trusted_snapshot(lookup, evidence["snapshot_id"], evidence["code_digest"],
+                                                      "sealed reopen")
+                        reopened = None
+                    if row["id"] == sealed_tail and body["status"] == "open" and body.get("holder") is not None:
+                        if (actor != "worker" or body.get("holder") != catalog.WORKER or body["kind"] != "transition"
+                                or body.get("reason") != convert_work.WAIT_RESOLUTION_REASON
+                                or "wait" in body or "proof_bundle" not in body):
+                            raise ValueError
+                        if newer:
+                            if (newer["status"] != "doing" or newer.get("holder") != catalog.WORKER
+                                    or newer.get("scope") != body.get("scope")):
+                                raise ValueError
+                            newer = None
+                        elif action not in ("read", "doing"):
+                            raise ValueError
+                        reopened = work_view.checked_proof_bundle(body)
                     # Check the converted holder beneath any overlay.
                     if newer and not newer_open:
                         holder = catalog.WORKER if body["status"] in ("doing", "blocked") else None
@@ -1005,10 +1031,11 @@ def open_result(store, operator, thread, schema, facts):
 
 
 def check_predecessor(request, event):
-    # Pin split waits and direct sealed drops even on terminal retries.
+    # Pin split waits, sealed drops and retained claims even on retry.
     row, body = event
-    sealed_drop = request["action"] == "dropped" and row["author"] == "host"
-    pinned = sealed_drop or body["kind"] == "wait" or "expected_event" in request
+    sealed_pin = row["author"] == "host" and (
+        request["action"] == "dropped" or (body["status"] == "open" and body.get("holder") is not None))
+    pinned = sealed_pin or body["kind"] == "wait" or "expected_event" in request
     if pinned and request.get("expected_event") != row["id"]:
         raise ValueError
 

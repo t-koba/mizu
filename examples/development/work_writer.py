@@ -361,6 +361,13 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
             overlay = sealed_successor(previous, previous.get("wait"), successor)
             if overlay is not None:
                 tail_kind = "wait"
+        elif (status, previous.get("holder")) == ("open", "role:worker"):
+            if (not successor or successor["status"] != "doing"
+                    or successor.get("scope") != previous.get("scope")
+                    or successor.get("holder") != "role:worker"):
+                raise ConversionError("invalid sealed reopen claim")
+            _checked_resolution_evidence({"kind": "code_change"},
+                                         previous.get("wait_resolution", {}).get("evidence"))
         elif ((successor is not None and successor["status"] != "doing")
               or (status, previous.get("holder")) not in (("open", None), ("doing", "role:worker"))):
             raise ConversionError("invalid sealed claim predecessor")
@@ -465,6 +472,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body, seal_event=seal_event, overlay=overlay,
+        resolution=previous.get("wait_resolution") if seal_event else None,
         refs=[previous_event_id], now=record["updated_at"],
     )
     record["updated_at"] = _committed_timestamp(message)
@@ -1033,7 +1041,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     return {"item": item, "record": record, "message": message}
 
 
-def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None) -> dict:
+def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None, resolution=None) -> dict:
     """Return the live tail/refs guards binding the exact predecessor."""
     holder = "role:" + actor
     try:
@@ -1072,7 +1080,12 @@ def _tail_guard(queue, tail_id: str, actor: str, seal_event=None, overlay=None) 
                 or body.get("kind") != "transition"
                 or "wait" in body or "wait" in event_body):
             raise ConversionError("invalid sealed claim")
-        if body.get("holder") is not None or event_body.get("holder") != (None if status == "open" else holder):
+        if resolution is not None and (status != "open" or event_body["kind"] != "transition"
+                                       or event_body.get("reason") != WAIT_RESOLUTION_REASON
+                                       or work_view.checked_proof_bundle(event_body) != resolution):
+            raise ConversionError("invalid sealed reopen proof")
+        expected = None if status == "open" and resolution is None else holder
+        if body.get("holder") is not None or event_body.get("holder") != expected:
             raise ConversionError("invalid sealed claim")
         guard["_expected_referrers"] = ("work", tail_id, (seal_event,))
     return guard
@@ -1096,7 +1109,7 @@ def _existing_live_event(queue, item: str, rev: int, kind: str, actor: str):
 
 def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
                       previous_event_id: str, body: dict, refs: list,
-                      now: str, seal_event=None, overlay=None) -> dict:
+                      now: str, seal_event=None, overlay=None, resolution=None) -> dict:
     """Append after an exact tail, preserving deterministic retries.
 
     The queue guard checks the source fingerprint and exact same-queue
@@ -1108,10 +1121,13 @@ def _append_after_tail(queue, *, item: str, rev: int, kind: str, actor: str,
     event_id = _message_id(item, rev, kind)
 
     def append(*, guarded: bool) -> dict:
-        extra = _tail_guard(queue, previous_event_id, actor, seal_event, overlay) if guarded else {}
+        # A retry skips the referrer CAS, not the converted holder/proof check.
+        extra = {}
+        if guarded or resolution is not None:
+            extra = _tail_guard(queue, previous_event_id, actor, seal_event, overlay, resolution)
         return queue.append(
             "work", body, "role:" + actor, refs=refs, id=event_id, now=now,
-            **extra,
+            **(extra if guarded else {}),
         )
 
     if _existing_live_event(queue, item, rev, kind, actor) is not None:

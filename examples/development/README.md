@@ -736,7 +736,13 @@ nothing here specially.
   `done` requires completion from `doing` or `blocked` with a matching delivery
   and retained passing snapshot on resolution and replay.
   An exact retry at `open` returns the same event; claim it with `doing` and
-  continue normally. A `blocked` code-change wait cannot resume
+  continue normally.
+  A converted automatic `code_change` reopen retains its holder. Only a
+  worker-held `open` of this kind accepts `doing` at unchanged scope with a
+  free slot. Pin `expected_event` to the reopen transition, including on
+  retry. The action checks the exact blocked wait and retained snapshot
+  binding on claim and replay. No other held-open import can be claimed.
+  A `blocked` code-change wait cannot resume
   directly with `doing`. Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries

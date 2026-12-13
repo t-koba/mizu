@@ -713,7 +713,12 @@ pins at append, and leaves catalog membership unchanged. Before extending a
 marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
 Without a wait, unheld open and worker-held doing imports accept a first
-`doing` claim. Worker-held doing also accepts `bind` or, if already bound,
+`doing` claim. For a sealed held `open`, only a native automatic `code_change`
+reopen retaining `role:worker` admits a write: `doing` at unchanged scope
+under capacity. Pin `expected_event` to that reopen even on retry. Claim and
+replay verify its proof against the preceding blocked wait and the exact
+retained snapshot ID and changed code digest. Missing facts fail closed.
+Worker-held doing also accepts `bind` or, if already bound,
 direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits
 manual resume with `doing` at unchanged scope. Pin `expected_event` to the split wait
