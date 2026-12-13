@@ -2230,7 +2230,7 @@ print((root / 'response').read_text())
                          work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
             request = dict(action="open_request", request_id=key)
         else:
-            action = "resolve" if status == "blocked" else "doing"
+            action = "resolve" if status == "blocked" and fields["wait"]["kind"] != "deadline" else "doing"
             request = dict(action=action, item=item, expected_rev=plan[-2]["body"]["rev"],
                            expected_event=plan[-2]["id"])
         self.lock_work_queue()
@@ -2449,13 +2449,24 @@ print((root / 'response').read_text())
     def test_installed_sealed_code_change_resume(self):
         self.check_held_resume(dict(kind="code_change"))
 
-    def check_held_resume(self, wait):
+    def test_installed_sealed_blocked_deadline_manual_doing(self):
+        self.check_held_resume(dict(kind="deadline", at="2020-01-01T00:00:00+00:00"), blocked=True)
+
+    def test_installed_sealed_pending_deadline_capacity(self):
+        _, request = self.imported_work("blocked", wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
+        self.call(action="doing", item=filler, expected_rev=1)
+        self.assert_import_refused(request)
+        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
+        self.assertEqual(self.call(**request)["status"], "doing")
+
+    def check_held_resume(self, wait, *, blocked=False):
         from mizu.work_item_resolution import observe
         from mizu.work_item_waits import liveness
 
         pin = "cd" * 16
         self.smoke_pair(pin)
-        item, request = self.imported_work("doing", wait=wait, smoke_refs=[pin])
+        item, request = self.imported_work("blocked" if blocked else "doing", wait=wait, smoke_refs=[pin])
         native = self.project.work_items
         current = native.get(item)
         snapshot = self.project.snapshots.get()
@@ -2515,6 +2526,7 @@ print((root / 'response').read_text())
 
     def test_installed_sealed_code_change_resolution(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"})
+        self.assert_import_refused(dict(request, action="doing"))
         snapshots = self.project.snapshots
         (self.project.workspace / "app.py").write_text("VALUE = 4\n")
         changed = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",

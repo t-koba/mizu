@@ -151,7 +151,6 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             sealed_target = object_wait_target(wait)
                     # Check the converted holder beneath any overlay.
                     if newer and not newer_open:
-                        resolving = newer["status"] == "open"
                         holder = catalog.WORKER if body["status"] in ("doing", "blocked") else None
                         if (body.get("holder") != holder or "wait" in body
                                 or (newer["kind"] == "wait" and newer.get("scope") != body.get("scope"))):
@@ -160,15 +159,14 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             if wait is None:
                                 raise ValueError
                             delivery = work_view.delivery_value(newer)
-                            expected = "blocked" if resolving else "doing"
-                            if (newer["status"] not in ("open", "doing")
-                                    or newer.get("scope") != body.get("scope")
+                            if (newer.get("scope") != body.get("scope")
                                     or (delivery and delivery["binding_rev"] == newer["rev"])
-                                    or work_writer.sealed_overlay(body["status"], wait) != (expected, body["body"])):
+                                    or work_writer.sealed_overlay(body["status"], wait, newer["status"])
+                                    != (body["status"], body["body"])):
                                 raise ValueError
                             newer = body  # Check the underlying transition on the next row.
                         else:
-                            if resolving:  # A converted block must have a split wait.
+                            if newer["status"] == "open":  # Resolution requires a split wait.
                                 raise ValueError
                             if newer["status"] == "done":
                                 if holder != catalog.WORKER or "snapshot" not in newer:
@@ -198,21 +196,22 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     elif status not in ("blocked", "open", "doing"):
                         raise ValueError
                     elif newer is None:
-                        allowed = (("read", "open_request", "resolve") if status == "blocked"
+                        allowed = (("read", "open_request", "resolve", "doing") if status == "blocked"
                                    else ("read", "doing", "done", "bind"))
                         if dependency or action not in allowed:
                             raise ValueError
                     # The oldest live transition must extend the converted tail.
                     elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
                         raise ValueError
-                    elif status == "blocked":
-                        if not (newer_open or (newer["status"] == "open"
-                                and newer.get("reason") == convert_work.WAIT_RESOLUTION_REASON)):
+                    elif newer_open or newer["status"] == "open":
+                        if status != "blocked" or not (
+                                newer_open or newer.get("reason") == convert_work.WAIT_RESOLUTION_REASON):
                             raise ValueError
-                    elif newer_open:
-                        raise ValueError
                     elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
-                        if not dependency and action in ("doing", "bind") and request["expected_rev"] == rev:
+                        if status == "blocked" and sealed_tail != convert_work.chain_message_id_v5(item, rev, "wait"):
+                            raise ValueError
+                        retry = action == "doing" or (action == "bind" and status != "blocked")
+                        if not dependency and retry and request["expected_rev"] == rev:
                             claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                     elif newer["status"] != "done" or status != "doing":
                         raise ValueError

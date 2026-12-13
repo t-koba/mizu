@@ -715,10 +715,10 @@ replayed view and tail, with no stale or incomplete entries for that item.
 Without a wait, unheld open and worker-held doing imports accept a first
 `doing` claim. Worker-held doing also accepts `bind` or, if already bound,
 direct verified-snapshot `done` without holder attestation. A worker-held
-`doing` wait of any canonical kind (deadline, `code_change`, object or VCS) instead permits
+`doing` wait of any canonical kind or a worker-held `blocked` deadline permits
 only `doing` at unchanged scope, pinning `expected_event` to the same-revision wait overlay
 even on retry. Pending or due, the wait clears without resolution evidence; a `doing`
-wait never resolves.
+wait never resolves. Resuming a blocked deadline requires a free doing slot.
 For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the
