@@ -855,30 +855,14 @@ def projection_page(path, key, pin, start, size, budget):
         return None
 
 
-def discover(store, schema, actor, request, snapshots, config):
-    driver = config.drivers["work_action"]
-    principal = "role:" + actor
-    action = request["action"]
-    if action not in LIST_ACTIONS or principal != catalog.WORKER or set(request) - {"action", "cursor", "limit"}:
+def require_listing(store, actor):
+    if actor != "worker":
         raise ValueError
     for name in LIST_QUEUES:
-        store._grant(name, principal, write=False)
-    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
-    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
-    path = store.root / f"work-{action}.page"
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise Denied("Unsafe work projection")
-    key = projection_key(store, schema, config, action)
-    pin, start = None, 0
-    if "cursor" in request:
-        pin, offset = request["cursor"].split(":")
-        start = int(offset)
-        if start <= 0 or str(start) != offset:
-            raise ValueError
-        page = projection_page(path, key, pin, start, size, driver.max_bytes)
-        if page is not None:
-            return list_page(driver, pin, start, size, *page)
+        store._grant(name, catalog.WORKER, write=False)
 
+
+def live_catalog(store, schema, snapshots, config):
     lookup = SnapshotFacts(store, snapshots, config)
     query, message = catalog_query(store), catalog_lookup(store)
 
@@ -895,7 +879,49 @@ def discover(store, schema, actor, request, snapshots, config):
 
     view = catalog.project_catalog(indexed, schema, snapshot_lookup=lookup,
                                    message_lookup=fact, include_tail_event=True, live_only=True)
-    result = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
+    summary = dict(scope="catalog_only", stale_count=len(view["stale"]), gap_count=len(view["incomplete"]))
+    return view, lookup, summary
+
+
+def due_code_change(view, snapshots):
+    if view["coverage_incomplete"]:
+        raise ValueError
+    current = snapshots.get()
+    if not current or not work_view.is_digest(current["id"]) or not work_view.is_digest(current["code_digest"]):
+        raise ValueError
+    for entry in view["active"]:
+        item = entry["view"]
+        wait = item.get("wait")
+        if (item["status"] == "blocked" and item.get("holder") == catalog.WORKER
+                and wait and wait["kind"] == "code_change" and wait["digest"] != current["code_digest"]):
+            return dict(action="resolve", item=entry["item"], expected_rev=item["rev"],
+                        expected_event=entry["tail_event"])
+    return None
+
+
+def discover(store, schema, actor, request, snapshots, config):
+    driver = config.drivers["work_action"]
+    action = request["action"]
+    if action not in LIST_ACTIONS or set(request) - {"action", "cursor", "limit"}:
+        raise ValueError
+    require_listing(store, actor)
+    maximum = driver.tool.request_schema["properties"]["limit"]["maximum"]
+    size = min(request.get("limit", maximum), driver.tool.response_schema["properties"]["rows"]["maxItems"])
+    path = store.root / f"work-{action}.page"
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise Denied("Unsafe work projection")
+    key = projection_key(store, schema, config, action)
+    pin, start = None, 0
+    if "cursor" in request:
+        pin, offset = request["cursor"].split(":")
+        start = int(offset)
+        if start <= 0 or str(start) != offset:
+            raise ValueError
+        page = projection_page(path, key, pin, start, size, driver.max_bytes)
+        if page is not None:
+            return list_page(driver, pin, start, size, *page)
+
+    view, lookup, result = live_catalog(store, schema, snapshots, config)
     if action == "ready":
         rows, window = ready_rows(store, schema, view, lookup, config, result)
     else:
@@ -1075,6 +1101,17 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     action = request["action"]
     if action in LIST_ACTIONS:
         return discover(store, schema, actor, request, snapshots, config)
+    pulse = action == "reconcile"
+    if pulse:
+        if set(request) != {"action"} or snapshots is None or config is None:
+            raise ValueError
+        require_listing(store, actor)
+        view, _, summary = live_catalog(store, schema, snapshots, config)
+        request = due_code_change(view, snapshots)
+        if request is None:
+            return dict(summary, outcome="missing")
+        # Continue through ordinary resolve admission and replay under the same locks.
+        action = request["action"]
     if action == "open_request":
         if actor != "worker" or set(request) != {"action", "request_id"}:
             raise ValueError
@@ -1140,8 +1177,12 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action == "resolve":
         store._grant(work_view.QUEUE, catalog.WORKER, write=True)
         project = ProjectSettings(config, store.root.name)
-        if (project.root != store.root or actor not in project.roles
-                or project.settings.get("work_item_wait_resolution", "reopen") != "reopen"):
+        if project.root != store.root or actor not in project.roles:
+            raise ValueError
+        policy = project.settings.get("work_item_wait_resolution", "reopen")
+        if pulse and policy == "manual":
+            return dict(summary, outcome="refused")
+        if policy != "reopen":
             raise ValueError
 
     def vcs_wait(value, *, stored=False):
@@ -1387,8 +1428,10 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action in work_view.TERMINAL:
         update_catalog(store, schema, item, lookup)
     message = result["message"]
-    return {"item": item, "rev": message["body"]["rev"], "status": message["body"]["status"],
-            "event": message["id"]}
+    response = dict(item=item, rev=message["body"]["rev"], status=message["body"]["status"], event=message["id"])
+    if pulse:
+        response["outcome"] = "opened"
+    return response
 
 
 def main(envelope):
@@ -1423,7 +1466,7 @@ def main(envelope):
             actual = config.queues[name]
             if actual.retain_last is not None or actual.retain_days != 0 or actual.fields != declared[name].fields:
                 raise ValueError
-    elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped"):
+    elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped", "reconcile"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.retain_last is not None
@@ -1452,6 +1495,9 @@ def main(envelope):
     # The driver schema describes multiple shapes but cannot express a union.
     if action in LIST_ACTIONS:
         fields = {"scope", "rows", "stale_count", "gap_count"}
+    elif action == "reconcile":
+        fields = {"outcome", "item", "rev", "status", "event"} if result["outcome"] == "opened" else {
+            "outcome", "scope", "stale_count", "gap_count"}
     elif action == "open_request":
         fields = {"request_id", "result", "item", "outcome"}
     else:

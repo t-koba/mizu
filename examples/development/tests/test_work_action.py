@@ -1231,6 +1231,77 @@ class WorkAction(DevelopmentWorkFixture):
         (self.project.root / "current.json").unlink()
         self.assertEqual(self.call(**resolve), receipt)
 
+    def test_reconcile_bounded_code_change(self):
+        item, request = self.imported_work("blocked", wait={"kind": "code_change"})
+        snapshots = self.project.snapshots
+        other = self.call(**dict(CREATE, idempotency_key="deadline-kind"))["item"]
+        self.call(action="doing", item=other, expected_rev=1)
+        self.call(action="blocked", item=other, expected_rev=2,
+                  deadline="2040-01-01T00:00:00Z")
+        self.assertFalse(self.catalog()["coverage_incomplete"])
+        before = self.messages()
+        self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
+        self.assertEqual(self.messages(), before)
+        changed = self.changed_snapshot()
+        self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
+        snapshots.publish(changed)
+        for bad in (dict(action="reconcile", item=item),
+                    dict(action="reconcile", expected_rev=1),
+                    dict(action="reconcile", snapshot_id=changed["id"])):
+            with self.assertRaises(Denied):
+                self.call(**bad)
+        self.assertEqual(self.messages(), before)
+        marker = self.project.root / "smoke-ownership.json"
+        marker.unlink()
+        self.assertIn(item, [entry["item"] for entry in self.catalog()["active"]])
+        self.assert_import_refused(dict(action="reconcile"))
+        write_json(marker, {"version": 1, "provider": "catalog"})
+        self.call(action="ready")
+        self.call(action="discover")
+        self.assertEqual(self.messages(), before)
+        path = self.project.root / "project.toml"
+        path.write_text('work_item_wait_resolution = "manual"\n' + path.read_text())
+        refused = self.call(action="reconcile")
+        self.assertEqual(refused["outcome"], "refused")
+        self.assertEqual(self.messages(), before)
+        self.assertEqual(self.call(action="read", item=item)["status"], "blocked")
+        path.write_text(path.read_text().replace('work_item_wait_resolution = "manual"\n', ""))
+        opened = self.call(action="reconcile")
+        self.assertEqual((opened["status"], opened["rev"], opened["outcome"]), ("open", 3, "opened"))
+        row = self.messages()[-1]
+        self.assertEqual(row["body"]["holder"], work_catalog.WORKER)
+        self.assertEqual(row["refs"], [request["expected_event"]])
+        self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"],
+                         dict(snapshot_id=changed["id"], code_digest=changed["code_digest"]))
+        self.assertEqual(self.call(action="read", item=other)["status"], "blocked")
+        again = self.call(action="reconcile")
+        self.assertEqual(again["outcome"], "missing")
+        self.assertEqual(len(self.messages()), len(before) + 1)
+        with patch.object(work_action.catalog, "project_catalog",
+                          return_value=dict(active=[], stale=[], incomplete=[{"item": item}],
+                                            coverage_incomplete=True, item_filter=None)):
+            with self.assertRaises(ValueError):
+                self.apply(action="reconcile")
+        self.assertEqual(len(self.messages()), len(before) + 1)
+
+    def test_reconcile_one_per_pulse(self):
+        self.install(slots=2)
+        items = set()
+        for key in ("first", "second"):
+            item = self.apply(**dict(CREATE, idempotency_key=key))["item"]
+            self.apply(action="doing", item=item, expected_rev=1)
+            self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
+            items.add(item)
+        self.project.snapshots.publish(self.changed_snapshot())
+        before = len(self.messages())
+        for n in (1, 2):
+            opened = self.call(action="reconcile")
+            self.assertEqual(opened["outcome"], "opened")
+            items.remove(opened["item"])
+            self.assertEqual(len(self.messages()), before + n)
+        (self.project.root / "current.json").unlink()
+        self.assert_import_refused(dict(action="reconcile"))
+
     def test_item_dependency(self):
         self.install(slots=3)
         seed = self.apply(**CREATE)
