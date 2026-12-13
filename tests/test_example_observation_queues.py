@@ -131,12 +131,8 @@ class ObservationDeclaration(unittest.TestCase):
             include = "include = [" + ", ".join('"%s"' % n for n in names) + "]\n"
             top.write_text(include + text, encoding="utf-8")
             config = load(top)
-            self.assertEqual(set(config.queues), {
-                "proposals", "questions", "notices", "work", "work_open_requests", "work_open_results",
-                "work_wait_results", "work_wait_result_acks", "work_catalog",
-                "work_catalog_activations", "work_catalog_activation_aborts",
-                "work_catalog_retirements", "work_lineage", "worker_reminders",
-                "vcs_observations", "ci_observations", HEAD_QUEUE, SUMMARY_QUEUE})
+            base = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
+            self.assertEqual(config.queues, parse_queues({**base, **declarations()}))
             self.assertEqual(set(config.drivers),
                              {"ci_costs", "ci_head_state", "ci_summary"})
             driver = config.drivers["ci_costs"]
