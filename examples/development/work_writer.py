@@ -318,25 +318,27 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
 SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
 
-def sealed_overlay(previous, wait, successor):
+def sealed_successor(previous, wait, successor):
+    """Check a sealed wait exit or voluntary release; return the split-tail guard."""
     status = previous["status"]
-    if (previous.get("holder") != "role:worker" or _normalized_wait(wait) != wait
+    if (previous.get("holder") != "role:worker"
+            or not (status == "doing" or (status == "blocked" and wait is not None))
+            or (wait is not None and _normalized_wait(wait) != wait)
             or successor.get("scope") != previous.get("scope")):
-        raise ConversionError("invalid sealed wait overlay")
+        raise ConversionError("invalid sealed predecessor")
     if successor["status"] == "doing":
-        allowed = status == "doing" or (status == "blocked" and wait["kind"] == "deadline")
-    elif status == "blocked" and successor["status"] == "open":
-        reason = successor.get("reason")
-        if "proof_bundle" in successor:
-            allowed = reason == WAIT_RESOLUTION_REASON and wait["kind"] in SEALED_RESOLUTIONS
-        else:
-            allowed = (_checked_reason(reason) is not None and successor.get("holder") is None
-                       and not {"wait", "proof", "snapshot"}.intersection(successor))
+        allowed = wait is not None and (status == "doing" or wait["kind"] == "deadline")
+    elif successor["status"] == "open" and "proof_bundle" in successor:
+        allowed = (status == "blocked" and successor.get("reason") == WAIT_RESOLUTION_REASON
+                   and wait["kind"] in SEALED_RESOLUTIONS)
     else:
-        allowed = False
+        allowed = (successor["status"] == "open" and _checked_reason(successor.get("reason")) is not None
+                   and successor.get("holder") is None
+                   and not {"wait", "proof", "snapshot"}.intersection(successor))
     if not allowed:
-        raise ConversionError("invalid sealed wait successor")
-    return status, canonical(wait).decode().removesuffix("\n")
+        raise ConversionError("invalid sealed successor")
+    if wait is not None:
+        return status, canonical(wait).decode().removesuffix("\n")
 
 
 def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, seal_event=None, *, successor=None):
@@ -348,11 +350,12 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
     expected = _message_id(previous["item"], expected_rev, tail_kind)
     overlay = None
     if seal_event is not None:
-        if "wait" in previous:
+        if "wait" in previous or (successor is not None and successor["status"] == "open"):
             if successor is None:
                 raise ConversionError("invalid sealed wait predecessor")
-            overlay = sealed_overlay(previous, previous["wait"], successor)
-            tail_kind = "wait"
+            overlay = sealed_successor(previous, previous.get("wait"), successor)
+            if overlay is not None:
+                tail_kind = "wait"
         elif ((successor is not None and successor["status"] != "doing")
               or (status, previous.get("holder")) not in (("open", None), ("doing", "role:worker"))):
             raise ConversionError("invalid sealed claim predecessor")
@@ -391,9 +394,12 @@ def append_transition(queue, schema: dict, *, previous: dict,
     ``previous_event_id`` is its live tail. This slice supports ``doing`` and
     ``open`` transitions without waits or completion, including an ordinary
     reopen or resume from ``blocked`` that clears its wait. An adopted
-    worker-held sealed blocked wait also reclaims with an ordinary ``open``
-    that keeps scope, pins the exact split wait, carries a nonblank
-    nonreserved reason and releases the holder without proof. A claimed wait
+    worker-held sealed blocked or doing wait also releases with an ordinary
+    ``open`` that keeps scope/delivery, pins the exact split wait, carries a
+    nonblank nonreserved reason and releases the holder without proof; a sealed
+    doing tail without a wait releases the same way against its exact
+    predecessor with the seal as sole referrer, distinct from proofs and
+    operator requests. A claimed wait
     resolution needs ``append_resolution`` and its proof bundle; the store
     remains the authority until the later cutover.
     """
@@ -416,7 +422,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         raise ConversionError("only nonterminal doing/open transitions are supported")
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
-    # A sealed release requires a reason, checked with its split wait below.
+    # A sealed release requires a reason, checked with its predecessor below.
     if seal_event is None or status != "open":
         reason = _checked_reason(reason)
     if scope is not None and scope != previous.get("scope") and reason is None:
@@ -1463,7 +1469,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         refs.append(evidence["result_id"])
     guard = {}
     if seal_event is not None:
-        overlay = sealed_overlay(previous, wait, body)
+        overlay = sealed_successor(previous, wait, body)
         if wait["kind"] == "code_change":
             _trusted_snapshot(snapshot_lookup, evidence["snapshot_id"], evidence["code_digest"], "sealed resolution")
         guard = _tail_guard(queue, previous_event_id, actor, seal_event, overlay)

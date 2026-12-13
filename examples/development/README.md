@@ -717,9 +717,10 @@ nothing here specially.
   `doing` at unchanged scope. Pin `expected_event` to the split wait, not
   its same-revision transition. This clears the wait without `resolve`;
   resuming a blocked deadline requires a free doing slot.
-  To release a worker-held `blocked` wait without asserting resolution, use
-  `open` with a nonblank, nonreserved reason and the same split wait pin.
-  This clears the holder, preserves scope and needs no doing slot.
+  To release worker-held `doing` or `blocked` without asserting resolution,
+  use `open` with a nonblank, nonreserved reason at unchanged scope. Pin the
+  split wait if present, otherwise the exact `doing` tail. Release clears
+  the holder and wait, preserves delivery and needs no free doing slot.
   For worker-held blocked `code_change` or `object_resolved` imports, use
   `resolve` with the blocked `expected_rev` and the split wait’s `expected_event`.
   Code changes require a published snapshot with a different code digest.

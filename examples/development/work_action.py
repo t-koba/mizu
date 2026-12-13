@@ -160,14 +160,14 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                 raise ValueError
                             delivery = work_view.delivery_value(newer)
                             if ((delivery and delivery["binding_rev"] == newer["rev"])
-                                    or work_writer.sealed_overlay(body, wait, newer)
+                                    or work_writer.sealed_successor(body, wait, newer)
                                     != (body["status"], body["body"])):
                                 raise ValueError
                             newer = body  # Check the underlying transition on the next row.
                         else:
-                            if newer["status"] == "open":  # Resolution requires a split wait.
-                                raise ValueError
-                            if newer["status"] == "done":
+                            if newer["status"] == "open":
+                                work_writer.sealed_successor(body, None, newer)
+                            elif newer["status"] == "done":
                                 if holder != catalog.WORKER or "snapshot" not in newer:
                                     raise ValueError
                                 check_done(newer, lookup, receipt, correction=False)
@@ -195,17 +195,22 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     elif status not in ("blocked", "open", "doing"):
                         raise ValueError
                     elif newer is None:
-                        allowed = (("read", "open_request", "resolve", "doing", "open") if status == "blocked"
-                                   else ("read", "doing", "done", "bind"))
+                        if status == "blocked":
+                            allowed = ("read", "open_request", "resolve", "doing", "open")
+                        elif status == "doing":
+                            allowed = ("read", "doing", "done", "bind", "open")
+                        else:
+                            allowed = ("read", "doing", "done", "bind")
                         if dependency or action not in allowed:
                             raise ValueError
                     # The oldest live transition must extend the converted tail.
                     elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
                         raise ValueError
-                    elif newer_open or newer["status"] == "open":
+                    elif newer_open:
                         if status != "blocked":
                             raise ValueError
-                        if (not dependency and not newer_open and action == "open" and request["expected_rev"] == rev
+                    elif newer["status"] == "open":
+                        if (not dependency and action == "open" and request["expected_rev"] == rev
                                 and newer.get("reason") != convert_work.WAIT_RESOLUTION_REASON):
                             claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                     elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:

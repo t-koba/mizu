@@ -2411,7 +2411,6 @@ print((root / 'response').read_text())
     def test_installed_sealed_direct_bind(self):
         first, verified, proof = self.publish_verified()
         item, request = self.imported_work("doing")
-        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
         bind = dict(request, action="bind", snapshot_id=verified["id"])
         self.assert_import_refused(dict(bind, expected_event="0" * 32))
         self.assert_import_refused(dict(bind, snapshot_id="0" * 64))
@@ -2657,6 +2656,36 @@ print((root / 'response').read_text())
         self.call(action="dropped", item=filler, expected_rev=2, reason="free")
         self.assert_import_refused(resume)
         self.call(action="doing", item=item, expected_rev=3, expected_event=opened["event"])
+
+    def test_installed_sealed_doing_open_release(self):
+        self.check_doing_release(bind=True)
+
+    def test_installed_sealed_doing_wait_open_release(self):
+        self.check_doing_release(wait=dict(kind="deadline", at="2040-01-01T00:00:00+00:00"))
+
+    def check_doing_release(self, **fields):
+        item, resume = self.imported_work("doing", **fields)
+        previous = self.open_thread(item)["item"]
+        delivery = work_view.delivery_value(previous)
+        if fields.get("bind"):
+            self.assertIsNotNone(delivery)
+        request = dict(resume, action="open", reason="reclaim")
+        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
+        claim = dict(action="doing", item=filler, expected_rev=1)
+        self.assert_import_refused(claim)
+        before = len(self.messages())
+        opened = self.call(**request)
+        self.assertEqual(self.call(**request), opened)
+        self.assertEqual(len(self.messages()), before + 1)
+        row = self.messages()[-1]
+        self.assertEqual(row["refs"], [request["expected_event"]])
+        self.assertEqual(row["body"]["reason"], "reclaim")
+        self.assertFalse({"holder", "wait", "proof", "proof_bundle", "snapshot"}.intersection(row["body"]))
+        current = self.open_thread(item)["item"]
+        self.assertEqual((current["status"], current["rev"]), ("open", previous["rev"] + 1))
+        self.assertEqual(current.get("scope"), previous.get("scope"))
+        self.assertEqual(work_view.delivery_value(current), delivery)
+        self.assertEqual(self.call(**claim)["status"], "doing")
 
     def test_installed_sealed_code_change_reclaim(self):
         _, resolve = self.imported_work("blocked", wait={"kind": "code_change"})

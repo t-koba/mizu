@@ -716,14 +716,14 @@ Without a wait, unheld open and worker-held doing imports accept a first
 `doing` claim. Worker-held doing also accepts `bind` or, if already bound,
 direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits
-only `doing` at unchanged scope, pinning `expected_event` to the same-revision wait overlay
+manual resume with `doing` at unchanged scope. Pin `expected_event` to the split wait
 even on retry. Pending or due, the wait clears without resolution evidence; a `doing`
 wait never resolves. Resuming a blocked deadline requires a free doing slot.
-A worker may release its sealed `blocked` wait with `open` at unchanged
-scope, pinning the split wait event and giving a nonblank, nonreserved
-reason. Unlike `resolve`, this releases the holder and carries no proof.
-Unlike `open_request`, it references only the wait. Neither is a retry
-of the voluntary release.
+To release sealed `doing` (with or without a wait) or `blocked` (with a split
+wait), use `open` with a nonblank, nonreserved reason. Pin the exact tail
+(the wait if present); only its seal may already reference it. Release clears
+the holder and wait, preserves scope and delivery, and references only that
+tail. It carries no proof and cannot retry `resolve` or `open_request`.
 For worker-held blocked `code_change` and `object_resolved` imports, `resolve`
 pins the converted wait event, not the same-revision transition. Code changes
 require a published snapshot with a different code digest. For objects the
@@ -750,7 +750,7 @@ event even after successors.
 An exact retry can
 recover the missing result even after later successors.
 
-Only an item currently `blocked` at `expected_rev` can be opened. The request
+An operator request can open only an item `blocked` at `expected_rev`. The request
 is written first. The worker then appends an ordinary `transition` to `open`
 at the next revision with `[prior_work_tail_id, request_id]`, preserving
 scope and content and clearing holder and wait. The operator's reason is
