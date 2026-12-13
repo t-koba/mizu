@@ -103,6 +103,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
     sealed_tail = sealed_target = sealed_done = reopened = None
     newer_open = False
     claim_seal = {}
+    pending_native = {}
 
     def query(args):
         nonlocal newer, reopened, sealed_done, sealed_tail, sealed_target, newer_open
@@ -151,16 +152,26 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             sealed_target = object_wait_target(wait)
                     # Replay binds the converted proof to the preceding split wait.
                     # Only adoption needs the independent retained snapshot fact.
+                    # Object reopens additionally need the independent exact terminal.
                     if reopened is not None:
                         if (body["kind"] != "wait" or body["status"] != "blocked"
                                 or body.get("holder") != catalog.WORKER):
                             raise ValueError
                         baseline = work_view.parsed_wait(body["body"], schema)
-                        if baseline.get("kind") != "code_change" or work_writer._normalized_wait(baseline) != baseline:
+                        if (baseline.get("kind") not in work_writer.SEALED_RESOLUTIONS
+                                or work_writer._normalized_wait(baseline) != baseline):
                             raise ValueError
                         evidence = work_writer._checked_resolution_evidence(baseline, reopened["evidence"])
-                        work_writer._trusted_snapshot(lookup, evidence["snapshot_id"], evidence["code_digest"],
-                                                      "sealed reopen")
+                        if baseline.get("kind") == "code_change":
+                            work_writer._trusted_snapshot(lookup, evidence["snapshot_id"], evidence["code_digest"],
+                                                          "sealed reopen")
+                        else:
+                            # Indexed replay fetches this exact dependency next.
+                            # Require its direct host seal, including normal done checks.
+                            if item != selected or evidence["event"] == selected:
+                                raise ValueError
+                            sealed_target = evidence["event"]
+                            pending_native.update(evidence)
                         reopened = None
                     if row["id"] == sealed_tail and body["status"] == "open" and body.get("holder") is not None:
                         if (actor != "worker" or body.get("holder") != catalog.WORKER or body["kind"] != "transition"
@@ -202,8 +213,14 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         raise ValueError
                 else:
                     status = body["status"]
-                    sealed_tail = work_view.checked_seal(
-                        dict(id=row["id"], refs=row["message"]["refs"]), body)["last"]
+                    manifest = work_view.checked_seal(
+                        dict(id=row["id"], refs=row["message"]["refs"]), body)
+                    sealed_tail = manifest["last"]
+                    if pending_native:
+                        if pending_native != dict(event=item, rev=rev, state=status,
+                                                  digest=manifest.get("native_digest")):
+                            raise ValueError
+                        pending_native.clear()
                     if (item == request.get("target_item") or config is None or smoke_retention._marker_name(
                             smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership):
                         raise ValueError
@@ -332,7 +349,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
             newer, newer_open = body, open_link
         return page
 
-    return query, claim_seal
+    return query, claim_seal, pending_native
 
 
 def read_event(thread, request, schema, lookups):
@@ -1133,11 +1150,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = SnapshotFacts(store, snapshots, config) if snapshots is not None else None
-    query, claim_seal = live_reader(
+    query, claim_seal, pending_native = live_reader(
         store, schema, actor, config=config, request=request, selected=item,
         vcs_wait=vcs_wait, lookup=lookup, receipt=receipt)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
     thread = work_view.project_thread(query, item, schema, **facts)
+    if pending_native:
+        raise ValueError
 
     if action == "open_request":
         return open_result(store, operator, thread, schema, facts)

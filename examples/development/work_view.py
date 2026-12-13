@@ -525,7 +525,7 @@ Host-authored archival rows remain projections and keep their recorded holder.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
 malformed or unbounded values fail closed. A v2–v5 chain is selected only after
 a matching post-chain seal
-validates; an unsealed prefix leaves the prior complete view selected. Version-2 seals
+validates; an unsealed prefix leaves the prior complete view selected. Version-2 and version-3 seals
 restore audited reopen markers for archival done-to-open transitions. Live
 challenges require a proof-bearing prior completion, authenticated worker
 author and bounded reason. Explicitly linked live descendants extend a sealed
@@ -1171,17 +1171,21 @@ def checked_seal(row: dict, body: dict) -> dict:
         raise ConversionError("malformed chain-seal manifest fields")
     version = manifest.get("version")
     fields = {"version", "count", "last", "digest"}
-    if type(version) is int and version == 2:
+    if version == 3:
+        fields.add("native_digest")
+        if body["status"] not in TERMINAL or not is_digest(manifest.get("native_digest")):
+            raise ConversionError("malformed chain-seal native terminal binding")
+    if version == 2 or (version == 3 and "reopens" in manifest):
         fields.add("reopens")
     if set(manifest) != fields:
         raise ConversionError("malformed chain-seal manifest fields")
-    if (type(version) is not int or version not in (1, 2)
+    if (type(version) is not int or version not in (1, 2, 3)
             or type(manifest["count"]) is not int
             or manifest["count"] < 1 or not isinstance(manifest["last"], str)
             or not MESSAGE_ID.fullmatch(manifest["last"])
             or not is_digest(manifest["digest"])):
         raise ConversionError("malformed chain-seal manifest values")
-    if version == 2:
+    if "reopens" in manifest:
         reopens = manifest["reopens"]
         if not isinstance(reopens, list) or not reopens or len(reopens) > MAX_REOPEN_EVENTS:
             raise ConversionError("malformed chain-seal reopen entries")
@@ -1213,7 +1217,7 @@ def checked_seal(row: dict, body: dict) -> dict:
 
 
 def reopen_map(manifest: dict) -> dict[str, dict]:
-    """Recover the exact source markers committed by a version-2 seal."""
+    """Recover the exact source markers committed by a version-2 or version-3 seal."""
     return {entry[0]: {"challenged_rev": entry[2], "challenger": entry[3],
                        "reason_digest": entry[4]}
             for entry in manifest.get("reopens", [])}
@@ -1241,7 +1245,7 @@ def validate_sealed_events(
         raise ConversionError("chain-seal does not match the final event")
     material = [{"id": event_row["id"], "body": event_body,
                  "refs": event_row.get("refs", [])} for event_row, event_body in ordered]
-    expected_manifest = chain_manifest(material, manifest.get("reopens"))
+    expected_manifest = chain_manifest(material, manifest.get("reopens"), manifest.get("native_digest"))
     if expected_manifest != manifest:
         raise ConversionError("chain-seal digest does not match its events")
     return reopen_map(manifest)

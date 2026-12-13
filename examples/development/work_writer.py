@@ -318,6 +318,20 @@ def append_seed(queue, schema: dict, *, actor: str, **fields) -> dict:
 SEALED_RESOLUTIONS = ("code_change", "object_resolved")
 
 
+def _checked_held_reopen_evidence(evidence: object) -> dict:
+    """Check shape only; admission verifies the blocked wait and source fact."""
+    if not isinstance(evidence, dict) or not evidence:
+        raise ConversionError("invalid sealed reopen claim")
+    if set(evidence) == {"snapshot_id", "code_digest"}:
+        return _checked_resolution_evidence({"kind": "code_change"}, evidence)
+    if set(evidence) == {"event", "digest", "rev", "state"}:
+        event = evidence.get("event")
+        return _checked_resolution_evidence(
+            {"kind": "object_resolved",
+             "subject": {"type": "work_item", "id": event}}, evidence)
+    raise ConversionError("invalid sealed reopen claim")
+
+
 def sealed_successor(previous, wait, successor):
     """Check a sealed wait exit, release or drop; return the split-tail guard."""
     status = previous["status"]
@@ -366,8 +380,8 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None, s
                     or successor.get("scope") != previous.get("scope")
                     or successor.get("holder") != "role:worker"):
                 raise ConversionError("invalid sealed reopen claim")
-            _checked_resolution_evidence({"kind": "code_change"},
-                                         previous.get("wait_resolution", {}).get("evidence"))
+            _checked_held_reopen_evidence(
+                previous.get("wait_resolution", {}).get("evidence"))
         elif ((successor is not None and successor["status"] != "doing")
               or (status, previous.get("holder")) not in (("open", None), ("doing", "role:worker"))):
             raise ConversionError("invalid sealed claim predecessor")
@@ -411,7 +425,11 @@ def append_transition(queue, schema: dict, *, previous: dict,
     nonblank nonreserved reason and releases the holder without proof; a sealed
     doing tail without a wait releases the same way against its exact
     predecessor with the seal as sole referrer, distinct from proofs and
-    operator requests. A claimed wait
+    operator requests. A converted automatic code-change or object-resolved
+    reopen retains its holder as worker-held ``open``; only that held-open tail
+    accepts ``doing`` at unchanged scope with a free slot, checked as a sealed
+    reopen claim (shared evidence predicates, independent terminal target
+    authentication on admission and replay). A claimed wait
     resolution needs ``append_resolution`` and its proof bundle; the store
     remains the authority until the later cutover.
     """

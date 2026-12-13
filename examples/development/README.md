@@ -642,8 +642,11 @@ nothing here specially.
   to the preceding wait, but does not independently re-evaluate the source fact.
   Only after every event is appended, the converter adds a deterministic
   `chain-seal` whose canonical manifest commits to the ordered
-  event ids, bodies, refs, count and final id. Version-2 manifests also bind
-  audited reopen markers as seal metadata, without adding event messages. The
+  event ids, bodies, refs, count and final id. Versions 2 and 3 bind audited
+  reopen markers when present. For ordinary `done` and `dropped` tails the
+  host converter emits version 3, binding `native_digest` (SHA-256 of the
+  complete canonical native terminal record, including the final newline)
+  alongside the events. Retirement sidecars lack this binding. The
   reader validates that manifest before preferring the newest complete converted
   chain over older chain, inventory or v1 projections. An unsealed prefix leaves
   the previous complete view in use (or fails closed if no earlier view exists).
@@ -737,11 +740,16 @@ nothing here specially.
   and retained passing snapshot on resolution and replay.
   An exact retry at `open` returns the same event; claim it with `doing` and
   continue normally.
-  A converted automatic `code_change` reopen retains its holder. Only a
-  worker-held `open` of this kind accepts `doing` at unchanged scope with a
-  free slot. Pin `expected_event` to the reopen transition, including on
-  retry. The action checks the exact blocked wait and retained snapshot
-  binding on claim and replay. No other held-open import can be claimed.
+  A converted automatic `code_change` or `object_resolved` reopen retains
+  its holder. Only a worker-held `open` of this kind accepts `doing` at
+  unchanged scope with a free slot. Pin `expected_event` to the reopen
+  transition, including on retry. The action checks the exact blocked wait and
+  source proof on claim and replay: the retained changed snapshot for code,
+  or the exact directly sealed v5 target for objects. Its version-3 manifest
+  must match the original native proof by item, revision, status and digest;
+  `done` also requires the same trusted passing completion as live resolution.
+  Older seals remain readable but cannot authorize this claim. There is no
+  native-ledger fallback. Live resolutions still use queue projection digests.
   A `blocked` code-change wait cannot resume
   directly with `doing`. Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires

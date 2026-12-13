@@ -714,10 +714,13 @@ marked sealed import it requires exactly one active candidate matching the
 replayed view and tail, with no stale or incomplete entries for that item.
 Without a wait, unheld open and worker-held doing imports accept a first
 `doing` claim. For a sealed held `open`, only a native automatic `code_change`
-reopen retaining `role:worker` admits a write: `doing` at unchanged scope
+or `object_resolved` reopen retaining `role:worker` admits a write: `doing` at unchanged scope
 under capacity. Pin `expected_event` to that reopen even on retry. Claim and
-replay verify its proof against the preceding blocked wait and the exact
-retained snapshot ID and changed code digest. Missing facts fail closed.
+replay verify its proof against the preceding blocked wait. Code changes need
+the retained snapshot ID and changed code digest. Objects require the exact
+directly sealed v5 terminal target with matching revision, state and native
+record digest in a version-3 host seal, plus trusted completion verification
+for `done` as below. Older seals and missing facts cannot authorize adoption.
 Worker-held doing also accepts `bind` or, if already bound,
 direct verified-snapshot `done` without holder attestation. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits

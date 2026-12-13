@@ -2191,7 +2191,7 @@ print((root / 'response').read_text())
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
     def import_chain(self, status="open", *, complete=True, leftover=False, smoke_refs=None,
-                     actor="worker", wait=None, bind=False, key="ab" * 16, auto_reopen=False):
+                     actor="worker", wait=None, bind=False, key="ab" * 16, auto_reopen=False, plan_only=False):
         native, store = self.project.work_items, self.project.kernel_queues
         seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
         item = seed["record"]["work_item"]["id"]
@@ -2208,11 +2208,14 @@ print((root / 'response').read_text())
                               snapshot_id=self.project.snapshots.get()["id"], reason="finished")
         if auto_reopen:
             from mizu.work_item_resolution import reconcile
-            self.project.snapshots.publish(self.changed_snapshot())
+            if wait["kind"] == "code_change":
+                self.project.snapshots.publish(self.changed_snapshot())
             reconcile(self.project, actor, limit=1)
             self.assertEqual(native.get(item)["holder"], actor)
             self.assertIn("wait_resolution", native.get(item))
         _, plan = convert_work.chain_plan(self.project.root, item, convert_work.declaration())
+        if plan_only:
+            return item, key, plan
         if leftover:
             store.append("work", plan[0]["body"], "host",
                          id=convert_work.chain_message_id_v4(item, 1, "item"))
@@ -2765,6 +2768,65 @@ print((root / 'response').read_text())
         opened = self.call(**request)
         self.assertEqual(self.call(**request), opened)
         self.assert_import_refused(resolve)
+
+    def import_held_open(self, status, archive="current"):
+        if status == "done":
+            self.publish_verified()
+        tid, _, plan = self.import_chain(status, key="target", bind=status == "done", plan_only=True)
+        if archive in ("legacy", "mismatch"):
+            # Valid host seal, but no native binding or one for another record.
+            binding = None if archive == "legacy" else "0" * 64
+            manifest = convert_work.chain_manifest(plan[:-1], native_digest=binding)
+            plan[-1]["body"]["body"] = canonical(manifest).decode().rstrip()
+            plan[-1]["id"] = convert_work.chain_seal_id(tid, manifest["count"], manifest["digest"])
+        if archive != "missing":
+            for row in plan:
+                self.project.kernel_queues.append("work", actor="host", **row)
+        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=tid))
+        item, request = self.imported_work("blocked", wait=wait, auto_reopen=True)
+        native = self.project.work_items
+        target = native.get(tid)
+        evidence = native.get(item)["wait_resolution"]["evidence"]
+        self.assertEqual(evidence, dict(event=tid, rev=target["rev"], state=status,
+                                        digest=digest(canonical(target))))
+        self.assertEqual(self.thread(item)["item"]["wait_resolution"]["evidence"], evidence)
+        return tid, request
+
+    def test_held_open_object_dropped_claim(self):
+        _, request = self.import_held_open("dropped")
+        doing = self.call(**request)
+        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
+        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
+        self.assertEqual(self.call(**request), doing)
+        # Sealed claim shares replay checks: bad predecessor refuses.
+        self.assert_import_refused(dict(request, expected_event="0" * 32))
+        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
+
+    def test_held_open_object_done_claim_preserves_snapshot(self):
+        tid, request = self.import_held_open("done")
+        doing = self.call(**request)
+        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
+        # Trusted done check: removing the retained snapshot refuses later reads.
+        self.publish_verified()  # The current snapshot remains available.
+        delivery = work_view.delivery_value(self.thread(tid)["item"])
+        manifest = self.project.root / "snapshots" / f"{delivery['snapshot_id']}.json"
+        saved = manifest.read_bytes()
+        manifest.unlink()
+        self.assert_import_refused(dict(action="read", item=request["item"]))
+        manifest.write_bytes(saved)
+
+    def test_object_reopen_missing_target_refuses(self):
+        _, request = self.import_held_open("dropped", "missing")
+        self.assert_import_refused(request)
+
+    def test_object_reopen_mismatched_target_refuses(self):
+        _, request = self.import_held_open("dropped", "mismatch")
+        self.assert_import_refused(request)
+
+    def test_legacy_target_is_readable_but_cannot_prove_native_resolution(self):
+        tid, request = self.import_held_open("dropped", "legacy")
+        self.assertEqual(self.thread(tid)["item"]["status"], "dropped")
+        self.assert_import_refused(request)
 
     def test_installed_sealed_code_change_auto_reopen_claim(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"}, auto_reopen=True)

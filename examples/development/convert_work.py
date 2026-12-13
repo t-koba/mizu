@@ -71,7 +71,8 @@ transition events and inside canonical wait payloads preserves live retention
 pins. Each event after the seed directly references its predecessor, making
 transitions, waits and completions discoverable with ``message_refs``. The
 userland ``work_view.py`` selects the newest complete sealed v2–v5 chain for an
-item and keeps older projections archival without deleting them. Version-2 seal manifests bind each
+item and keeps older projections archival without deleting them. Version-3 seals bind the native terminal record digest for ordinary done and
+dropped tails. Version-2 and newer seal manifests bind each
 audited completion reopen's event id, revision, challenger and reason digest; the reopen event body and id stay unchanged, so
 retrying an already-emitted chain remains safe. Older version-1 seals remain
 readable, but a markerless done-to-open history cannot pass replay. After a
@@ -443,20 +444,25 @@ def chain_event_version(item: str, rev: int, kind: str, identifier: str) -> int:
     return 0
 
 
-def chain_manifest(messages: list[dict], reopens: list[list] | None = None) -> dict:
+def chain_manifest(messages: list[dict], reopens: list[list] | None = None,
+                   native_digest: str | None = None) -> dict:
     """Commit to converted events and any audited reopen markers."""
     events = [{"id": row["id"], "body": row["body"], "refs": row.get("refs", [])}
               for row in messages]
     last = events[-1]["id"] if events else ""
-    if not reopens:
-        return {"version": 1, "count": len(events), "last": last,
-                "digest": hashlib.sha256(canonical(events)).hexdigest()}
-    if len(reopens) > MAX_REOPEN_EVENTS:
-        raise ConversionError("completion reopen manifest exceeds its event bound")
-    material = {"events": events, "reopens": reopens}
-    return {"version": 2, "count": len(events), "last": last,
-            "digest": hashlib.sha256(canonical(material)).hexdigest(),
-            "reopens": reopens}
+    metadata = {}
+    version = 1
+    if reopens:
+        if len(reopens) > MAX_REOPEN_EVENTS:
+            raise ConversionError("completion reopen manifest exceeds its event bound")
+        metadata["reopens"] = reopens
+        version = 2
+    if native_digest is not None:
+        metadata["native_digest"] = native_digest
+        version = 3
+    material = dict(events=events, **metadata) if metadata else events
+    return {"version": version, "count": len(events), "last": last,
+            "digest": hashlib.sha256(canonical(material)).hexdigest(), **metadata}
 
 
 def chain_seal_id(item: str, count: int, digest: str) -> str:
@@ -1303,7 +1309,11 @@ def chain_plan(root: Path, item: str, schema: dict) -> tuple[str, list[dict]]:
     if retirement is not None:
         append(chain[-1], "completion", rev=retirement["expected_rev"],
                reason=retirement["reason"], status="dropped", terminal=True)
-    manifest = chain_manifest(messages, reopens)
+    # Native object proofs hash the complete record, not its lossy queue projection.
+    native_digest = None
+    if retirement is None and chain[-1]["status"] in ("done", "dropped"):
+        native_digest = hashlib.sha256(canonical(chain[-1])).hexdigest()
+    manifest = chain_manifest(messages, reopens, native_digest)
     last_body = messages[-1]["body"]
     seal_body = {
         "kind": "transition", "item": item, "rev": last_body["rev"],
