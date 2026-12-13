@@ -500,7 +500,8 @@ scope text, snapshots and acceptance receipts. It does not rewrite queue
 messages. If interrupted, rerun unchanged. On validation failure keep the
 project stopped and resolve the reported inconsistency or restore the backup.
 Require `verified: true` before [migrating reminders](../examples/development/README.md)
-and restarting. No live reader translates the old delivery format.
+then [backfilling terminal notices](configuration.md#terminal-notice-upgrade)
+for subscribers. Verify both before restarting. No live reader translates the old delivery format.
 
 ### Queue conversion
 
@@ -752,23 +753,16 @@ mizu work-items demo --audit [--repair]
 ```
 
 `mizu work-items PROJECT [--limit N] [--cursor TOKEN] [--closed N]` prints one JSON
-document with `open`, `closed`, and `event_delivery` fields. It never takes
+document with `open` and `closed` bounded pages. It never takes
 the record lock and never changes, recovers or deletes records or the index
-(SQLite may create its WAL shared-memory files to read). The project is opened with
-`Project(..., read_only=True)`. `--audit` instead takes the record lock,
-replays every work-item history with full validation and compares it with the
-index; it prints `items`, `index` (`complete`, `partial`, `interrupted`,
-`outdated` or `missing`), `consistent`, `repaired`, and bounded `corrupt` and
-`divergent` lists with their counts. It changes nothing unless `--repair` is also given, which
-rebuilds the index when every history validates. With repair, `index` and
-`consistent` describe the state found before rebuilding; `repaired` indicates
-that a rebuild ran. Run `--audit` again after `--repair` to verify the current
-indexes. Writers wait for the audit.
+(SQLite may create its WAL shared-memory files to read).
 
 - Options and defaults: `--limit` is the open page size (default 25, exact int
   1–100); `--cursor` is the opaque open-page continuation (default none);
   `--closed` is the number of newest closed items to include (default 10, exact
-  int 0–100, where 0 reports the closed `total` with no rows). Invalid
+  int 0–100, where 0 reports the closed `total` with no rows). For a full
+  scan, `--closed-cursor ""` starts a page grouped by status, newest first
+  within each status (1–100 rows); continue with `next_cursor`. Invalid
   limits/cursors fail closed with no partial page.
 - `open` is the exact `page_open` shape: items ordered by status
   (doing, blocked, open), then oldest `created_at` and ID; the exclusive input
@@ -791,51 +785,17 @@ indexes. Writers wait for the audit.
   `snapshot_id` (the verified snapshot for `done`, null for `dropped`) and
   `delivered_tree` (the digest of the tree that carries the delivery, null for
   `dropped` and for records written before the claim existed). Description
-  preview fields have the same bounds/presence as open rows and are included in
-  terminal work-item event payloads without changing routing or exact receipts.
-  Each row also has `event_acknowledgements`: a role-name-sorted mapping of **every**
-  project role whose `work_item_events` includes that status and whose effective
-  `work_item_sources` route matches, to a boolean exact receipt state. `own`
-  matches the transition actor. Nonmatching/unsubscribed roles are absent, and no
-  matches produces `{}`. True means the exact `work_item:<id>:<rev>` receipt
-  exists for that role; false means it does not. This is independent of the
-  ten-ID summary sample, including for older rows outside that sample.
-  Reads reuse validated immutable terminal chains/payloads and fail closed on
-  malformed receipts, unsafe origins or excess bytes, rather than omitting
-  matching roles. Rows including the map are at most 8192 canonical bytes and
-  the response at most 1 MiB.
-- `event_delivery` reports up to 100 roles subscribed to `work_item_events`
-  (non-subscribers are omitted), in name order. Each has `role`, `subscribed`
-  terminal types, `sources` (effective `work_item_sources`),
-  exact `pending` and `acknowledged` counts for the
-  current subscription/route, up to 10 oldest `pending_event_ids` and up to 10
-  most-recent `acknowledged_event_ids`, plus truncation flags, `unknown_routing`,
-  `routing_complete` and `coverage_complete`. It contains
-  no event payload rows. `total` and `truncated` report role coverage; the
-  summary is at most 1 MiB. Counts come from the write-time pending-event index
-  (validated terminal payloads and exact receipts, never a timestamp watermark);
-  reads do not replay chains or enumerate receipts. A writer-maintained one-row
-  terminal-change marker, pinned to the work-item ledger generation, validates
-  the index on every read; a stale or malformed marker fails closed without
-  counting history. Roles added to a project are indexed at project start or a
-  settings refresh, so their pre-existing unacknowledged events are pending
-  without waiting for another terminal write. Unknown routing is reported independently and excluded
-  in `own` mode (only explicit `any` opt-in receives it). A matching retained
-  event with no per-role receipt is pending even if it predates enabling that
-  subscription; receipts persist across unsubscribe/re-subscribe and backup /
-  restore. These are current exact receipt counts, not lifetime totals across
-  subscription settings. The role-effective `work_item_events_limit` bounds terminal delivery (a role
-  override when set, else the project `[limits]` default). Delivered terminal
-  work-item rows carry `ack_token`; select only handled rows in
-  `finish.ack_events`. Finishing alone acknowledges none. Unselected rows replay
-  oldest-first; the batch limit bounds prompt size, not handling.
-  The 10-ID samples here are display bounds on a read-only diagnostic, not
-  dispatch batches. Open, closed and event-delivery pages are
-  individually bounded to 1 MiB (whole document at most 3 MiB plus field names).
-  The view is live/non-atomic, not a scheduler verdict. Reading never
-  acknowledges, repairs, recovers, rotates or writes a cursor. See
-  [terminal subscriptions](configuration.md#terminal-work-item-subscriptions)
-  for delivery/receipt/retry semantics.
+  preview fields have the same bounds/presence as open rows. Rows are at most
+  8192 canonical bytes and the response at most 1 MiB.
+- Terminal delivery is not in this view. Each terminal head is fanned out to
+  opt-in work-notice queues (see [terminal work
+  notices](configuration.md#terminal-work-notices)); use
+  `examples/development/work_receipts.py --report` for per-role and per-queue
+  receipt counts, and the [upgrade](configuration.md#terminal-notice-upgrade)
+  stopped preview/apply/verification. Open and closed pages are
+  individually bounded to 1 MiB. The view is live/non-atomic, not a scheduler
+  verdict. Reading never acknowledges, repairs, recovers, rotates or writes a
+  cursor.
 - Live cursor semantics: the open cursor is a last-key bookmark over a live
   view. Closing earlier items does not offset-skip later rows, but membership
   is not frozen: items created, closed or transitioned between calls can move

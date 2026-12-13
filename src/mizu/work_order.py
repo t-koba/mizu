@@ -8,9 +8,9 @@ for the unit opening: goal digest, exact bounded open-work page, bounded
 ready-work display (without volatile ages) plus the full actionable inventory
 signature and a full open-inventory scope fingerprint, the bounded CI-failure
 projection (when granted), and the dispatch-frozen actionable inputs (queue
-facts, work-item terminal events and CI waits). It is captured once per unit so arrivals after opening are not retroactively
+facts and CI waits). It is captured once per unit so arrivals after opening are not retroactively
 treated as reviewed.
-A change in the configured actionable-input set -- including an event
+A change in the configured actionable-input set -- including a queue message
 disappearing after acknowledgement -- is a semantic input-set change and
 may legitimately make the next unit's order review_due; there is no
 requirement to preserve current status across acknowledgements and no
@@ -191,7 +191,7 @@ def _stable_open_for_hash(open_work_items) -> dict:
 
 def generation_from_captured(*, goal_digest, open_work_items, ready_work,
                              ready_signature, order_inventory, queues,
-                             ci_current_summary, work_item_events, wait_events) -> str:
+                             ci_current_summary, wait_events) -> str:
     """Hash the captured prompt projections and full scope fingerprint.
 
     The prompt projections are captured for this unit (goal pin, bounded
@@ -220,13 +220,12 @@ def generation_from_captured(*, goal_digest, open_work_items, ready_work,
             or any(not _valid_ci_summary_fact(fact) for fact in ci_current_summary)):
         raise Denied("Invalid CI summary")
     for name, value in (("queues", queues),
-                        ("work_item_events", work_item_events),
                         ("wait_events", wait_events)):
         if not isinstance(value, list):
             raise Denied(f"Invalid {name}")
-    return digest(canonical(["work-order-generation-v7", goal_digest,
+    return digest(canonical(["work-order-generation-v8", goal_digest,
                              stable_open, stable_ready, ready_signature, order_inventory,
-                             queues, ci_current_summary, work_item_events, wait_events]))
+                             queues, ci_current_summary, wait_events]))
 
 
 def _capture_opening(context) -> dict:
@@ -323,7 +322,6 @@ def _capture_opening(context) -> dict:
         from .ci_observation import wake_ci_facts
         ci_current_summary = wake_ci_facts(project, context.config)
         queues = list(getattr(context, "queues", []) or [])
-        work_item_events = list(getattr(context, "work_item_events", []) or [])
         wait_events = list(getattr(context, "wait_events", []) or [])
         inputs = {"_captured": True, "goal_digest": goal_digest,
                   "open_work_items": open_work_items,
@@ -331,7 +329,6 @@ def _capture_opening(context) -> dict:
                   "_order_inventory": order_inventory,
                   "queues": queues,
                   "ci_current_summary": ci_current_summary,
-                  "work_item_events": work_item_events,
                   "wait_events": wait_events}
         if "work_order" not in caps:
             context._work_order_inputs = inputs
@@ -341,7 +338,7 @@ def _capture_opening(context) -> dict:
                 goal_digest=goal_digest, open_work_items=open_work_items,
                 ready_work=ready_work, ready_signature=ready_signature, order_inventory=order_inventory,
                 queues=queues, ci_current_summary=ci_current_summary,
-                work_item_events=work_item_events, wait_events=wait_events)
+                wait_events=wait_events)
         except Exception:
             # Hash failure is review-unavailable, not a prompt failure:
             # keep the display inputs so the prompt still builds.
@@ -425,23 +422,15 @@ def _fresh_generation_for_role(project, role) -> str:
     ready_work = _ready_work_projection(raw_ready)
     from .ci_observation import wake_ci_facts
     ci_current_summary = wake_ci_facts(project, project.config)
-    from . import work_item_events as _tev
     from . import ci_waits as _ciw
-    from .config import role_work_item_events_limit
     from .queue_facts import opening as _queue_opening
-    terminal_page = _tev.pending(
-        project.work_items, role.name, getattr(role, "work_item_events", ()),
-        sources=getattr(role, "work_item_sources", "own") or "own",
-        limit=role_work_item_events_limit(project.config, role))
-    terminal_page = _tev.delivery(role.name, terminal_page)
-    work_item_events = list(terminal_page.get("events", []) or [])
     wait_limit = project.config.limits.wait_events_limit
     wait_events = list(_ciw.pending(project.work_items, role.name, limit=wait_limit))
     return generation_from_captured(
         goal_digest=goal_digest, open_work_items=open_work_items,
         ready_work=ready_work, ready_signature=ready_signature, order_inventory=order_inventory,
         queues=_queue_opening(project, role.name), ci_current_summary=ci_current_summary,
-        work_item_events=work_item_events, wait_events=wait_events)
+        wait_events=wait_events)
 
 
 def projection_for(context) -> dict | None:

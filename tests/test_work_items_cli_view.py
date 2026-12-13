@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
-from mizu import work_item_events, work_items as work_items_module
+from mizu import work_items as work_items_module
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.work_items import (
@@ -188,33 +188,31 @@ class WorkItemsCliViewTests(Fixture):
         cursor = None
         for _ in range(2):
             expected = self.store.page_closed(cursor=cursor, limit=2)
-            args = parser().parse_args(["--config", str(self.file), "work-items", "sample",
-                                       "--closed", "2", "--closed-cursor", cursor or ""])
+            argv = ["--config", str(self.file), "work-items", "sample", "--closed", "2"]
+            argv += ["--closed-cursor", cursor or ""]
+            args = parser().parse_args(argv)
             with patch("mizu.work_items.lock", side_effect=AssertionError("read lock")):
                 paged = execute(args)
-            self.assertEqual(paged["event_delivery"], result["event_delivery"])
-            summary_ack = {row["id"]: row["event_acknowledgements"] for row in closed["items"]}
+            self.assertEqual(set(paged), {"open", "closed"})
             for row in paged["closed"]["items"]:
                 seen.append(row["id"])
-                self.assertEqual(row.pop("event_acknowledgements"), summary_ack[row["id"]])
             self.assertEqual(paged["closed"], expected)
             cursor = paged["closed"]["next_cursor"]
         self.assertEqual(seen, [ids[2], ids[1], ids[0]])
         self.assertIsNone(cursor)
 
-    def test_process_closed_view_reports_explicit_receipt_without_writes(self):
+    def test_process_closed_view_is_plain_page_and_stale_subscription_rejected(self):
         config_text = self.file.read_text(encoding="utf-8")
         self.file.write_text(config_text.replace(
             "[roles.reviewer]", '[roles.reviewer]\nwork_item_events = ["dropped"]', 1),
             encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            execute(parser().parse_args(["--config", str(self.file), "work-items", "sample"]))
+        self.file.write_text(config_text, encoding="utf-8")
         seed = self.store.create(idempotency_key="receipt-process", title="Receipt process",
                                  actor="reviewer")["record"]["work_item"]
         self.store.transition(seed["id"], expected_rev=1, status="dropped",
                               actor="worker", reason="No longer needed")
-        pending = work_item_events.pending(self.store, "reviewer", ["dropped"], sources="own")
-        self.assertEqual(len(pending["events"]), 1)
-        event_id = pending["events"][0]["event"]
-        work_item_events.acknowledge(self.store, "reviewer", pending["events"])
 
         def contents():
             return {path.relative_to(self.project.root).as_posix():
@@ -230,26 +228,24 @@ class WorkItemsCliViewTests(Fixture):
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", env=env, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
+        self.assertEqual(set(output), {"open", "closed"})
         row = next(row for row in output["closed"]["items"] if row["id"] == seed["id"])
-        self.assertEqual(row["event_acknowledgements"], {"reviewer": True})
-        reviewer = next(role for role in output["event_delivery"]["roles"]
-                        if role["role"] == "reviewer")
-        self.assertEqual((reviewer["pending"], reviewer["acknowledged"],
-                          reviewer["acknowledged_event_ids"]), (0, 1, [event_id]))
+        self.assertEqual(row["id"], seed["id"])
+        self.assertNotIn("event_acknowledgements", row)
         self.assertEqual(contents(), before)
 
-    def test_closed_limit_zero_reports_total_without_rows(self):
+    def test_closed_limit_zero_counts_without_cursor(self):
         self.make_open("Solo")
         self.store.transition(self.store.page_open()["items"][0]["id"],
                               expected_rev=1, status="dropped",
                               actor="worker", reason="No longer needed")
         args = parser().parse_args(
             ["--config", str(self.file), "work-items", "sample", "--closed", "0"])
-        result = execute(args)
-        self.assertEqual(result["closed"]["items"], [])
-        self.assertEqual(result["closed"]["total"], 1)
-        self.assertEqual(result["closed"]["overflow_count"], 1)
-        self.assertTrue(result["closed"]["truncated"])
+        page = execute(args)["closed"]
+        self.assertEqual((page["items"], page["total"]), ([], 1))
+        args.closed_cursor = ""
+        with self.assertRaises(Denied):
+            execute(args)
 
     def test_closed_limit_two_returns_newest_two_with_overflow(self):
         import mizu.work_items as wi
@@ -282,7 +278,7 @@ class WorkItemsCliViewTests(Fixture):
         ids = [self.make_open(f"Item {i}")[2] for i in range(4)]
         args = parser().parse_args(
             ["--config", str(self.file), "work-items", "sample",
-             "--limit", "2", "--closed", "0"])
+             "--limit", "2", "--closed", "1"])
         first = execute(args)
         self.assertEqual(len(first["open"]["items"]), 2)
         self.assertEqual(first["open"]["total"], 4)
@@ -292,7 +288,7 @@ class WorkItemsCliViewTests(Fixture):
         cursor = first["open"]["next_cursor"]
         args2 = parser().parse_args(
             ["--config", str(self.file), "work-items", "sample",
-             "--limit", "2", "--cursor", cursor, "--closed", "0"])
+             "--limit", "2", "--cursor", cursor, "--closed", "1"])
         second = execute(args2)
         self.assertEqual(len(second["open"]["items"]), 2)
         self.assertEqual(second["open"]["overflow_count"], 0)

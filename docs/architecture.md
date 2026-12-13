@@ -709,30 +709,7 @@ historical delivery and completion snapshot manifest and every validated host
 publisher-outcome snapshot citation. Work-item expiration and finite host-record
 retention are not implemented, so these citations remain durable.
 
-Terminal `done`/`dropped` transitions can wake roles explicitly subscribed via
-`work_item_events` (default disabled). The event adapter reuses these same seed
-and full-chain validators at write time and records the validated payload in a
-bounded pending-event index; reads use that index and never replay terminal
-chains or enumerate receipts. A one-row terminal-change marker in the work-item
-ledger domain pins the index to the latest terminal head change, so reads check
-freshness in constant cost and fail closed on a stale or malformed index. New
-project roles are seeded at project start or settings refresh from validated
-terminal history and exact receipts. Per-role exact
-terminal-identity receipts live outside the immutable work-item records and
-outside decision timestamp cursors. Each delivered terminal row has a
-role/payload-bound `ack_token`; only the tokens explicitly selected in
-`finish.ack_events` are acknowledged after a durable successful result and,
-for writers, publication. Empty/omitted selections acknowledge none, regardless
-of outcome or check wait. Tokens are validated before finish intent and never
-enter the existing terminal receipt shape. The terminal batch uses the role-effective
-`work_item_events_limit` (role override when set, else the project default),
-independent of the decision-event batch; both stay under the fixed 100-event
-mechanism cap. Inbox/archive origin submitter routing never
-substitutes the transition actor. Terminal appends and successful/partial receipt writes touch the work-items
-parent metadata as a best-effort non-recursive platform wake hint; this is not
-event storage, assignment, or an admission decision. See
-[configuration](configuration.md#terminal-work-item-subscriptions) for bounds,
-unknown routing, acknowledgement and crash/retry behavior.
+Terminal `done`/`dropped` heads are fanned out as native queue messages to every opt-in work-notice queue declaration (`src/mizu/work_notices.py`); WorkItems stays authoritative and there is no role subscription setting. The producer reuses the same seed and full-chain validators at commit time and stages exactly one bounded `work-notices-intent.json` before the terminal record commit, publishing (and removing the superseded predecessor notice via host removal) after the commit; recovery replays the committed item. Reads never replay terminal chains. Notices are never minted before commit and all failures close. A queue opts in with the five required fields (`item`, `rev`, `work_terminal`, `creator`, `detail`), host-only `write`/`remove`, `retain_days = 0` with no `retain_last`, no `replace`, `until_ack` with a durable host `ack_queue`, and a non-empty role `read`/`wake` set; `work_terminal` values select `done`/`dropped` and `creator` values filter by seed creator (`:unknown` for imported, absent allows any). Message identity is deterministic by queue, item and revision, so a stopped migration and live commits build the identical body. Inbox/archive origin submitter routing never substitutes the transition actor. Terminal commits touch the work-items parent metadata as a best-effort non-recursive platform wake hint; this is not event storage, assignment, or an admission decision. See [configuration](configuration.md#terminal-work-notices) for declaration bounds, deterministic routing, and the [upgrade](configuration.md#terminal-notice-upgrade) stopped preview/apply/verification.
 
 The store provides internal `get(item_id)` plus the locked readers
 `page_open(cursor=None, limit=25)`, `projection(item_id)` and

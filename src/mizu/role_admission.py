@@ -11,7 +11,7 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
-               proposal_waits, queue_facts, reviews, work_item_events)
+               proposal_waits, queue_facts, reviews)
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
@@ -158,11 +158,6 @@ def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
             if (not wait_probes_completed
                     and "check_job" in project.config.roles[name].capabilities
                     and check_jobs.wake_ready(project, name)):
-                return True
-            terminal_triggers = project.config.roles[name].work_item_events
-            if terminal_triggers and work_item_events.pending(
-                    project.work_items, name, terminal_triggers,
-                    sources=project.config.roles[name].work_item_sources, limit=1)["events"]:
                 return True
             if (not wait_probes_completed
                     and _receipt_wait_due(project.work_items, name, limit=1)):

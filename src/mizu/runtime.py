@@ -23,7 +23,7 @@ from . import run_activity as _run_activity
 from . import evidence_records, workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
-from . import ci_waits, dispatch_evidence, safe_point, work_item_events
+from . import ci_waits, dispatch_evidence, safe_point
 from .ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
                              MAX_CI_FAILURE_BRANCHES, MAX_CI_WAKE_BRANCHES,
                              MAX_CI_WAKE_ROWS, POLL_STATE_FILE,
@@ -385,7 +385,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         #: Current operator-authored previews for this unit opening (queue_facts.operator_messages).
         self.operator_messages: list = []
         self._operator_messages_ready: bool = False
-        self.work_item_events: list = []
         self.failure_events: list = []
         self.held_fact_events: list = []
         self._work_order_generation = False

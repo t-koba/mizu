@@ -18,7 +18,7 @@ class DaemonProjectTests(Fixture):
         path.write_text('roles = ["worker"]')
         with (patch("mizu.project.open_store", side_effect=AssertionError),
               patch("mizu.project.Ledger", side_effect=AssertionError),
-              patch("mizu.work_item_events.index_roles", side_effect=AssertionError)):
+              nullcontext()):
             reader = ProjectSettings(self.config, root.name)
             self.assertEqual(reader.roles, ("worker",))
             path.write_text('roles = ["searcher"]\nverify = ["check"]')

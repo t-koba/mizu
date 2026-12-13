@@ -10,7 +10,7 @@ from support import Fixture, bind_delivery
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.project import Project
 from mizu.storage import backup, restore
-from mizu import storage, smoke_retention as retention, snapshot as snapshot_module, work_item_events as events
+from mizu import storage, smoke_retention as retention, snapshot as snapshot_module
 from mizu.fs import canonical, held
 
 
@@ -482,32 +482,32 @@ class RestoreTests(Fixture):
             tar.addfile(info, None if kind else io.BytesIO(b'bad'))
         return archive
 
-    def test_terminal_head_directory_roundtrips_and_legacy_member_is_allowed(self):
+    def test_terminal_archive_roundtrips_and_legacy_member_is_allowed(self):
         store = self.project.work_items
         item = store.create(idempotency_key="restore-head", title="Terminal head",
                             actor="worker")["record"]["work_item"]
         store.transition(item["id"], expected_rev=1, status="dropped", actor="worker",
                          reason="Terminal head roundtrip")
-        member = f"{events.HEADS_NAME}/{item['id']}.json"
-        head = self.project.root / member
-        self.assertTrue(head.is_file())
-        before = head.read_bytes()
-        event = events._read_head(store, item["id"])
-        self.assertIsNotNone(event)
-
+        # Historical stopped-migration receipts stay retained members even
+        # though no consumer reads them; live terminal state round-trips via
+        # the work-items directory itself.
         self.project.set_control(paused=True)
+        member = "work-item-receipts.backup/worker/old.json"
+        evidence = self.project.root / member
+        evidence.parent.mkdir(parents=True)
+        evidence.write_bytes(b"archived")
         archive = self.root / "heads.tar.gz"
         backup(self.project, archive, verify=True)
         with tarfile.open(archive, "r:gz") as saved:
             names = set(saved.getnames())
-        self.assertIn(member, names)
+        self.assertIn("work-items", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
-        self.assertEqual((restored.root / member).read_bytes(), before)
-        self.assertEqual(events._read_head(restored.work_items, item["id"]), event)
+        self.assertEqual((restored.root / member).read_bytes(), b"archived")
+        self.assertEqual(restored.work_items.get(item["id"])["status"], "dropped")
 
         legacy = self.root / "legacy-heads.tar.gz"
-        old_heads = canonical({"schema": events.INDEX_SCHEMA, "heads": {item["id"]: event}})
+        old_heads = canonical({"schema": 1, "heads": {item["id"]: {"id": item["id"]}}})
         with tarfile.open(legacy, "w:gz") as saved:
             info = tarfile.TarInfo("work-item-events-heads.json")
             info.size = len(old_heads)

@@ -214,7 +214,7 @@ occurrence. Most slices use magnitude 3 in `check_jobs.py`, `codex.py`,
 `config.py`, `runtime.py`, `project.py`, `services.py`, `persistent_exec.py`,
 `cli.py`, `vcs.py`, `pi_durable.py`, `platform.py`,
 `work_item_seed.py`, `work_item_retirement.py`, `work_item_waits.py`,
-`work_item_resolution.py` and `work_item_events.py`; numeric-only arithmetic
+`work_item_resolution.py`; numeric-only arithmetic
 operands, including bounded integer powers, are evaluated without source
 execution. The `services.py` entries pin Windows Task Scheduler's one-minute
 minimum and 31-day maximum repetition interval. Lower-threshold slices are
@@ -579,7 +579,8 @@ DECLARATIONS = {
         'SEQUENCE_ID_HEX': ('32', 'format',
                             'dispatch evidence / fixed lowercase-hex encoding of a 128-bit sequence identity'),
     },
-    'cli.py': {},
+    'cli.py': {'DEFAULT_CLOSED_ROWS': (
+        '10', 'policy', 'CLI / closed work-item page default; callers may select --closed')},
     'workspace_cache.py': {},
     'ci_requests.py': {
         'RECORD_BYTES': ('8192', 'safety', 'CI requests / bounded ordinary evidence-record read'),
@@ -797,6 +798,11 @@ DECLARATIONS = {
     'work_item_resolution.py': {
         'MAX_RESOLUTION_BYTES': (
             '521', 'format', 'work items / exact maximum canonical wait-resolution member growth'),
+    },
+    'work_notices.py': {
+        'INTENT_MAX_BYTES': (
+            '1024', 'safety',
+            'work notices / bounded pending-intent read before terminal fan-out'),
     },
     'work_items.py': {
         'MAX_EVENT_BYTES': (
@@ -1322,14 +1328,6 @@ DECLARATIONS = {
             '5', 'mechanism',
             'scheduler evidence / diagnostic sparse-sample classification; never a scheduler policy input'),
     },
-    'work_item_events.py': {
-        'ACKED_ID_SAMPLE': (
-            '10', 'safety',
-            'work-item events / bounded recent acknowledged-ID sample while retaining the exact total'),
-        'MAX_INDEX_BYTES': (
-            '16 * 1024 * 1024', 'safety',
-            'work-item events / cap the write-time pending index generation read by every page'),
-    },
     'workspace_reads.py': {
         'MAX_READ_IDENTITIES': (
             '1024', 'mechanism',
@@ -1804,8 +1802,6 @@ CALLS = {
     'role_admission.py': {
         ('should_run', '_receipt_wait_due', 'limit', 0): (
             '1', 'mechanism', 'role admission / one-row combined receipt-wait scheduling check'),
-        ('_role_events_due', 'work_item_events.pending', 'limit', 0): (
-            '1', 'mechanism', 'role admission / one-row work-item event check'),
         ('_role_events_due', '_receipt_wait_due', 'limit', 0): (
             '1', 'mechanism', 'role admission / one-row combined receipt-wait check'),
     },
@@ -1841,11 +1837,7 @@ CALLS = {
         ('publication_state', 'Publication.list_receipts', 'limit', 0): (
             '1', 'mechanism', 'reviews / exact code-digest receipt lookup reads one row'),
     },
-    'cli.py': {
-        ('_cmd_work_items', 'closed_page', 'limit', 0): (
-            'args.closed if args.closed is not None else 10', 'policy',
-            'CLI / closed work-item page default; callers may select --closed'),
-    },
+    'cli.py': {},
     'doctor.py': {
         ('container_runtime', 'run', 'maximum', 0): (
             '8192', 'safety', 'doctor / bounded runtime version output read'),
@@ -2017,12 +2009,6 @@ PARAMETER_DEFAULTS = {
         '0', 'mechanism', 'run storage / root traversal depth counter, not the depth ceiling'),
     ('vcs.py', 'parse_artifact', 'offset'): (
         '0', 'mechanism', 'VCS / initial artifact byte position; whole-file mode requires zero'),
-    ('work_item_events.py', 'pending', 'limit'): (
-        '10', 'policy', 'work-item events / caller-selected terminal delivery batch'),
-    ('work_item_events.py', 'progress', 'limit'): (
-        '100', 'policy', 'work-item events / caller-selected role summary count'),
-    ('work_item_events.py', 'closed_page', 'limit'): (
-        '10', 'policy', 'work-item events / caller-selected closed-item delivery page size'),
     ('work_items.py', 'WorkItems.__init__', 'stale_seconds'): (
         '86400', 'configured policy', 'work items / Project supplies [limits] work_items_stale_seconds'),
     ('work_items.py', 'WorkItems.explain', 'limit'): (
@@ -2549,16 +2535,6 @@ COMPARISON_BOUND_ARGUMENTS = {
         '25', 'format', 'wait-resolution timestamp / exact UTC seconds-precision ISO-8601 text length'),
     ('work_item_resolution.py', 'reconcile', 0, 0): (
         '1', 'mechanism', 'wait-resolution scan / a bounded page must request at least one row'),
-    ('work_item_events.py', '_pending_pages', 0, 0): (
-        '1', 'mechanism', 'work-item event page / a positive page size is required'),
-    ('work_item_events.py', '_pending_pages', 2, 0): (
-        '100', 'safety', 'work-item event page / cap each oldest-first result at 100 rows'),
-    ('work_item_events.py', 'acknowledge', 1, 0): (
-        '100', 'safety', 'work-item receipt writes / cap one acknowledgement batch at 100 events'),
-    ('work_item_events.py', 'progress', 0, 0): (
-        '1', 'mechanism', 'work-item event progress / a positive role-summary page is required'),
-    ('work_item_events.py', 'progress', 2, 0): (
-        '100', 'safety', 'work-item event progress / cap each role-summary page at 100 rows'),
     ('delegation_jobs.py', 'DelegationJobs._validate', 1, 0): (
         '5', 'format',
         'delegation ledger / require the exact persisted schema version before interpreting state'),
@@ -2600,9 +2576,6 @@ COMPARISON_BOUND_ARGUMENTS = {
         '4096', 'mechanism',
         'configuration include / fixed per-entry path bound in the ADR-006 include contract'),
     ('config.py', 'role_decision_events_limit', 2, 0): (
-        '100', 'mechanism',
-        'role policy / effective batch must honor the documented fixed 100-event delivery ceiling'),
-    ('config.py', 'role_work_item_events_limit', 2, 0): (
         '100', 'mechanism',
         'role policy / effective batch must honor the documented fixed 100-event delivery ceiling'),
     ('config.py', 'role_no_progress_backoff_seconds', 2, 0): (
@@ -3462,6 +3435,11 @@ SYMBOLIC_BOUNDS = {
     },
     'web_worker.py': {
         'MAX_WEB_WORKER_INPUT_BYTES': frozenset({'MAX_INCLUDE_BYTES'}),
+    },
+    'work_notices.py': {
+        'INTENT_MAX_BYTES': (
+            '1024', 'safety',
+            'work notices / bounded pending-intent read before terminal fan-out'),
     },
     'work_items.py': {
         'MAX_DELIVERED_WAIT_RESOLUTION_TOKENS': frozenset({'MAX_OPEN_PAGE_ROWS'}),

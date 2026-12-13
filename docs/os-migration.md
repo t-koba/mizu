@@ -8,26 +8,42 @@ policy text. A stage is complete only when its dedicated code is deleted.
 
 ## Stage 3 status
 
-Scope edits no longer constrain delivery or completion. Follow the
-[stopped upgrade](operations.md#native-delivery-upgrade) before migrating
-reminders. Only the development queue retains the binding-time scope digest
-as audit provenance.
+Stage 3 moves one concern at a time. A concern moves authority in one step:
+replace the dedicated mechanism with queue facts or role policy and delete
+its old paths. For stored state, ship an operator-run conversion: stop writers,
+preview, apply once and verify before restart. Require exact evidence and
+end-to-end checks for that concern, not parallel parity for unrelated work.
+There are no dual formats or converted/adopted runtime variants.
 
-Native work-item deadline waits are retired. Stored deadlines are inert
-history, not timers. The [offline migration](../examples/development/README.md)
-replaces current deadlines with delayed messages on `<holder>_reminders`,
-preserving `at` as `deliver_at` and merging wait smoke pins into the item.
-A blocked item without a wait remains visible. A reminder wakes its reader
-through the queue, not a work token, and never resolves the item.
+Transferred (shipped runtime, authoritative):
 
-Work-in-progress limits now belong to [role policy](operations.md#active-work-holds-and-review-age).
-Native claims and ready reads no longer enforce a slot count. The development
-queue writer applies the same holder policy to its own claims and ready view.
+- Scope: edits no longer constrain delivery or completion. Follow the
+  [stopped upgrade](operations.md#native-delivery-upgrade) before migrating
+  reminders. Only the development queue retains the binding-time scope
+  digest as audit provenance.
+- Deadlines: native deadline waits are retired. Stored deadlines are inert
+  history, not timers. The [offline migration](../examples/development/README.md)
+  replaces current deadlines with delayed messages on `<holder>_reminders`,
+  preserving `at` as `deliver_at`. A blocked item without a wait remains
+  visible. A reminder wakes its reader through the queue, not a work token,
+  and never resolves the item.
+- Work-in-progress limits: now belong to
+  [role policy](operations.md#active-work-holds-and-review-age). Native
+  claims and ready reads no longer enforce a slot count.
+- Terminal queue notices: each native terminal (`done`/`dropped`) head fans
+  out to every opt-in queue declaration (see
+  [terminal work notices](configuration.md#terminal-work-notices),
+  `src/mizu/work_notices.py` and the `examples/development/work_notices.toml`
+  fragment). Terminal notices arrive as ordinary queue `message` input, not
+  as routed work-item events; the dedicated ledger no longer owns terminal
+  delivery. `work_receipts.py` converts existing heads and receipt evidence.
 
-The dedicated ledger still owns work, other waits, completion and readiness.
-Conversion, replay and the isolated `work_action` driver do not transfer that
-authority. The queue examples below retain a `deadline` slice for rehearsal
-only; neither `work_ready.py` nor the example writer controls native timers.
+Next, in order:
+
+1. `doing_stale` threshold: move the threshold from native labels and config
+   to role policy, reusing the existing age the runtime already records.
+2. Code-change waits: move to queue messages while preserving direct holder
+   resumption as distinct from automatic resolution.
 
 ## Why
 
@@ -63,195 +79,13 @@ plain-English judgements made by roles under policy, and delivery is a kernel
 fact recorded when content is handed to a reader. Old record files appear only as stored data for those conversions
 and as historical manifests; see [operations](operations.md) for the procedures.
 
-The operator-run example `examples/development/convert_work.py` pages through
-the current work-item inventory using the public CLI and appends declared `item` messages to
-the `work` queue with caller ids chosen for idempotent retries; it is userland
-and changes no runtime authority. The dedicated work-item store stays
-authoritative until the stage's cutover slice: there is no runtime dual-write,
-and the example only prepares messages for policies that read the queue. The
-shipped `work` declaration uses `retain_days = 0`, so age does not expire an
-unresolved latest wait or transition; only host/operator explicit removal is
-granted before cutover, and only when no conversion proof or cutover depends
-on those messages.
-The public inventory exposes bounded previews and copies the source
-`created_at` when present (the closed CLI inventory omits it), so these
-messages are projections, not a lossless conversion. Chain mode is a separate
-operator-run mode that reads one item's creation record, whole revision chain
-and optional retirement sidecar directly from the store and emits full-text
-item, transition, wait and completion messages within the declared schema.
-All new chains use v5 ids and preserve the source `created_at` only on the seed;
-the seed also carries the direct creation role as `creator`, while an imported
-seed has no creation role and stays without one.
-Earlier v1–v4 chains remain replayable without it. A native worker seed derives
-creation time from authenticated kernel `at` metadata when present; neither
-worker bodies nor later events can supply it. Replay rejects malformed or
-unaware timestamps and does not invent a time for legacy data. Each event after
-the seed refers to its predecessor, so linked history is discoverable without
-changing retry fingerprints for already-emitted rows. The converter appends a deterministic
-`chain-seal` metadata message, using existing `kind=transition` and the
-reserved `reason="chain-seal-v1"` fields, only after every event. Its canonical
-manifest commits to the ordered event ids, bodies and refs, their count, and the
-final id. Version-2 manifests additionally bind archived completion-reopen
-markers (event id, challenged revision, challenger and reason digest) as seal
-metadata without adding event messages. The proof reader validates these
-markers before selecting the converted chain. An interrupted
-prefix therefore leaves the previous complete converted or inventory/v1 view
-in use, or fails closed if no earlier view exists; a seal is conversion metadata, never a
-lifecycle event. Live transitions, waits and completions after a sealed chain
-use ordinary ids and link to the exact current event tail (the final converted
-event first, then each preceding live event); they never ref the seal. A
-proof-bearing wait resolution may add one exact evidence-message ref after that
-tail, as defined by its wait kind. For receipt-backed results, the example's
-commit-order test requires the holder's proof-bearing resolution event before
-the host consumes the separate result acknowledgement and removes the result;
-`process_ack` validates bindings but does not resolve or gate work status, and
-removing the result first makes the later evidence ref invalid. Once committed,
-the work-event ref pins the removed result tombstone for replay, not its body.
-Forks, malformed links or live events
-interleaved with an incomplete conversion
-fail closed, while deterministic inventory/v1 projections remain archival.
-After cutover, new facts use the selected converted chain identity; old fact
-references are not rewritten. Neither mode changes runtime authority before
-cutover.
-A separate operator-run proof reader,
-`examples/development/work_view.py`, pages the declared `work` messages through
-the non-consuming public `query_queue` interface and replays them into a
-current item view. Each `--pages` budget page covers at most 512 work rows as
-at most 512 query pages of up to 64 rows, subject to the 256 KiB response limit,
-with one stable `view_at` and a coherent cursor chain; the global full-history
-and `--status` views never call
-`queue read`, record no delivery facts, write no dedicated store and change
-neither work state nor which store is authoritative. Bounded pages,
-schema-checked bodies, authenticated author checks (host for deterministic
-conversion rows, worker for live rows) and fail-closed replay keep a partial
-or unauthorized view from being presented as current. Role-scoped queries
-select the author separately from the message projection.
-A separate read-only pre-cutover gate,
-`examples/development/verify_work_conversion.py`, checks that the declared
-queue reproduces that store view before the stage-3 authority cutover. It
-reads work history and optional catalog coverage through bounded,
-non-consuming queries that record no delivery facts; it does not append work
-messages or mutate the source store. The source and queue reads are not one
-transactional snapshot, so keep them quiesced. Before audit or replay, it
-verifies that DIR resolves to the same managed root selected
-by the CLI configuration. Chain conversion enforces the same binding before
-reading a source chain or writing queue messages. It exhausts the open and
-closed inventories of a quiesced source in pages of
-at most 100 rows each. It converts each stored chain with the same userland
-procedure, requires every deterministic event and final seal with matching
-ids, bodies and refs in the queue, and compares both current views as exact
-canonical JSON.
-An incomplete page, duplicate id, missing chain or seal, malformed row, extra
-queue item or any mismatch is a bounded refusal; it prints
-`{"project": ..., "checked": N, "matched": true}` only on an exact match. The
-gate adds no runtime migration command and does not switch authority.
-The chain conversion carries a canonical `proof` digest of the verified
-completion evidence in each non-retirement completion message, and the gate
-compares it, so `matched: true` also confirms that the queue completion proof
-equals the store's. The dedicated store stays authoritative until the cutover
-slice; the gate does not itself perform a cutover. This match is data parity,
-not completion authorization: `work_view.py` validates proof format and digest
-but does not select the role's completion policy or verify retained snapshot
-acceptance/CI. The [development work policy](../examples/development/policies/messages.md#work)
-defines that contract; a queue-backed writer must enforce the same evidence
-bindings before cutover. The rehearsal writer `work_writer.py` appends immutable seeds
-with the store's actor-scoped identity and converter validation, including
-string-only origins and retained-pair checks when smoke refs and a project root
-are supplied; an exact retry returns the committed queue timestamp. It appends
-one nonterminal doing/open transition from an exact replayed predecessor with
-an explicit event reference that preserves any carried delivery binding (a
-blocked predecessor may reopen or resume, clearing its wait without proof), one
-doing-to-doing retained-snapshot delivery binding built from a trusted snapshot
-projection and a caller-supplied trusted exact snapshot lookup that confirms its
-id and code digest. A current-scope binding may be explicitly rebound to a
-different retained snapshot without changing scope; repeating the same snapshot
-is refused, and the new exact snapshot remains the completion target. This
-verifies identity and code digest, not snapshot ancestry or CI acceptance. The
-writer also allows a stale carried binding to be replaced after a scope
-correction. In rehearsal it can append one same-revision deadline,
-code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
-doing item, one doing-to-blocked transition carrying any of those waits in the same
-message, one transition resolving an inline blocked code-change, object,
-outside-fact or receipt-routed wait with its exact proof bundle, and one
-dropped transition that is its own completion. Object resolution evidence is
-the replayed terminal digest of the queue's target projection; the store's
-record digest does not transfer to the queue. Outside-fact resolution evidence
-names the exact host/operator message in the waited queue; the reader verifies
-its author, body and availability. CI waits carry trusted receipt/snapshot
-projections and normalized check sets; proposal waits carry a trusted
-publication and exact head/base endpoints. Receipt-routed resolution evidence
-is {result_id, observed_at, detail}; the result id is appended as the second
-reference and replay verifies the exact host result row, wait binding and
-delivery time.
-Exact retries return the committed queue timestamp;
-transition or blocked reasons use the store's nonblank 4000-character rule;
-result production/source truth and retained acceptance/publication remain
-store-backed; snapshot existence, code digest and embedded verification are
-checked through the caller-supplied lookup. The writer validates cross-item
-target history and cycles through a caller-supplied trusted exact work-history
-query; without it
-object waits fail closed. It emits a revision-ceiling retirement as one terminal
-completion without adding a revision; it follows a doing wait overlay when one
-is present, since that overlay is the last event. The store sidecar keeps chain-hash and
-CI-cleanup authority until cutover. An object wait cannot target its own item.
-The reader already accepts a terminal transition carrying its proof bundle in
-that same event and replays it as the archive transition plus completion pair;
-it also accepts a worker-authored dropped transition as its own completion,
-while an archived host chain still requires the separate completion message.
-The rehearsal writer emits inline proof for done: holder attestation validates
-its evidence, and verified snapshot requires a prior live delivery binding, a
-trusted snapshot projection carrying the id, code digest and verification, and a
-caller-supplied trusted exact snapshot lookup confirming that id and code digest;
-an embedded verification must equal the retained one exactly. When the verification
-uses `source="retained_acceptance"` the writer additionally requires a
-caller-supplied trusted exact-acceptance lookup returning the exact immutable receipt
-for the requested receipt id, validates the complete retained receipt schema with the
-store's receipt validator, checks the delivered code digest against the bound snapshot,
-computes the canonical acceptance-scope digest as `verification_scope` in the
-completion proof bundle while keeping that acceptance scope distinct from the item's
-delivery `scope_digest`, and for schema-2 CI receipts enforces that the receipt
-scope's snapshot id names the bound snapshot; any failure closes before any append.
-The writer validates shape, delivery, snapshot existence/code digest, embedded
-verification equality and the complete retained-acceptance receipt schema/scope/binding,
-not the store's
-completion-policy selection or publication authorization;
-the converter still emits the separate archive completion message. The queue
-catalog and its retirement
-receipt accept that inline terminal event as the completion, in addition to the
-archive completion message, only when replay admits it: a done transition
-carries proof, a dropped transition is the live worker's own drop (or carries
-proof), and a marked wait resolution is not a completion.
-
-Store-retirement tests separately run the queue-backed consumers with the
-dedicated `work-items` directory moved aside:
-- terminal rows and the receipt plan/report pipeline, including
-  `work_view.py --terminal-rows` and `work_receipts.py --plan`;
-- the default, `--item`, advisory `--changes`, `--catalog` and
-  `--catalog-summary` views;
-- exact open-request result and item request views;
-- wait-results, inventory-summary, global-delivery-audit, per-item delivery
-  and audited-target views;
-- object-wait liveness and resolution planning, and code-change resolution
-  planning;
-- attested completion projection; and
-- rehearsal ready selection for `deadline`, `object_resolved` and `code_change` waits.
-
-Each returns the same supported result from the captured queue messages and
-snapshots. This is consumer independence from the
-store's current state, not source parity, completion authorization or a
-runtime write path; the dedicated store stays authoritative and the host-write
-dependency is unchanged. The authoritative `mizu work-items --changes` feed
-remains store-backed and outside this set. The outside-fact liveness and
-resolution diagnostics are already queue-only and need no store retirement
-step.
+The operator-run `examples/development/convert_work.py`, the `work_view.py` projection reader and the `verify_work_conversion.py` gate are non-authoritative experiments for rehearsing the remaining work-item cutover. The converter pages the public inventory and appends `item`, transition, wait and completion messages with deterministic ids and a terminal chain-seal marker; the projection reader replays declared `work` messages without consuming them or recording delivery; the verifier compares both current views as exact canonical JSON on a quiesced source. The rehearsal `work_writer.py` appends seeds, doing/open transitions, delivery bindings, wait overlays and proof-bearing resolutions with exact retries, and the queue-backed consumer checks confirm reader independence from the store's current state. None of this is shipped runtime: the dedicated `Project.work_items` ledger stays authoritative until each concern's cutover slice, there is no runtime dual-write, and the experiments are deleted or stopped when their concern moves rather than becoming converted/adopted variants.
 
 ## Stages
 
 Each stage: implement the kernel part, express the affected workflow in the
 example userland, switch the code paths to queues, delete the dedicated code,
-keep CI green. There is no shadow or dual-write period in product code: a stage
-switches authority at once together with the one-time conversion, then deletes
-the dedicated code. Measure host CPU of an idle deployment and of one change
+keep CI green. Measure host CPU of an idle deployment and of one change
 before and after the stages that touch the daemon (4 onward). The repeatable local harness is
 `python3 scripts/daemon-cpu.py --report private-validation/daemon-cpu.json`; it
 runs real daemon subprocesses (Unix-only), waits for an observed steady-state CPU
@@ -347,14 +181,12 @@ not an exception deferred past cutover; each terminal outcome must arrive as a
 message whose ref names the exact wait event and whose digest-bound payload
 preserves the exact source receipt identity. The Stage-3
 poller producer is temporary, reads only the queue-authoritative wait state
-after cutover, and ends when Stage 5 replaces it with declared drivers. That
-target is not yet the current authority: the dedicated
-`Project.work_items` ledger and its lifecycle code remain in use until the
-verified, approved cutover lands.
+for concerns already moved, and ends when Stage 5 replaces it with declared
+drivers. That target is not yet the current authority for unmoved concerns:
+the dedicated `Project.work_items` ledger and its lifecycle code remain in
+use for those concerns until each concern's verified, approved cutover lands.
 
-Before removing the ledger, verify full source coverage and exact queue and
-snapshot evidence for every active wait. Unsupported history remains unknown,
-never proof. Cutover must preserve:
+Unsupported history remains unknown, never proof. Each cutover must preserve:
 
 - [Operator controls](operations.md#work-item-view-read-only): paged open and
   closed inventories, changes, delivery and terminal receipt diagnostics,

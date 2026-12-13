@@ -57,7 +57,7 @@ class EventBatchRendererTests(unittest.TestCase):
         interval, calendar, daemon = schedule
         role = dataclasses.replace(self.config.roles['reporter'], interval_seconds=interval,
             calendar=calendar, daemon=daemon, capabilities=('queues',),
-            work_item_events=('done',), on_change=False, event_poll_seconds=120)
+            on_change=False, event_poll_seconds=120)
         return dataclasses.replace(self.config, roles={'reporter': role})
 
     def rendered(self, config, system):
@@ -73,8 +73,8 @@ class EventBatchRendererTests(unittest.TestCase):
         # capability keeps the section in the opening so those replies can be
         # delivered; without it a queue must not wake the role.
         expected = {
-            'linux': 'a21f4625f98393945e5d0565968bcc21b8ab32e81d381505112aa8c635951da2',
-            'macos': 'ac1abe17b093d260b4f15cb1488ae6ea84cddb82023aa776f734e8b1c9ed392b',
+            'linux': 'a424897ed9aa5cce6ae8c298f03f05c8bb39bd46525a9d4b07ffde52dbf9e4a4',
+            'macos': '80fbd963bfc1e98fefb46609e6c883e63d4d5c6bed528a6a5a1502f63ca3cf76',
             'windows': 'ae431aeeed90055a0e3c1ddb2fbddcbc8cad87c3e8d3c403945ae93db4a362e7',
         }
         for system in self.systems:

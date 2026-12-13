@@ -60,7 +60,8 @@ class ExplainTests(Fixture):
         self.assertEqual(facts["selection_wait"], {"status": "absent", "record": None})
         self.assertEqual(facts["unknowns"]["queue_state"], "unknown")
         self.assertEqual(facts["unknowns"]["structured_wait_state"], "unknown")
-        self.assertIn("work_item_sources", facts["triggers"])
+        self.assertNotIn("work_item_sources", facts["triggers"])
+        self.assertNotIn("work_item_events", facts["triggers"])
         self.assertEqual(facts["selection_constraints"]["status"], "not_configured")
         self.assertEqual(facts["selection_constraints"]["configured_profile"]["profile"], "primary")
         self.assertEqual(result["project_facts"]["control"]["record"]["reason"],

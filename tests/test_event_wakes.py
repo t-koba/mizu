@@ -36,9 +36,6 @@ class EventWakesConfigTests(Fixture):
     def test_empty_list_omits_event_units_only_for_that_role(self):
         exe = Path("/usr/bin/mizu")
         roles = {**self.config.roles}
-        for name in self.project.roles:
-            if not roles[name].daemon:
-                roles[name] = dataclasses.replace(roles[name], work_item_events=("done",))
         self.config = dataclasses.replace(self.config, roles=roles)
         before = render(self.config, self.project, exe, system="linux")
         self.assertTrue(any(k.endswith("-event.service") for k in before))
@@ -69,8 +66,6 @@ class EventWakesGateTests(Fixture):
             "ci": ("worker", [p("mizu.engine_dispatch._ci_due_for_with_facts", ([{"x": 1}], []))]),
             "operator": ("reviewer", [p("mizu.engine_dispatch._operator_woke", True)]),
             "queue": ("worker", [p("mizu.engine_dispatch.queue_facts.due", True)]),
-            "work_item": ("worker", [patch("mizu.runtime.work_item_events.delivery",
-                                           return_value={"events": [{"x": 1}]})]),
             "unit_failure": ("worker", [patch("mizu.engine_dispatch.failure_events.delivery",
                                                  return_value={"events": [{"x": 1}]})]),
             "held_fact": ("worker", [patch("mizu.engine_dispatch.held_fact_events.delivery",
@@ -85,33 +80,37 @@ class EventWakesGateTests(Fixture):
                                       event_trigger=True, **kw)
 
     def _worker_event_only(self):
-        self._role("worker", daemon=False, interval_seconds=0, calendar="", on_change=False,
-                   work_item_events=("done",))
+        self._role("worker", daemon=False, interval_seconds=0, calendar="", on_change=False)
 
-    def test_writer_ready_set_change_does_not_wake_but_terminal_event_does(self):
+    def test_writer_ready_set_change_does_not_wake_but_queue_message_does(self):
         self._role("worker", on_change=True, event_wakes=())
         engine = Engine(self.config, driver=ScriptDriver())
         engine.run(self.project, "worker")
-        item = self.project.work_items.create(actor="worker", idempotency_key="event-ready",
-                                               title="Ready event")["record"]["work_item"]
         self._role("worker", event_wakes=("ready_work",))
         # Even an explicit ready_work subscription cannot admit a writer from
         # the derived ready-set change alone.
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
 
-        # A subscribed terminal work-item event remains an authorized wake.
-        self._role("worker", event_wakes=("work_item",), work_item_events=("dropped",))
-        self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
-                                           status="dropped", reason="Handled the ready event")
+        # A subscribed queue message remains an authorized wake (generic queues
+        # replaced the dedicated terminal work-item event).
+        from mizu.kernel import parse_queues
+        queues = dict(self.config.queues or {})
+        queues["wake-src"] = parse_queues({"wake-src": {"write": ["host"], "read": ["role:worker"],
+                                                        "wake": ["role:worker"]}})["wake-src"]
+        self.config = dataclasses.replace(self.config, roles={**self.config.roles,
+            "worker": dataclasses.replace(self.config.roles["worker"], event_wakes=("queue",))},
+            queues=queues)
+        self.project = __import__("mizu.project", fromlist=["Project"]).Project(self.config, self.project.name)
+        self.project.kernel_queues.append("wake-src", {"text": "wake"}, "host")
         def finish_wait(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Handled the item event",
+            ctx.handle("finish", {"outcome": "wait", "summary": "Handled the queue event",
                                   "state": "Now: waiting for another event",
-                                  "ack_events": [row["ack_token"] for row in ctx.work_item_events]})
-        engine.driver = ScriptDriver(finish_wait)
+                                  "ack_events": []})
+        engine = Engine(self.config, driver=ScriptDriver(finish_wait))
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["status"], "completed")
         ctx = engine.driver.calls[-1][0]
         from mizu.fs import read_json
-        self.assertEqual(read_json(ctx.run_dir / "started.json")["admission"], "work_item")
+        self.assertEqual(read_json(ctx.run_dir / "started.json")["admission"], "queue")
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
 
     def test_each_kind_is_gated_individually(self):
@@ -123,7 +122,7 @@ class EventWakesGateTests(Fixture):
                                          (EVENT_WAKE_KINDS, False)):
                 with self.subTest(kind=kind, allowed=allowed):
                     if role == "reviewer":
-                        self._role(role, workspace="read", work_item_events=("done",),
+                        self._role(role, workspace="read",
                                    event_wakes=allowed)
                     else:
                         self._role(role, event_wakes=allowed)

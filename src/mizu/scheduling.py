@@ -74,10 +74,9 @@ class DispatchFacts:
     # Subscribed code-change event for --event probes: true only for
     # unscheduled on_change roles with an unobserved code digest. Scheduled
     # on_change roles keep timer-based discovery; their --event probes still
-    # exit with no-event when no queue message, work-item event, wait or CI is due.
+    # exit with no-event when no queue message, wait or CI is due.
     has_code_event: bool = False
     has_message: bool = False
-    has_work_item: bool = False
     # A read-only role's configured readiness admission; writers mask it.
     ready_work_changed: bool = False
     has_unit_failure: bool = False
@@ -102,7 +101,7 @@ class DispatchDecision:
 
 
 def _has_event(facts: DispatchFacts) -> bool:
-    return bool(facts.has_message or facts.has_work_item or facts.ready_work_changed
+    return bool(facts.has_message or facts.ready_work_changed
                 or facts.has_unit_failure
                 or facts.has_held_fact or facts.has_wait or facts.has_ci
                 or (facts.event_trigger and facts.operator_woke))
@@ -111,8 +110,6 @@ def _has_event(facts: DispatchFacts) -> bool:
 def _event_label(facts: DispatchFacts) -> str:
     if facts.has_message:
         return "queue"
-    if facts.has_work_item:
-        return "work_item"
     if facts.ready_work_changed:
         return "ready_work"
     if facts.has_unit_failure:

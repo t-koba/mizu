@@ -601,7 +601,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `session_delta_details` | Prompt row details: `elide` (default) replaces work-item description/scope/reason previews and role-owned check-job command/error previews in both full and resumed prompts with exact `details_reference` requests (`mizu_work_items_read` by ID or `mizu_check_job` result by ID), only for roles already holding the corresponding read capability. `full` repeats all previews. Shared-check candidates retain details: `join` revalidates/subscribes and is not a guaranteed read. All IDs, titles/status/revisions, wait/liveness, result metadata and page/discovery counts, truncation and coverage remain explicit. Fingerprints still cover complete bounded rows except age counters; only validated same-session cursors mark unchanged rows with `details_unchanged`. New/changed rows and invalid/missing cursors never claim unchanged. These references use the existing bounded live reads (check result may acknowledge completion), not a frozen detail copy, and grant no new access. This display-only reduction changes neither captured work/order hashes nor dispatch, execution or liveness; it makes no cross-run or provider-cache reuse claim |
 | `idle_seconds`, `cooldown_seconds` | Daemon sleep between poll iterations and pause between work units. A writable role may override the cooldown with `roles.<name>.cooldown_seconds` (1–1,073,741,824; unset keeps the project value); read-only cadence stays on `idle_seconds` |
 | `default_wait_seconds`, `maximum_wait_seconds` | Default and maximum model-selected wait times (1–86,400s) |
-| `progress_signals` | Signals qualifying a writable snapshot or a read-only on-change role’s completion cursor as progress for `continue`/`bounded` units. Default `tool`, `code`, `message`, `input`; any selected true signal qualifies as progress evidence, writer handoff eligibility does not depend on progress signals (see [next-step handoff](scheduling.md#writer-next-step-handoff)). `state` is supported but opt-in because a free-text rewording alone is not substantive progress. Names must be unique supported signals; `[]` means no unit can qualify. `tool` is a successfully completed non-finish Mizu operation except pure reads of existing state (`files`, `read`, `diff`, `research_read`, `vcs_read`, `work_items_read`, `queue_read`, `queue_query`, `message_read`, `message_refs`, `ready_work_read`, `work_order_read`, `report_read`, `snapshot_note_read`, retained-evidence reads, exact `work_items_create` replays (`created: false`), and replay of an existing fetch/probe/search receipt, check-job `list`/`logs` and queued/running `result` reads); engine-native tool calls are admitted without an effect report and never set `tool` progress, so a read-only native call cannot keep a unit productive (a native call that changes the workspace shows up as `code`); `queue_write` changes queue state and qualifies as `tool` progress, `message` a newly consumed role-readable queue message (recorded by the opening handoff or `queue_read`/`message_read`), `code` a changed final code digest, `state` an explicitly selected changed finish state (including paraphrases), and `input` a changed operator wake generation, consumed terminal-work-item/wait events, CI failures due for this snapshot, or an expired prior wait. Writable snapshots use those project inputs; read-only on-change cursors use their consumed operator wake, routed events/waits/CI and newly offered obligations, not global wake generations. For read-only cursors, `code` is always false and `state` compares the role’s own prior completion state. Non-due cached red CI is not repeated input progress. A role may override with `roles.<name>.progress_signals` (same unique supported names; unset inherits the project list; explicit `[]` disables qualification for that role). |
+| `progress_signals` | Signals qualifying a writable snapshot or a read-only on-change role’s completion cursor as progress for `continue`/`bounded` units. Default `tool`, `code`, `message`, `input`; any selected true signal qualifies as progress evidence, writer handoff eligibility does not depend on progress signals (see [next-step handoff](scheduling.md#writer-next-step-handoff)). `state` is supported but opt-in because a free-text rewording alone is not substantive progress. Names must be unique supported signals; `[]` means no unit can qualify. `tool` is a successfully completed non-finish Mizu operation except pure reads of existing state (`files`, `read`, `diff`, `research_read`, `vcs_read`, `work_items_read`, `queue_read`, `queue_query`, `message_read`, `message_refs`, `ready_work_read`, `work_order_read`, `report_read`, `snapshot_note_read`, retained-evidence reads, exact `work_items_create` replays (`created: false`), and replay of an existing fetch/probe/search receipt, check-job `list`/`logs` and queued/running `result` reads); engine-native tool calls are admitted without an effect report and never set `tool` progress, so a read-only native call cannot keep a unit productive (a native call that changes the workspace shows up as `code`); `queue_write` changes queue state and qualifies as `tool` progress, `message` a newly consumed role-readable queue message (recorded by the opening handoff or `queue_read`/`message_read`), `code` a changed final code digest, `state` an explicitly selected changed finish state (including paraphrases), and `input` a changed operator wake generation, consumed wait events, CI failures due for this snapshot, or an expired prior wait (terminal work notices arrive as queue `message` input). Writable snapshots use those project inputs; read-only on-change cursors use their consumed operator wake, routed events/waits/CI and newly offered obligations, not global wake generations. For read-only cursors, `code` is always false and `state` compares the role’s own prior completion state. Non-due cached red CI is not repeated input progress. A role may override with `roles.<name>.progress_signals` (same unique supported names; unset inherits the project list; explicit `[]` disables qualification for that role). |
 | `progress_outcomes` | Read-only `on_change` snapshot/cursor outcomes whose daemon may self-admit on progress evidence (unique names from `continue`, `bounded`, `wait`, `blocked`, `done`; default `continue`, `bounded`, `wait`). `[]` disables that route; `done` always stays terminal without a separate wake. Writable `continue`/`bounded` handoffs instead use configured continuation outcomes and a valid `next_step`, paced by daemon spacing. A role may override with `roles.<name>.progress_outcomes` (same unique supported names; unset inherits the project list; `[]` disables read-only progress self-admission for that role). |
 | `outcome_effects` | Inline table of positive outcome names for the progress effects other than daemon self-admission: `no_progress` (outcomes subject to the unchanged-input continuation/recovery policy; default `continue`, `bounded`, `wait`, `blocked`), `continuation` (writer handoff and read-only allowance; default `continue`, `bounded`), `idle` (outcomes eligible for the idle-with-open-work diagnostic; default `wait`, `continue`), `waiting` (wait-style finishes that park the unit; default `wait`, `blocked`) and `accepts_ready` (obsolete compatibility key: ready work is recorded for every finish and never gates one; default `wait`, `blocked`). Each value is a unique list of names from `continue`, `bounded`, `wait`, `blocked`, `done`; `done` never counts as positive even when listed. Unset effects keep the built-in values. A role may override individual effects with `roles.<name>.outcome_effects` (same shape; unset inherits the project effect). See [outcome effects](scheduling.md#outcome-effects). |
 | `no_progress_continuations` | Number of consecutive no-progress `continue`/`bounded` completions allowed to self-admit immediately (0–100; default 0 parks a read-only `on_change` role after its first no-progress finish). Only read-only `on_change` roles use this admission allowance; writable handoffs use configured continuation outcomes and a valid `next_step`, spaced by daemon policy. Every later unit with the same input observation advances the bounded streak whatever its finish outcome; progress or a changed observation (role, signal policy, obligations or ready-work signature) starts a new streak. |
@@ -652,7 +652,6 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `selection_max_interval_seconds` | Positive TOML signed-64-bit integer (1–9,223,372,036,854,775,807), default `31536000`. Operator policy ceiling for selector/classifier `retry_seconds`, on-error `seconds`/`probe_seconds`, and `reselection_interval_seconds` (whose `0` still disables reselection). Raising or lowering the cap does not change any timer value or default; configuration above it is refused. Saved selection/contribution intervals remain readable after lowering it; computed deadlines must still fit the existing finite Unix timestamp format through year 9999 or fail closed before persistence. See [model selection](model-selection.md). |
 | `probe_executable_bytes` | Positive TOML signed-64-bit integer, default `268435456` (256 MiB). Host I/O policy for the largest local executable recovery probes will hash to bind target identity; an over-limit file fails closed before reading. Hashing uses a fixed 64 KiB streaming buffer, so this is a total-size budget, not an allocation size. Raise or lower it for the installed executable and host; the previous 256 MiB refusal behavior is the default. |
 | `queue_observations` | Contended execution-admission observations retained in `started.json` (0–100; default 8). This is an upper bound: runtime also trims the sample to the retained-evidence read cap (64 KiB, or lower `file_bytes`), and every observation not retained increments `omitted` instead of growing the record. Zero retains only the omitted count and disables choice-set detail capture (observations never acquire extra resource or slot locks). Run-local evidence only; no scheduling, admission or history effect |
-| `work_item_events_limit` | Terminal work-item events delivered per dispatch per role (1–100; default 10; 100-event cap stays fixed mechanism). Independent of the decision batch: each source uses only its own limit |
 | `wait_events_limit` | CI waits and dependency waits delivered per dispatch (1–100; default 10). The same policy applies independently to each source; there is no shared total. Existing oldest-first delivery and explicit acknowledgement are unchanged; the 100-row ceiling is fixed mechanism |
 | `session_max_tokens` | Cumulative session tokens at which a resumed persistent session restarts with a fresh session key (0 disables; 0–1,073,741,824; default 0). The published snapshot and composed policy reload on the next unit; Pi accumulates per-run usage into the session record, Codex/Claude reuse their saved cumulative totals, unknown shapes count 0 (age still rotates) |
 | `session_max_cost_usd` | Estimated session cost (USD) at which a resumed persistent session restarts (0 disables; 0–1,000,000; default 0). Cost is the native provider estimate where reported (ADR-005); sessions without cost evidence never rotate on this bound |
@@ -1314,8 +1313,8 @@ evidence, and only a cursor validated against its typed review and run receipt
 counts as reviewed for that digest; an observed attempt without a verdict remains
 pending. A changed code digest re-arms review. Any retry comes from the role's
 existing schedule or event recovery cadence, never an immediate internal loop.
-A due role-readable queue message, a terminal work-item event routed by
-`work_item_sources`, a due structured wait, a red on the configured CI wake set
+A due role-readable queue message (including a terminal work notice),
+a due structured wait, a red on the configured CI wake set
 for a role with `ci_wake`, or a changed ready-work set (including exact terminal
 evidence bindings) is a distinct admission reason that
 unchanged-code suppression must not swallow. Ready work is role-scoped: a role
@@ -1328,7 +1327,7 @@ observes the configured writer cooldown. See the
 projection. Event delivery reaches scheduling two ways: the writer daemon
 re-checks `should_run` against event, wait, CI and ready-work state every idle
 tick, and `mizu service` renders event wakes for non-daemon roles with a declared queue
-wake or `work_item_events`, plus unscheduled `on_change` roles.
+wake, plus unscheduled `on_change` roles.
 By default, Linux systemd path units and macOS `WatchPaths` invoke
 `mizu run --event` on subscribed changes; scheduled timers retain their own
 cadence. Unscheduled
@@ -1379,7 +1378,7 @@ subscribed events (including queue wakes) and exact wait facts. An empty
 list means no wake starts the role standalone, and `mizu service` renders no event service, path or timer
 unit (and no Windows poll task) for it. The list is an additional gate on
 top of `ci_wake`, `check_result_wake`, queue wake declarations and
-`work_item_events`, which keep their meaning. `roles.<name>.held_fact_wake`
+queue wake declarations, `ci_wake`, `check_result_wake`, and held-fact settings, which keep their meaning. `roles.<name>.held_fact_wake`
 (default `true`, must be a boolean) separately enables or refuses the held
 snapshot-fact route for that role; setting it to `false` means the role never
 receives those facts even when `held_fact` is listed. System-created snapshots
@@ -1817,14 +1816,54 @@ registered without an issuer and rotate secrets/tokens after any
 untrusted-server contact. No
 installation, login, package acquisition or deployment runs during work.
 
-### Terminal work-item subscriptions
+### Terminal work notices
 
-`work_item_events = []` is disabled by default. Opt in to `["done"]`,
-`["dropped"]`, or both (unique values only); no other transitions are events.
-`work_item_sources` (`own`/`any`, default `own`) routes terminal events by the
-transition actor: `own` delivers only items closed by this role, while `any`
-requires the explicit subscription and delivers terminal events from any actor.
-`mizu explain` reports the effective routes.
+Terminal delivery is not a role setting. WorkItems stays authoritative and fans
+each terminal (`done`/`dropped`) head out to every opt-in native queue
+declaration (see `src/mizu/work_notices.py`). A queue opts in by declaring the
+five required schema fields `item` (string), `rev` (integer),
+`work_terminal` (string with values subset of `done`/`dropped`),
+`creator` (string; `values` restrict by seed creator, `":unknown"` for
+imported items, absent values allow any) and `detail` (string holding the
+canonical JSON of the bounded closed-row payload including verified evidence),
+plus host-only `write`/`remove`, `retain_days = 0` with no `retain_last`, no
+`replace`, `until_ack = true` with a durable host `ack_queue`, and a non-empty
+role `read`/`wake` recipient set. Message identity is deterministic by queue,
+item and revision. There is no `work_item_events`, `work_item_sources`,
+`work_item` wake kind, or per-role limit; the old settings are not consulted.
+Give recipients the `queues` capability and enable queue wakes. Reading is
+not settlement: include the offered handle or token in `finish.ack_events`.
+Until successful settlement the message remains eligible for bounded openings
+and implicit reads; acknowledgement does not remove history. Reopening or
+correcting a terminal head withdraws its superseded notice. Writable startup
+replays interrupted publication from `work-notices-intent.json` against the
+committed head; restore the matching queue declarations before retrying. The `detail` payload reports `routing` as
+`known` (seeded creator) or `unknown` (imported); creator `values` filter that
+sender, they do not re-route it. See the
+[upgrade note](#terminal-notice-upgrade) for the stopped migration, and
+`examples/development/work_notices.toml` plus `examples/development/README.md`
+for the shipped declaration.
+
+#### Terminal-notice upgrade
+
+Pause, stop all writers and back up before upgrading. Remove the retired
+subscription keys (including `work_item_events_limit`) and `work_item` wake
+entries. After scope and reminder conversion, with writers still stopped,
+configure the destination queues (see
+`examples/development/work_notices.toml`), then run
+`examples/development/work_receipts.py --config CONFIG --project-root
+DATA/projects/NAME` for a preview, repeat with `--apply`, and keep the project
+stopped until verified. Retry an interrupted apply unchanged; only matching
+current heads inherit receipts. The legacy `work-item-receipts` directory is
+renamed to `work-item-receipts.backup` for audit and is never read as input
+again. `--report` (no pause needed) checks native identities only: it never
+consumes, repairs, or acknowledges, and it refuses while queue recovery is
+pending. Counts are per role and routed queue (lane) with up to ten identities
+per state; missing means not backfilled, and `unknown_routing` counts imported
+heads for subscribed statuses even when creator filters exclude them.
+`--report --item ID` restricts replay to one chain. Repeat the backfill when
+adding queues; new lanes start unacknowledged. There is no opt-in that preserves
+the old role settings: declare queues or receive nothing.
 
 ### Capabilities
 

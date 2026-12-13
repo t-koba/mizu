@@ -271,9 +271,8 @@ else:
         self.item()
         args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,
                                    "--changes", "--limit", "1"])
-        # No inventory, history replay, locks, subscriptions or live-wait reads.
-        with patch("mizu.work_item_events.progress", side_effect=AssertionError("inventory")), \
-                patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("history")), \
+        # No inventory, history replay or live-wait reads.
+        with patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("history")), \
                 patch("mizu.work_items.lock", side_effect=AssertionError("lock")):
             page = execute(args)
             self.assertEqual(len(page["items"]), 1)

@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
+from test_work_notices import queues_for
 from mizu import delivery_settlement as settlement, message_acks, storage_runs
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
@@ -43,7 +44,6 @@ class MessageAckTests(Fixture):
         super().setUp()
         roles = {name: dataclasses.replace(role, capabilities=tuple(sorted(set(role.capabilities) | {"queues", "check_job"})))
                  for name, role in self.config.roles.items()}
-        roles["worker"] = dataclasses.replace(roles["worker"], work_item_events=("dropped",))
         self.config = dataclasses.replace(self.config, roles=roles, queues=parse_queues(QUEUES),
             limits=dataclasses.replace(self.config.limits, tool_response_bytes=4096))
         self.project = Project(self.config, self.project.name)
@@ -142,15 +142,22 @@ class MessageAckTests(Fixture):
         self.assertTrue(ctx.handle("finish", dict(FINISH, ack_events=[token(large)]))["sealed"])
         self.assertEqual(self.acks(), [])  # finish intent alone is not success
 
-    def test_opening_omits_delivered_source_and_exact_read_settles_with_other_family(self):
+    def test_opening_omits_delivered_source_and_exact_read_settles_with_terminal_notice(self):
+        self.config = dataclasses.replace(self.config, queues={**self.config.queues, **queues_for()})
+        self.project = Project(self.config, self.project.name)
+        self.store = self.project.kernel_queues
         refs = [self.seed(id=n * 32)["id"] for n in ("2", "1")]
         src = self.seed(refs=refs)
         for message_id in (*refs, src["id"]):
             self.store.message(message_id, ACTOR, unit="earlier-unit")
         self.store.append("thread", {}, "host", refs=[src["id"]])
-        work = self.project.work_items
-        item = work.create(actor="worker", title="Retire work", idempotency_key="work")["record"]["work_item"]
-        work.transition(item["id"], actor="worker", expected_rev=1, status="dropped", reason="Obsolete")
+        items = self.project.work_items
+        seed = items.create(idempotency_key="review", title="Review", actor="worker")["record"]["work_item"]
+        items.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
+        [notice] = self.store.read("nq", "host", cursor=0)["messages"]
+
+        def receipts():
+            return self.acks() + self.store.read("nack", "host", cursor=0)["messages"]
 
         def act(ctx, prompt, *_):
             prompt = json.loads(prompt)
@@ -162,31 +169,32 @@ class MessageAckTests(Fixture):
             self.assertEqual(ctx.handle("message_read", {"id": unselected["id"]})["ack_token"], token(unselected))
             read = ctx.handle("message_read", {"id": src["id"]})
             self.assertEqual(read["ack_token"], token(src))
-            self.assertEqual(self.acks(), [])
-            events = prompt["work_item_events"]
-            self.assertEqual(len(events), 1)
-            ctx.handle("finish", dict(FINISH, ack_events=[read["ack_handle"], events[0]["ack_handle"]]))
-            self.assertEqual(self.acks(), [])
+            self.assertEqual(receipts(), [])
+            [opened] = rows["nq"]
+            self.assertEqual(opened["ack_token"], token(notice))
+            ctx.handle("finish", dict(FINISH, ack_events=[read["ack_handle"], opened["ack_handle"]]))
+            self.assertEqual(receipts(), [])
 
         result = self.run_role(act)
         self.assertEqual(result["status"], "completed")
         [ack] = self.acks()
+        [receipt] = self.store.read("nack", "host", cursor=0)["messages"]
         self.assertEqual((ack["id"], ack["author"], ack["refs"]), (token(src)[:32], "host", [src["id"]]))
         self.assertEqual(ack["body"], {"source_id": src["id"], "source_queue": "source",
                                       "source_digest": digest(canonical(src["body"])),
                                       "source_refs_digest": digest(canonical(src["refs"])),
                                       "ack_token": token(src), "principal": ACTOR})
         self.assertEqual(self.store.message(src["id"], ACTOR), src)
-        self.assertEqual(work.get(item["id"])["status"], "dropped")
+        self.assertEqual(receipt["body"]["ack_token"], token(notice))
 
         def retry(ctx, prompt, *_):
-            self.assertFalse(json.loads(prompt).get("work_item_events"))
+            self.assertNotIn("nq", [q["queue"] for q in json.loads(prompt).get("queues", [])])
             read = ctx.handle("message_read", {"id": src["id"]})
             self.assertEqual(read["ack_token"], token(src))
             ctx.handle("finish", dict(FINISH, ack_events=[read["ack_token"]]))
 
-        self.run_role(retry)
-        self.assertEqual(self.acks(), [ack])
+        self.assertEqual(self.run_role(retry)["status"], "completed")
+        self.assertEqual(receipts(), [ack, receipt])
 
     def test_unshown_opening_and_unavailable_source(self):
         src = self.seed()

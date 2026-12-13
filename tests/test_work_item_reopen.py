@@ -2,7 +2,7 @@
 import dataclasses
 
 from support import Fixture, forget_ledger, history_write_json
-from mizu import object_waits, storage, work_item_events
+from mizu import object_waits, storage
 from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
 from mizu.config import CompletionEvidence, completion_evidence_policy, CAPABILITIES
 from mizu.errors import ConfigError, Denied
@@ -219,7 +219,7 @@ class CompletionReopenTests(Fixture):
         with self.assertRaisesRegex(Denied, 'reopen marker'):
             self.store._validate_transition(opened, {**doing, 'reopen': opened['reopen']})
 
-    def test_pages_wait_proofs_and_acknowledgements_follow_new_head(self):
+    def test_pages_wait_proofs_and_closed_page_follow_new_head(self):
         self.configure(HOLDER_ATTESTATION)
         target = self.seed()
         wait = {'kind': 'object_resolved', 'subject': {'type': 'work_item', 'id': target['id']}}
@@ -230,11 +230,7 @@ class CompletionReopenTests(Fixture):
         resolved_waiter = self.change(self.seed(), 'blocked', wait=wait)
         resolved = self.store.transition(resolved_waiter['id'], expected_rev=resolved_waiter['rev'],
             status='open', actor='worker', reason='Exact historical resolution', _resolve_wait=True)
-        page = work_item_events.pending(self.store, 'reviewer', ('done',), sources='any')
-        old_event = work_item_events.delivery('reviewer', page)['events'][0]
-        raw = work_item_events.acknowledgement_payload(self.store, 'reviewer', old_event)
-        work_item_events.acknowledge(self.store, 'reviewer', [raw])
-        self.assertEqual(work_item_events.pending(self.store, 'reviewer', ('done',), sources='any')['pending'], 0)
+        self.assertIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
         opened = self.reopen(done)
         self.assertNotIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
         for page in (self.store.page_open(), self.store.page_ready(role_name='worker', writer_roles=('worker',))):
@@ -243,15 +239,11 @@ class CompletionReopenTests(Fixture):
         self.assertEqual(liveness(self.store, waiter['wait'], None, item=waiter)['state'], 'pending')
         object_waits.validate(self.store, waiter['wait'], waiter['holder'], proof)
         self.assertEqual(list(self.store.history(resolved['id']))[-1], resolved)
-        with self.assertRaisesRegex(Denied, 'differs from terminal'):
-            work_item_events.acknowledgement_payload(self.store, 'reviewer', old_event)
         fresh = self.close(opened, HOLDER_ATTESTATION, 'New checks')
-        page = work_item_events.pending(self.store, 'reviewer', ('done',), sources='any')
-        self.assertEqual(page['pending'], 1)
-        self.assertEqual(page['events'][0]['rev'], fresh['rev'])
-        self.assertIsNone(page['events'][0]['verification'])
-        with self.assertRaises(Denied):
-            work_item_events.acknowledgement_payload(self.store, 'reviewer', old_event)
+        closed = self.store.page_closed_readonly()
+        self.assertEqual(closed["total"], 1)
+        self.assertEqual(closed["items"][0]["id"], fresh["id"])
+        self.assertEqual(closed["items"][0]["rev"], fresh["rev"])
 
     def test_storage_audit_retains_historical_binding_after_reopen(self):
         done = self.close(self.seed(), VERIFIED_SNAPSHOT)

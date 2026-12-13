@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
-from . import work_item_retirement
+from . import work_item_retirement, work_notices
 from .work_item_waits import (normalize_wait, stored_wait, liveness, blocked_start,
                               blocked_age, holder_only, ci_wait_identity,
                               visible_to_role)
@@ -278,15 +278,12 @@ class WorkItems:
     def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, effective_verification=None,
                  stale_seconds=86400, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
-                 event_roles_lookup=None, ci_wait_settings=None, ci_request_roles=None,
+                 ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
                  completion_evidence: CompletionEvidence | None = None,
                  history_temporaries: int = DEFAULT_HISTORY_TEMPORARIES):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
-        #: Configured role names whose pending-event index rows are maintained
-        #: on every terminal write; standalone stores have no event roles.
-        self.event_roles_lookup = event_roles_lookup
         self.ci_wait_settings = ci_wait_settings
         self.ci_request_roles = ci_request_roles
         self.vcs = vcs or {}
@@ -311,10 +308,6 @@ class WorkItems:
         if type(stale_seconds) is not int or not 1 <= stale_seconds <= 31536000:
             raise Denied("Work-item stale threshold must be an integer in [1, 31536000]")
 
-
-    def event_roles(self) -> tuple[str, ...]:
-        """Project roles known to the event index, read from live settings."""
-        return tuple(sorted(set(self.event_roles_lookup() if self.event_roles_lookup else ())))
 
     def _hold_projection(self, since: str | None) -> dict:
         """Visibility only; future starts clamp to zero and cannot be stale."""
@@ -1800,8 +1793,7 @@ class WorkItems:
         return {"open_count": open_count, "blocked_work": blocked}
 
     def page_closed(self, *, cursor=None, limit=25, status=None, origin=None,
-                    closed_after=None, closed_before=None,
-                    include_items=False) -> dict | tuple[dict, list[dict]]:
+                    closed_after=None, closed_before=None) -> dict:
         """Return a bounded cursor page of seeded terminal work items.
 
         Items are ordered by status, then newest ``updated_at`` first, then
@@ -1812,8 +1804,7 @@ class WorkItems:
         narrow matching; they never cap ``total``. Each row is at most
         MAX_CLOSED_ROW_BYTES and the page at most MAX_CLOSED_PAGE_BYTES. Reads
         never lock or mutate. Malformed cursors, filters or committed rows fail
-        closed. Internal receipt projections can request the current records
-        alongside the page, from the same read snapshot.
+        closed.
         """
         if type(limit) is not int or not 1 <= limit <= MAX_CLOSED_PAGE_ROWS:
             raise Denied("Closed work-item page limit must be an integer in [1, 100]")
@@ -1875,7 +1866,7 @@ class WorkItems:
                   "truncated": more, "coverage_complete": True}
         if len(canonical(result)) > MAX_CLOSED_PAGE_BYTES:
             raise LimitExceeded("Closed work-item page exceeds byte bound")
-        return (result, items) if include_items else result
+        return result
 
     def page_closed_readonly(self, *, limit=10) -> dict:
         """Return the newest seeded terminal items without lock or recovery.
@@ -1910,6 +1901,7 @@ class WorkItems:
             raise Denied("Completion reopen reason must be nonblank text of 1-4000 characters")
         with record_lock(self.root):
             commit = self.committing([item_id])
+            work_notices.recover_locked(self)
             revisions = self._recover_temporary_writes(item_id)
             current = self._get(item_id, history_revisions=revisions)
             if current["rev"] != expected_rev:
@@ -1933,12 +1925,9 @@ class WorkItems:
             self._validate_transition(current, record)
             if len(canonical(record)) > PREVIEW_BYTES:
                 raise LimitExceeded("Work-item event exceeds byte bound")
-            from .work_item_events import index_terminal, terminal_marker
-            marker = terminal_marker(self)
-            with commit:
+            with work_notices.committing(self, current, record), commit:
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
-            index_terminal(self, record, terminal=False, marker=marker)
             self._publish_wake()
             return record
 
@@ -1993,6 +1982,7 @@ class WorkItems:
                        if binding_request or publication_wait or _resolve_wait else contextlib.nullcontext())
         with publication, record_lock(self.root):
             commit = self.committing([item_id])
+            work_notices.recover_locked(self)
             history_revisions = self._recover_temporary_writes(item_id)
             if expected_rev == MAX_REVISIONS:
                 if _resolve_wait:
@@ -2006,6 +1996,7 @@ class WorkItems:
             current, _, blocked = self._current_hold(
                 item_id, history_revisions=history_revisions, blocked_waiter=blocked_waiter,
                 superseded_ci=superseded_ci)
+            previous = current
             if blocked is not None:
                 current = {**current, "blocked_since": blocked}
             if current["rev"] != expected_rev:
@@ -2174,20 +2165,14 @@ class WorkItems:
             self._validate_transition(current, record)
             if len(canonical(record)) > (MAX_EVENT_BYTES if resolution is not None else PREVIEW_BYTES):
                 raise LimitExceeded("Work-item event exceeds byte bound")
-            marker = None
-            if status in ("done", "dropped"):
-                from .work_item_events import terminal_marker, validate_terminal_payload
-                validate_terminal_payload(self, record)
-                marker = terminal_marker(self)
-            with commit:
+            notices = (work_notices.committing(self, previous, record)
+                       if status in work_notices.TERMINALS else contextlib.nullcontext())
+            with notices, commit:
                 write_json(self.root / "work-items" / item_id / f"{record['rev']}.json",
                            record, exclusive=True)
             retire_waiter(self, current)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)
-            if status in ("done", "dropped"):
-                from .work_item_events import index_terminal
-                index_terminal(self, record, marker=marker)
             self._publish_wake()
             return record
 

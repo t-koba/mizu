@@ -660,10 +660,6 @@ class Limits:
     session_delta_details: str = "elide"
     #: Visibility only: uninterrupted doing age that warrants review.
     work_items_stale_seconds: int = 86400
-    #: Operator-selected terminal work-item event window per dispatch
-    #: (1-100; default 10) unless the role overrides it. The 100-event cap
-    #: stays fixed mechanism.
-    work_item_events_limit: int = 10
     #: Operator-selected batch of CI wait events per dispatch (1-100;
     #: default 10). The 100-row delivery ceiling stays mechanism.
     wait_events_limit: int = 10
@@ -707,7 +703,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "queue_opening_ref_bytes": (0, 16777216),
                  "work_items_prompt": (1, 100),
                  "work_items_stale_seconds": (1, 31536000),
-                 "work_item_events_limit": (1, 100),
                  "wait_events_limit": (1, 100),
                  "event_log_compress_days": (0, 3650), "event_log_retention_days": (0, 3650),
                  "event_stream_bytes": (1048576, 268435456),
@@ -860,7 +855,7 @@ class ServiceSettings:
 
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset.
-EVENT_WAKE_KINDS = ("queue", "work_item", "wait", "ci",
+EVENT_WAKE_KINDS = ("queue", "wait", "ci",
                     "operator", "ready_work", "code", "unit_failure", "held_fact")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
 #: failure events. Held verdict facts are on by default and can be refused per
@@ -884,10 +879,6 @@ class Role:
     daemon: bool = False
     selector: str = ""
     attributes: dict = dataclasses.field(default_factory=dict)
-    work_item_events: tuple[str, ...] = ()
-    #: Terminal work-item route: "own" delivers items the role created,
-    #: "any" every item matching the subscription.
-    work_item_sources: str = "own"
     #: Independent exact retained-evidence read sources; grants remain explicit.
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
@@ -916,9 +907,6 @@ class Role:
     wrap_up_tools: int | None = None
     #: None inherits the project wall deadline; 0 disables only this wall.
     run_seconds: int | None = None
-    #: Per-role terminal work-item batch override. None inherits the
-    #: project `[limits]` default; a set value must lie in 1-100.
-    work_item_events_limit: int | None = None
     #: Per-role no-progress timer-wake override. None inherits the project
     #: `[limits]` value; a set value must lie in 0-86400 like the project
     #: bound. Only this wake timer is per role; allowance, recovery and
@@ -1033,23 +1021,6 @@ def role_wrap_up_tools(config: "Config", role: "Role") -> int:
 def role_run_seconds(config: "Config", role: "Role") -> int:
     """Resolve the role's wall policy once when its Context is created."""
     return config.limits.run_seconds if role.run_seconds is None else role.run_seconds
-
-
-def role_work_item_events_limit(config: "Config", role: "Role") -> int:
-    """Effective terminal work-item batch for one role for one dispatch.
-
-    Schema: role override when set, else project `[limits]`
-    work_item_events_limit. Trust: configuration. Failure: never raises;
-    malformed overrides read as the project value (load already refuses
-    them fail-closed).
-    """
-    try:
-        value = getattr(role, "work_item_events_limit", None)
-    except Exception:
-        value = None
-    if type(value) is int and 1 <= value <= 100:
-        return value
-    return config.limits.work_item_events_limit
 
 
 def role_no_progress_backoff_seconds(config: "Config", role: "Role") -> int:
@@ -1997,7 +1968,7 @@ def load(file: Path) -> Config:
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "work_item_events", "work_item_sources", "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "work_item_events_limit", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                    "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2073,14 +2044,6 @@ def load(file: Path) -> Config:
         daemon = boolean(role.get("daemon", False), "daemon")
         if sum((bool(interval), bool(calendar), daemon)) > 1:
             raise ConfigError("Choose one scheduling method per role")
-        work_events = strings(role.get("work_item_events", []), f"roles.{name}.work_item_events")
-        if len(set(work_events)) != len(work_events) or any(e not in ("done", "dropped") for e in work_events):
-            raise ConfigError(f"roles.{name}.work_item_events must list unique done/dropped values")
-        work_sources = role.get("work_item_sources", "own")
-        if not isinstance(work_sources, str) or work_sources not in ("own", "any"):
-            raise ConfigError(f"roles.{name}.work_item_sources must be own or any")
-        if work_sources == "any" and not work_events:
-            raise ConfigError(f"roles.{name}.work_item_sources is any without its event subscription")
         ci_wake = boolean(role.get("ci_wake", workspace == "write"), f"roles.{name}.ci_wake")
         check_result_wake = boolean(role.get("check_result_wake", True),
                                     f"roles.{name}.check_result_wake")
@@ -2111,9 +2074,6 @@ def load(file: Path) -> Config:
         role_seconds = role.get("run_seconds")
         if role_seconds is not None:
             number(role_seconds, f"roles.{name}.run_seconds", 0, 1073741824)
-        role_work_item_limit = role.get("work_item_events_limit")
-        if role_work_item_limit is not None:
-            number(role_work_item_limit, f"roles.{name}.work_item_events_limit", 1, 100)
         role_backoff = role.get("no_progress_backoff_seconds")
         if role_backoff is not None:
             if workspace == "write":
@@ -2182,14 +2142,13 @@ def load(file: Path) -> Config:
         roles[name] = Role(name, profile, policy, workspace, caps,
                            strings(role.get("engine_tools", []), "engine_tools"),
                            boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
-                           work_item_events=work_events, work_item_sources=work_sources, ci_wake=ci_wake,
+                           ci_wake=ci_wake,
                            check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
                            finish_outcomes=finish_outcomes,
                            persistent_exec=persistent_exec,
                            requests_per_run=role_requests, tools_per_run=role_tools,
                            wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,
                            run_seconds=role_seconds,
-                           work_item_events_limit=role_work_item_limit,
                            no_progress_backoff_seconds=role_backoff,
                            cooldown_seconds=role_cooldown,
                            progress_signals=role_progress,

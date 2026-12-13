@@ -40,9 +40,9 @@ from mizu.work_items import WorkItems, _present  # noqa: E402
 
 
 class _OfflineProject(Project):
-    def _index_roles(self):
-        # Even a read-only startup can rebuild a missing index by replaying
-        # unmigrated history. Defer event seeding to the next normal open.
+    def _recover_notices(self):
+        # Read-only migration never publishes notices; the next normal
+        # writable open replays any pending intent instead.
         pass
 
 

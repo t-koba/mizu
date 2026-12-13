@@ -96,13 +96,9 @@ def retire(store, item_id, *, commit, expected_rev, status, actor, reason, histo
         require_pairs(store.root, current.get("smoke_refs", []))
     projected = project(current, record)  # Refuse an unreadable projection before committing.
     if not replay:
-        from .work_item_events import terminal_marker, validate_terminal_payload
-        validate_terminal_payload(store, projected)
-        marker = terminal_marker(store)
-        with commit:
+        from . import work_notices
+        with work_notices.committing(store, current, projected), commit:
             write_json(store.root / "work-items" / item_id / "retirement.json", record, exclusive=True)
-        from .work_item_events import index_terminal
-        index_terminal(store, projected, marker=marker)
         store._publish_wake()
     from .ci_waits import retire_waiter
     retire_waiter(store, current, replay=replay)

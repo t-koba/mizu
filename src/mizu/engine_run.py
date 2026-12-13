@@ -20,8 +20,7 @@ from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events, held_fact_events,
-               lock_diagnostics, proposal_waits, queue_facts, reviews, safe_point,
-               work_item_events)
+               lock_diagnostics, proposal_waits, queue_facts, reviews, safe_point)
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
@@ -443,8 +442,6 @@ class EngineRunMixin:
             if dispatch_state.get("skip"):
                 return dispatch_state["skip"]
             snapshot = dispatch_state['snapshot']
-            terminal_events = dispatch_state['terminal_events']
-            terminal_page = dispatch_state['terminal_page']
             wait_events = dispatch_state['wait_events']
             ci_present = dispatch_state['ci_present']
             ci_failures = dispatch_state['ci_failures']
@@ -505,7 +502,6 @@ class EngineRunMixin:
                             "admission_elapsed_seconds": round(admission_elapsed, 6),
                             "admission": admission,
                             "queue_messages": sum(row.get("count", 0) for row in queues),
-                            "work_item_events": len(terminal_events),
                             "wait_events": len(wait_events),
                             "ci_failures": len(ci_present),
                             "config_sha256": digest(self.config.file.read_bytes()),
@@ -522,10 +518,6 @@ class EngineRunMixin:
                     write_json(run_dir / "started.json", started)
                 if continuation is not None:
                     write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
-                if terminal_events:
-                    write_json(run_dir / "work-item-events.json",
-                               {"run": run_id, "role": role_name, "admission": admission,
-                                **terminal_page})
                 if wait_events:
                     write_json(run_dir / "wait-events.json",
                                {"run": run_id, "role": role_name, "admission": admission,
@@ -614,7 +606,6 @@ class EngineRunMixin:
                     context.turn_authority_role = recovery_authority
                     context.spend_role = recovery_authority
                 context.queues = queues
-                context.work_item_events = terminal_events
                 context.failure_events = dispatch_state["failure_events"]
                 context.held_fact_events = dispatch_state.get("held_fact_events", [])
                 context.wait_events = wait_events
@@ -624,7 +615,7 @@ class EngineRunMixin:
                 context.progress_input = (
                     _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                                    observer=role.workspace != "write")
-                    or bool(queues or terminal_events or context.failure_events
+                    or bool(queues or context.failure_events
                             or context.held_fact_events or wait_events or ci_failures)
                     or (role.workspace == "write" and prior_wait_expired))
                 # Capture the completion index with the opening prompt: its
@@ -710,7 +701,6 @@ class EngineRunMixin:
                                 "total": work_items_page["total"],
                                 "overflow_count": work_items_page["overflow_count"],
                                 "truncated": work_items_page["truncated"]},
-                            "work_item_events": len(decoded.get("work_item_events", [])),
                             "wait_events": len(decoded.get("wait_events", [])),
                             "acceptance_commands": len(decoded.get("acceptance_commands", [])),
                             "prompt_bytes": len(prompt.encode("utf-8")), "created_at": now(),
@@ -1105,7 +1095,6 @@ class EngineRunMixin:
                         write_json(project.root / "observed" / f"{role_name}.json", observed)
                 delivery_settlement.begin(context, finished)
                 selected_tokens = set(finished.get("ack_events", []))
-                selected_terminal = [e for e in context.work_item_events if e["ack_token"] in selected_tokens]
                 selected_failures = [e for e in context.failure_events
                                      if e["ack_token"] in selected_tokens]
                 selected_held = [e for e in context.held_fact_events
@@ -1116,12 +1105,6 @@ class EngineRunMixin:
                 if selected_held:
                     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
                         held_fact_events.acknowledge(project, role_name, selected_held)
-                if selected_terminal:
-                    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
-                        work_item_events.acknowledge(
-                            project.work_items, role_name,
-                            [work_item_events.acknowledgement_payload(project.work_items, role_name, e)
-                             for e in selected_terminal])
                 with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
                     ci_waits.complete(context, finished)
                     delivery_settlement.succeeded(context, "ci")

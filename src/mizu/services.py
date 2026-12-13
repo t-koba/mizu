@@ -7,7 +7,7 @@ Scheduler XML on Windows. Each emitter is pure text over the same inputs;
 `system=` exists so tests cover all three spellings on any host. Nothing is
 started or enabled here on any platform.
 
-Due queue messages (``wake/<role>``), terminal work-item events, due waits, and
+Due queue messages (``wake/<role>``), due waits, and
 unobserved published-code changes for unscheduled ``on_change`` roles wake
 roles before their next interval: systemd path units on Linux and WatchPaths
 on macOS invoke `mizu run --event`, which admits only on something due for
@@ -124,8 +124,8 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
 
     Mechanism: a role that a declared queue wakes watches ``wake/``, where
     the kernel touches ``wake/<role>`` on a due append. Roles with
-    work_item_events or check_job, and scheduled write roles, watch their
-    sources (``check-jobs``, ``work-items``, ``waits``); file watches are only
+    check_job, and scheduled write roles, watch their
+    sources (``check-jobs``, ``waits``); file watches are only
     coarse wake hints and ``mizu run --event`` admits only on something due
     for that role. Unscheduled ``on_change`` roles additionally watch the
     published pointer (``current.json``). Roles subscribing to ``unit_failure``
@@ -146,16 +146,11 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
         paths = []
         if waking(config, name):
             paths.append(str(project.root / "wake"))
-        if role.work_item_events or "check_job" in role.capabilities or (
+        if "check_job" in role.capabilities or (
                 role.workspace == "write" and scheduled):
             paths.append(str(project.root / "waits"))
             if "check_job" in role.capabilities:
                 paths.append(str(project.root / "check-jobs"))
-            if role.work_item_events:
-                # Terminal appends and successful receipt batches touch this parent
-                # as a non-authoritative hint; nested item/receipt writes are not
-                # assumed to be recursive platform watch events.
-                paths.append(str(project.root / "work-items"))
         if "unit_failure" in role.event_wakes:
             # Coarse, non-authoritative hint: admission still requires a new
             # undelivered fact for this observer.

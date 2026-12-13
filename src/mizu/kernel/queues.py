@@ -3061,7 +3061,22 @@ class QueueStore:
         return self.append(queue, body, actor, refs=refs, deliver_at=deliver_at,
                            id=id, replaces=replaces, now=now)
 
-    def remove(self, message_id: str, actor: str, *, now=None) -> dict:
+    def _removal_target(self, message_id, expected=None):
+        """Under queues.lock: conditional withdrawal tolerates absence, not ID reuse."""
+        pointer = self._id_pointer(message_id)
+        if pointer is not None:
+            message = self._message(pointer["queue"], pointer["seq"])
+            if message is not None and message.get("id") == message_id:
+                if expected is not None and self._fingerprint(message) != self._fingerprint(expected):
+                    raise Denied("Message does not match expected append request")
+                return message
+            if message is not None or "removal" not in pointer:
+                raise Denied(f"No message {message_id}")
+        if expected is None:
+            raise Denied(f"No message {message_id}")
+        return None
+
+    def remove(self, message_id: str, actor: str, *, now=None, expected=None) -> dict | None:
         """Remove one message under its queue's declared ``remove`` authority.
 
         A durable operation intent precedes the removal fact and body unlink;
@@ -3074,13 +3089,10 @@ class QueueStore:
         actor = self._actor(actor)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
-            pointer = self._id_pointer(message_id)
-            if pointer is None:
-                raise Denied(f"No message {message_id}")
-            queue, seq = pointer["queue"], pointer["seq"]
-            message = self._message(queue, seq)
-            if message is None or message.get("id") != message_id:
-                raise Denied(f"No message {message_id}")
+            message = self._removal_target(message_id, expected)
+            if message is None:
+                return None
+            queue, seq = message["queue"], message["seq"]
             declaration = self._decl(message["queue"])
             author = self._actor(message.get("author"))
             if not allows_authority(declaration.remove, actor, author):

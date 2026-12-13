@@ -355,8 +355,6 @@ class WaitResolutionTests(Fixture):
     def test_daemon_unproven_wait_and_reconciliation_failure_preserve_other_wakes(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
-        self.config.roles['worker'] = dataclasses.replace(
-            self.config.roles['worker'], work_item_events=('dropped',))
         parked = self.parked(self.store.page_ready(role_name='worker')['signature'],
                              outcome='wait')
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
@@ -364,10 +362,10 @@ class WaitResolutionTests(Fixture):
         self.store.create(actor='worker', idempotency_key='unrelated', title='Unrelated work')
         with patch('mizu.work_item_resolution.reconcile', side_effect=Denied('Unavailable proof')):
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
-            event = self.store.create(actor='worker', idempotency_key='event', title='Event work')[
-                'record']['work_item']
-            self.store.transition(event['id'], expected_rev=event['rev'], actor='worker',
-                                  status='dropped', reason='Create an authorized wake')
+            # Terminal work items no longer wake roles; an authorized wake now
+            # arrives through a generic queue the role is woken by.
+            self.project.kernel_queues.append("notices", {"body": "operator fact wakes worker"},
+                                              actor="host")
             self.assertTrue(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
 

@@ -43,7 +43,8 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 MEMBERS = (
     "smoke-ownership.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
-    "histories", "queues", "work-items", "work-item-receipts", "work-item-events-index.json", "work-item-events-heads",
+    "histories", "queues", "work-items", "work-item-receipts", "work-item-receipts.backup",
+    "work-notices-intent.json", "work-item-events-index.json", "work-item-events-heads",
     # The former single-file name stays allowed so older archives still restore.
     "work-item-events-heads.json",
     "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "sessions",

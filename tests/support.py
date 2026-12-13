@@ -386,7 +386,7 @@ def delivered_ack_tokens(prompt):
     """Fake roles handle supported token rows, never CI waits or job/status data."""
     data = json.loads(prompt)
     return [row["ack_token"]
-            for source in ("work_item_events", "wait_events")
+            for source in ("wait_events",)
             for row in data.get(source, []) if "ack_token" in row]
 
 

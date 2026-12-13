@@ -193,7 +193,6 @@ class Project(ProjectSettings):
                                     queues=config.queues,
                                     completion_evidence=config.completion_evidence,
                                     writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
-                                    event_roles_lookup=lambda: list(self.roles),
                                     ci_wait_settings=self.vcs_settings,
                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
                                     record_kinds=config.record_kinds,
@@ -202,20 +201,12 @@ class Project(ProjectSettings):
                                     stale_seconds=config.limits.work_items_stale_seconds,
                                     history_temporaries=config.limits.history_temporaries)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
-        self._index_roles()
+        if not read_only:
+            from . import work_notices
+            work_notices.recover(self.work_items)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
-
-    def refresh_settings(self) -> None:
-        super().refresh_settings()
-        if hasattr(self, "work_items"):
-            self._index_roles()
-
-    def _index_roles(self):
-        # Newly subscribed roles must see pre-existing terminal events.
-        from .work_item_events import index_roles
-        index_roles(self.work_items)
 
     @property
     def kernel_queues(self) -> QueueStore:

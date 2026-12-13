@@ -1952,3 +1952,18 @@ Copy `work_item_wait_resolution` from [`work_policy.toml`](work_policy.toml)
 into the project's `project.toml`: `reopen` is the default; choose `manual`
 to leave proven waits blocked for an explicit holder transition. The
 remaining settings in that file are userland policy, not `project.toml` settings.
+
+Terminal delivery is a native queue fan-out, not a role setting.
+[`work_notices.toml`](work_notices.toml) declares the opt-in `worker_terminals`
+queue (host-only writes, `retain_days = 0`, `until_ack` with the durable
+`terminal_acks` queue) with the five required fields (`item`, `rev`,
+`work_terminal` for `done`/`dropped`, `creator` filtered to `worker` here,
+`detail` carrying the canonical closed-row JSON); rename the roles for the
+deployment. [`work_receipts.py`](work_receipts.py) backfills those queues on a
+stopped project (`--config CONFIG --project-root DATA/projects/NAME`, preview
+then `--apply`, retry unchanged, legacy receipts kept as
+`work-item-receipts.backup`) and reports live per-role/per-queue receipts with
+`--report` (add `--item ID` for one chain). See [terminal work
+notices](../../docs/configuration.md#terminal-work-notices) and the
+[upgrade](../../docs/configuration.md#terminal-notice-upgrade) (after the scope
+and reminder conversions).

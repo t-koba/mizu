@@ -137,7 +137,7 @@ class FailureEventTests(Fixture):
         self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
 
 
-EXISTING_KINDS = ("queue", "work_item", "wait", "ci",
+EXISTING_KINDS = ("queue", "wait", "ci",
                   "operator", "ready_work", "code", "held_fact")
 
 
@@ -279,7 +279,7 @@ class FailureEventRoutingTests(Fixture):
         self.project.set_control(wake_generation="")
         roles = {name: dataclasses.replace(
             role, daemon=False, interval_seconds=0, calendar="", on_change=False,
-            work_item_events=(), event_wakes=()) for name, role in self.config.roles.items()}
+            event_wakes=()) for name, role in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles)
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         engine = Engine(self.config, driver=ScriptDriver())

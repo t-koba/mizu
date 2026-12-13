@@ -19,7 +19,6 @@ from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.role_admission import should_run
 from mizu.runtime import Engine
-from mizu.work_item_events import pending
 from mizu.work_item_seed import make_seed
 from mizu.work_items import WorkItems
 
@@ -1141,7 +1140,7 @@ class ImportedWorkTests(Fixture):
         self.assertEqual((reopened["status"], reopened.get("wait")), ("open", None))
         self.assertEqual(store.audit()["consistent"], True)
 
-    def test_new_origins_are_opaque_strings_and_terminal_events_route_to_creator(self):
+    def test_new_origins_are_opaque_strings_and_closed_page_lists_them(self):
         store = self.project.work_items
         item = store.create(idempotency_key="k", title="From a message", actor="reviewer",
                             origin="f" * 32)["record"]["work_item"]
@@ -1149,10 +1148,8 @@ class ImportedWorkTests(Fixture):
         with self.assertRaises(Denied):
             store.create(idempotency_key="bad", title="Bad", actor="reviewer", origin={"insight_id": "x"})
         store.transition(item["id"], expected_rev=1, status="dropped", actor="worker", reason="Not needed")
-        own = pending(store, "reviewer", ("dropped",))
-        self.assertEqual([row["id"] for row in own["events"]], [item["id"]])
-        self.assertEqual(own["events"][0]["creator"], "reviewer")
-        self.assertEqual(pending(store, "worker", ("dropped",))["events"], [])
+        from mizu import work_notices as notices
+        self.assertEqual(notices.terminal_creator(store, store.get(item["id"])), "reviewer")
         closed = store.page_closed(origin="f" * 32)
         self.assertEqual([row["id"] for row in closed["items"]], [item["id"]])
 

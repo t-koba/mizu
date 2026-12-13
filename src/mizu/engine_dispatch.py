@@ -10,10 +10,10 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
-               lock_diagnostics, proposal_waits, queue_facts, work_item_events)
+               lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
-from .config import failure_reaction, role_work_item_events_limit
+from .config import failure_reaction
 from .errors import Denied, LimitExceeded
 from .fs import digest
 from .role_admission import (_on_change_observed, _progress_self_admits,
@@ -59,11 +59,6 @@ class EngineDispatchMixin:
             _reconcile_work_item_waits(project, role, self.config) if reconcile_waits
             else (False, prior_wait_resolution_pending))
         work_items = project.work_items
-        terminal_page = work_item_events.pending(
-            work_items, role_name, role.work_item_events, sources=role.work_item_sources,
-            limit=role_work_item_events_limit(project.config, role))
-        terminal_page = work_item_events.delivery(role_name, terminal_page)
-        terminal_events = terminal_page["events"]
         subscribed_failures = "unit_failure" in role.event_wakes
         retry = failure_reaction(self.config).get("retry_seconds", 0)
         if type(retry) is not int or retry < 0:
@@ -100,8 +95,8 @@ class EngineDispatchMixin:
         wait_events = [*ci_events, *proposal_events]
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
         # Event-triggered dispatch (platform file triggers) admits only on a
-        # due message in a queue that wakes the role, a terminal work-item
-        # event, an unacknowledged routed unit failure, a due wait, CI, or an
+        # due message in a queue that wakes the role,
+        # an unacknowledged routed unit failure, a due wait, CI, or an
         # undelivered role-owned exact wait-resolution proof. Otherwise it
         # exits before allocating a run
         # directory or model use, like unchanged-code admission. Periodic
@@ -124,8 +119,7 @@ class EngineDispatchMixin:
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
-        autonomous = bool(role.daemon or role.interval_seconds or role.calendar
-                          or role.work_item_events)
+        autonomous = bool(role.daemon or role.interval_seconds or role.calendar)
         unscheduled = not bool(role.daemon or role.interval_seconds or role.calendar)
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
         wait_fact_due = False
@@ -161,7 +155,6 @@ class EngineDispatchMixin:
         ready_work_wake = ready_work_changed and wakes("ready_work")
         ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
-        work_item_wake = bool(terminal_events) and wakes("work_item")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
         held_fact_wake = bool(held_fact_rows) and wakes("held_fact")
         if event_trigger:
@@ -174,7 +167,6 @@ class EngineDispatchMixin:
                 operator_woke=operator_woke and role.workspace != "write",
                 explicit_wake=operator_woke and role.workspace != "write",
                 has_message=message_wake,
-                has_work_item=work_item_wake,
                 ready_work_changed=ready_work_wake,
                 has_unit_failure=unit_failure_wake,
                 has_held_fact=held_fact_wake,
@@ -210,7 +202,6 @@ class EngineDispatchMixin:
             has_code_event=bool(has_code_event),
             explicit_wake=bool(explicit_wake),
             has_message=message_wake,
-            has_work_item=work_item_wake,
             ready_work_changed=ready_work_wake,
             has_unit_failure=unit_failure_wake,
             has_held_fact=held_fact_wake,
@@ -224,7 +215,7 @@ class EngineDispatchMixin:
             return {"skip": {"skipped": "unchanged", "snapshot": snapshot["id"],
                     "code_digest": snapshot["code_digest"]}}
         return {'next_task': next_task, 'ci_manifest': ci_manifest,
-                'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot, 'terminal_events': terminal_events, 'terminal_page': terminal_page,
+                'proposal_manifest': proposal_manifest, 'queues': queues, 'snapshot': snapshot,
                 'failure_events': failure_events_rows, 'failure_page': failure_page,
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
                 'held_fact_unavailable': held_fact_unavailable,

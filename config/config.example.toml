@@ -329,7 +329,6 @@ queue_opening_ref_bytes = 65536 # Unique referenced message-body JSON bytes exam
 work_items_stale_seconds = 86400 # Doing-age review visibility only (1-31536000); never expires a hold.
 work_items_prompt = 20           # Open work-item rows per full/delta prompt (1-100; overflow is explicit).
 session_delta_details = "elide"  # full|elide: full/delta previews use exact read references only with that grant; shared-check details and row/liveness metadata stay explicit.
-work_item_events_limit = 10 # Terminal work-item events per dispatch per role (1-100; default 10).
 wait_events_limit = 10      # CI wait events per dispatch (1-100; default 10).
 session_max_tokens = 0          # Restart a resumed persistent session once cumulative tokens reach N (0 disables).
 session_max_cost_usd = 0         # Restart a resumed persistent session once estimated cost (USD) reaches N (0 disables).
@@ -578,8 +577,6 @@ daemon = true
 # tools_per_run = 64
 # wrap_up_requests = 3
 # wrap_up_tools = 5
-# Per-role terminal work-item batch override (optional, 1-100; unset keeps the project default).
-# work_item_events_limit = 10
 # Per-role writer-daemon cooldown override (optional, 1-1073741824; unset keeps
 # [limits].cooldown_seconds; applies to writable daemon spacing and deferred
 # re-evaluation, read-only cadence stays on idle_seconds).
@@ -631,9 +628,6 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "queues", "work_i
 # so only a changed code digest arms a new review.
 on_change = true
 interval_seconds = 900
-# Terminal work items can return for follow-up (default []).
-# work_item_events = ["done", "dropped"]
-# work_item_sources = "own" # own: items this role created; any: every matching item.
 # A red ci_branch wakes only roles with ci_wake (default true for write roles,
 # false otherwise), so event-only roles skip CI they never subscribed to.
 # ci_wake = false

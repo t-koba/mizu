@@ -660,8 +660,7 @@ def _external_check_wake(context: Context) -> dict:
 
 def _event_sections(context, opening):
     """Decorate prompt copies only, never the frozen rows used for settlement."""
-    for name, rows in (("work_item_events", opening["work_item_events"]),
-                       ("failure_events", getattr(context, "failure_events", ())),
+    for name, rows in (("failure_events", getattr(context, "failure_events", ())),
                        ("held_fact_events", getattr(context, "held_fact_events", ())),
                        ("wait_events", opening["wait_events"])):
         if rows or name == "wait_events":

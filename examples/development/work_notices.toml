@@ -1,0 +1,31 @@
+# Optional fragment: merge into the project configuration before running
+# work_receipts.py. Only the creator's own terminal heads wake worker.
+[queues.worker_terminals]
+write = ["host"]
+read = ["host", "role:worker"]
+wake = ["role:worker"]
+remove = ["host"]
+replace = []
+retain_days = 0
+until_ack = true
+ack_queue = "terminal_acks"
+[queues.worker_terminals.schema]
+item = {type = "string", max = 35, required = true}
+rev = {type = "integer", required = true}
+work_terminal = {type = "string", values = ["done", "dropped"], required = true}
+creator = {type = "string", values = ["worker"], required = true}
+detail = {type = "string", max = 8192, required = true}
+
+[queues.terminal_acks]
+write = ["host"]
+read = ["host"]
+remove = ["host"]
+replace = []
+retain_days = 0
+[queues.terminal_acks.schema]
+source_queue = {type = "string", required = true}
+source_id = {type = "id", required = true}
+source_digest = {type = "digest", required = true}
+source_refs_digest = {type = "digest", required = true}
+ack_token = {type = "digest", required = true}
+principal = {type = "principal", required = true}

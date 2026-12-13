@@ -3,7 +3,6 @@ import copy
 import json
 
 from support import Fixture
-from mizu import work_item_events as events
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
 from support import history_write_json as write_json
@@ -150,9 +149,11 @@ class WorkItemDescriptionTests(Fixture):
             detailed = ctx.handle("work_items_read", reference["arguments"])
             self.assertEqual(detailed["item"]["description"], description)
             self.assertEqual(detailed["history"][0]["description"], description)
-        self.store.transition(item_id, expected_rev=1, status="dropped", actor="worker", reason="Closed")
+        dropped = self.store.transition(item_id, expected_rev=1, status="dropped",
+                                        actor="worker", reason="Closed")
         closed = self.store.page_closed_readonly()["items"][0]
-        payload = events.pending(self.store, "reviewer", ("dropped",), sources="any")["events"][0]
+        from mizu import work_notices as notices
+        payload = notices.detail_payload(self.store, dropped)
         for compact in (row, closed, payload):
             self.assertNotIn("description", compact)
             self.assertEqual(compact["description_preview"], "😀" * 256)
@@ -163,8 +164,7 @@ class WorkItemDescriptionTests(Fixture):
         # opaque origin: this item was created by the worker context.
         self.assertEqual(payload["creator"], "worker")
         self.assertEqual(payload["routing"], "known")
-        events.acknowledge(self.store, "reviewer", [payload])
-        self.assertEqual(events.pending(self.store, "reviewer", ("dropped",), sources="any")["pending"], 0)
+        self.assertEqual(self.store.page_closed_readonly()["total"], 1)
 
     def test_compact_short_preview_and_escaped_byte_bounds(self):
         seed = self.create(description="Brief scope")["record"]["work_item"]
@@ -173,11 +173,9 @@ class WorkItemDescriptionTests(Fixture):
         seed = self.store.create(idempotency_key="escaped", title="Work", actor="worker",
                                  description="x" + "\x01" * 3999)["record"]["work_item"]
         # Preview bounds do not replace canonical row/envelope byte bounds.
-        # The terminal payload is checked when it is indexed, before it can be
-        # delivered; no oversized row enters the pending index.
+        # The closed row fails closed when it exceeds the byte bound.
+        self.store.transition(seed["id"], expected_rev=1, status="dropped",
+                              actor="worker", reason=chr(0) * 2000)
         with self.assertRaises(LimitExceeded):
-            self.store.transition(seed["id"], expected_rev=1, status="dropped",
-                                  actor="worker", reason="\x00" * 2000)
-        self.assertEqual(self.store.page_closed_readonly()["items"], [])
-        self.assertEqual(events.pending(self.store, "reviewer", ("dropped",), sources="any")["pending"], 0)
+            self.store.page_closed_readonly()
 

@@ -17,6 +17,7 @@ from .errors import ConfigError, Denied, MizuError
 from .fs import atomic_write, mkdir, lock
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CLOSED_ROWS = 10
 
 # Stage-5 deployment defaults, written only into a newly generated config. The
 # static template ships no active driver table so that including the example
@@ -249,7 +250,7 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--changes", action="store_true", help="Start a bounded current-projection change scan")
     mode.add_argument("--change-cursor", default=None, help="Resume or poll from an opaque change cursor")
     p.add_argument("--closed", type=int, default=None,
-                   help="Closed page size (1-100; default: 10; zero for count without cursor)")
+                   help=f"Closed page size (1-100; default: {DEFAULT_CLOSED_ROWS}; zero for count without cursor)")
     p.add_argument("--closed-cursor", metavar="TOKEN",
                    help="Page closed inventory (empty token starts; use next_cursor to continue)")
     p.add_argument("--audit", action="store_true",
@@ -567,28 +568,24 @@ def _cmd_work_items(config, project, args):
     """Inventory or incremental current records, read-only.
 
     Change mode returns only the persistent-index change page; it never
-    computes inventory totals, event delivery or live waits.
+    computes inventory totals or live waits.
 
-    Schema: ``open`` and ``closed`` bounded pages, plus ``event_delivery``
-    per-role subscription/pending/acknowledged summaries (at most 100 roles).
-    The open page keeps the exact ``page_open`` ordering, cursor and overflow
-    fields. The closed summary is newest first; an explicit closed cursor
-    instead uses the store's terminal inventory order (status, newest update,
-    ID). Both have exact per-role ``event_acknowledgements`` (not limited to
-    summary ID samples). The project must already be opened read-only.
+    Schema: ``open`` and ``closed`` bounded pages. The open page keeps the
+    exact ``page_open`` ordering, cursor and overflow fields. Closed items
+    are newest first, grouped by status only in cursor mode.
+    The project must already be opened read-only. Terminal delivery now
+    arrives through generic work-notice queues; per-role progress and
+    acknowledgement reporting lives in standalone userland tooling.
     """
     store = project.work_items
     page_size = {"limit": args.limit} if args.limit is not None else {}
     if args.changes or args.change_cursor is not None:
         return store.page_changes_readonly(cursor=args.change_cursor, **page_size)
-    from .work_item_events import closed_page, progress
-    roles = {name: config.roles[name] for name in project.roles}
-    event_delivery = progress(store, roles)
     open_page = store.page_open_readonly(cursor=args.cursor, **page_size)
-    closed = closed_page(store, roles, cursor=args.closed_cursor,
-                         limit=args.closed if args.closed is not None else 10)
-    return {"open": open_page, "closed": closed,
-            "event_delivery": event_delivery}
+    limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS
+    closed = (store.page_closed(cursor=args.closed_cursor or None, limit=limit)
+              if args.closed_cursor is not None else store.page_closed_readonly(limit=limit))
+    return {"open": open_page, "closed": closed}
 
 
 def _cmd_queue(project, args):

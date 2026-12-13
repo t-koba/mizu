@@ -8,7 +8,6 @@ import os
 from unittest.mock import patch
 
 from support import Fixture, forget_ledger
-from mizu import work_item_events
 from mizu import work_item_retirement
 from mizu import work_items as work_items_module
 from mizu.errors import Denied
@@ -124,7 +123,7 @@ class RetirementTests(Fixture):
         for page in (self.store.page_open(), self.store.page_open_readonly(), self.store.page_ready()):
             self.assertNotIn(self.item_id, [r["id"] for r in page["items"]])
         self.assertEqual(self.store.page_closed_readonly()["items"][0]["id"], self.item_id)
-        self.assertEqual(work_item_events.pending(self.store, "worker", ["dropped"])["pending"], 1)
+        self.assertEqual(self.store.page_closed_readonly()["total"], 1)
         self.assertEqual(self.store.get(other["id"]), claimed)
         self.assertEqual(claimed["holder"], "worker")
 

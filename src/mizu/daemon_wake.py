@@ -36,7 +36,7 @@ WATCHED_FILES = (
 
 WATCHED_DIRS = (
     "wake", "queues", "histories", "snapshots", "check-jobs", "waits",
-    "work-items", "work-item-receipts", "work-order", "spool",
+    "work-items", "work-order", "spool",
     "ci-wait-observations", "ci-wait-absence", "active", "health",
     "health/pauses", "health/events", "health/events/success",
     "role-state", "routing", "selection", "observed", "shared-records",

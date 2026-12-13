@@ -244,7 +244,7 @@ class HeldFactRoutingTests(Fixture):
     def test_event_dispatch_admits_only_a_subscriber_with_a_new_fact(self):
         roles = {name: dataclasses.replace(
             role, daemon=False, interval_seconds=0, calendar="", on_change=False,
-            work_item_events=(), event_wakes=("held_fact",)) for name, role in self.config.roles.items()}
+            event_wakes=("held_fact",)) for name, role in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.set_control(wake_generation="")
         self.emit()
@@ -555,7 +555,7 @@ class HeldSnapshotFactDispatchTests(Fixture):
         routing.emit_snapshot_fact(self.project, snapshot, "ci_passed", detail, "b" * 64)
         roles = {name: dataclasses.replace(
             role, daemon=False, interval_seconds=0, calendar="", on_change=False,
-            work_item_events=(), event_wakes=("held_fact",)) for name, role in self.config.roles.items()}
+            event_wakes=("held_fact",)) for name, role in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.set_control(wake_generation="")
         engine = Engine(self.config, driver=ScriptDriver())

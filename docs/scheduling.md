@@ -10,8 +10,7 @@ subscriptions, `on_change`, `ci_wake`) that operator policy selects and
 
 At most one of `daemon`, `interval_seconds`, `calendar` may be set per role
 (`src/mizu/config.py` rejects combinations). Event subscriptions
-(a `work_item_events` subscription together with its `work_item_sources`
-route) is an independent trigger: it may accompany a schedule or run event-only
+(a terminal work-notice queue wake) is an independent trigger: it may accompany a schedule or run event-only
 on platforms with file triggers; it does not count as a second schedule mode.
 `on_change` skips same-code snapshots on scheduled/explicit runs, including for
 every `review_verdict` capability holder: a typed approval on the reviewed code
@@ -37,7 +36,7 @@ The shipped example (`config/config.example.toml`) exercises each pattern:
 |---|---|---|---|
 | worker | write | `daemon = true` | writer-daemon `should_run` gate |
 | searcher | read | `interval_seconds = 1800` | none |
-| reviewer | read | `interval_seconds = 900` | `on_change = true`, optional `work_item_events` / `work_item_sources` (commented) |
+| reviewer | read | `interval_seconds = 900` | `on_change = true` (terminal delivery is a queue wake; see [terminal work notices](configuration.md#terminal-work-notices)) |
 | reporter | read | `calendar = ["07:00", "19:00"]` | none by default |
 | consult | read | none (explicit-run only) | none |
 | maintainer | write | `interval_seconds = 21600` | none |
@@ -328,8 +327,7 @@ due waits, and CI facts are fetched by separate readers with their own role,
 route, and batch policies.
 
 Event-triggered dispatch (`mizu run --event`, invoked by the platform file
-triggers or the recovery/poll triggers below) admits on a pending role-readable queue message, a terminal `work_item_events`
-row, a due structured wait, a due CI red for that role, a changed role-eligible
+triggers or the recovery/poll triggers below) admits on a pending role-readable queue message, a terminal work notice, a due structured wait, a due CI red for that role, a changed role-eligible
 ready set for a read-only observer role, an unconsumed role-cursored operator
 wake for a read-only role, or an unobserved code change for an `on_change` role,
 and otherwise exits with `skipped: no-event` before
@@ -348,7 +346,7 @@ publisher's progress. Event probes still exclude generic goal/inbox/run-wait
 changes, next-step handoffs and progress-only continuation; writer probes retain their existing
 subscribed-event gate. A changed code snapshot bypasses the skip for either
 workspace mode. The recorded
-`admission` label is `queue` / `work_item` / `wait` / `ci` / `operator` /
+`admission` label is `queue` / `wait` / `ci` / `operator` /
 `ready_work` / `next_task` / `change` / `schedule`, or `continuation` for an exact internal
 committed/reserved intent. Such an intent bypasses both dispatch skips, not
 control/producer/check holds or fresh admission checks. Without that intent,
@@ -1005,10 +1003,7 @@ Unscheduled/unsubscribed roles keep their existing explicit-run policy.
 
 A deferred decision does not admit a run on its own: its revisit condition is
 recorded on the decision, and later evidence is delivered as insight input for
-a new decision. Terminal work items are the only subscribed ledger route:
-`work_item_events` selects `done`/`dropped` rows and `work_item_sources`
-selects `own` (items this role created) or `any` (every matching item), for both
-`_role_events_due` readiness and the dispatch page. Structured due-wait rows
+a new decision. Terminal work items have no subscribed ledger route: each terminal head is fanned out to opt-in work-notice queues (see [terminal work notices](configuration.md#terminal-work-notices)), and readiness is a pending role-readable queue message like any other. Structured due-wait rows
 carry exact registration identities and role/source/payload-bound `ack_token`s
 in full/delta prompts. Only handled tokens explicitly selected in
 `finish.ack_events` are consumed/receipted after durable successful result and
@@ -1069,8 +1064,7 @@ triggers.
   daemon roles get a service with restart policy instead of a timer. Every
   watched role additionally gets a `-event.service` (oneshot,
   `mizu run --event`) plus a `.path` unit with `PathChanged` watches on
-  `decision-history`, `waits`, and — when `work_item_events` is set — the
-  `work-items` parent; unscheduled `on_change` roles additionally watch the
+  `decision-history`, `waits`, and the `work-items` parent (terminal heads publish to opt-in notice queues); unscheduled `on_change` roles additionally watch the
   published pointer `current.json` (the persisted level state). Every
   unscheduled watched role also gets an `-event.timer` with
   `OnBootSec=<event_poll_seconds>s`,

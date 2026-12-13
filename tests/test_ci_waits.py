@@ -573,8 +573,7 @@ class CiWaitTests(CiWaitFixture):
     def test_dispatch_view_preserves_ci_delivery_and_rechecks_waiter(self):
         item = self.block()
         self.poll()
-        role = dataclasses.replace(self.config.roles["worker"], on_change=False,
-                                   work_item_events=("done", "dropped"))
+        role = dataclasses.replace(self.config.roles["worker"], on_change=False)
         engine = Engine(self.config, driver=ScriptDriver())
 
         def dispatch():

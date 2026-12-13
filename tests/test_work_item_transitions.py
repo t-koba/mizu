@@ -4,7 +4,7 @@ import json
 from unittest.mock import Mock, patch
 
 from support import Fixture, bind_delivery, forget_ledger, history_write_json
-from mizu import acceptance, storage, work_item_events
+from mizu import acceptance, storage
 from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
 from mizu.config import CompletionEvidence
 from mizu.errors import Denied
@@ -129,10 +129,10 @@ class CompletionContractTests(Fixture):
         # Dropping the derived ledger changes its generation; the settings
         # refresh re-pins the event index before the read.
         self.project.refresh_settings()
-        page = work_item_events.pending(self.project.work_items, "reviewer", ("done",), sources="any")
-        self.assertEqual(page["events"][0]["id"], done["id"])
-        self.assertEqual(page["events"][0]["completion_policy"], HOLDER_ATTESTATION)
-        self.assertIsNone(page["events"][0]["verification"])
+        closed = self.project.work_items.page_closed(status="done", limit=10)
+        self.assertEqual(closed["items"][0]["id"], done["id"])
+        self.assertEqual(closed["items"][0]["completion_policy"], HOLDER_ATTESTATION)
+        self.assertIsNone(closed["items"][0].get("verification"))
 
     def test_canonical_byte_budget_depth_and_finite_json(self):
         evidence = {"statement": "é" * 20}

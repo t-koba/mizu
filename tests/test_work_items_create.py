@@ -7,7 +7,6 @@ import os
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery, forget_ledger
-from mizu import work_item_events as events
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES
 from support import history_write_json as write_json
@@ -63,24 +62,19 @@ class DirectWorkItemTests(Fixture):
         ids = {item["id"] for item in (message, parent, split)}
         for item in (message, parent, split):
             self.store.transition(item["id"], expected_rev=1, status="dropped", reason="Closed", actor="worker")
-        # Delivery follows the host-supplied creator. An origin string, even
-        # one naming another item, never routes the event to another role.
-        own = events.pending(self.store, "worker", ("dropped",))
-        self.assertEqual({r["id"] for r in own["events"]}, ids)
-        self.assertEqual({r["creator"] for r in own["events"]}, {"worker"})
-        self.assertEqual((own["unknown_routing"], own["routing_complete"]), (0, True))
-        any_source = events.pending(self.store, "reviewer", ("dropped",), sources="any")
-        self.assertEqual((any_source["pending"], any_source["unknown_routing"]), (3, 0))
-        self.assertEqual(events.pending(self.store, "reviewer", ("dropped",))["pending"], 0)
-        events.acknowledge(self.store, "worker", own["events"])
-        self.assertEqual(events.pending(self.store, "worker", ("dropped",))["acknowledged"], 3)
+        # The closed page is the authoritative inventory: every terminal head
+        # is listed regardless of role, and an origin string, even one naming
+        # another item, never hides a record. Creator routing now lives in
+        # work-notice queue declarations (see test_work_item_events.py).
+        closed = self.store.page_closed_readonly()
+        self.assertEqual(closed["total"], 3)
+        self.assertEqual({r["id"] for r in closed["items"]}, ids)
+        self.assertEqual({r["actor"] for r in closed["items"]}, {"worker"})
 
     def test_backup_restore_preserves_seeds_history_and_replay_keys(self):
         first = self.create()
         item_id = first["record"]["work_item"]["id"]
         self.store.transition(item_id, expected_rev=1, status="dropped", reason="Closed", actor="worker")
-        events.acknowledge(self.store, "reviewer", events.pending(
-            self.store, "reviewer", ("dropped",), sources="any")["events"])
         self.project.set_control(paused=True)
         archive = self.root / "backup.tar.gz"
         backup(self.project, archive)
@@ -89,7 +83,7 @@ class DirectWorkItemTests(Fixture):
         replay = restored.work_items.create(idempotency_key="stable-key", title="Self-directed work", actor="worker")
         self.assertEqual(replay, {"record": first["record"], "created": False})
         self.assertEqual(restored.work_items.get(item_id)["status"], "dropped")
-        self.assertEqual(events.pending(restored.work_items, "reviewer", ("dropped",), sources="any")["acknowledged"], 1)
+        self.assertEqual(restored.work_items.page_closed_readonly()["total"], 1)
 
     def test_direct_done_evidence_protects_snapshot_in_storage_audit(self):
         item = self.create()["record"]["work_item"]
