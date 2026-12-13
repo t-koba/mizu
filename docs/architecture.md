@@ -1135,7 +1135,7 @@ This display-only byte reduction makes no cross-run or provider-cache claim.
 The existing atomic `prompt_state.json` cursor replaces bounded per-row SHA-256
 fingerprints under `row_details`, never retaining a growing seen-set. These hash
 the complete current bounded row except `age_seconds`, `doing_age_seconds` and
-`blocked_age_seconds`; stale/liveness transitions are not ignored. Cursor groups
+`blocked_age_seconds`; liveness transitions are not ignored. Cursor groups
 are limited to the configured work-item page and the existing two 32-check
 pages. A 64 KiB managed cursor envelope accommodates their ID/digest pairs and
 the protocol-bounded grant. Missing, malformed, oversized, key/session-ID/

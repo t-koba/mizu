@@ -1362,18 +1362,18 @@ or running a migration that loads it:
    reads. Existing holds and history need no rewrite.
 
 Open-work rows (including read-only CLI status), by-ID explanations, submitter
-status and ready-work prompt rows expose `doing_since`, `doing_age_seconds` and
-`doing_stale`. The first is the timestamp of the start of the current uninterrupted
-`doing` run, derived from the validated append-only chain; same-status revisions
-do not reset it. Non-doing records have null start/age and false `doing_stale`.
-Age is nonnegative whole seconds, separate from `updated_at` / ready-work
-`age_seconds` and origin `stale`. `[limits].work_items_stale_seconds` defaults to
-**86400** (24 hours; integer 1–31536000); review becomes stale at exactly that
-elapsed duration. A future start after clock rollback has age zero and is not
-stale. Malformed history fails closed, never an invented age. No stored records,
-page/history limits, ready-set signatures or wake rules change. These fields are
-review visibility only: no automatic expiry, reassignment, writer-authority
-change or admission bypass.
+status and ready-work prompt rows expose `doing_since` and `doing_age_seconds`.
+The first is the timestamp of the start of the current uninterrupted `doing`
+run, derived from the validated append-only chain; same-status revisions do
+not reset it. Non-doing records have null start/age. Age is nonnegative whole
+seconds, separate from `updated_at` / ready-work `age_seconds` and origin
+`stale`. A future start after clock rollback has age zero. The 86400-second
+(24-hour) review threshold lives in the shipped worker role policy
+(`policies/worker.md`); deployments adjust it by editing that policy text;
+remove `[limits].work_items_stale_seconds` before loading the new version. Malformed history fails closed, never an invented
+age. No stored records, page/history limits, ready-set signatures or wake
+rules change. These fields are review visibility only: no automatic expiry,
+reassignment, writer-authority change or admission bypass.
 
 ### Bind delivery before closing a work item
 With `work_items_transition`, first move the item to `doing`, then append a same-status `doing` revision with `snapshot_id` naming the exact retained published snapshot that delivers it (the binding event stores `snapshot_id` as null and persists exactly `{snapshot_id, code_digest, binding_rev}`; `snapshot_id` is refused for other statuses). Scope is the holder's editable plan and may change on any transition, including bind and closure, without a reason. Use the returned

@@ -276,7 +276,7 @@ def _present(path: Path) -> bool:
 
 class WorkItems:
     def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, effective_verification=None,
-                 stale_seconds=86400, record_kinds=None,
+                 record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
@@ -298,23 +298,19 @@ class WorkItems:
         # Optional proof+diagnostic callback; legacy proof-only callers keep
         # their existing contract. The selected callback runs once per attempt.
         self.effective_verification_projection = effective_verification_projection
-        self.stale_seconds = stale_seconds
         if (type(history_temporaries) is not int
                 or not 1 <= history_temporaries <= MAX_HISTORY_TEMPORARIES):
             raise Denied(f"Work-item history temporary limit must be in [1, {MAX_HISTORY_TEMPORARIES}]")
         self.history_temporaries = history_temporaries
         self._ledger = ledger
         self._ledger.attach(ITEMS, self)
-        if type(stale_seconds) is not int or not 1 <= stale_seconds <= 31536000:
-            raise Denied("Work-item stale threshold must be an integer in [1, 31536000]")
 
 
     def _hold_projection(self, since: str | None) -> dict:
-        """Visibility only; future starts clamp to zero and cannot be stale."""
+        """Visibility only; future starts clamp to zero."""
         elapsed = None if since is None else _timestamp_order(now()) - _timestamp_order(since)
         return {"doing_since": since,
-                "doing_age_seconds": None if elapsed is None else max(0, elapsed) // 1_000_000,
-                "doing_stale": elapsed is not None and elapsed >= self.stale_seconds * 1_000_000}
+                "doing_age_seconds": None if elapsed is None else max(0, elapsed) // 1_000_000}
 
     def _count_open(self, *, locked: bool) -> int:
         with self._ledger.read("items", locked=locked) as db:
@@ -1314,7 +1310,7 @@ class WorkItems:
                ("id", "title", "origin", "status", "rev", "holder",
                 "created_at", "updated_at")}
         row.update({key: view[key] for key in
-                    ("doing_since", "doing_age_seconds", "doing_stale")})
+                    ("doing_since", "doing_age_seconds")})
         if "wait_resolution" in item:
             row["wait_resolution"] = item["wait_resolution"]
         if item["status"] == "blocked" or item.get("wait") is not None:

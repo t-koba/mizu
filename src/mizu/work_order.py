@@ -147,7 +147,7 @@ def _read_stored(project_root: Path) -> dict:
 
 
 def _stable_ready_for_hash(ready_work) -> dict:
-    """Stable ready display without volatile age/review indicators."""
+    """Stable ready display without volatile age indicators."""
     if not isinstance(ready_work, dict) or not isinstance(ready_work.get("items"), list):
         raise Denied("Invalid ready-work projection")
     items = ready_work.get("items")
@@ -156,7 +156,7 @@ def _stable_ready_for_hash(ready_work) -> dict:
         if not isinstance(row, dict):
             raise Denied("Invalid ready-work row")
         stable_row = {k: v for k, v in row.items()
-                      if k not in {"age_seconds", "doing_age_seconds", "doing_stale"}}
+                      if k not in {"age_seconds", "doing_age_seconds"}}
         wait_liveness = stable_row.get("wait_liveness")
         if isinstance(wait_liveness, dict) and "blocked_age_seconds" in wait_liveness:
             stable_row["wait_liveness"] = {k: v for k, v in wait_liveness.items()
@@ -176,7 +176,7 @@ def _stable_ready_for_hash(ready_work) -> dict:
 
 
 def _stable_open_for_hash(open_work_items) -> dict:
-    """Keep hold age/review visibility out of the durable work generation."""
+    """Keep hold age visibility out of the durable work generation."""
     if not isinstance(open_work_items, dict) or not isinstance(open_work_items.get("items"), list):
         raise Denied("Invalid open-work page")
     stable = dict(open_work_items)
@@ -185,7 +185,7 @@ def _stable_open_for_hash(open_work_items) -> dict:
         if not isinstance(row, dict):
             raise Denied("Invalid open-work row")
         stable["items"].append({k: v for k, v in row.items()
-                                if k not in {"doing_age_seconds", "doing_stale", "blocked_age_seconds"}})
+                                if k not in {"doing_age_seconds", "blocked_age_seconds"}})
     return stable
 
 

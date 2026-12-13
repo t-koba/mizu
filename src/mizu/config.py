@@ -658,8 +658,6 @@ class Limits:
     work_items_prompt: int = 20
     #: Bulky unchanged row details in resumed persistent-session deltas.
     session_delta_details: str = "elide"
-    #: Visibility only: uninterrupted doing age that warrants review.
-    work_items_stale_seconds: int = 86400
     #: Operator-selected batch of CI wait events per dispatch (1-100;
     #: default 10). The 100-row delivery ceiling stays mechanism.
     wait_events_limit: int = 10
@@ -702,7 +700,6 @@ _LIMIT_RANGES = {"selection_max_interval_seconds": (1, TOML_INTEGER_MAX),
                  "queue_opening_messages": (0, 64),
                  "queue_opening_ref_bytes": (0, 16777216),
                  "work_items_prompt": (1, 100),
-                 "work_items_stale_seconds": (1, 31536000),
                  "wait_events_limit": (1, 100),
                  "event_log_compress_days": (0, 3650), "event_log_retention_days": (0, 3650),
                  "event_stream_bytes": (1048576, 268435456),

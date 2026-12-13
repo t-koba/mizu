@@ -693,7 +693,7 @@ class WorkItemTests(Fixture):
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 3))
         self.assertEqual(row["doing_since"], first["updated_at"])
-        self.assertFalse(row["doing_stale"])
+        self.assertNotIn("doing_stale", row)
 
     def test_sidecar_blocked_wait_replays_exactly(self):
         self.change("doing")
@@ -708,7 +708,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(row["wait"], expected["wait"])
         self.assertIsNone(row["doing_since"])
         self.assertIsNone(row["doing_age_seconds"])
-        self.assertFalse(row["doing_stale"])
+        self.assertNotIn("doing_stale", row)
 
     def test_sidecar_invalidated_by_new_transition(self):
         self.change("doing")

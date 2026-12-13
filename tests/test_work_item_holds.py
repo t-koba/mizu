@@ -160,30 +160,30 @@ class WorkItemHoldTests(Fixture):
             view = self.store.explain(item_id)
             self.assertEqual(view["doing_since"], start)
             self.assertEqual(view["doing_age_seconds"], 86400)
-            self.assertTrue(view["doing_stale"])
+            self.assertNotIn("doing_stale", view)
         self.change(item_id, "blocked", wait={"kind": "code_change"})
         with patch("mizu.work_items.now", return_value="2030-01-03T00:00:00+00:00"):
             self.change(item_id)
             view = self.store.projection(item_id)
             self.assertEqual(view["doing_since"], "2030-01-03T00:00:00+00:00")
             self.assertEqual(view["doing_age_seconds"], 0)
-            self.assertFalse(view["doing_stale"])
+            self.assertNotIn("doing_stale", view)
 
     def test_exact_boundary_future_start_and_timezone_offsets(self):
         item_id = self.item("boundary")
         start = "2030-01-01T09:00:00+09:00"
         with patch("mizu.work_items.now", return_value=start):
             self.change(item_id)
-        for timestamp, age, stale in (
-                ("2029-12-31T23:59:59+00:00", 0, False),
-                ("2030-01-01T00:00:00+00:00", 0, False),
-                ("2030-01-01T23:59:59.999999+00:00", 86399, False),
-                ("2030-01-02T00:00:00+00:00", 86400, True),
-                ("2030-01-02T00:00:00.000001+00:00", 86400, True)):
+        for timestamp, age in (
+                ("2029-12-31T23:59:59+00:00", 0),
+                ("2030-01-01T00:00:00+00:00", 0),
+                ("2030-01-01T23:59:59.999999+00:00", 86399),
+                ("2030-01-02T00:00:00+00:00", 86400),
+                ("2030-01-02T00:00:00.000001+00:00", 86400)):
             with self.subTest(timestamp=timestamp), patch("mizu.work_items.now", return_value=timestamp):
                 view = self.store.projection(item_id)
                 self.assertEqual(view["doing_age_seconds"], age)
-                self.assertIs(view["doing_stale"], stale)
+                self.assertNotIn("doing_stale", view)
 
     def test_age_in_open_readonly_explain_and_full_delta_prompts(self):
         item_id = self.store.create(idempotency_key="age", title="Age",
@@ -205,12 +205,12 @@ class WorkItemHoldTests(Fixture):
             for view in views:
                 self.assertEqual(view["doing_since"], start)
                 self.assertEqual(view["doing_age_seconds"], 86400)
-                self.assertTrue(view["doing_stale"])
+                self.assertNotIn("doing_stale", view)
         self.change(item_id, "open")
         view = self.store.explain(item_id)
         self.assertIsNone(view["doing_since"])
         self.assertIsNone(view["doing_age_seconds"])
-        self.assertFalse(view["doing_stale"])
+        self.assertNotIn("doing_stale", view)
 
     def test_hold_fields_preserve_the_fixed_compact_row_cap(self):
         item = {"id": "wi_" + "1" * 32, "title": "t", "origin": None,
@@ -218,7 +218,7 @@ class WorkItemHoldTests(Fixture):
                 "created_at": "2030-01-01T00:00:00+00:00",
                 "updated_at": "2030-01-01T00:00:00+00:00",
                 "description": "\x01" * 565, "scope": "\x01" * 565, "reason": "r" * 1024}
-        view = {"doing_since": item["updated_at"], "doing_age_seconds": 0, "doing_stale": False}
+        view = {"doing_since": item["updated_at"], "doing_age_seconds": 0}
         _, row = self.store._open_row(item, view)
         self.assertLessEqual(len(canonical(row)), MAX_OPEN_ROW_BYTES)
         self.assertTrue(row["description_truncated"] or row["scope_truncated"]
@@ -233,7 +233,7 @@ class WorkItemHoldTests(Fixture):
                 ("scope", "scope_preview", "scope_truncated"),
                 ("reason", "reason_preview", "reason_truncated")):
             old_row[preview_key], old_row[truncated_key] = text_preview(item[source], 1024)
-        for key in ("doing_since", "doing_age_seconds", "doing_stale"):
+        for key in ("doing_since", "doing_age_seconds"):
             old_row.pop(key)
         old_bytes = len(canonical(old_row))
         self.assertLessEqual(old_bytes, MAX_OPEN_ROW_BYTES)
@@ -256,32 +256,22 @@ class WorkItemHoldTests(Fixture):
 
     def test_config_defaults_bounds_overrides_and_threshold(self):
         self.assertFalse(hasattr(self.config.limits, "work_items_doing"))
-        self.assertEqual(self.config.limits.work_items_stale_seconds, 86400)
+        self.assertFalse(hasattr(self.config.limits, "work_items_stale_seconds"))
         self.assertFalse(hasattr(self.config.roles["worker"], "work_items_doing"))
         base = "\n".join(line for line in self.file.read_text().splitlines()
                          if not line.startswith(("work_items_doing =", "work_items_stale_seconds =")))
-
-        def configured(threshold):
-            self.file.write_text(base.replace("[limits]\n",
-                                             f"[limits]\nwork_items_stale_seconds = {threshold}\n"))
-            return load(self.file)
-
-        config = configured(31536000)
-        self.assertEqual(config.limits.work_items_stale_seconds, 31536000)
-        for bad in (0, -1, 31536001, "true", "1.5", '"24"'):
-            with self.subTest(threshold=bad), self.assertRaises(ConfigError):
-                configured(bad)
-        # The removed doing-slot keys are rejected as unknown configuration.
-        for section, key in (("[limits]\n", "work_items_doing = 1"),
+        # The retired doing-age review threshold is rejected as unknown configuration.
+        for section, key in (("[limits]\n", "work_items_stale_seconds = 86400"),
+                             ("[limits]\n", "work_items_doing = 1"),
                              ("[roles.worker]\n", "work_items_doing = 1")):
             with self.subTest(section=section.strip(), key=key):
                 self.file.write_text(base.replace(section, section + key + "\n"))
                 with self.assertRaisesRegex(ConfigError, "Unknown keys"):
                     load(self.file)
-        config = configured(1)
-        store = Project(config, self.project.name).work_items
+        store = Project(self.config, self.project.name).work_items
         self.assertFalse(hasattr(store, "doing_limit"))
         self.assertFalse(hasattr(store, "doing_limits"))
+        self.assertFalse(hasattr(store, "stale_seconds"))
         first, second, third = [self.item(f"override-{i}") for i in range(3)]
         for item_id in (first, second, third):
             store.transition(item_id, expected_rev=1, status="doing", actor="worker")
@@ -291,4 +281,6 @@ class WorkItemHoldTests(Fixture):
             store.transition(third, expected_rev=3, status="open", actor="reviewer")
             store.transition(third, expected_rev=4, status="doing", actor="reviewer")
         with patch("mizu.work_items.now", return_value="2030-01-01T00:00:01+00:00"):
-            self.assertTrue(store.projection(third)["doing_stale"])
+            view = store.projection(third)
+            self.assertEqual(view["doing_age_seconds"], 1)
+            self.assertNotIn("doing_stale", view)

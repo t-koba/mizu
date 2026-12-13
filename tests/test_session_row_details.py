@@ -23,7 +23,7 @@ class RowProjectionTests(Fixture):
         work = {'items': [{'id': 'wi_' + 'a' * 32, 'title': 'Work', 'status': 'blocked',
                           'rev': 3, 'wait': {"kind": "code_change", "digest": "a" * 64},
                           'description_preview': 'Long scope ' * 100, 'description_truncated': False,
-                          'age_seconds': 5, 'doing_age_seconds': 10, 'blocked_age_seconds': 20, 'doing_stale': False}],
+                          'age_seconds': 5, 'doing_age_seconds': 10, 'blocked_age_seconds': 20}],
                 'total': 9, 'truncated': True, 'overflow_count': 8, 'coverage_complete': False}
         job = {'id': 'b' * 32, 'kind': 'verify', 'status': 'queued',
                'command_preview': ['echo test'], 'command_count': 1,
@@ -60,7 +60,7 @@ class RowProjectionTests(Fixture):
             self.assertEqual(small_checks[field], checks[field])
         self.assertLess(len(json.dumps((small_work, small_checks))), len(json.dumps((work, checks))))
         # Liveness changes count as content, unlike raw ages.
-        for field, value in (('doing_stale', True), ('title', 'Changed'), ('rev', 4),
+        for field, value in (('title', 'Changed'), ('rev', 4),
                              ('description_preview', 'Different'), ('wait', None)):
             changed = copy.deepcopy(work)
             changed['items'][0][field] = value

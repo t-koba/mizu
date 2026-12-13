@@ -25,11 +25,13 @@ Keep active `doing` work within the configured per-role slot limit (default one)
 A doing wait still occupies its slot; a blocked wait does not. You may register
 a wait on a doing item with a doing-to-doing transition without leaving doing,
 and that transition keeps the delivery binding. Release or block other work you
-are not actively advancing before claiming more. Review `doing_since`,
-`doing_age_seconds` and `doing_stale` separately from latest-update age. A stale
-hold calls for reassessment, not automatic expiry or reassignment; same-status
-scope/delivery updates do not restart its age. Preserve legacy over-limit work
-and settle or release it without claiming additional slots.
+are not actively advancing before claiming more. Review `doing_since` and
+`doing_age_seconds` separately from latest-update age. Treat an uninterrupted
+`doing` hold of at least 86400 seconds (24 hours) as due for reassessment, not
+automatic expiry or reassignment; same-status scope/delivery updates do not
+restart its age. A future `doing_since` after clock rollback has age zero and
+is not due. Preserve legacy over-limit work and settle or release it without
+claiming additional slots.
 
 When a result depends on external CI, use an exact CI wake when the tool
 surface or work item supplies one. Otherwise finish with a native deadline and

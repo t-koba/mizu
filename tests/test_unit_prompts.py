@@ -117,7 +117,7 @@ class UnitPromptSeamTests(Fixture):
                        "wait": {"kind": "code_change", "digest": "a" * 64},
                        **{key: "界" * 256 for key in
                           ("description_preview", "scope_preview", "reason_preview")},
-                       "description_truncated": True, "doing_stale": False} for n in range(6)],
+                       "description_truncated": True} for n in range(6)],
             "total": 9, "truncated": True, "overflow_count": 3, "coverage_complete": False}
         checks = {"check_jobs": [{"id": f"{n:032x}", "status": "completed", "passed": False,
                                   "kind": "experiment", "command_count": 2,

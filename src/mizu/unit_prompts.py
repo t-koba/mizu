@@ -295,7 +295,7 @@ def _ready_work_projection(page, *, context=None):
     current_time = time.time()
     return {"items": [{**{key: row[key] for key in
                         ("id", "title", "status", "updated_at",
-                         "doing_since", "doing_age_seconds", "doing_stale")},
+                         "doing_since", "doing_age_seconds")},
                        "age_seconds": _ready_work_age(row["updated_at"], current_time),
                        **({key: row[key] for key in ("rev", "holder", "wait_resolution")}
                           if "wait_resolution" in row else {}),

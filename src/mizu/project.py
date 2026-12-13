@@ -198,7 +198,6 @@ class Project(ProjectSettings):
                                     record_kinds=config.record_kinds,
                                     publication_evidence=config.publication_evidence,
                                     effective_verification_projection=self.effective_verification_projection,
-                                    stale_seconds=config.limits.work_items_stale_seconds,
                                     history_temporaries=config.limits.history_temporaries)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
         if not read_only:

@@ -273,7 +273,7 @@ project.work_items.transition({item_id!r}, expected_rev={rev - 1}, status="doing
         self.assertEqual(len(index_rows(self.project.root)[1]), 1)
         # The next locked use repairs exactly that item in the index itself.
         # Elapsed-age fields are recomputed at read time and can tick between pages.
-        dynamic_fields = {"doing_age_seconds", "doing_stale", "blocked_age_seconds"}
+        dynamic_fields = {"doing_age_seconds", "blocked_age_seconds"}
 
         def stable_rows(rows):
             return [{key: value for key, value in row.items() if key not in dynamic_fields}

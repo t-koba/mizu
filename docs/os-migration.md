@@ -38,12 +38,12 @@ Transferred (shipped runtime, authoritative):
   as routed work-item events; the dedicated ledger no longer owns terminal
   delivery. `work_receipts.py` converts existing heads and receipt evidence.
 
-Next, in order:
+- Doing-age review: the runtime exposes `doing_since` and `doing_age_seconds`.
+  [Role policy](operations.md#active-work-holds-and-review-age) replaces the
+  native stale label without changing holder authority or scheduling.
 
-1. `doing_stale` threshold: move the threshold from native labels and config
-   to role policy, reusing the existing age the runtime already records.
-2. Code-change waits: move to queue messages while preserving direct holder
-   resumption as distinct from automatic resolution.
+Next: move code-change waits to queue messages while preserving direct holder
+resumption as distinct from automatic resolution.
 
 ## Why
 

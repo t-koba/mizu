@@ -2009,8 +2009,6 @@ PARAMETER_DEFAULTS = {
         '0', 'mechanism', 'run storage / root traversal depth counter, not the depth ceiling'),
     ('vcs.py', 'parse_artifact', 'offset'): (
         '0', 'mechanism', 'VCS / initial artifact byte position; whole-file mode requires zero'),
-    ('work_items.py', 'WorkItems.__init__', 'stale_seconds'): (
-        '86400', 'configured policy', 'work items / Project supplies [limits] work_items_stale_seconds'),
     ('work_items.py', 'WorkItems.explain', 'limit'): (
         '25', 'policy', 'work items / caller-selected explanation history size'),
     ('work_items.py', 'WorkItems.page_open', 'limit'): (
@@ -2799,9 +2797,6 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('work_items.py', '_resolution_name', 1, 0): (
         '1', 'mechanism',
         'work items / more than one canonical resolution filename is ambiguous and fails closed'),
-    ('work_items.py', 'WorkItems.__init__', 2, 0): (
-        '31536000', 'configured policy',
-        'work items / documented one-year ceiling for the operator-selected, visibility-only stale threshold'),
     ('work_items.py', 'WorkItems._create_id', 2, 0): (
         '128', 'safety',
         'work items / cap caller-supplied idempotency key before canonical hashing'),
@@ -2821,8 +2816,6 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'retained wait-resolution token / parsed revision is positive'),
     ('work_items.py', 'WorkItems.__init__', 0, 0): (
         '1', 'configured policy', 'history-temporary cleanup / [limits].history_temporaries is a positive cap'),
-    ('work_items.py', 'WorkItems.__init__', 0, 1): (
-        '1', 'configured policy', 'stale visibility / [limits].work_items_stale_seconds is positive'),
     ('work_items.py', 'WorkItems._create_id', 0, 0): (
         '1', 'format', 'work-item create key / the caller-supplied idempotency key is nonempty'),
     ('work_items.py', 'WorkItems._legacy_source', 1, 0): (
