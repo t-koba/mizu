@@ -346,8 +346,9 @@ def sealed_successor(previous, wait, successor):
             and (status == "doing" or (status == "blocked" and wait is not None)))
     if not (open_drop or held):
         raise ConversionError("invalid sealed predecessor")
-    if successor["status"] == "doing":
-        allowed = wait is not None and (status == "doing" or wait["kind"] == "deadline")
+    resume = successor["status"] == "doing"
+    if resume and wait is not None and (status == "doing" or wait["kind"] == "deadline"):
+        allowed = True
     elif successor["status"] == "open" and "proof_bundle" in successor:
         allowed = (status == "blocked" and successor.get("reason") == WAIT_RESOLUTION_REASON
                    and wait["kind"] in SEALED_BLOCKED_KINDS)
@@ -355,9 +356,10 @@ def sealed_successor(previous, wait, successor):
                 and "source_digest" not in work_view.checked_proof_bundle(successor)["evidence"]):
             raise ConversionError("sealed publication waits require publisher supersession")
     else:
-        allowed = (successor["status"] in ("open", "dropped")
+        manual_resume = resume and status == "blocked" and wait["kind"] == "code_change"
+        allowed = ((manual_resume or successor["status"] in ("open", "dropped"))
                    and _checked_reason(successor.get("reason")) is not None
-                   and successor.get("holder") is None
+                   and successor.get("holder") == ("role:worker" if resume else None)
                    and not {"wait", "proof", "proof_bundle", "snapshot"}.intersection(successor))
     if not allowed:
         raise ConversionError("invalid sealed successor")
@@ -424,7 +426,9 @@ def append_transition(queue, schema: dict, *, previous: dict,
     ``previous`` is the current item projected by ``work_view`` and
     ``previous_event_id`` is its live tail. This slice supports ``doing`` and
     ``open`` transitions without waits or completion, including an ordinary
-    reopen or resume from ``blocked`` that clears its wait. An adopted
+    reopen or resume from ``blocked`` that clears its wait. A sealed blocked
+    ``code_change`` resume requires a reason, not resolution evidence.
+    An adopted
     worker-held sealed blocked or doing wait also releases with an ordinary
     ``open`` that keeps scope/delivery, pins the exact split wait, carries a
     nonblank nonreserved reason and releases the holder without proof; a sealed

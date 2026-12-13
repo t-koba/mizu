@@ -755,10 +755,11 @@ nothing here specially.
   accept `doing`. Without a wait, worker-held doing imports also accept
   `bind` or, if already bound, direct verified-snapshot `done` without
   inline attestation. For worker-held `doing` waits of any canonical
-  kind and `blocked` deadline waits, pending or due, resume manually with
-  `doing` at unchanged scope. Pin `expected_event` to the split wait, not
-  its same-revision transition. This clears the wait without `resolve`;
-  resuming a blocked deadline requires a free doing slot.
+  kind or worker-held `blocked` deadline or `code_change` waits (pending
+  or due), resume manually with `doing` at unchanged scope. Pin `expected_event`
+  to the split wait, not its same-revision transition. This clears the wait
+  without claiming resolution. Blocked resumes require a free doing slot;
+  blocked `code_change` also requires a nonblank, nonreserved reason.
   To release worker-held `doing` or `blocked` without asserting resolution,
   use `open` with a nonblank, nonreserved reason at unchanged scope. Pin the
   split wait if present, otherwise the exact `doing` tail. Release clears
@@ -797,8 +798,7 @@ nothing here specially.
   Only the version-3 seal proves the native record. Legacy seals alone remain
   readable but cannot authorize this claim. There is no native-ledger fallback.
   Live resolutions still use queue projection digests.
-  A `blocked` code-change wait cannot resume
-  directly with `doing`. Updating held work uses its existing slot and carries the delivery
+  Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires
   its seal to be the only work referrer under the append lock. Terminal retries
   match the current completion and repair catalog retirement. `doing` and `bind` retries
@@ -810,8 +810,9 @@ nothing here specially.
   worker role-policy `work_limit.toml` (`max_doing`, default 1 when absent).
   Each worker-held `doing` item occupies one slot even with a pending or due
   wait. Blocked items retain their holder but use no slot. The native
-  work-item store enforces no doing-slot limit; only this queue rehearsal does.
-  Same-holder doing edits, held-wait retries and releases need no new slot or global scan.
+  `work_history` writer leaves this limit to role policy. The `work_action`
+  driver enforces it under the writer lock. Same-holder doing edits, held-wait
+  retries and releases need no new slot or global scan.
 
   Under the same writer lock, admission follows contiguous `work` changes,
   not the advisory catalog: even uncatalogued and converted holdings count.

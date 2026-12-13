@@ -2775,6 +2775,35 @@ print((root / 'response').read_text())
         return snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
                                 state="", run="update", outcome="wait", summary="Update", verification=None)
 
+    def test_installed_blocked_code_change_resume(self):
+        item, resolve = self.imported_work("blocked", wait=dict(kind="code_change"))
+        resume = dict(resolve, action="doing", reason="continue review")
+        stale = dict(resume, expected_event=convert_work.chain_message_id_v5(item, 2, "transition"))
+        self.assert_import_refused(stale)
+        filler = self.call(**CREATE)["item"]
+        self.call(action="doing", item=filler, expected_rev=1)
+        self.assert_import_refused(resume)
+        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
+        resumed = self.call(**resume)
+        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 3))
+        rows = self.messages()
+        self.assertEqual(rows[-1]["refs"], [resume["expected_event"]])
+        self.assertFalse({"wait", "proof", "proof_bundle", "snapshot"}.intersection(rows[-1]["body"]))
+        self.project.snapshots.publish(self.changed_snapshot())
+        current = self.call(action="read", item=item)
+        self.assertEqual(current["event"], resumed["event"])
+        self.assertNotIn("wait", current)
+        self.assert_import_refused(stale)
+        self.assertEqual(self.call(**resume), resumed)
+        self.assertEqual(self.messages(), rows)
+
+    def test_installed_due_code_change_resume(self):
+        item, resolve = self.imported_work("blocked", wait=dict(kind="code_change"))
+        self.project.snapshots.publish(self.changed_snapshot())
+        resumed = self.call(**dict(resolve, action="doing", reason="continue review"))
+        self.assertEqual(resumed["status"], "doing")
+        self.assertNotIn("proof_bundle", self.messages()[-1]["body"])
+
     def test_installed_sealed_code_change_resolution(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"})
         self.assert_import_refused(dict(request, action="doing"))
