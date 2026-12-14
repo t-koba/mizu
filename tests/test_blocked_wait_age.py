@@ -7,9 +7,8 @@ from unittest.mock import patch
 from mizu_development import open_pages
 from support import external_wait, Fixture
 from mizu.errors import Denied
-from support import corrupt_history_record, history_record
+from support import corrupt_history_record
 from mizu.runtime import prompt_for, prompt_delta_for
-from mizu.work_items import WorkItems
 
 START = dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc)
 CODE = {"kind": "code_change"}
@@ -142,28 +141,15 @@ class BlockedWaitAgeTests(Fixture):
                 self.assertIs(ready["wait_satisfied"], False)
             self.assertEqual(self.store.get(item["id"]), item)
 
-    def test_legacy_history_derives_first_block_and_rejects_reset_claim(self):
-        with clock(0) as start:
+    def test_replay_rejects_a_reset_blocked_start(self):
+        with clock(0):
             item = self.block()
         with clock(1):
             item = self.change(item, "doing")
-        # Emulate an entirely pre-field history, leaving the old sidecar stale.
-        for rev in (2, 3):
-            record = history_record(self.project, item["id"], rev)
-            record.pop("blocked_since")
-            corrupt_history_record(self.project, item["id"], rev, record=record)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger,
-                          queues=self.project.config.queues, wait_settings=lambda: self.project.settings)
-        self.store = fresh
-        self.assertNotIn("blocked_since", fresh.get(item["id"]))
-        self.assertEqual(fresh.projection(item["id"])["blocked_since"], start)
-        with clock(2):
-            item = self.change(item, "blocked", wait=CODE)
-            self.assertEqual(item["blocked_since"], start)
         corrupt_history_record(self.project, item["id"], item["rev"], record={**item, "blocked_since": item["updated_at"]})
         with self.assertRaises(Denied):
-            fresh.get(item["id"])
-        self.assertFalse(fresh.blocked_liveness_readonly()["coverage_complete"])
+            self.store.get(item["id"])
+        self.assertFalse(self.store.blocked_liveness_readonly()["coverage_complete"])
 
     def test_ancient_unknown_wait_stays_blocked_without_forcing_reopen(self):
         with clock(0) as start:

@@ -360,22 +360,6 @@ class WorkItemTests(Fixture):
         corrupt_history_record(self.project, self.item_id, 4, record=tampered)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
-        # A record written before the claim existed stays readable history.
-        legacy = copy.deepcopy(completed)
-        for key in ("delivered_tree", "delivery_schema", "delivery", "verification_scope",
-                    "completion_policy", "completion_evidence"):
-            del legacy[key]
-        corrupt_history_record(self.project, self.item_id, 4, record=completed)
-        seed = self.store.create(idempotency_key="legacy", title=self.seed["title"],
-                                 actor="worker")["record"]["work_item"]
-        legacy.update(id=seed["id"], created_at=seed["created_at"], updated_at=seed["created_at"], rev=2)
-        legacy["transition"]["from"] = "open"
-        self.store._append_history(seed["id"], 2, legacy)
-        forget_ledger(self.project.root)
-        self.assertIsNone(self.store.get(seed["id"]).get("delivered_tree"))
-        rows = self.store.page_closed_readonly(limit=10)["items"]
-        row = next(row for row in rows if row["id"] == seed["id"])
-        self.assertIsNone(row["delivered_tree"])
 
     def test_done_requires_retained_history_not_just_an_existing_manifest(self):
         old = self.snapshot("valid")
@@ -690,7 +674,7 @@ class WorkItemTests(Fixture):
         row = next(row for row in second["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("open", 3))
 
-    def test_sidecar_absent_legacy_item_reads_exactly(self):
+    def test_sidecar_absent_item_reads_exactly(self):
         self.change("doing")
         sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
         sidecar.unlink(missing_ok=True)

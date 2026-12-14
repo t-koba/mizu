@@ -485,7 +485,7 @@ class RestoreTests(Fixture):
     def test_backup_refuses_unconverted_history(self):
         self.project.set_control(paused=True)
         (self.project.root / "work-items").mkdir()
-        with self.assertRaisesRegex(Denied, "migrate_history"):
+        with self.assertRaisesRegex(Denied, "old work-items"):
             backup(self.project, self.root / "incomplete.tar.gz")
 
     def test_terminal_archive_roundtrips_and_rejects_legacy_history(self):

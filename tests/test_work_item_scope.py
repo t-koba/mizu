@@ -38,7 +38,7 @@ class WorkItemScopeTests(Fixture):
         return self.store.transition(item_id, expected_rev=rev, status=status,
                                      actor=kwargs.pop("actor", "worker"), **kwargs)
 
-    def test_decision_without_a_scope_keeps_the_legacy_shape(self):
+    def test_decision_without_a_scope_omits_the_field(self):
         decision = self.decide()
         self.assertNotIn("scope", decision)
         self.assertNotIn("scope", decision["work_item"])
@@ -164,7 +164,7 @@ class WorkItemScopeTests(Fixture):
             self.store.create(idempotency_key="scoped", title="Self-directed work",
                               actor="worker")
 
-    def test_created_work_without_a_scope_keeps_the_legacy_shape(self):
+    def test_created_work_without_a_scope_keeps_scope_absent(self):
         created = self.store.create(idempotency_key="plain", title="Self-directed work",
                                     actor="worker")
         seed = created["record"]["work_item"]

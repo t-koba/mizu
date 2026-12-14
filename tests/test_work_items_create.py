@@ -130,18 +130,6 @@ class DirectWorkItemTests(Fixture):
         self.assertEqual(self.store.page_open()["total"], 0)
         self.assertTrue(self.create()["created"])
 
-    def test_retry_preserves_validated_legacy_smoke_request(self):
-        args = dict(actor="worker", idempotency_key="legacy", title="Work", smoke_refs=[])
-        record = self.store.create(**args)["record"]
-        item_id = record["work_item"]["id"]
-        record["requested_smoke_refs"] = None
-        corrupt_history_record(self.project, item_id, 1, record=record)
-        self.assertEqual(self.store.create(**args), {"created": False, "record": record})
-        record["requested_smoke_refs"] = ["a" * 32]
-        corrupt_history_record(self.project, item_id, 1, record=record)
-        with self.assertRaisesRegex(Denied, "Invalid inherited smoke"):
-            self.store.create(**args)
-
     def test_malformed_creation_and_history_records_fail_closed(self):
         record = self.create()["record"]
         item_id = record["work_item"]["id"]
@@ -154,7 +142,7 @@ class DirectWorkItemTests(Fixture):
         changed["work_item"]["origin"] = "bad\x00origin"
         mutations.append(changed)
         changed = copy.deepcopy(record)
-        changed["extra"] = 1
+        changed["requested_smoke_refs"] = None
         mutations.append(changed)
         for changed in mutations:
             corrupt_history_record(self.project, item_id, 1, record=changed)

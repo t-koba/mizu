@@ -125,4 +125,5 @@ class _Items(Domain):
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-ITEMS = _Items("items", 11, _TABLES + ready_index.TABLES)
+#: Version 12 invalidates warm item projections for the current-only work-history contract.
+ITEMS = _Items("items", 12, _TABLES + ready_index.TABLES)

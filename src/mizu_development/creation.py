@@ -119,14 +119,9 @@ def validate_record(item_id: str, record: dict) -> dict:
         if seed["id"] != item_id:
             raise Denied("Invalid imported work-item binding")
         return record
-    if set(record) - {"requested_smoke_refs"} != {"kind", "actor", "idempotency_key", "work_item"} or record["kind"] != "direct":
+    if set(record) != {"kind", "actor", "idempotency_key", "work_item"} or record["kind"] != "direct":
         raise Denied("Invalid direct work-item creation record")
     seed = validate_seed(record["work_item"])
-    if "requested_smoke_refs" in record:
-        if record["requested_smoke_refs"] is not None:
-            validate_refs(record["requested_smoke_refs"])
-        if "smoke_refs" not in seed or not set(record["requested_smoke_refs"] or []).issubset(seed["smoke_refs"]):
-            raise Denied("Invalid inherited smoke reference request")
     if create_id(record["actor"], record["idempotency_key"]) != item_id or seed["id"] != item_id:
         raise Denied("Invalid direct work-item binding")
     return record
@@ -141,9 +136,6 @@ def direct(item_id, existing, *, actor, idempotency_key, title, origin, descript
                      smoke_refs=smoke_refs)
     record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
               "work_item": seed}
-    if existing is None:
-        return record
-    # Historical inheritance metadata is validated on read, not a request field.
-    if {k: v for k, v in existing.items() if k != "requested_smoke_refs"} != record:
+    if existing is not None and existing != record:
         raise Denied("Conflicting work-item creation retry")
-    return existing
+    return record

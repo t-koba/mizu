@@ -183,7 +183,7 @@ class CompletionContractTests(Fixture):
         self.assertEqual(report["work_item_events_skipped"], 0)
         self.assertEqual(report["references"]["work_item_snapshots"], 1)
 
-    def test_strict_correction_needs_retained_acceptance_and_legacy_replays(self):
+    def test_strict_correction_needs_retained_acceptance_and_refuses_old_implicit_completion(self):
         store = self.project.snapshots
         captured = store.capture_files(self.project.workspace)
         snapshot = store.create(captured, goal="Goal", state="State", run="run-1", outcome="done",
@@ -212,8 +212,18 @@ class CompletionContractTests(Fixture):
         del legacy["completion_policy"], legacy["completion_evidence"]
         corrupt_history_record(self.project, done["id"], done["rev"], record=legacy)
         self.configure(default=HOLDER_ATTESTATION)
-        self.assertEqual(self.project.work_items.get(done["id"]), legacy)
-        self.project.work_items.audit()
+        with self.assertRaisesRegex(Denied, "Done requires completion_policy and completion_evidence"):
+            self.project.work_items.get(done["id"])
+        # The warm item projection is invalidated with the history: a rebuilt
+        # index still refuses the old form, and audit reports it as corrupt.
+        from support import forget_ledger
+        forget_ledger(self.project.root)
+        with self.assertRaisesRegex(Denied, "Done requires completion_policy and completion_evidence"):
+            self.project.work_items.get(done["id"])
+        report = self.project.work_items.audit()
+        self.assertFalse(report["consistent"])
+        self.assertEqual(report["corrupt_count"], 1)
+        self.assertIn("Done requires completion_policy and completion_evidence", report["corrupt"][0]["error"])
 
     def test_tool_attaches_evidence_and_rejects_caller_actor_or_policy(self):
         self.configure(by_role={"worker": HOLDER_ATTESTATION})

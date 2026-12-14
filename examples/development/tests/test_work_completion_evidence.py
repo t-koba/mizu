@@ -31,17 +31,6 @@ def proof_body(bundle, *, status="done"):
 
 
 class PolicyTests(unittest.TestCase):
-    def test_policy_names_and_default(self):
-        self.assertEqual(userland.VERIFIED_SNAPSHOT, "verified_snapshot_v1")
-        self.assertEqual(userland.HOLDER_ATTESTATION, "holder_attestation_v1")
-        self.assertEqual(userland.POLICIES,
-                         ("verified_snapshot_v1", "holder_attestation_v1"))
-        self.assertEqual(userland.recorded_policy({}), "verified_snapshot_v1")
-        self.assertEqual(userland.recorded_policy(
-            {"completion_policy": "verified_snapshot_v1"}), "verified_snapshot_v1")
-        self.assertEqual(userland.recorded_policy(
-            {"completion_policy": "holder_attestation_v1"}), "holder_attestation_v1")
-
     def test_unknown_policy_refused(self):
         for record in ({"completion_policy": "unknown"},
                        {"completion_policy": ""},
@@ -51,32 +40,9 @@ class PolicyTests(unittest.TestCase):
                         userland.CompletionEvidenceError, "unknown completion contract"):
                     userland.recorded_policy(record)
 
-    def test_ceilings(self):
-        self.assertEqual(userland.MAX_EVIDENCE_BYTES, 65536)
-        self.assertEqual(userland.MAX_EVIDENCE_DEPTH, 32)
-
-    def test_work_view_uses_userland_validator(self):
-        self.assertIs(work_view.validate_attestation, userland.validate_attestation)
-        self.assertIs(work_view.recorded_policy, userland.recorded_policy)
-        self.assertEqual(work_view.validate_attestation.__module__,
-                         userland.__name__)
-
-
 class KernelParityTests(unittest.TestCase):
     def assert_same_result(self, userland_call, runtime_call):
         self.assertEqual(_result(userland_call), _result(runtime_call))
-
-    def test_policy_names_defaults_and_refusals_match(self):
-        self.assertEqual(userland.VERIFIED_SNAPSHOT, completion.VERIFIED_SNAPSHOT)
-        self.assertEqual(userland.HOLDER_ATTESTATION, completion.HOLDER_ATTESTATION)
-        self.assertEqual(userland.POLICIES, completion.POLICIES)
-        for record in ({}, {"completion_policy": userland.VERIFIED_SNAPSHOT},
-                       {"completion_policy": userland.HOLDER_ATTESTATION},
-                       {"completion_policy": "unknown"}, {"completion_policy": None}):
-            with self.subTest(record=record):
-                self.assert_same_result(
-                    lambda: userland.recorded_policy(record),
-                    lambda: completion.recorded_policy(record))
 
     def test_attestation_acceptance_refusal_and_boundaries_match(self):
         self.assertEqual(userland.MAX_EVIDENCE_BYTES, completion.MAX_EVIDENCE_BYTES)

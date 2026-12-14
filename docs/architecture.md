@@ -504,7 +504,7 @@ never revalidate history.
 Direct creation calls a lock-held `WorkItems.create` preflight: title,
 optional description and scope, opaque origin validation, safe empty item slot
 and exact ID binding. Preflight writes no seed; a leftover `work-items/`
-directory is refused (stopped `migrate_history.py` only). Direct creation appends
+directory is refused (rewrite old history externally before installation). Direct creation appends
 ordinal 1 to `queues/work_history`; a pre-existing queue record for the ID is
 refused. Committed
 retries use a shared storage/chain validator.
@@ -543,11 +543,10 @@ the publication lock, never the records lock. Thus eviction either precedes the
 binding and refuses it, or follows a committed binding, and a publish cannot slip
 between a published wait baseline read and its history append.
 
-New transition records carry `delivery_schema: 1`, `delivery` (null before a
+All transition records carry `delivery_schema: 1`, `delivery` (null before a
 binding), and `verification_scope` (null except for retained acceptance).
 A delivery holds exactly `snapshot_id`, `code_digest` and `binding_rev`. Every subsequent revision inherits it, unless an explicit later doing-to-doing revision binds a new snapshot. A scope change keeps the old binding as history; scope never gates binding or completion. The schema cannot disappear; removing a binding's fields
-cannot turn that same-status event into a legacy no-op. Older unmarked chains
-and closures remain readable without rewriting them.
+cannot turn that same-status event into a legacy no-op. Unmarked transitions are refused.
 
 Under the default `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
 and revalidates its immutable manifest. It does not capture or compare the live
@@ -587,9 +586,9 @@ Attestation does not invent a snapshot or verification: `snapshot_id`,
 `delivery` stays as history, not proof; completion skips snapshot verification
 callbacks. The strict contract rejects non-null inline evidence.
 
-New done revisions record `completion_policy` and `completion_evidence`.
+All done revisions record `completion_policy` and `completion_evidence`.
 Both delivery and completion replay dispatch on that recorded policy, never
-current configuration; legacy records without it replay strictly unchanged.
+current configuration. Missing or partial pairs are refused.
 Attestation replay checks finite JSON, string keys, depth 32, a fixed durable
 65536-byte canonical format ceiling, holder/correction attribution and null
 snapshot fields. Writes additionally enforce the configured attachment budget
@@ -996,8 +995,7 @@ temporary-file scan and no `limits.history_temporaries`. Interrupted queue
 appends are recovered through the queue intent before validation. Unsafe or
 malformed committed queue history, seeds, or state fail closed. No orphan file
 is promoted and no alias is recovered; a leftover `work-items/` directory is
-refused and moved only by the stopped `examples/development/migrate_history.py`
-procedure. No list index is maintained. Paging is a live view across calls, not a
+refused; rewrite old history externally before installation. No list index is maintained. Paging is a live view across calls, not a
 transaction snapshot. The exclusive last-key cursor avoids offset shifts when
 an earlier row closes, but new IDs that sort at or before the cursor may be
 absent from that continuation; an

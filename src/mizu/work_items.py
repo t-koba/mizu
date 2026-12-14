@@ -56,7 +56,6 @@ MAX_CLOSED_PAGE_ROWS = 100
 MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 
 HISTORY_QUEUE = "work_history"
-HISTORY_UPGRADE = "work_history.upgrade"
 HISTORY_DOMAIN = "work-history-v1"
 HISTORY_RETIREMENT_ORDINAL = 257
 _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replace=(), fields={
@@ -117,10 +116,8 @@ def _queue_read_stable(root: Path, *, blocking=True):
 
 
 def _check_source(root, queues):
-    if _present(root / HISTORY_UPGRADE):
-        raise Denied("Interrupted queued history upgrade; rerun migrate_history.py --upgrade-queued")
     if _present(root / "work-items"):
-        raise Denied("Legacy work-items/ directory requires stopped migration with migrate_history.py")
+        raise Denied("Unsupported old work-items/ directory; translate history externally before installation")
     if HISTORY_QUEUE in queues or _present(root / "queues" / HISTORY_QUEUE):
         _history_decl(queues)
     elif _present(root / "queues/intent.json"):
@@ -532,7 +529,6 @@ class WorkItems:
 
     def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_ci):
         current = self._seed(item_id)
-        blocked_since = waits.blocked_start(None, current)
         yield current
         for ordinal in sorted(history_revisions or ()):
             record = self._history_record(item_id, ordinal, current)
@@ -540,9 +536,9 @@ class WorkItems:
                 raise Denied("Gapped work-item history")
             if "smoke_refs" in record:
                 validate_refs(record["smoke_refs"])
-            blocked_since = lifecycle.validate_transition(
+            lifecycle.validate_transition(
                 self, current, record, verify_snapshots=verify_snapshots,
-                allow_missing_proof=True, blocked_since=blocked_since)
+                allow_missing_proof=True)
             if (superseded_ci is not None and current["status"] in ("blocked", "doing")
                     and (current.get("wait") or {}).get("kind") == "ci"):
                 superseded_ci.append({key: current[key] for key in
@@ -558,7 +554,6 @@ class WorkItems:
     def _current_hold(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
                       verify_current_delivery: bool = False, blocked_waiter=None, superseded_ci=None) -> tuple:
         since = None
-        blocked_since = None
         current = None
         previous = None
         last_transition = None
@@ -568,13 +563,12 @@ class WorkItems:
             if previous is not None:
                 last_transition = (previous, current)
             previous = current
-            blocked_since = waits.blocked_start(blocked_since, current)
             if blocked_waiter is not None:
                 if current["status"] == "open":
                     blocked_waiter.clear()
                 elif current["status"] == "blocked":
                     blocked_waiter.clear()
-                    blocked_waiter.update(current, blocked_since=blocked_since)
+                    blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
             since = (since or current["updated_at"]) if current["status"] == "doing" else None
         terminal = retirement["record"]
         if (verify_current_delivery and not verify_snapshots and terminal is None
@@ -583,7 +577,7 @@ class WorkItems:
                 raise Denied("Current delivery lacks a validated transition")
             completion.validate_delivery(self, *last_transition)
         return (retirement["head"],
-                None if terminal else since, blocked_since)
+                None if terminal else since, waits.blocked_since(current))
 
     def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
         creation = self._creation_record(item_id)
@@ -809,7 +803,6 @@ class WorkItems:
             row_budget = MAX_HISTORY_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
             current = None
             since = None
-            blocked_since = None
             previous = None
             last_transition = None
             retirement = {}
@@ -819,7 +812,6 @@ class WorkItems:
                     last_transition = (previous, record)
                 previous = record
                 current = record
-                blocked_since = waits.blocked_start(blocked_since, record)
                 since = (since or record["updated_at"]) if record["status"] == "doing" else None
                 revision = record["rev"]
                 if revision <= after_rev or len(history) >= limit or stopped_for_bytes:
@@ -841,7 +833,7 @@ class WorkItems:
             current = retirement["head"]
             if terminal:
                 since = None
-            projection = work_rows.projection(current, since, blocked_since, MAX_PROJECTION_BYTES)
+            projection = work_rows.projection(current, since, waits.blocked_since(current), MAX_PROJECTION_BYTES)
             history_total = current["rev"]
             last_returned = history[-1]["rev"] if history else after_rev
             more = last_returned < history_total
@@ -1225,10 +1217,8 @@ class WorkItems:
         ``status`` (``done`` or ``dropped``), ``origin``, ``rev``,
         ``updated_at``, ``actor``, a bounded ``reason_preview`` with
         ``reason_truncated`` when a reason is stored, ``snapshot_id``
-        (the verified snapshot for ``done``, null for ``dropped``) and
-        ``delivered_tree`` (the digest of the tree that carries the delivery,
-        null for ``dropped`` and for records written before the claim
-        existed). Rows are
+        and ``delivered_tree`` (the bound snapshot and code digest for verified
+        completion, both null for attestation or ``dropped``). Rows are
         at most 8192 canonical bytes and the complete response at most 1 MiB.
         """
         return self._page_closed_impl(limit=limit, readonly=True)
@@ -1254,8 +1244,8 @@ class WorkItems:
             self._commit_transition(current, record, commit)
             return record
 
-    def _commit_transition(self, previous, record, commit, *, blocked_since=None, message=None):
-        lifecycle.validate_transition(self, previous, record, blocked_since=blocked_since)
+    def _commit_transition(self, previous, record, commit, *, message=None):
+        lifecycle.validate_transition(self, previous, record)
         if len(canonical(record)) > _event_bound(record):
             raise LimitExceeded("Work-item event exceeds byte bound")
         self._append_transition(previous, record, commit, record["rev"], record if message is None else message)
@@ -1294,25 +1284,22 @@ class WorkItems:
                     self._append_transition(current, record, commit, HISTORY_RETIREMENT_ORDINAL, message)
             else:
                 blocked_waiter = {}
-                current, _, blocked = self._current_hold(
+                current, _, _ = self._current_hold(
                     item_id, blocked_waiter=blocked_waiter,
                     superseded_ci=superseded_ci)
-                previous = current
-                if blocked is not None:
-                    current = {**current, "blocked_since": blocked}
                 if current["rev"] != expected_rev:
                     for waiter in superseded_ci:
                         retire_waiter(self, waiter, replay=True)
                     raise Denied("Work item changed; re-read before transitioning")
-                message = build(current, previous)
-                record = reduce_message(message, lambda: previous, item_id, expected_rev + 1)
+                message = build(current)
+                record = reduce_message(message, lambda: current, item_id, expected_rev + 1)
                 lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
                                                  status=record["status"], reason=record["reason"])
                 if record.get("smoke_refs") is not None:
                     require_pairs(self.root, record["smoke_refs"])
                 if record["wait"] is not None:
                     require_pairs(self.root, record["wait"].get("smoke_refs", []))
-                self._commit_transition(previous, record, commit, blocked_since=blocked, message=message)
+                self._commit_transition(current, record, commit, message=message)
             retire_waiter(self, current, replay=replay)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)

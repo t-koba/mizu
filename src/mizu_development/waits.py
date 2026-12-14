@@ -148,10 +148,17 @@ def needs_publication_lock(wait) -> bool:
             and wait.get("kind") in ("publication_ci", *published_waits.TABLE))
 
 
-def blocked_start(since, record):
+def blocked_since(record):
+    if record["rev"] == 1:  # Imported seeds may start blocked.
+        return record["updated_at"] if record["status"] == "blocked" else None
+    return record["blocked_since"]
+
+
+def blocked_start(previous, record):
     """One wait episode ends only at an explicit open revision."""
     if record["status"] == "open":
         return None
+    since = blocked_since(previous)
     if record["status"] == "blocked":
         return since or record["updated_at"]
     return since

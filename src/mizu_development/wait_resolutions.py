@@ -236,7 +236,7 @@ def _active(store, holder, selection):
 def resolve_locked(store, item_id, expected_rev, actor, selection):
     """Recheck subscription and local evidence under the host CAS locks."""
 
-    def build(current, previous):
+    def build(current):
         if current['status'] != 'blocked' or current['holder'] != actor:
             raise Denied('Automatic resolution requires the current held waiter')
         subscribed = _active(store, actor, selection)
@@ -245,8 +245,7 @@ def resolve_locked(store, item_id, expected_rev, actor, selection):
         proof = observe(store, current, subscribed)
         if proof is None:
             raise Denied('Wait has no exact resolution evidence')
-        # Bind the logical revision, not a blocked_since projection of legacy history.
-        return {'wait_result': {**proof, 'request_digest': digest(canonical(previous)),
+        return {'wait_result': {**proof, 'request_digest': digest(canonical(current)),
                                 'resolved_at': now()}}
 
     return store._transition_cas(item_id, expected_rev, build, publication=True)

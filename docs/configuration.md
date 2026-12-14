@@ -62,7 +62,7 @@ Adding fields does not rewrite old records. Keep declarations for every field
 already stored in a body; removing one makes that history unreadable. Changing
 the field set invalidates the derived items index and its change cursors; the
 next locked use rebuilds it. Config-free retention accepts all three fields.
-For legacy `work-items/`, follow the [stopped conversion](operations.md#work-history-queue-upgrade).
+For old `work-items/`, follow the [current-only queue](operations.md#work-history-queue-current-only).
 
 ## Smoke ownership commands
 
@@ -381,7 +381,7 @@ Exact retries return the original creation record with `created: false`, even
 after valid transitions or origin revision changes; they validate stored history
 without rechecking the live origin. Changed requests with the same key are denied,
 and retries do not count as tool progress. First commits preflight the seed and refuse nonempty or unsafe item slots,
-including existing queue history; no existing `work_history` record is overwritten, and a leftover `work-items/` directory is refused.
+including existing queue history; no existing `work_history` record is overwritten, and a leftover `work-items/` directory is refused as an old form.
 An origin is opaque provenance and never acquires an inferred submitter for
 terminal routing.
 See [the runtime and persistence contract](architecture.md) for validation,
@@ -454,8 +454,10 @@ secrets or private paths in it.
 New done records retain `completion_policy` and `completion_evidence` in by-ID
 and history reads. Replay validates the **recorded** contract, never current
 policy; its fixed 65536-byte/32-level format ceilings keep accepted history
-valid when the deployment budget is lowered. Legacy records without these
-fields keep their original strict snapshot contract.
+valid when the deployment budget is lowered. A `done` record without the
+explicit `completion_policy`/`completion_evidence` pair uses the old implicit
+completion form and is refused; rewrite old history externally before
+installation.
 
 This changes **work-item completion only**, not the separate writer
 `mizu_finish(outcome="done")` passing-verification gate, seals, acknowledgements,
@@ -1872,7 +1874,7 @@ for the shipped declaration.
 
 Pause, stop all writers and back up before upgrading. Remove the retired
 subscription keys (including `work_item_events_limit`) and `work_item` wake
-entries. After scope and reminder conversion, with writers still stopped,
+entries. After [history translation](operations.md#work-history-queue-current-only), with writers still stopped,
 configure the destination queues (see
 `examples/development/work_notices.toml`), then run
 `examples/development/work_receipts.py --config CONFIG --project-root
@@ -3883,5 +3885,5 @@ For clock reminders instead of native work-item deadline waits, declare a
 `<holder>_reminders` queue per holder as in
 [worker_reminders](../examples/development/policies/messages.md#worker_reminders).
 Use `independent_delivery = true` so each delayed message can wake its reader
-when due. [Offline migration](../examples/development/README.md) previews by
-default; `--apply` writes host reminders and clears current deadline waits.
+when due. Translate [active deadlines](operations.md#work-history-queue-current-only)
+externally before installation. Stored deadlines are inert.

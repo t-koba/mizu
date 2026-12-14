@@ -20,7 +20,7 @@ def split(record, fields):
 
 
 def join(record, body):
-    """Restore a canonical record from a schema-checked body, including old unsplit rows."""
+    """Restore a canonical record from a schema-checked body."""
     values = {key: body[key] for key in SUPPORTED.keys() & body.keys()}
     if values.keys() & record.keys():
         raise Denied("Duplicate lifted work-history field")

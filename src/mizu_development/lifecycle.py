@@ -8,26 +8,9 @@ OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 TERMINALS = ("done", "dropped")
 STATUSES = ("open", "doing", "blocked", *TERMINALS)
 MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
-#: Records written before the delivery claim existed keep the older field
-#: set. They stay readable history; a closure written now always carries the
-#: claim, and the ledger refuses one that cannot state it.
-LEGACY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
-                                    "verification"}
-#: Records written before the scope existed carry the delivery claim
-#: but no scope. They stay readable history.
-DELIVERED_EVENT_FIELDS = LEGACY_EVENT_FIELDS | {"delivered_tree"}
-#: Pre-delivery-schema records carry scope but no explicit delivery binding.
-SCOPED_EVENT_FIELDS = DELIVERED_EVENT_FIELDS | {"scope"}
-#: Every transition written now carries the delivery-schema
-#: projection; older shapes remain readable without rewriting their history.
-DELIVERY_EVENT_FIELDS = SCOPED_EVENT_FIELDS | {"delivery_schema", "delivery", "verification_scope"}
-# Description is immutable, scope optional on older records.
-_EVENT_SHAPES = {
-    described: {frozenset(base | scope | ({"description"} if described else set()))
-                for base in (DELIVERY_EVENT_FIELDS, DELIVERED_EVENT_FIELDS, LEGACY_EVENT_FIELDS)
-                for scope in (set(), {"scope"})}
-    for described in (False, True)
-}
+DELIVERY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
+                                     "verification", "delivered_tree", "scope", "blocked_since",
+                                     "delivery_schema", "delivery", "verification_scope"}
 
 
 def manual_holder(current, status, actor):
@@ -38,7 +21,7 @@ def manual_holder(current, status, actor):
 _RESET = {"snapshot_id": None, "verification": None, "delivered_tree": None,
           "delivery_schema": 1, "verification_scope": None}
 _REQUEST_FIELDS = (DELIVERY_EVENT_FIELDS - _RESET.keys() - {"status", "transition"}
-                   | {"from", "blocked_since"})
+                   | {"from"})
 
 
 def expand_request(message, item_id, ordinal):
@@ -65,7 +48,7 @@ def successor(current, status, actor, holder, reason, *, stamp=None):
               "updated_at": now() if stamp is None else stamp, "actor": actor, "holder": holder, "reason": reason,
               "transition": {"from": current["status"], "to": status},
               "wait": None, **_RESET, "scope": current.get("scope"), "delivery": current.get("delivery")}
-    record["blocked_since"] = waits.blocked_start(current.get("blocked_since"), record)
+    record["blocked_since"] = waits.blocked_start(current, record)
     record.pop("reopen", None)
     record.pop("wait_resolution", None)
     return record
@@ -87,7 +70,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
         store.completion_evidence, actor, status, snapshot_id, evidence)
     publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
 
-    def build(current, _previous):
+    def build(current):
         _check_holder(current, status, actor, policy)
         holder = manual_holder(current, status, actor)
         registered = None
@@ -132,7 +115,7 @@ def reopen(current, actor, reason):
     if current["rev"] > MAX_REOPEN_REV:
         raise Denied("Completion reopening requires revision headroom: current rev must be <= 252")
     record = successor(current, "open", actor, None, reason)
-    record.update(delivery=None, delivery_schema=current.get("delivery_schema", 1),
+    record.update(delivery=None,
                   reopen={"challenged_rev": current["rev"], "challenger": actor,
                           "reason_digest": digest(canonical(reason))})
     record.pop("completion_policy", None)
@@ -166,25 +149,19 @@ def check_blocked_liveness(store, current, blocked_waiter, ci_unreachable, *, st
 
 
 def validate_transition(store, previous: dict, record: dict, *, verify_snapshots: bool = True,
-                         allow_missing_proof: bool = False, blocked_since=None):
-    """Return the blocked start across legacy revisions; only replay tolerates absent proof bytes."""
+                        allow_missing_proof: bool = False):
+    """Only replay tolerates absent proof bytes."""
     from mizu.work_items import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
-    fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
-                            "completion_policy", "completion_evidence", "reopen"}
+    fields = record.keys() - {"smoke_refs", "description", "wait_resolution",
+                              "completion_policy", "completion_evidence", "reopen"}
+    if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
+        raise Denied("Invalid work-item transition fields")
     policy = completion.stored_policy(record)
-    if "blocked_since" in previous and "blocked_since" not in record:
-        raise Denied("A transition cannot remove its blocked start")
-    since = record.get("blocked_since")
-    if since is not None and not _timestamp(since):
-        raise Denied("Invalid blocked start timestamp")
     if "smoke_refs" in previous and "smoke_refs" not in record:
         raise Denied("A transition cannot remove its smoke reference field")
-    if fields not in _EVENT_SHAPES["description" in previous]:
-        raise Denied("Invalid work-item transition fields")
-    start = waits.blocked_start(previous.get("blocked_since", blocked_since), record)
-    if "blocked_since" in record and since != start:
+    if record["blocked_since"] != waits.blocked_start(previous, record):
         raise Denied("Blocked start does not match work-item history")
     actor = identifier(record["actor"])
     reopening = "reopen" in record
@@ -208,7 +185,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     validate_origin(record["origin"], stored=True)
     status = record["status"]
     previous_scope = previous.get("scope")
-    record_scope = record.get("scope")
+    record_scope = record["scope"]
     if record_scope is not None:
         validate_scope(record_scope)
     scope_changed = record_scope != previous_scope
@@ -253,7 +230,6 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     elif record["wait"] is not None:
         raise Denied("Only blocked or doing work items carry waits")
     completion.validate_completion(store, previous, record, policy, delivery_snapshot)
-    return start
 
 
 def retirement_request(item_id, expected_rev, status, actor, reason):

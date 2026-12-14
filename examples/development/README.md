@@ -155,14 +155,12 @@ nothing here specially.
    (exact `[queues.work_history]` declaration in `config/config.example.toml`
    and `queues.toml`: host-only, `retain_days = 0`, no replacement; schema
    `item`/`ordinal`/`record` plus optional [typed event fields](../../docs/configuration.md),
-   here `status`). A leftover `work-items/` directory is refused;
-   migrate it stopped with `migrate_history.py` (see `docs/operations.md`):
-   pause, back up with the previous release, stop writers, install the exact
-   queue declaration, remove `history_temporaries`, migrate legacy reminders, then preview and `--apply`
-   (`--max-records` default 100000; needs `locks/records.lock`; refuses
-   temporaries). Direct seeds use `work_items_create` (`title`,
+   here `status`). A leftover `work-items/` directory is refused as an old
+   form (see `docs/operations.md#work-history-queue-current-only`): rewrite
+   old history externally before installation while writers are stopped.
+   Direct seeds use `work_items_create` (`title`,
    `idempotency_key`, opaque `origin`); `imported` ordinal-1 records are
-   host-written history produced only by that migration.
+   host-written history installed with the translated queue.
 - `convert_work.py` is an operator-run, userland-only procedure with two
   mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
   pages through every open and closed work item before appending deterministic
@@ -679,38 +677,12 @@ nothing here specially.
   and are not product commands. `--dry-run` prints planned messages without
   appending; mixing the two modes' options fails closed.
 - **Native delivery upgrade.** Before opening an upgraded project, follow the
-  [stopped migration](../../docs/operations.md#native-delivery-upgrade).
-  Migrate reminders before importing history. Native delivery now records only
+  [stopped upgrade](../../docs/operations.md#work-history-queue-current-only). Native delivery now records only
   `snapshot_id`, `code_digest` and `binding_rev`. Queue bindings and proof
   bundles keep `scope_digest` as a fourth field for audit, not authorization.
-- **Native work reminders.** Replace work-item deadline waits with delayed
-  messages on each holder's `<holder>_reminders` queue (see
-  [worker_reminders](policies/messages.md#worker_reminders)). Stored deadlines
-  are inert history, not timers. A blocked item may have no wait and stays
-  visible for replanning. The deadline slices in `work_ready.py`, `work_action`
-  and related queue helpers are non-authoritative rehearsals only.
-
-  Pause the project and stop all writers through verification. Lock probes
-  detect contention, not a running installation. Preview by default:
-
-  ```sh
-  python3 examples/development/migrate_reminders.py --config config.toml --project-root DATA/projects/NAME
-  ```
-
-  Repeat with `--apply`. For each current doing or blocked deadline the host
-  appends and verifies the reminder before clearing the wait at the same
-  revision. `deliver_at` preserves `at` verbatim, including its offset. The
-  item keeps its smoke pins, followed by any new `wait.smoke_refs` in order.
-  Every affected holder must stay assigned, keep the `queues` grant, and keep
-  its `<holder>_reminders` queue waking it (keep the `queues` prompt section
-  included); preview and apply both refuse before any append or tail rewrite
-  when the reminder could not wake its holder. Malformed pins or a union
-  over 64 distinct IDs stop migration before any reminder append or tail
-  rewrite; resolve the pin conflict before retrying.
-  After interruption rerun unchanged: message IDs are idempotent and the legacy
-  tail is replaced atomically. Run before `migrate_history.py`: history
-  preview and apply refuse while a current doing/blocked deadline remains,
-  pointing back to this step, and never count retired or superseded history.
+- **Native work reminders.** Use delayed messages on `<holder>_reminders`
+  (see [worker_reminders](policies/messages.md#worker_reminders)). Stored
+  deadline waits are inert, not timers.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data or conversion. Native work tools remain authoritative;

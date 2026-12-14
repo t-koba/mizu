@@ -108,11 +108,6 @@ class CompletionReopenTests(Fixture):
         for policy in (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION):
             self.configure(policy)
             done = self.close(self.seed(), policy)
-            if policy == VERIFIED_SNAPSHOT:
-                # Earlier strict done records had no versioned policy fields.
-                done = {key: value for key, value in done.items()
-                        if key not in ('completion_policy', 'completion_evidence')}
-                corrupt_history_record(self.project, done['id'], done['rev'], record=done)
             path = history_message_path(self.project, done['id'], done['rev'])
             original = path.read_bytes()
             opened = self.reopen(done, reason='  Challenge 日本語  ')

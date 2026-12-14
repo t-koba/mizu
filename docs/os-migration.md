@@ -18,11 +18,11 @@ There are no dual formats or converted/adopted runtime variants.
 Transferred (shipped runtime, authoritative):
 
 - Scope: edits no longer constrain delivery or completion. Follow the
-  [stopped upgrade](operations.md#native-delivery-upgrade) including reminders. Only the development queue retains the binding-time scope
+  [stopped upgrade](operations.md#work-history-queue-current-only) including reminders. Only the development queue retains the binding-time scope
   digest as audit provenance.
 - Deadlines: native deadline waits are retired. Stored deadlines are inert
-  history, not timers. The [offline migration](../examples/development/README.md)
-  replaces current deadlines with delayed messages on `<holder>_reminders`,
+  history, not timers. Before installation, externally
+  replace active deadlines with delayed messages on `<holder>_reminders`,
   preserving `at` as `deliver_at`. A blocked item without a wait remains
   visible. A reminder wakes its reader through the queue, not a work token,
   and never resolves the item.

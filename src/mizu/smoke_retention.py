@@ -593,11 +593,7 @@ def publish(data: Path, smoke_id: str, report: dict, project: Path | None) -> di
 def _preflight(metadata, root, names, *, require_clean=False):
     """Bound enumeration before store replay (including permanent seed history)."""
     for name in names:
-        if name in ("work-items", "queues/work_history"):
-            # Queue authority: no runtime old history. A legacy directory
-            # fails closed; the durable work_history queue is the only source.
-            if (root / "work-items").exists():
-                raise Denied("Legacy work-items/ directory requires stopped migration")
+        if name == "queues/work_history":
             from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
             if require_clean and (root / "queues" / "intent.json").exists():
                 raise Denied("Unrecovered queue operation")

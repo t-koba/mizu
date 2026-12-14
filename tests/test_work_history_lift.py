@@ -1,4 +1,4 @@
-"""Stored work history can mix optional typed fields and old full records."""
+"""Stored work history mixes optional typed fields and full records."""
 from dataclasses import replace
 import json
 

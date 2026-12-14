@@ -10,7 +10,7 @@ from support import Fixture
 from mizu import acceptance, smoke_retention
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock
-from support import corrupt_history_record, history_message_path, history_ordinals, remove_history_message
+from support import corrupt_history_record, history_message_path, remove_history_message
 from support import history_write_json as write_json
 
 
@@ -167,24 +167,16 @@ class RetainedDeliveryTests(Fixture):
         with patch("mizu.acceptance._current_scope", return_value=bound), self.assertRaises(Denied):
             self.step("done", snapshot_id=snapshot["id"])
 
-    def test_marked_chain_cannot_lose_delivery_or_schema(self):
+    def test_replay_requires_all_delivery_and_episode_fields(self):
         snapshot = self.snapshot()
-        binding = self.bind(snapshot)
+        self.bind(snapshot)
         completed = self.step("done", snapshot_id=snapshot["id"])
-        for key in ("delivery", "delivery_schema"):
+        for key in ("delivery", "delivery_schema", "verification_scope", "delivered_tree", "scope", "blocked_since"):
             changed = copy.deepcopy(completed)
             changed.pop(key)
             corrupt_history_record(self.project, self.item["id"], completed["rev"], record=changed)
             with self.subTest(key=key), self.assertRaises(Denied):
                 self.store.get(self.item["id"])
-        corrupt_history_record(self.project, self.item["id"], completed["rev"], record=completed)
-        changed = copy.deepcopy(binding)
-        changed.pop("delivery")
-        changed.pop("delivery_schema")
-        changed.pop("verification_scope")
-        corrupt_history_record(self.project, self.item["id"], binding["rev"], record=changed)
-        with self.assertRaises(Denied):
-            self.store.get(self.item["id"])
 
     def test_binding_holds_publication_lock_until_append_and_eviction_wins_refuses(self):
         snapshot = self.snapshot()
@@ -286,7 +278,7 @@ class RetainedDeliveryTests(Fixture):
         with self.assertRaises(Denied):
             self.store.get(self.item["id"])
 
-    def test_unscoped_delivery_and_legacy_initial_scope_closure_remain_readable(self):
+    def test_unscoped_delivery(self):
         self.step("open")  # Release the unrelated setup hold before claiming this slice.
         seed = self.store.create(actor="worker", idempotency_key="unscoped", title="No scope")["record"]["work_item"]
         self.item = seed
@@ -297,23 +289,6 @@ class RetainedDeliveryTests(Fixture):
         self.assertEqual(set(self.item["delivery"]), {"snapshot_id", "code_digest", "binding_rev"})
         self.step("done", snapshot_id=snapshot["id"])
         self.assertEqual(self.store.get(seed["id"]), self.item)
-        # Pre-schema closures could first state a scope at completion. Preserve
-        # that exact historical interpretation, without allowing new writes.
-        # Legacy chains never wrote binding revisions; emulate one with a fresh
-        # two-slot chain instead of deleting tail queue messages.
-        legacy_seed = self.store.create(actor="worker", idempotency_key="unscoped-legacy",
-                                        title="No scope")["record"]["work_item"]
-        legacy = self.store.transition(legacy_seed["id"], expected_rev=1, status="doing", actor="worker")
-        for key in ("status", "holder", "snapshot_id", "verification", "delivered_tree",
-                    "completion_policy", "completion_evidence"):
-            legacy[key] = self.item[key]
-        for field in ("delivery_schema", "delivery", "verification_scope"):
-            legacy.pop(field, None)
-        legacy.update(scope="Historical initial scope", reason="Original scope",
-                      transition={"from": "open", "to": "done"})
-        corrupt_history_record(self.project, legacy_seed["id"], 2, record=legacy)
-        self.assertEqual(history_ordinals(self.project, legacy_seed["id"]), [1, 2])
-        self.assertEqual(self.store.get(legacy_seed["id"]), legacy)
 
     def test_binding_and_completion_revalidate_exact_manifest(self):
         snapshot = self.snapshot()

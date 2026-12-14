@@ -57,15 +57,23 @@ def validate_attestation(evidence, maximum_bytes=MAX_EVIDENCE_BYTES):
         raise Denied(f"{HOLDER_ATTESTATION}: evidence.statement is required")
 
 
-def recorded_policy(record):
-    policy = record.get("completion_policy", VERIFIED_SNAPSHOT)
+def stored_policy(record):
+    if record["status"] != "done":
+        if "completion_policy" in record or "completion_evidence" in record:
+            raise Denied("Only done records carry completion policy and evidence")
+        return None
+    if "completion_policy" not in record or "completion_evidence" not in record:
+        raise Denied("Done requires completion_policy and completion_evidence")
+    policy = record["completion_policy"]
     if policy not in POLICIES:
         raise Denied("completion_policy: unknown completion contract")
+    if policy == VERIFIED_SNAPSHOT and record["completion_evidence"] is not None:
+        raise Denied(f"{policy}: inline evidence is not accepted")
     return policy
 
 
 def snapshot_completion(record):
-    return record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT
+    return record["status"] == "done" and stored_policy(record) == VERIFIED_SNAPSHOT
 
 
 def select(config, actor, status, snapshot_id, evidence):
@@ -141,30 +149,14 @@ def attach(store, current, record, policy, snapshot_id, evidence, binding_reques
         record["completion_evidence"] = evidence
 
 
-def stored_policy(record):
-    policy = recorded_policy(record)
-    if ("completion_policy" in record) != ("completion_evidence" in record):
-        raise Denied(f"{policy}: completion policy and evidence fields must appear together")
-    if record.get("status") != "done" and "completion_policy" in record:
-        raise Denied(f"{policy}: only done records carry completion policy and evidence")
-    if policy == VERIFIED_SNAPSHOT and record.get("completion_evidence") is not None:
-        raise Denied(f"{policy}: inline evidence is not accepted")
-    return policy
-
-
 def validate_delivery(store, previous, record, *, verify_snapshots: bool = True):
     """Replay the explicit binding, without consulting mutable history/config."""
     snapshot = None
-    strict_done = snapshot_completion(record)
+    strict_done = record["status"] == "done" and record["completion_policy"] == VERIFIED_SNAPSHOT
     # Projections may skip old manifests, never a completion proof, even
     # on a source-backed sidecar hit. Attestations need no manifest.
     if record["status"] == "done":
         verify_snapshots = strict_done
-    marked = "delivery_schema" in record
-    if "delivery_schema" in previous and not marked:
-        raise Denied("A work-item transition cannot remove the delivery schema")
-    if not marked:
-        return False, None
     if type(record["delivery_schema"]) is not int or record["delivery_schema"] != 1:
         raise Denied("Invalid work-item delivery schema")
     delivery = record["delivery"]
@@ -217,8 +209,8 @@ def validate_retained(store, verification, code_digest, scope_digest, snapshot_i
 def validate_completion(store, previous, record, policy, delivery_snapshot):
     status = record["status"]
     if status == "done" and policy == HOLDER_ATTESTATION:
-        validate_attestation(record.get("completion_evidence"))
-        if any(record.get(key) is not None for key in
+        validate_attestation(record["completion_evidence"])
+        if any(record[key] is not None for key in
                ("snapshot_id", "verification", "delivered_tree", "verification_scope")):
             raise Denied(f"{policy}: snapshot-related fields must be null")
         if previous["status"] == "dropped" and record["reason"] is None:
@@ -230,28 +222,22 @@ def validate_completion(store, previous, record, policy, delivery_snapshot):
                 or not isinstance(verification.get("code_digest"), str)
                 or not DIGEST.fullmatch(verification["code_digest"])):
             raise Denied("verified_snapshot_v1: passing digest-bound verification required")
-        snapshot = delivery_snapshot if delivery_snapshot is not None else store.snapshots.binding(sid)
-        code_digest = snapshot["code_digest"]
+        code_digest = delivery_snapshot["code_digest"]
         if verification["code_digest"] != code_digest:
             raise Denied("verified_snapshot_v1: Completion evidence does not match its delivery")
         retained = verification.get("source") == "retained_acceptance"
-        if retained and "delivery_schema" in record:
+        if retained:
             validate_retained(store, verification, code_digest, record["verification_scope"], sid)
-        elif (record.get("verification_scope") is not None
-                or snapshot.get("id") != sid
-                or snapshot.get("verification") != verification
-                or verification["code_digest"] != snapshot.get("code_digest")):
+        elif (record["verification_scope"] is not None
+                or delivery_snapshot.get("verification") != verification):
             raise Denied("verified_snapshot_v1: Completion evidence does not match its verified snapshot")
-        if previous["status"] == "dropped" and (not retained or "delivery_schema" not in record):
+        if previous["status"] == "dropped" and not retained:
             raise Denied("verified_snapshot_v1: Dropped correction requires independently retained acceptance")
-        # A closure states the tree that carries its delivery. A record
-        # written before the claim existed stays readable history; a
-        # closure that states a tree its snapshot does not carry fails.
-        if "delivered_tree" in record and record["delivered_tree"] != code_digest:
+        if record["delivered_tree"] != code_digest:
             raise Denied("verified_snapshot_v1: Completion does not name the tree that carries the delivery")
     elif (record["snapshot_id"] is not None or record["verification"] is not None
-            or record.get("delivered_tree") is not None
-            or record.get("verification_scope") is not None):
+            or record["delivered_tree"] is not None
+            or record["verification_scope"] is not None):
         raise Denied("Only completed work items carry snapshot evidence")
 
 
@@ -261,7 +247,7 @@ def validate_page(store, current, last_transition, history):
     current_delivery = current.get("delivery")
     if current_delivery is not None:
         if current["status"] == "done":
-            if recorded_policy(current) == VERIFIED_SNAPSHOT:
+            if stored_policy(current) == VERIFIED_SNAPSHOT:
                 # Only snapshot completion validated this manifest as proof.
                 snapshot_id = current_delivery["snapshot_id"]
                 verified_snapshots[snapshot_id] = current_delivery["code_digest"]
@@ -293,8 +279,7 @@ def closed_fields(item):
     if snapshot_completion(item):
         if not isinstance(row["snapshot_id"], str) or not DIGEST.fullmatch(row["snapshot_id"]):
             raise Denied("Closed done item lacks snapshot evidence")
-        if row["delivered_tree"] is not None and (
-                not isinstance(row["delivered_tree"], str)
+        if (not isinstance(row["delivered_tree"], str)
                 or not DIGEST.fullmatch(row["delivered_tree"])):
             raise Denied("Closed done item carries an invalid delivery tree")
     elif row["snapshot_id"] is not None or row["delivered_tree"] is not None:

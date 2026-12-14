@@ -1025,10 +1025,8 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(self.reconcile(), 1)
         self.assertEqual(self.store.get(item['id']), item)
 
-    def test_consumer_restart_binds_legacy_request_without_derived_blocked_start(self):
+    def test_consumer_restart_binds_exact_wait_request(self):
         item = self.block()
-        del item['blocked_since']
-        corrupt_history_record(self.project, item['id'], item['rev'], record=item)
         self.snapshot()
         text = self.file.read_text()
         start = text.index('[queue_consumers.worker_resolutions]')

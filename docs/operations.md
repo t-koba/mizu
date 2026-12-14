@@ -172,7 +172,7 @@ mizu cleanup demo
 - `snapshots/`, `objects/`: 不変なスナップショットマニフェストとコンテンツオブジェクト ★
 - `queues/`: 宣言済みキューのメッセージ、読み取りカーソル、受領記録 ★
 - `queues/work_history`: durable immutable work-item history; the live authority ★ (exact `[queues.work_history]` declaration, host-only, `retain_days = 0`)
-- `work-items.archive`: renamed legacy `work-items/` source after stopped migration (not backed up; keep separately until upgrade verification)
+- `work-items.archive`: historical renamed legacy `work-items/` source, if kept (not backed up; not a live source; keep separately)
 - `work-item-receipts/`, `shared-records/`,
   `shared-record-receipts/`, `delivery-settlements/`, `selection/`: 作業項目とその受領・
   共有記録、実行時の配送決済、選択状態 ★
@@ -467,116 +467,67 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 
 ### Upgrading data from older deployments
 
-The product ships no `migrate-records` or `migrate-work-items` subcommand. Stopped work-history migration is the userland example `examples/development/migrate_history.py` below; there is no `--legacy` inventory or `reconcile-legacy` option.
+Role-to-role information belongs in declared [queues](kernel.md#queues).
+There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
+inventory or `reconcile-legacy` option. Translate flat shared records and
+legacy resolution sidecars externally before installation.
 
-Role-to-role information lives in declared
-[queues](kernel.md#queues), and work items are immutable records in
-`queues/work_history`. Nothing converts old flat shared-record files or legacy
-resolution sidecars, and no runtime diagnostic tells an operator to run a
-migration command besides the stopped work-history migration below.
+### Work-history queue (current-only)
 
-### Work-history queue upgrade
+`queues/work_history` is authoritative, not the stage-3 `work` projection.
+Pause and back up data and configuration with the previous release, stop all
+writers and finish any interrupted upgrade with that release. Translate old
+history **externally before installation**, including old records already in
+the queue. A leftover `work-items/` directory is refused, not imported.
 
-Live work-item history is the durable `queues/work_history` queue. A leftover
-`work-items/` directory is refused at runtime (`Legacy work-items/ directory
-requires stopped migration with migrate_history.py`). Migrate stopped, in order,
-with storage-backup safety; Stage 3 (`work` queue cutover) is not complete, so
-`work_history` stays authoritative after this step.
+1. **Preserve active reminders.** The retired `doing`/`blocked` wait
+   `{kind: "deadline", at, smoke_refs?}` is inert stored data, not a timer.
+   For each active head, stage one delayed `{text}` message on the holder's
+   [independent reminder queue](configuration.md#work-item-reminders) with
+   `deliver_at` equal to `at` (including offset). Identify the item and
+   revision in the text. Verify delivery routing and preserve the union of
+   item and wait smoke pins on the item before setting `wait` to null in
+   the translated revision. Resolve excess pins at source; never drop
+   evidence to fit. Keep the status: notification does not reopen work.
+   Superseded deadlines need no reminder.
+2. **Map slots.** Under `work-items/<id>/`, `create.json` becomes ordinal 1,
+   `2.json` through at most `256.json` are consecutive revisions and optional
+   `retirement.json` follows revision 256 at ordinal 257. Use the host-only
+   `[queues.work_history]` declaration from `config/config.example.toml`,
+   retaining any configured [lifted fields](configuration.md). Message ID is
+   `digest(canonical(["work-history-v1", item_id, ordinal]))[:32]`; `refs`
+   is empty for creation and otherwise names exactly the preceding ID.
+   Body fields are `item`, `ordinal` and the canonical JSON string `record`
+   plus lifted fields. Preserve existing queue identities, order, references,
+   timestamps and expiry; recompute affected operation fingerprints.
+3. **Translate logical records.** Creation is `{kind: "direct", actor,
+   idempotency_key, work_item}` or `{kind: "imported", work_item}`. Preserve
+   seed `smoke_refs`, not obsolete `requested_smoke_refs` metadata. Seed
+   `description` and `scope` are optional; description presence and text
+   are immutable. Every subsequent revision includes `scope` (null if unset),
+   `blocked_since` (first block since the last open, otherwise null),
+   `delivery_schema: 1`, `delivery`, `snapshot_id`, `verification`,
+   `verification_scope` and `delivered_tree`, even when values are null.
+   Pre-schema events and bindings with `delivery.scope_digest` are invalid.
+   Preserve scope text and exact `{snapshot_id, code_digest, binding_rev}`
+   bindings. Only `done` has `completion_policy` and `completion_evidence`.
+   For implicit snapshot completions use `verified_snapshot_v1` and null
+   only after verifying the prior exact binding, delivered tree and passing
+   snapshot proof or retained acceptance receipt. Never infer a missing half
+   of a pair or fabricate evidence.
+4. **Rebind proofs.** Preserve wait baselines and receipt pins. Recompute
+   affected object proofs and [compact requests and results](configuration.md#work-item-wait-resolution).
+   Only blocked registrations with waits use `wait_request`; doing waits and
+   blocks without waits stay full revisions. `wait_result.request_digest`
+   hashes the canonical expanded blocked revision. Retirement `chain_sha256`
+   hashes the canonical seed (`work_item`) and each expanded revision,
+   each followed by a newline. Check affected terminal notices and receipts
+   against the translated heads before installing the queue.
 
-1. Pause with the previous release, back up project data and configuration with
-   that release (`mizu backup` covers `queues/` including `queues/work_history`
-   plus the legacy `work-items/` source), then stop all writers. Keep writers
-   stopped until verification finishes.
-2. Install the exact `[queues.work_history]` declaration from
-   `config/config.example.toml` and remove any `limits.history_temporaries`
-   setting. Only the [optional event fields](configuration.md) may vary;
-   keep any already in use.
-3. For legacy deadline waits, [migrate reminders](../examples/development/README.md)
-   now, before the queue becomes authoritative. Do not run the reminder tool
-   once history conversion has started. `migrate_history.py` refuses preview
-   and apply before any writes or archiving while a current doing/blocked
-   item still carries a deadline wait (retired chains and superseded history
-   never block); run `migrate_reminders.py` first. The reminder tool refuses
-   preview and apply before any append or tail rewrite when a holder is not
-   assigned, lacks the `queues` grant, or its `<holder>_reminders` queue
-   cannot wake it (for example the `queues` prompt section is excluded).
-4. For projects with `work-items/`, preview, then apply (retry unchanged after interruption, including after the
-   rename to `work-items.archive`):
-
-```sh
-python3 examples/development/migrate_history.py --config config.toml --project-root DATA/projects/NAME
-python3 examples/development/migrate_history.py --config config.toml --project-root DATA/projects/NAME --apply
-```
-
-Active `code_change` waits retain their original `digest` without rebasing.
-The [published-content subscription](configuration.md#work-item-wait-resolution)
-preserves the existing behavior without edits to `project.toml`.
-
-`--max-records` bounds the scan (default 100000). The tool needs the existing
-`locks/records.lock` and refuses unknown or temporary files. Staged validation
-replays the scope migration (`migrate_scope.Preview`), checks the destination
-is a resumable exact prefix of legacy history, verifies the full queue before
-renaming `work-items/` to `work-items.archive`, and rebuilds the derived
-`ledger.sqlite3` index from the queue (the ledger is backup-excluded and
-rebuilt automatically).
-
-### Native delivery upgrade
-
-The history conversion above also removes `delivery.scope_digest`, updates
-object-resolution proofs and retirement hashes and preserves scope text,
-snapshots and acceptance receipts. For `done` records missing both
-`completion_policy` and `completion_evidence`, it writes `verified_snapshot_v1`
-and `null` and validates the snapshot evidence. A partial pair fails validation.
-This conversion applies to `work-items/`, not already queued history.
-Require `verified: true` before proceeding.
-
-Queued history from an earlier import may contain implicit completions.
-Inspect it stopped with the read-only preflight
-`migrate_history.py --audit-queued`, which shares the paused/native guard,
-refuses `work-items/` and pending queue or work-notice intents, and replays
-queued history without using the ledger. `--max-records` (default 100000)
-bounds each inventory and each replay pass separately. Logical reads include
-retirement probes, repeated or nested object proofs and notice seed lookups.
-On budget exhaustion raise the limit and retry while stopped.
-The report counts items, records, implicit completions (`implicit_done`),
-object resolutions citing those exact revisions (`affected_resolutions`),
-retirements covering either (`affected_retirements`) and current heads that
-are themselves such completions or resolutions (`notice_heads`).
-
-If any completion is implicit, allow temporary disk space for a full translated
-`work_history` queue, including its indexes. The audit replays affected retired
-chains to recompute their hashes, stages the queue in sequence order, then
-replays it against the original project evidence and validates routed notice
-bodies for affected heads. Invalid evidence or an oversized translated event
-fails the audit. The temporary queue is discarded on exit; the audit never
-writes to the project, installs the conversion or publishes notices.
-
-To install, run `migrate_history.py --upgrade-queued` with the same project,
-configuration and limit while still stopped and paused. An existing
-`work-items.archive` is fine. An affected live notice blocks installation;
-this command does not migrate or withdraw notices. It checks the original
-operation fingerprints and changes only the affected message bodies and
-corresponding unexpired fingerprints, preserving IDs, sequence numbers,
-references, times and expiry boundaries.
-
-Reserve `work_history.upgrade` and `work_history.upgrade.partial` in the
-project root on the same filesystem as the queues. Allow additional space
-for the changed records only: the partial file stages a sequence-ordered
-JSON stream of original messages, translated bodies and original operations
-(null if absent or expired). An atomic rename commits it with a count,
-`--max-records` and SHA-256 of the pairs. The journal guards history reads
-until installation finishes. Keep it private and unmodified; the checksum
-detects damage, not malicious edits. After interruption retry unchanged.
-The command discards partial scratch, verifies the entire committed stream
-and accepts only exact original or replacement destinations before resuming
-atomic file replacements. It removes the journal after installation, replays
-installed history and repairs and checks the ledger even on a no-change retry.
-Expect `verified: true`, `implicit_done: 0` and `upgraded` equal to the number
-of journal pairs (zero if already installed).
-
-On failure keep the project stopped and resolve the inconsistency or restore
-with the previous release. Keep the archive separately until the upgrade and
-a new backup are verified; it is not a live source or part of the new backup.
+Keep writers stopped through verification. Rebuild the derived items index
+with `mizu work-items PROJECT --audit --repair` and confirm a consistent
+`--audit`. On failure resolve the inconsistency or restore with the previous
+release. Keep the source separately until a new backup is verified.
 
 Move retired `work_items_doing` settings into [policy](#active-work-holds-and-review-age),
 [backfill terminal notices](configuration.md#terminal-notice-upgrade) and
@@ -769,20 +720,20 @@ were originally seeded from them. Live seeds are ordinal-1 records in
 is created through `work_items_create` (`title`, `idempotency_key`, optional
 opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`),
 and an `imported` seed (`kind: "imported"`) is host-written queue history
-produced only by stopped `migrate_history.py`. Product
+installed with the translated queue. Product
 readers then validate and replay the seed exactly like any other; the origin
 is opaque and is never interpreted.
 
-An imported ordinal-1 queue body contains exactly two keys:
+An imported ordinal-1 `record` contains exactly two keys:
 `kind` (the literal string `imported`) and `work_item` (the revision-1 seed).
 The seed carries `id`, `title`, `origin`, `status`, `rev`, `holder`,
 `created_at`, and `updated_at`, and may additionally carry `description`,
 `scope`, `smoke_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
-plus 32 lowercase hex characters and must equal the directory name; `rev` is
+plus 32 lowercase hex characters and must equal the queue body’s `item`; `rev` is
 `1`; `holder` is null; `created_at` and `updated_at` are the same
-timezone-aware ISO-8601 timestamp; `origin` is either a nonblank opaque string
-of at most 512 characters or the small JSON object already stored on the
-legacy item. A seed with a `wait` has `status: "blocked"`; without one it has
+timezone-aware ISO-8601 timestamp; `origin` is null, a nonblank opaque string
+of at most 512 characters or an opaque JSON object of at most 512 canonical
+bytes. A seed with a `wait` has `status: "blocked"`; without one it has
 `status: "open"`.
 
 Full example — ordinal-1 `record` body for `item: wi_0123456789abcdef0123456789abcdef, ordinal: 1`
@@ -805,7 +756,7 @@ for a converted decision-seeded item whose wait kind was retired:
 }
 ```
 
-Do not write `work-items/` files or queue messages by hand; `migrate_history.py` appends the staged body and the derived ledger index is rebuilt from the queue. A conflicting
+Do not write `work-items/` files or queue messages by hand; the operator installs only the translated queue bodies and the derived ledger index is rebuilt from the queue. A conflicting
 `id`, an unexpected field, a non-null holder, a `rev` other than 1, a wrong
 status for the presence of a wait, or a malformed timestamp is refused. The
 opaque origin keeps the old reference for provenance only; it creates no
@@ -903,9 +854,8 @@ the record lock and never changes, recovers or deletes records or the index
   count, `overflow_count` and `truncated`. Each row carries `id`, `title`,
   `status` (`done` or `dropped`), `origin`, `rev`, `updated_at`, `actor`, a
   bounded `reason_preview` with `reason_truncated` when a reason is stored, and
-  `snapshot_id` (the verified snapshot for `done`, null for `dropped`) and
-  `delivered_tree` (the digest of the tree that carries the delivery, null for
-  `dropped` and for records written before the claim existed). Description
+  `snapshot_id` and `delivered_tree` (the bound snapshot and code digest for
+  verified completion, both null for attestation or `dropped`). Description
   preview fields have the same bounds/presence as open rows. Rows are at most
   8192 canonical bytes and the response at most 1 MiB.
 - Terminal delivery is not in this view. Each terminal head is fanned out to

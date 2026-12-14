@@ -19,11 +19,6 @@ class WorkItemDescriptionTests(Fixture):
         super().setUp()
         self.store = self.project.work_items
 
-    @staticmethod
-    def event_fields(record):
-        # The first blocked timestamp is stored separately from the versioned event schema.
-        return set(record) - {"blocked_since"}
-
     def create(self, **kwargs):
         return self.store.create(idempotency_key="key", title="Work", actor="worker", **kwargs)
 
@@ -60,10 +55,10 @@ class WorkItemDescriptionTests(Fixture):
         doing = self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
         event = history_message_path(self.project, seed["id"], 2)
         history_bytes = event.read_bytes()
-        self.assertEqual(self.event_fields(doing), DELIVERY_EVENT_FIELDS)
+        self.assertEqual(set(doing), DELIVERY_EVENT_FIELDS)
         blocked = self.store.transition(seed["id"], expected_rev=2, status="blocked", actor="worker",
                 wait={"kind": "code_change"})
-        self.assertEqual(self.event_fields(blocked), DELIVERY_EVENT_FIELDS)
+        self.assertEqual(set(blocked), DELIVERY_EVENT_FIELDS)
         self.assertEqual(self.store.get(seed["id"]), blocked)
         self.assertEqual(self.create(), {"record": first["record"], "created": False})
         with self.assertRaisesRegex(Denied, "Conflicting"):
@@ -102,7 +97,7 @@ class WorkItemDescriptionTests(Fixture):
                 doing = self.store.transition(item_id, expected_rev=1, status="doing", actor="worker")
                 blocked = self.store.transition(item_id, expected_rev=2, status="blocked", actor="worker",
                 wait={"kind": "code_change"})
-                self.assertEqual(self.event_fields(blocked), DELIVERY_EVENT_FIELDS | ({"description"} if version == 2 else set()))
+                self.assertEqual(set(blocked), DELIVERY_EVENT_FIELDS | ({"description"} if version == 2 else set()))
                 if version == 2:
                     self.assertEqual(blocked["description"], "Scope")
                 mutations = [dict(doing, description="Changed"), dict(doing, description=None)]
