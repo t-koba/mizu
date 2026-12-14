@@ -1,4 +1,4 @@
-"""Development notice selection, routing and receipt conversion. No queue mutations."""
+"""Development notice selection and routing for live queue delivery. No queue mutations."""
 from mizu import queue_facts
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, identifier
@@ -178,8 +178,9 @@ def _terminal(item, routes, creator, unknown=None):
 
 
 def receipt_messages(items, routes, heads, project):
+    """Replay current heads against live routes. Never inherits old receipts."""
     checked = set()
-    for head, received in heads:
+    for head in heads:
         unknown = set()
         bodies = messages(items, head, routes=routes, unknown=unknown)
         if project is not None:
@@ -189,30 +190,25 @@ def receipt_messages(items, routes, heads, project):
                 for actor in routes[name].wake:
                     require_wake(project, name, actor.removeprefix("role:"))
                 checked.add(name)
-        yield head, received, bodies, unknown
+        yield head, bodies, unknown
 
 
-def receipt_heads(items, receipts, selected, resolutions):
+def receipt_heads(items, selected, resolutions):
+    """Yield current heads needing live notices. No receipt import or inheritance."""
     if selected is None:
         histories = items._iter_items(recover=False)
     else:
         histories = [(selected, None, items._history_revisions_locked(selected, recover=False))]
     for key, _, revisions in histories:
         retirement = {}
-        roles = ()
-        for head in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
-            if not resolutions and head["status"] in TERMINALS:
-                roles = receipts.pop(f"{SOURCE}:{key}:{head['rev']}", ())
+        for _ in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
+            pass
         head = retirement["head"]
         if resolutions:
             if _has_resolution(head) and head["holder"] is not None:
-                yield head, ()
+                yield head
         elif head["status"] in TERMINALS:
-            if retirement["record"] is not None:
-                roles = receipts.pop(f"{SOURCE}:{key}:{head['rev']}", ())
-            yield head, roles
-    if receipts:
-        raise Denied("Receipt does not identify a terminal revision")
+            yield head
 
 
 def require_wake(project, name, recipient):
@@ -232,7 +228,7 @@ def receipt_routes(project, resolutions):
             raise Denied("Configure work-notice queues first")
         # Wake reachability is validated per matched route in receipt_messages,
         # so unrelated assigned routes without a matching head never block the
-        # stopped backfill.
+        # stopped build.
         return routes
     routes = resolution_queues(project.work_items.queues)
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
@@ -251,29 +247,3 @@ def receipt_routes(project, resolutions):
         if not wait_resolutions.authorized(role):
             raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
     return routes
-
-
-def delivery(heads, progress):
-    # Schema 4 exact receipts survive set changes. Only the compact overflow
-    # prefix requires the entire current holder set and a still-live boundary.
-    role = progress.get("role")
-    exact = set(progress.get("wait_resolution_tokens", ()))
-    high = progress.get("wait_resolution_high_water", {})
-    boundary = high.get("token")
-    current = {}
-    for head, _ in heads:
-        if head["holder"] != role:
-            yield head, ()
-            continue
-        token = f"{head['id']}:{head['wait_resolution']['wait_rev']}"
-        if boundary is None:
-            yield head, (role,) if token in exact else ()
-        else:
-            current[token] = head
-    if boundary in current:
-        total = sum(int(digest(f"wait-resolution-token-v1\0{token}".encode()), 16) for token in current)
-        signature = digest(canonical(["wait-resolution-set-v1", role, len(current), f"{total % (1 << 256):064x}"]))
-        if signature == high["signature"]:
-            exact.update(token for token in current if token <= boundary)
-    for token, head in current.items():
-        yield head, (role,) if token in exact else ()

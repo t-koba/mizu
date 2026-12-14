@@ -494,14 +494,14 @@ class RestoreTests(Fixture):
                             actor="worker")["record"]["work_item"]
         store.transition(item["id"], expected_rev=1, status="dropped", actor="worker",
                          reason="Terminal head roundtrip")
-        # Historical stopped-migration receipts stay retained members even
-        # though no consumer reads them; live terminal state round-trips via
-        # the durable work_history queue itself. No runtime old history.
+        # Retired receipt directories are refused at backup time; live terminal
+        # state round-trips via the durable work_history queue itself.
         self.project.set_control(paused=True)
-        member = "work-item-receipts.backup/worker/old.json"
-        evidence = self.project.root / member
-        evidence.parent.mkdir(parents=True)
-        evidence.write_bytes(b"archived")
+        for retired in ("work-item-receipts", "work-item-receipts.backup"):
+            (self.project.root / retired).mkdir(parents=True, exist_ok=True)
+            with self.assertRaisesRegex(Denied, f"Retired {retired}"):
+                backup(self.project, self.root / "heads.tar.gz", verify=True)
+            (self.project.root / retired).rmdir()
         archive = self.root / "heads.tar.gz"
         backup(self.project, archive, verify=True)
         with tarfile.open(archive, "r:gz") as saved:
@@ -510,11 +510,11 @@ class RestoreTests(Fixture):
         self.assertNotIn("work-items", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
-        self.assertEqual((restored.root / member).read_bytes(), b"archived")
         self.assertEqual(restored.work_items.get(item["id"])["status"], "dropped")
-        # Queue authority: legacy file-history members are no longer backed up
-        # or restored; archives containing them fail closed.
-        for legacy_name in ("work-items", "work-item-events-heads.json",
+        # Queue authority: retired receipt and legacy file-history members are
+        # no longer backed up or restored; archives containing them fail closed.
+        for legacy_name in ("work-item-receipts", "work-item-receipts.backup/worker/old.json",
+                            "work-items", "work-item-events-heads.json",
                             "work-item-events-heads", "work-item-events-index.json"):
             legacy = self.root / "legacy-heads.tar.gz"
             old_heads = canonical({"schema": 1, "heads": {item["id"]: {"id": item["id"]}}})
@@ -522,8 +522,10 @@ class RestoreTests(Fixture):
                 info = tarfile.TarInfo(legacy_name)
                 info.size = len(old_heads)
                 saved.addfile(info, io.BytesIO(old_heads))
-            with self.assertRaises(Denied):
+            with self.assertRaises(Denied) as error:
                 storage.validate_backup_archive(legacy)
+            if legacy_name.startswith("work-item-receipts"):
+                self.assertIn("Retired " + legacy_name.split("/")[0], str(error.exception))
 
     def test_refuses_traversal(self):
         with self.assertRaises(Denied):

@@ -56,6 +56,7 @@ tombstone sweep release identities after their live dependencies end.
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import dataclasses
 import datetime as dt
 import errno
@@ -70,7 +71,7 @@ from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
-from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, canonical, digest, identifier,
+from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier,
                   loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
                   safe_read_info, safe_read_stream, sync_dir)
 
@@ -2076,12 +2077,37 @@ class QueueStore:
             _id(message["replaces"], "replaced message id")
         return message["id"]
 
+    _independent_history = ContextVar("independent_history", default=None)
+
+    @contextlib.contextmanager
+    def _preflight_history(self, queue):
+        """Under the queue lock, a standalone append cannot change another history."""
+        intent = self._retention_json("queues/intent.json", "Invalid queue intent", MAX_MESSAGE_BYTES)
+        if intent is None:
+            yield None
+            return
+        message = intent.get("message")
+        if (not can_reuse_lock(self.root / "locks/queues.lock") or not isinstance(message, dict)
+                or intent.get("kind", "append") != "append" or not isinstance(message.get("queue"), str)
+                or message["queue"] == queue
+                or message.get("refs") != [] or "replaces" in message):
+            raise Denied("Queue mutation awaits recovery")
+        token = self._independent_history.set((self.root, queue))
+        try:
+            yield intent
+        finally:
+            self._independent_history.reset(token)
+
+    def _check_history_intent(self, queue):
+        if (self._independent_history.get() != (self.root, queue)
+                and self._present(self.root / "queues/intent.json")):
+            raise Denied("Pending queue operation")
+
     def _history(self, queue: str) -> tuple[int, int] | None:
         base = self.root / self._relative()
         if not self._retire_directory(base):
             return
-        if self._present(base / "intent.json"):
-            raise Denied("Pending queue operation")
+        self._check_history_intent(queue)
         directory = base / queue
         if not self._retire_directory(directory):
             return

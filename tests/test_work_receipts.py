@@ -1,4 +1,4 @@
-"""Stopped receipt upgrade and non-consuming terminal queue diagnostics."""
+"""Stopped live-notice builder and non-consuming terminal queue diagnostics."""
 import contextlib
 from dataclasses import replace
 import io
@@ -15,7 +15,7 @@ from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project
 from mizu_development.progress import PROGRESS_SIGNALS
-from mizu_development.finish import progress_record as _progress_record
+from mizu_development.finish import progress_record
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
 from test_work_notices import message_for
 
@@ -31,7 +31,6 @@ class ReceiptTests(Fixture):
         super().setUp()
         self.store = self.project.work_items
         self.base = self.project.root
-        self.legacy = self.base / "work-item-receipts"
         self.project.set_control(paused=True)
         self.fragment = (DEV / "work_notices.toml").read_text()
         self.file.write_text(self.file.read_text() + "\n" + self.fragment)
@@ -41,13 +40,6 @@ class ReceiptTests(Fixture):
     def drop(self, key="a", actor="worker"):
         seed = self.store.create(actor=actor, idempotency_key=key, title=key)["record"]["work_item"]
         return self.store.transition(seed["id"], expected_rev=1, status="dropped", actor=actor, reason="bye")
-
-    def receipt(self, head, role="worker"):
-        path = self.legacy / role / f"{head['id']}.{head['rev']}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, dict(role=role, source="work_item", event=f"work_item:{head['id']}:{head['rev']}",
-                              acknowledged_at=head["updated_at"]))
-        return path
 
     def cli(self, *args, error=None):
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -62,47 +54,96 @@ class ReceiptTests(Fixture):
     def tree(self):
         return {p: p.read_bytes() if p.is_file() else None for p in self.base.rglob("*")}
 
-    def test_stopped_upgrade_and_live_exact_lookup(self):
-        acknowledged, pending = self.drop(), self.drop("b")
+    def test_preview_apply_builds_live_notices_without_inheritance(self):
+        first, second = self.drop(), self.drop("b")
         self.drop("c", "reviewer")
-        self.receipt(acknowledged)
-        self.receipt(pending, "reviewer")
         before = self.tree()
         plan = self.cli()["planned"]
-        self.assertEqual(plan, dict(messages=2, acknowledgements=1, legacy_receipts=2))
+        self.assertEqual(plan, 2)
         self.assertEqual(self.tree(), before)
-        self.assertEqual(self.cli("--apply")["migrated"], plan)
-        self.assertFalse(self.legacy.exists())
-        self.assertEqual(self.cli("--apply")["migrated"]["messages"], 0)
+        self.assertEqual(self.cli("--apply")["built"], plan)
+        self.assertEqual(self.cli("--apply")["built"], 0)
         self.project.set_control(paused=False)
         before = self.tree()
         role = self.cli("--report")["roles"]["worker"]
-        self.assertEqual((role["pending"], role["acknowledged"]), (1, 1))
-        for head, ack in ((acknowledged, True), (pending, False)):
+        self.assertEqual((role["pending"], role["acknowledged"], role["missing"]), (2, 0, 0))
+        for head in (first, second):
             report = self.cli("--report", "--item", head["id"])
-            self.assertEqual(report["acknowledgements"], {"worker": {QUEUE: ack}})
+            self.assertEqual(report["acknowledgements"], {"worker": {QUEUE: False}})
         self.assertEqual(self.tree(), before)
-        self.assertEqual([m["body"]["item"] for m in self.queues.pending(QUEUE, "role:worker")["messages"]],
-                         [pending["id"]])
+        self.assertEqual(sorted(m["body"]["item"] for m in self.queues.pending(QUEUE, "role:worker")["messages"]),
+                         sorted([first["id"], second["id"]]))
         self.cli("--apply", error="Pause")
 
-    def test_interruption_and_backfill(self):
+    def test_live_ack_is_reported_not_built(self):
         head = self.drop()
-        self.receipt(head)
-        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
-            self.cli("--apply", error="interrupted")
-        before = self.tree()
-        self.cli("--report", error="awaits recovery")
-        self.assertEqual(self.tree(), before)
-        with patch.object(Source, "append", side_effect=OSError("interrupted")):
-            self.cli("--apply", error="interrupted")
-        self.assertTrue(self.legacy.exists())
-        self.assertEqual(self.cli("--apply")["migrated"], dict(messages=0, acknowledgements=1, legacy_receipts=1))
+        self.assertEqual(self.cli()["planned"], 1)
+        self.assertEqual(self.cli("--apply")["built"], 1)
+        mid, body = message_for(self.native, QUEUE, head)
+        message = self.queues._message_by_id(mid)
+        source = Source.bind(message, "terminal_acks")
+        self.assertTrue(source.append(self.queues, "worker", source.token("worker")))
+        role = self.cli("--report")["roles"]["worker"]
+        self.assertEqual((role["pending"], role["acknowledged"], role["missing"]), (0, 1, 0))
+        self.assertEqual(self.cli("--report", "--item", head["id"])["acknowledgements"],
+                         {"worker": {QUEUE: True}})
+        # Rebuilding reports the live acknowledgement without creating anything.
+        self.assertEqual(self.cli()["planned"], 0)
+        self.assertTrue(self.cli("--apply")["verified"])
+        self.assertFalse(self.queues.pending(QUEUE, "role:worker")["messages"])
+
         new = self.fragment.split("[queues.terminal_acks]")[0].replace(QUEUE, "another")
         self.file.write_text(self.file.read_text() + new)
         self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual(self.cli("--report", "--item", head["id"])["acknowledgements"],
                          {"worker": {QUEUE: True, "another": False}})
+
+    def test_retired_directories_are_refused(self):
+        self.drop()
+        for name in ("work-item-receipts", "work-item-receipts.backup"):
+            target = self.base / name
+            target.mkdir(parents=True, exist_ok=True)
+            before = self.tree()
+            for args in ((), ("--apply",), ("--report",), ("--resolutions",),
+                         ("--resolutions", "--apply"), ("--resolutions", "--report")):
+                self.cli(*args, error=f"Retired {name}")
+            self.assertEqual(self.tree(), before)
+            target.rmdir()
+            target.symlink_to("absent")
+            self.cli("--apply", error=f"Retired {name}")
+            target.unlink()
+
+    def test_interruption_recovers_only_preflighted_message(self):
+        head = self.drop()
+        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
+            self.cli("--apply", error="interrupted")
+        before = self.tree()
+        self.cli("--report", error="awaits recovery")
+        config = self.file.read_text()
+        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        self.cli("--apply", error="queue wake")
+        self.file.write_text(config)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.cli("--apply")["built"], 1)
+        mid, _ = message_for(self.native, QUEUE, head)
+        self.assertIsNotNone(self.queues._message_by_id(mid))
+
+    def mark_intent(self):
+        message = json.loads((self.base / "queues/intent.json").read_bytes())["message"]
+        write_json(self.base / "work-receipt-append.json", self.queues._fingerprint(message))
+
+    def test_apply_never_recovers_marked_ack(self):
+        head = self.drop()
+        self.cli("--apply")
+        mid, _ = message_for(self.native, QUEUE, head)
+        source = Source.bind(self.queues._message_by_id(mid), "terminal_acks")
+        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                source.append(self.queues, "worker", source.token("worker"))
+        self.mark_intent()
+        before = self.tree()
+        self.cli("--apply", error="awaits recovery")
+        self.assertEqual(self.tree(), before)
 
     def test_apply_refuses_unrelated_interrupted_append(self):
         mid, body = message_for(self.native, QUEUE, self.drop())
@@ -113,17 +154,15 @@ class ReceiptTests(Fixture):
         self.cli("--apply", error="awaits recovery")
         self.assertEqual(self.tree(), before)
 
-    def test_preflight_refuses_invalid_receipts_and_conflicts(self):
+        self.mark_intent()
+        before = self.tree()
+        self.cli("--apply", error="awaits recovery")
+        self.assertEqual(self.tree(), before)
+
+    def test_conflicting_live_content_is_not_repaired(self):
         head = self.drop()
         self.drop("b")
         mid, body = message_for(self.native, QUEUE, head)
-        path = self.receipt({**head, "rev": 1})
-        self.cli("--apply", error="terminal revision")
-        path.unlink()
-        path = self.receipt(head)
-        path.write_text(path.read_text().replace("worker", "reviewer"))
-        self.cli("--apply", error="Invalid work-item event receipt")
-        path.unlink()
         self.assertIsNone(self.queues._message_by_id(mid))
         self.queues.append(QUEUE, {**body, "detail": "wrong"}, "host", id=mid)
         before = self.tree()
@@ -134,7 +173,6 @@ class ReceiptTests(Fixture):
 
     def test_wrong_ack_binding_is_not_pending_or_repaired(self):
         head = self.drop()
-        self.receipt(head)
         mid, body = message_for(self.native, QUEUE, head)
         message = self.queues.append(QUEUE, body, "host", id=mid)
         source = Source.bind(message, "terminal_acks")
@@ -161,7 +199,6 @@ class ReceiptTests(Fixture):
         with patch("mizu.work_items.MAX_REVISIONS", 2):
             self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
             head = self.store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
-            self.receipt(head)
             original = history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL)
             corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
                                    lambda value: {**value, "chain_sha256": "f" * 64})
@@ -170,9 +207,9 @@ class ReceiptTests(Fixture):
             self.assertEqual(self.tree(), before)
             corrupt_history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL,
                                    record=original)
-            self.assertEqual(self.cli("--apply")["migrated"]["acknowledgements"], 1)
+            self.assertEqual(self.cli("--apply")["built"], 1)
 
-    def test_reopened_completion_receipt_only_archived(self):
+    def test_refuse_interrupted_notice_for_reopened_completion(self):
         captured = self.project.snapshots.capture_files(self.project.workspace)
         snapshot = self.project.snapshots.create(
             captured, goal="Goal", state="State", run="run-1", outcome="done", summary="Snapshot",
@@ -182,12 +219,17 @@ class ReceiptTests(Fixture):
         bind_delivery(self.project, seed["id"], snapshot["id"])
         head = self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
                                      reason="Done", snapshot_id=snapshot["id"])
-        path = self.receipt(head)
-        raw = path.read_bytes()
-        self.assertEqual(self.cli()["planned"]["acknowledgements"], 1)
         self.store.reopen(seed["id"], expected_rev=4, reason="Reassess", actor="operator")
-        self.assertEqual(self.cli("--apply")["migrated"], dict(messages=0, acknowledgements=0, legacy_receipts=1))
-        self.assertEqual((self.base / "work-item-receipts.backup" / "worker" / path.name).read_bytes(), raw)
+        self.assertEqual(self.cli()["planned"], 0)
+        mid, body = message_for(self.native, QUEUE, head)
+        with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.queues.append(QUEUE, body, "host", id=mid)
+        self.mark_intent()
+        before = self.tree()
+        self.cli("--apply", error="awaits recovery")
+        self.assertEqual(self.tree(), before)
+
     def publish(self, progress=None):
         snapshots = self.project.snapshots
         snapshots.publish(snapshots.create(snapshots.capture_files(self.project.workspace),
@@ -208,43 +250,29 @@ class ReceiptTests(Fixture):
             self.project.prepare_queues("worker")
         return sorted(f"{key}:{self.store.get(key)['wait_resolution']['wait_rev']}" for key in ids)
 
-    def prior(self, exact, high=None, role="worker"):
-        progress = _progress_record(self.project.snapshots.get(), role, self.config.limits.progress_signals,
+    def test_resolution_build_ignores_snapshot_delivery_evidence(self):
+        tokens = self.resolutions(2)
+        progress = progress_record(self.project.snapshots.get(), "worker", self.config.limits.progress_signals,
             {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=True, ready_work_signature="c" * 64)
-        progress.update(schema=4, wait_resolution_tokens=exact)
-        if high is not None:
-            progress.update(schema=5, wait_resolution_high_water=high)
-        self.publish(progress)
-
-    def test_resolution_exact_and_overflow(self):
-        tokens = self.resolutions(4)
-        first, boundary, pending, exact = tokens
         total = sum(int(digest(f"wait-resolution-token-v1\0{t}".encode()), 16) for t in tokens)
-        signature = digest(canonical(["wait-resolution-set-v1", "worker", 4, f"{total % (1 << 256):064x}"]))
-        high = dict(signature=signature, token=boundary)
-        self.prior([exact], role="reviewer")
-        self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 0)
-        self.prior([exact])
-        self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 1)
-        for stale in (dict(high, signature="0" * 64), dict(high, token=boundary[:-1] + "1")):
-            self.prior([exact], stale)
-            self.assertEqual(self.cli("--resolutions")["planned"]["acknowledgements"], 1)
-        self.prior([exact], high)
-        legacy = self.receipt(self.drop())
+        signature = digest(canonical(["wait-resolution-set-v1", "worker", 2, f"{total % (1 << 256):064x}"]))
+        progress.update(schema=5, wait_resolution_tokens=tokens[1:],
+                        wait_resolution_high_water=dict(signature=signature, token=tokens[0]))
+        self.publish(progress)
+        self.assertEqual(self.project.snapshots.get()["progress"], progress)
         before = self.tree()
         plan = self.cli("--resolutions")["planned"]
-        self.assertEqual(plan, dict(messages=4, acknowledgements=3))
+        self.assertEqual(plan, 2)
         self.assertEqual(before, self.tree())
         with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):
             self.cli("--resolutions", "--apply", error="interrupted")
         self.cli("--resolutions", "--report", error="awaits recovery")
-        self.assertEqual(self.cli("--resolutions", "--apply")["migrated"], plan)
-        self.assertEqual(legacy.read_bytes(), before[legacy])
-        self.assertEqual(self.cli("--resolutions", "--apply")["migrated"], dict(messages=0, acknowledgements=0))
+        self.assertEqual(self.cli("--resolutions", "--apply")["built"], plan)
+        self.assertEqual(self.cli("--resolutions", "--apply")["built"], 0)
         self.project.set_control(paused=False)
-        for token in (first, boundary, pending, exact):
+        for token in tokens:
             detail = self.cli("--resolutions", "--report", "--item", token.split(":")[0])
-            self.assertEqual(detail["acknowledgements"], {"worker": {"worker_resolutions": token != pending}})
+            self.assertEqual(detail["acknowledgements"], {"worker": {"worker_resolutions": False}})
 
     def add_builder(self, route):
         config = self.file.read_text()
@@ -254,7 +282,7 @@ class ReceiptTests(Fixture):
 
     def test_terminal_routes_are_project_specific(self):
         self.add_builder(self.fragment.split("[queues.terminal_acks]")[0])
-        self.receipt(self.drop())
+        self.drop()
         shared = self.file.read_text()
         matching = shared.replace('values = ["builder"]', 'values = ["worker"]')
         self.file.write_text(matching.replace('"role:builder"', '"role:worker", "role:builder"'))
@@ -266,8 +294,8 @@ class ReceiptTests(Fixture):
 
         self.file.write_text(shared)
         plan = self.cli()["planned"]
-        self.assertEqual(plan, dict(messages=1, acknowledgements=1, legacy_receipts=1))
-        self.assertEqual(self.cli("--apply")["migrated"], plan)
+        self.assertEqual(plan, 1)
+        self.assertEqual(self.cli("--apply")["built"], plan)
 
     def test_assigned_unrelated_builder_needs_no_wake_unless_matching(self):
         self.add_builder(self.fragment.split("[queues.terminal_acks]")[0])
@@ -278,14 +306,14 @@ class ReceiptTests(Fixture):
         self.file.write_text(self.file.read_text()
                              + '\n[roles.builder.context_sections]\nexclude = ["queues"]\n')
         self.assertIn("builder", Project(load(self.file), self.project.name, read_only=True).roles)
-        self.receipt(self.drop())
+        self.drop()
         # Assigned but unreachable builder route matches no head, so both
-        # preview and apply backfill only the worker head.
+        # preview and apply build only the worker head.
         plan = self.cli()["planned"]
-        self.assertEqual(plan, dict(messages=1, acknowledgements=1, legacy_receipts=1))
-        self.assertEqual(self.cli("--apply")["migrated"], plan)
+        self.assertEqual(plan, 1)
+        self.assertEqual(self.cli("--apply")["built"], plan)
         # A later builder head matches the unreachable route, so preview and
-        # apply must refuse before any backfill without consuming the new head.
+        # apply must refuse before any build without consuming the new head.
         self.drop("b", "builder")
         before = self.tree()
         self.cli(error="Cannot wake builder")
@@ -305,7 +333,7 @@ class ReceiptTests(Fixture):
         for project in (other, sample):
             result = work_receipts.run(project, resolutions=True, apply=True)
             self.assertTrue(result["verified"])
-            self.assertEqual(result["migrated"]["messages"], int(project is sample))
+            self.assertEqual(result["built"], int(project is sample))
         sample.roles = other.roles
         with self.assertRaisesRegex(Denied, "Cannot wake worker"):
             work_receipts.run(sample, resolutions=True)
@@ -326,7 +354,7 @@ class ReceiptTests(Fixture):
         self.cli("--resolutions", error="work-resolution queue for assigned writer 'worker'")
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
-        self.assertEqual(self.cli("--resolutions")["planned"], dict(messages=0, acknowledgements=0))
+        self.assertEqual(self.cli("--resolutions")["planned"], 0)
 
     def test_terminal_wake_requires_queues_section(self):
         from mizu import queue_facts
@@ -334,9 +362,8 @@ class ReceiptTests(Fixture):
         config = self.file.read_text()
         self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
         # A head that matches no route needs no wake: only the reviewer head
-        # exists, so preview and apply succeed with nothing to backfill.
-        self.assertEqual(self.cli()["planned"],
-                         dict(messages=0, acknowledgements=0, legacy_receipts=0))
+        # exists, so preview and apply succeed with nothing to build.
+        self.assertEqual(self.cli()["planned"], 0)
         self.assertTrue(self.cli("--apply")["verified"])
         worker_head = self.drop()
         mid, _ = message_for(self.native, QUEUE, worker_head)
@@ -347,9 +374,9 @@ class ReceiptTests(Fixture):
         self.assertIsNone(self.queues._message_by_id(mid))
         excluded = Project(load(self.file), self.project.name, read_only=True)
         self.assertFalse(queue_facts.due(excluded, "worker"))
-        # Restoring the queues prompt section hands off: backfill verifies and wakes.
+        # Restoring the queues prompt section hands off: build verifies and wakes.
         self.file.write_text(config)
-        self.assertEqual(self.cli()["planned"]["messages"], 1)
+        self.assertEqual(self.cli()["planned"], 1)
         self.assertTrue(self.cli("--apply")["verified"])
         restored = Project(load(self.file), self.project.name, read_only=True)
         self.assertTrue(queue_facts.due(restored, "worker"))

@@ -35,7 +35,7 @@ Transferred (shipped runtime, authoritative):
   `src/mizu_development/notices.py` and the `examples/development/work_notices.toml`
   fragment). Terminal notices arrive as ordinary queue `message` input, not
   as routed work-item events; the dedicated ledger no longer owns terminal
-  delivery. `work_receipts.py` converts existing heads and receipt evidence.
+  delivery. `work_receipts.py` builds live notices from current heads; it never imports acknowledgements.
 
 - Doing-age review: the runtime exposes `doing_since` and `doing_age_seconds`.
   [Role policy](operations.md#active-work-holds-and-review-age) replaces the

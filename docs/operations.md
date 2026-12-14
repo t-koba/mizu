@@ -173,9 +173,10 @@ mizu cleanup demo
 - `queues/`: 宣言済みキューのメッセージ、読み取りカーソル、受領記録 ★
 - `queues/work_history`: durable immutable work-item history; the live authority ★ (exact `[queues.work_history]` declaration, host-only, `retain_days = 0`)
 - `work-items.archive`: historical renamed legacy `work-items/` source, if kept (not backed up; not a live source; keep separately)
-- `work-item-receipts/`, `shared-records/`,
+- `shared-records/`,
   `shared-record-receipts/`, `delivery-settlements/`, `selection/`: 作業項目とその受領・
-  共有記録、実行時の配送決済、選択状態 ★
+  共有記録、実行時の配送決済、選択状態 ★ (retired `work-item-receipts/` and
+  `work-item-receipts.backup/` require [external handling](#notice-receipt-retirement))
 - `runs/`, `sessions/`: タスク実行記録とセッションログ ★
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
 - `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果・ack、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
@@ -582,7 +583,7 @@ with `mizu work-items PROJECT --audit --repair` and confirm a consistent
 release. Keep the source separately until a new backup is verified.
 
 Move retired `work_items_doing` settings into [policy](#active-work-holds-and-review-age),
-[backfill terminal notices](configuration.md#terminal-notice-upgrade) and
+[build terminal notices](configuration.md#terminal-notice-upgrade) and
 complete the following check before restarting.
 
 ### Observer ready-set upgrade
@@ -591,6 +592,53 @@ To retain observer wakes, copy the [subscription](configuration.md#observer-read
 from `config/config.example.toml`, replacing the example names with configured
 observers intended to transition work. Reload the configuration. This does not
 require receipt conversion or grant access to the host history queue.
+
+### Notice receipt retirement
+
+Stop writers and preserve an offline copy of the project or archive first.
+Backup, archive validation/restore and all builder modes refuse either retired
+project-root name `work-item-receipts` or `work-item-receipts.backup`, including
+links. Keep the originals separately; prepare a clean copy externally without
+those entries. Resolve any unfinished old conversion offline before switching;
+do not discard queue intents or edit immutable snapshots. Use the stopped
+[terminal build](configuration.md#terminal-notice-upgrade) and resolution build
+below to emit current messages, not hand-edited queue files. Only exact live
+acks count. Review pending deliveries before restarting; old evidence does not
+suppress redelivery.
+
+For external reconciliation, paths are relative to `DATA/projects/NAME/`:
+
+- `work-item-receipts/<role>/<item>.<rev>.json` (or the same suffix under
+  `work-item-receipts.backup/` after rename) held one JSON object, at most
+  1024 bytes: `{"role":"<role>","source":"work_item","event":"work_item:<item>:<rev>","acknowledged_at":"<ISO 8601 timestamp with offset>"}`.
+  The role and exact terminal revision mattered, not a queue or a later head.
+- `current.json` → `snapshot` selected `snapshots/<snapshot>.json`. Its
+  `progress.role` identified the holder. `progress.wait_resolution_tokens`
+  listed up to 200 distinct `wi_<32 lowercase hex>:<wait_rev>` strings
+  (decimal 1–256, no padding; use `wait_resolution.wait_rev`, not head rev).
+  Exact matches survived set changes. Optional `progress.wait_resolution_high_water`
+  was `{"signature":"<64 hex>","token":"<boundary>"}` (null token means no prefix).
+  For the distinct tokens of **all** that holder's current open proofs, sum
+  SHA-256 integers of UTF-8 `wait-resolution-token-v1` + one NUL byte + token,
+  modulo 2²⁵⁶. The signature was `H(["wait-resolution-set-v1",role,count,sumHex])`
+  with 64-digit lowercase zero-padded `sumHex`. Only a matching signature and
+  still-present boundary covered the lexicographic prefix through that token.
+  Snapshot readers still validate these fields in applicable progress schemas;
+  the builder does not consult them for delivery.
+
+`H(x)` is lowercase SHA-256 hex over canonical JSON (sorted keys, compact
+UTF-8, literal non-ASCII, trailing LF). Current host notices have `refs=[]`
+and id `H(["work-notice-v1",queue,item,rev])[:32]` using **head** revision.
+Terminal bodies contain `item`, `rev`, `work_terminal` (status), `creator`
+(seed actor or `:unknown`) and `detail` (canonical JSON string of the enriched
+closed row from `mizu_development.notices.detail_payload`). Resolution bodies
+contain `item`, `rev`, `holder`, `work_resolution` (canonical JSON string of
+`wait_resolution`). The configured `ack_queue` receives a host message per
+acknowledging role with `refs=[id]`, id `token[:32]` and body fields
+`source_queue=queue`, `source_id=id`, `source_digest=H(body)`,
+`source_refs_digest=H([])`, `principal="role:<role>"`, `ack_token=token`, where
+`token=H(["queue-message-ack-v1",role,queue,id,H(body),H([])])` uses the bare
+role and source notice body. These are live queue operations, not receipt files.
 
 ### Wait-resolution delivery upgrade
 
@@ -613,10 +661,8 @@ python3 examples/development/work_receipts.py --config config.toml --project-roo
 ```
 
 Review the plan, repeat with `--apply` and require `verified: true`. Retry
-interrupted writes unchanged. For current held open proofs the converter
-honors the current snapshot's exact holder receipts and a covered prefix only
-when its set fingerprint and boundary still match. Other notices start pending.
-Old snapshot delivery fields are historical evidence, not live wake state.
+interrupted writes unchanged. Newly built notices start pending; existing
+live acknowledgements are preserved. See [receipt retirement](#notice-receipt-retirement).
 Use `--resolutions --report` instead to inspect without consuming, even after
 restart; add `--item ID` for one chain.
 

@@ -1866,32 +1866,35 @@ against the committed head; restore the matching queue declarations before
 retrying. The `detail` payload reports `routing` as
 `known` (seeded creator) or `unknown` (imported); creator `values` filter that
 sender, they do not re-route it. See the
-[upgrade note](#terminal-notice-upgrade) for the stopped migration, and
+[upgrade note](#terminal-notice-upgrade) for the stopped build, and
 `examples/development/work_notices.toml` plus `examples/development/README.md`
 for the shipped declaration.
 
 #### Terminal-notice upgrade
 
-Pause, stop all writers and back up before upgrading. Remove the retired
+Pause, stop all writers and preserve an offline copy before upgrading. Follow
+[receipt retirement](operations.md#notice-receipt-retirement) first. Remove the retired
 subscription keys (including `work_item_events_limit`) and `work_item` wake
 entries. After [history translation](operations.md#work-history-queue-current-only), with writers still stopped,
 configure the destination queues (see
 `examples/development/work_notices.toml`), then run
 `examples/development/work_receipts.py --config CONFIG --project-root
 DATA/projects/NAME` for a preview, repeat with `--apply`, and keep the project
-stopped until verified. Preview and `--apply` check every declared terminal
-wake recipient before recovery or backfill. Assign the role to the project,
+stopped until verified. Preview and `--apply` check every wake recipient
+of routes matching current terminal heads before recovery or the build. Assign the role to the project,
 enable its `queues` grant, include the `queues` prompt section and enable
 `queue` event wakes. Omit unwanted subscriptions. Retry an interrupted apply
-unchanged; only matching current heads inherit receipts.
-The legacy `work-item-receipts` directory is
-renamed to `work-item-receipts.backup` for audit and is never read as input
-again. `--report` (no pause needed) checks native identities only: it never
-consumes, repairs, or acknowledges, and it refuses while queue recovery is
-pending. Counts are per role and routed queue (lane) with up to ten identities
-per state; missing means not backfilled, and `unknown_routing` counts imported
-heads for subscribed statuses even when creator filters exclude them.
-`--report --item ID` restricts replay to one chain. Repeat the backfill when
+unchanged; only current heads are built and no acknowledgement is inherited.
+Preview returns `planned` and apply returns `built` (notice counts) and
+`verified: true`. Existing live acknowledgements stay intact.
+`--report` (no pause
+needed) checks native identities only: it never consumes, repairs, or
+acknowledges, and it refuses while queue recovery is pending. Counts are per
+role and routed queue (lane) with up to ten identities per state; missing means
+no live notice yet, pending means the live notice exists without an
+acknowledgement, and `unknown_routing` counts imported heads for subscribed
+statuses even when creator filters exclude them.
+`--report --item ID` restricts replay to one chain. Repeat the build when
 adding queues; new lanes start unacknowledged. There is no opt-in that preserves
 the old role settings: declare queues or receive nothing.
 

@@ -197,8 +197,7 @@ def _history_get(root, queues, item_id, ordinal, prior):
     store = QueueStore(root, queues)
     record = _record(store, item_id, ordinal)
     if record is None:
-        if _present(root / "queues/intent.json"):
-            raise Denied("Pending queue operation")
+        store._check_history_intent(HISTORY_QUEUE)
         for previous in _predecessors(item_id, ordinal):
             store._check_expected_tail(HISTORY_QUEUE, previous)
     elif ordinal not in (1, HISTORY_RETIREMENT_ORDINAL):

@@ -43,7 +43,7 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 MEMBERS = (
     "smoke-ownership.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
-    "histories", "queues", "work-item-receipts", "work-item-receipts.backup",
+    "histories", "queues",
     "work-notices-intent.json",
     "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "sessions",
     "evidence", "artifacts", "health", "role-state", "observed", "maintenance", "spool", "selection",
@@ -117,6 +117,21 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
         yield
 
 
+_RETIRED_RECEIPTS = ("work-item-receipts", "work-item-receipts.backup")
+
+
+def _check_member(name):
+    if name in _RETIRED_RECEIPTS:
+        raise Denied(f"Retired {name}; preserve separately and rewrite externally before proceeding")
+
+
+def check_receipt_paths(root):
+    from .work_items import _present
+    for name in _RETIRED_RECEIPTS:
+        if _present(root / name):
+            _check_member(name)
+
+
 def backup(project: Project, destination: Path, *, verify: bool = False) -> dict:
     destination = destination.resolve()
     if destination.exists() or destination == project.root or project.root in destination.parents:
@@ -128,6 +143,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
     # mutable worktree. A separate sealed snapshot captures uncommitted work.
     with quiescent(project):
         # Never silently omit pre-conversion records from a queue-only archive.
+        check_receipt_paths(project.root)
         project.work_items.check_source()
         invalid = acceptance.recover_producers(project, include_runs=True)
         if invalid:
@@ -1655,6 +1671,8 @@ def _validated_backup_member(member, allowed, seen):
     """
     relative = Path(member.name)
     parts = relative_parts(member.name.rstrip("/") if member.isdir() else member.name)
+    if parts:
+        _check_member(parts[0])
     if (relative.is_absolute() or not parts or any(p in ("", ".", "..") for p in parts)
             or "\\" in member.name or parts[0] not in allowed
             or not (member.isfile() or member.isdir()) or member.name in seen):

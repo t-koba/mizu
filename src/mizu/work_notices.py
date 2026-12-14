@@ -2,7 +2,7 @@
 
 The single records-locked intent binds the before/after records, routes and
 messages. Recovery publishes only a committed head, withdrawing superseded
-notices and their exact acknowledgements. Stopped conversion uses the same
+notices and their exact acknowledgements. The stopped builder uses the same
 routing, body and identity functions.
 """
 from __future__ import annotations

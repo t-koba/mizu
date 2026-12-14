@@ -1899,12 +1899,12 @@ queue (host-only writes, `retain_days = 0`, `until_ack` with the durable
 `terminal_acks` queue) with the five required fields (`item`, `rev`,
 `work_terminal` for `done`/`dropped`, `creator` filtered to `worker` here,
 `detail` carrying the canonical closed-row JSON); rename the roles for the
-deployment. [`work_receipts.py`](work_receipts.py) backfills those queues on a
-stopped project (`--config CONFIG --project-root DATA/projects/NAME`, preview
-then `--apply`, retry unchanged, legacy receipts kept as
-`work-item-receipts.backup`) and reports live per-role/per-queue receipts with
-`--report` (add `--item ID` for one chain). See [terminal work
-notices](../../docs/configuration.md#terminal-work-notices) and the
+deployment. [`work_receipts.py`](work_receipts.py) builds those queues from current
+heads on a stopped project (`--config CONFIG --project-root DATA/projects/NAME`,
+preview then `--apply`, retry unchanged, no acknowledgement inherited) and reports
+live per-role/per-queue receipts with `--report` (add `--item ID` for one chain).
+Preserve [retired receipt evidence](../../docs/operations.md#notice-receipt-retirement) separately.
+See [terminal work notices](../../docs/configuration.md#terminal-work-notices) and the
 [upgrade](../../docs/configuration.md#terminal-notice-upgrade) (after the scope
 and reminder conversions). Use `--resolutions` separately for the
 [holder queue upgrade](../../docs/operations.md#wait-resolution-delivery-upgrade).
