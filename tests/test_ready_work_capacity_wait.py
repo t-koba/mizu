@@ -3,6 +3,7 @@ from support import external_wait, Fixture
 
 from mizu.errors import Denied
 from mizu_development.open_pages import _has_ready_work, ready_work_projection
+from mizu_development import open_pages
 
 
 class ReadyWorkCapacityWaitTests(Fixture):
@@ -32,20 +33,20 @@ class ReadyWorkCapacityWaitTests(Fixture):
     def test_open_work_is_not_gated_by_held_doing(self):
         held, waiting_open = self.item("held"), self.item("waiting-open")
         self.change(held, "doing")
-        page = self.store.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual([row["id"] for row in page["items"]], [held, waiting_open])
         self.assertEqual(page["total"], 2)
         self.assertEqual(page["held_pending_waits"], 0)
         self.assertEqual(page["items"][0]["status"], "doing")
-        self.assertEqual(self.store.page_ready()["total"], 2)
-        self.assertEqual([row["id"] for row in self.store.page_ready()["items"]],
+        self.assertEqual(open_pages.page_ready(self.store)["total"], 2)
+        self.assertEqual([row["id"] for row in open_pages.page_ready(self.store)["items"]],
                          [held, waiting_open])
         self.assertEqual([row["id"] for row in
-                          self.store.page_ready(role_name="reviewer")["items"]],
+                          open_pages.page_ready(self.store, role_name="reviewer")["items"]],
                          [waiting_open])
         signature = page["signature"]
         self.change(held, "dropped", reason="No longer needed")
-        released = self.store.page_ready(role_name="worker")
+        released = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual([row["id"] for row in released["items"]], [waiting_open])
         self.assertEqual(released["total"], 1)
         self.assertEqual(released["held_pending_waits"], 0)
@@ -63,13 +64,13 @@ class ReadyWorkCapacityWaitTests(Fixture):
         self.assertEqual(waiting["wait"]["digest"], baseline["code_digest"])
         self.assertIsNone(waiting.get("blocked_since"))
 
-        pending = self.store.page_ready(role_name="worker")
+        pending = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(pending["total"], 0)
         self.assertEqual(pending["held_pending_waits"], 1)
 
         changed = self.publish_code(b"VALUE = 3\n", "new-code")
         self.assertNotEqual(changed["code_digest"], baseline["code_digest"])
-        due = self.store.page_ready(role_name="worker")
+        due = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual([row["id"] for row in due["items"]], [item_id])
         self.assertEqual(due["total"], 1)
         self.assertEqual(due["held_pending_waits"], 0)
@@ -93,7 +94,7 @@ class ReadyWorkCapacityWaitTests(Fixture):
         recorded = self.change(code, "doing", wait={"kind": "code_change"})
         self.assertEqual((recorded["status"], recorded["wait"]["kind"]), ("doing", "code_change"))
 
-        pending = self.store.page_ready(role_name="worker")
+        pending = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(pending["total"], 0)
         self.assertEqual(pending["held_pending_waits"], 2)
         self.assertFalse(_has_ready_work(self.project, self.config.roles["worker"]))
@@ -101,7 +102,7 @@ class ReadyWorkCapacityWaitTests(Fixture):
     def test_ready_projection_passes_through_validated_held_pending_fact(self):
         held = self.item("projection-held")
         self.change(held, "doing")
-        page = self.store.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.store, role_name="worker")
         ready = ready_work_projection(page)
         self.assertEqual(ready["held_pending_waits"], page["held_pending_waits"])
         self.assertIs(type(ready["held_pending_waits"]), int)

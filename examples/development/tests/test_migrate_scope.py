@@ -14,7 +14,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     import support
     import migrate_history as mig
 
-from mizu_development import lifecycle
+from mizu_development import lifecycle, open_pages
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json as real_write_json
 from mizu.work_items import MAX_REVISIONS, history_id, history_inventory
@@ -105,7 +105,7 @@ class MigrateScope(support.Fixture):
         migrated = mig.Project(self.config, "sample")
         fresh = migrated.work_items
         self.assertEqual(fresh.get(item), blocked)
-        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 2)
+        self.assertEqual(open_pages.page_ready(fresh, role_name="worker")["total"], 2)
         self.assertEqual(migrated.prepare_queues("worker"), 1)
         opened = fresh.get(item)
         self.assertEqual(opened["status"], "open")
@@ -124,7 +124,7 @@ class MigrateScope(support.Fixture):
         pending = fresh.transition(item, expected_rev=opened["rev"], status="blocked",
                                    actor="worker", wait={"kind": "code_change"})
         self.assertEqual(pending["wait"]["digest"], migrated.snapshots.get()["code_digest"])
-        self.assertEqual(fresh.page_ready(role_name="worker")["total"], 2)
+        self.assertEqual(open_pages.page_ready(fresh, role_name="worker")["total"], 2)
 
     def test_stopped_history_prefix_intent_and_conflict(self):
         item, _ = self.bound()

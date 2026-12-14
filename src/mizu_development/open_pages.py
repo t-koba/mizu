@@ -1,11 +1,12 @@
 """Ready and blocked projections, ready-set probes and parked-writer liveness."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import time
 
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.fs import DIGEST, canonical, digest
+from mizu.fs import DIGEST, canonical, digest, identifier, lock
 
 from . import ready_index, waits, work_rows
 from .progress import validate_progress
@@ -76,6 +77,36 @@ class ReadySelection:
         return {**result, "signature": signature, "unknown_blocked": self.unknown_blocked,
                 "held_pending_waits": self.held_pending_waits,
                 "coverage_complete": self.unknown_blocked == 0}
+
+
+@contextlib.contextmanager
+def _ready_selection(store, role_name, writer_roles):
+    if role_name is not None:
+        identifier(role_name)
+    # Ask the adapter before locking; recheck the hints against current rows.
+    hints = store._ci_unreachable_hints(role_name=role_name)
+    with lock(store.root / "locks" / "records.lock"):
+        if writer_roles is None and store.writer_roles_lookup is not None:
+            writer_roles = store.writer_roles_lookup()
+        yield ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
+                             ci_unreachable=hints)
+
+
+def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
+    """Filter before paging in open-item order. The signature covers the full
+    eligible set and wait evidence, even when only one row is requested.
+    Unknown blocked waits make coverage incomplete without hiding known rows.
+    """
+    with _ready_selection(store, role_name, writer_roles) as selection:
+        return store._page_open_impl(cursor=None, limit=limit, readonly=False,
+                                     selection=selection)
+
+
+def ready_admission(store, *, role_name=None, writer_roles=None) -> dict:
+    """Observe the same ready set via the index without building display rows."""
+    with _ready_selection(store, role_name, writer_roles) as selection:
+        with store._ledger.read("items", locked=True) as db:
+            return selection.admission(db)
 
 
 # Saturating display bound, not an admission/aging policy.
@@ -162,7 +193,7 @@ def _ready_page(project, role, work_items=None, *, admission=False):
         return None
     store = project.work_items if work_items is None else work_items
     options = {"role_name": role.name} if role is not None else {}
-    return store.ready_admission(**options) if admission else store.page_ready(limit=1, **options)
+    return ready_admission(store, **options) if admission else page_ready(store, limit=1, **options)
 
 
 def _has_ready_work(project, role=None) -> bool:

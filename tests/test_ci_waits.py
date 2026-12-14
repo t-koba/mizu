@@ -18,7 +18,7 @@ from support import history_write_json as write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
-from mizu_development import waits, work_rows
+from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
 from mizu.runtime import (Context, Engine, _role_events_due,
                           poll_project_vcs, refresh_poll_state, should_run)
@@ -205,10 +205,10 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         snapshot = self.project.snapshots.get()
         blocked = self.block()
-        pending = self.store.page_ready(role_name="worker")
+        pending = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(pending["total"], 0)
         self.poll(self.rows(state="pending"))
-        self.assertEqual(self.store.page_ready(role_name="worker")["signature"], pending["signature"])
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], pending["signature"])
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.poll(self.rows(state="failure"))
         self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
@@ -219,7 +219,7 @@ class CiWaitTests(CiWaitFixture):
         with (patch("mizu.ci_waits.poll", side_effect=AssertionError("no polling")),
               patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("no sync")),
               patch("mizu.ci_waits.write_json", side_effect=AssertionError("no writes"))):
-            terminal = self.store.page_ready(role_name="worker")
+            terminal = open_pages.page_ready(self.store, role_name="worker")
         after_read = sorted(p.relative_to(self.project.root)
                             for p in self.project.root.rglob("*") if p.is_file())
         self.assertEqual(before, after_read)
@@ -232,7 +232,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(set(live["evidence"]), {"record_digest"})
         self.assertLess(len(canonical(live)), 512)
         with patch("mizu.ci_waits.terminal_evidence", side_effect=AssertionError("other holder")):
-            self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
         observation = self.delivery_context()
         self.assertEqual(live["evidence"],
                          {"record_digest": observation.wait_events[0]["record_digest"]})
@@ -268,44 +268,44 @@ class CiWaitTests(CiWaitFixture):
         self.poll()
         path = ci_waits._path(self.store, blocked)
         original = read_json(path)
-        original_signature = self.store.page_ready()["signature"]
+        original_signature = open_pages.page_ready(self.store)["signature"]
         for changes in ({"holder": "reviewer"}, {"rev": blocked["rev"] + 1},
                         {"wait_digest": "0" * 64}, {"sha": "e" * 40},
                         {"conclusion": "failure"}, {"checks": self.rows("pending")},
                         {"checks": self.rows() + self.rows()}):
             with self.subTest(changes=changes):
                 write_evidence(path, {**original, **changes})
-                page = self.store.page_ready(role_name="worker")
+                page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual(page["total"], 0)
                 self.assertEqual(page["unknown_blocked"], 1)
                 self.assertEqual(self.store.blocked_liveness_readonly()["items"][0]["state"], "unknown")
                 self.assertFalse(page["coverage_complete"])
         path.write_text("not JSON")
-        self.assertEqual(self.store.page_ready()["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store)["total"], 0)
         write_evidence(path, original)
         with patch("mizu.ci_waits._read", side_effect=OSError("unavailable")):
-            self.assertEqual(self.store.page_ready()["unknown_blocked"], 1)
-        self.assertEqual(self.store.page_ready()["total"], 1)
+            self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
+        self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
         context = self.delivery_context()
         shared = ci_waits.shared_store(self.store)
         envelope, _ = shared.get(context.ci_wait_manifest[0].record_id)
         shared_path = self.project.root / shared.record_name(envelope["id"])
         write_evidence(shared_path, {**envelope, "payload": {**envelope["payload"], "wait_digest": "0" * 64}})
-        self.assertEqual(self.store.page_ready()["unknown_blocked"], 1)
+        self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
         write_evidence(shared_path, envelope)
         opened = self.store.transition(blocked["id"], expected_rev=blocked["rev"], status="open",
                                        actor="worker", reason="receipt_route_terminal: reassess CI")
         current = self.store.transition(opened["id"], expected_rev=opened["rev"], status="blocked",
                                         actor="worker", wait=self.wait)
         # Old evidence is not reused by a later revision of the same wait.
-        self.assertEqual(self.store.page_ready()["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store)["total"], 0)
         current_path = ci_waits._path(self.store, current)
         write_evidence(current_path, original)
-        self.assertEqual(self.store.page_ready()["unknown_blocked"], 1)
+        self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
         current_path.unlink()
         self.poll()
-        self.assertEqual(self.store.page_ready()["total"], 1)
-        self.assertNotEqual(self.store.page_ready()["signature"], original_signature)
+        self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
+        self.assertNotEqual(open_pages.page_ready(self.store)["signature"], original_signature)
 
     def test_ci_wait_page_size_one_is_valid_and_zero_is_refused(self):
         self.block("first")
@@ -1705,7 +1705,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(item["blocked_since"], start)
         self.assertEqual(item["wait"]["snapshot_id"], child["id"])
         with clock(10**9):
-            self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
             live = self.store.blocked_liveness_readonly()["items"][0]
             self.assertEqual((live["state"], live["reason"]), ("pending", "terminal_evidence_absent"))
             self.assertEqual(live["blocked_age_seconds"], 10**9)
@@ -1714,7 +1714,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                                          wait=self.wait, scope="Rebind", reason="Try again")
             self.assertEqual(item["blocked_since"], start)
             with patch("mizu.ci_waits.terminal_evidence", side_effect=Denied("corrupt exact receipt")):
-                page = self.store.page_ready(role_name="worker")
+                page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual((page["total"], page["unknown_blocked"]), (0, 1))
                 live = self.store.blocked_liveness_readonly()["items"][0]
                 self.assertEqual((live["state"], live["blocked_age_seconds"]), ("unknown", 10**9))
@@ -1786,7 +1786,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
         self.assertFalse(_role_events_due(self.project, snap, "worker"))
         self.assertFalse(should_run(self.project, snap, role_name="worker"))
-        self.assertEqual(self.store.page_ready(role_name="worker")["items"][0]["wait_liveness"]["outcome"], "failure")
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["items"][0]["wait_liveness"]["outcome"], "failure")
         result, reader = self.poll()
         self.assertEqual(result["observed"], 0)
         reader.assert_not_called()
@@ -1894,10 +1894,10 @@ class PublicationCiWaitTests(CiWaitFixture):
         context = self.delivery_context()
         # Later ambiguity refuses delivery and acknowledgement rather than
         # trusting the previously stored terminal payload in isolation.
-        self.assertEqual(self.store.page_ready(role_name="worker")["total"], 1)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 1)
         self.receipt_for(source="e" * 40)
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertEqual(self.store.page_ready(role_name="worker")["unknown_blocked"], 1)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["unknown_blocked"], 1)
         self.acknowledge_delivery(context)
         shared = ci_waits.shared_store(self.store)
         for entry in context.ci_wait_manifest:
@@ -1965,7 +1965,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(self.delivery_context().wait_events, context.wait_events)
             self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
-        self.assertEqual(self.store.page_ready(role_name='worker')['items'][0]['wait_liveness']['outcome'], 'success')
+        self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['items'][0]['wait_liveness']['outcome'], 'success')
         self.assertEqual(self.store.get(item['id']), item)
         opened = self.store.transition(item['id'], expected_rev=item['rev'], status='open', actor='worker',
                                        reason='receipt_route_terminal: validate delivery before closing')
@@ -2219,7 +2219,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual((state['state'], state['reason']),
                          ('impossible', 'pinned_snapshot_not_retained'))
         # Proven absence is a readiness wake, not another 15-day block.
-        ready = self.store.page_ready(role_name='worker')
+        ready = open_pages.page_ready(self.store, role_name='worker')
         self.assertIn(item['id'], [row['id'] for row in ready['items']])
 
     def test_unreadable_pinned_manifest_is_not_claimed_absent(self):
@@ -2922,7 +2922,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
               patch("mizu.ci_waits.vcs.ci_reachable",
                     return_value={"answer": "yes", "reason": ""})):
             items = self.block_both()
-            self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
             reader = Mock(return_value=self.empty_inventory())
             _, reader = self.poll(reader=reader)
             reader.assert_called_once()
@@ -2930,7 +2930,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             blocked = self.store.blocked_liveness_readonly()
             self.assertEqual(blocked["counts"]["pending"], 2)
             self.assertEqual({row["id"] for row in blocked["items"]}, {item["id"] for item in items})
-            self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
             for item in items:
                 self.assertEqual(self.store.get(item["id"]), item)
             self.assertIs(_writer_wait_liveness(self.project, self.config.roles["worker"]), False)
@@ -2942,7 +2942,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         return reader
 
     def assert_readiness(self, items, ready):
-        page = self.store.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.store, role_name="worker")
         self.assertTrue(page["coverage_complete"], page)
         self.assertEqual(page["total"], len(items) if ready else 0, page)
         rows = {row["id"]: row for row in page["items"]}
@@ -3129,7 +3129,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assert_readiness(items, True)
             path = ci_waits._absence_path(self.store, items[0]["id"])
             path.write_bytes(b"unreadable")
-            page = self.store.page_ready(role_name="worker")
+            page = open_pages.page_ready(self.store, role_name="worker")
             self.assertTrue(page["coverage_complete"])
             self.assertEqual([row["id"] for row in page["items"]], [items[1]["id"]])
             self.observe()
@@ -3244,9 +3244,9 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         self.observe()
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.assertFalse(_ready_work_observation(self.project, parked, self.config.roles["reviewer"])[0])
-        signature = self.store.page_ready(role_name="worker")["signature"]
+        signature = open_pages.page_ready(self.store, role_name="worker")["signature"]
         self.observe()
-        self.assertEqual(self.store.page_ready(role_name="worker")["signature"], signature)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], signature)
         self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
                          ["publication_recorded"])
 

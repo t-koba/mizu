@@ -17,6 +17,7 @@ from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
+from . import open_pages
 from .progress import PROGRESS_SIGNALS, validate_progress, validate_ready_inventory
 
 
@@ -133,8 +134,8 @@ def finish_facts(context) -> dict:
     if not getattr(context, "_finish_ready_recorded", False):
         # Only a writer without a full seal observation needs the legacy probe.
         try:
-            ready = bool(context.project.work_items.page_ready(
-                limit=1, role_name=context.role.name)["items"])
+            ready = bool(open_pages.page_ready(
+                context.project.work_items, limit=1, role_name=context.role.name)["items"])
         except (Denied, OSError):
             pass
     return dict(ready_work=ready, ready_work_signature=signature,
@@ -157,8 +158,8 @@ def record_held_facts(context, role, roles):
 def record_ready_inventory(context):
     """Only a complete bounded page can replace the unknown observation."""
     try:
-        page = context.project.work_items.page_ready(
-            role_name=context.role.name, limit=MAX_OPEN_PAGE_ROWS)
+        page = open_pages.page_ready(
+            context.project.work_items, role_name=context.role.name, limit=MAX_OPEN_PAGE_ROWS)
         if (not isinstance(page, dict) or page.get("truncated") is not False
                 or type(page.get("overflow_count")) is not int or page["overflow_count"] != 0):
             raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")

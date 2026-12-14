@@ -5,6 +5,7 @@ import json
 import sys
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import Fixture, bind_delivery, forget_ledger
 from mizu import acceptance, check_jobs, ci_acceptance, held_fact_events, vcs
 from mizu.cli import execute, parser
@@ -100,8 +101,8 @@ class CIAcceptanceTests(Fixture):
                        (self.publication['publication_id'] + '.external.json'))
         saved = publication.read_bytes()
         for mutation in ('corrupt', 'delete', 'add-intent'):
-            cold = store.page_ready()
-            self.assertEqual(store.page_ready(), cold)
+            cold = open_pages.page_ready(store)
+            self.assertEqual(open_pages.page_ready(store), cold)
             extra = publication.with_name(self.publication['publication_id'] + '.intent.json')
             if mutation == 'corrupt':
                 publication.write_text('{}')
@@ -112,7 +113,7 @@ class CIAcceptanceTests(Fixture):
             # The completion proof is validated when the index is rebuilt.
             forget_ledger(self.project.root)
             with self.assertRaises(Denied):
-                store.page_ready()
+                open_pages.page_ready(store)
             publication.write_bytes(saved)
             if extra.exists():
                 extra.unlink()

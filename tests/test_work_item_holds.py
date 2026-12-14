@@ -4,6 +4,7 @@ import multiprocessing
 from pathlib import Path
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import Fixture, corrupt_history_record, history_record
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
@@ -192,9 +193,9 @@ class WorkItemHoldTests(Fixture):
         with patch("mizu_development.lifecycle.now", return_value=start):
             self.change(item_id)
         context = self.context()
-        signature = self.store.page_ready(role_name="worker")["signature"]
+        signature = open_pages.page_ready(self.store, role_name="worker")["signature"]
         with patch("mizu_development.work_rows.now", return_value="2030-01-02T00:00:00+00:00"):
-            self.assertEqual(self.store.page_ready(role_name="worker")["signature"], signature)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], signature)
             views = [self.store.page_open()["items"][0], self.store.page_open_readonly()["items"][0],
                      self.store.explain(item_id)]
             for prompt in (prompt_for, lambda context: prompt_delta_for(context)):

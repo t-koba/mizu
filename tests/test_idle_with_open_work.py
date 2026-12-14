@@ -8,6 +8,7 @@ from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.fs import now
 from mizu.runtime import Engine
+from mizu_development import open_pages
 from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
 from mizu_development.progress import PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
@@ -80,7 +81,7 @@ class IdleWithOpenWorkTests(Fixture):
                 (ctx.workspace / "progress.py").write_text("VALUE = 1\n")
             if finish_page is not None:
                 # Leave the opening reads alone; observe finish through publication.
-                finish_patches.enter_context(patch.object(self.project.work_items, "page_ready", finish_page))
+                finish_patches.enter_context(patch.object(open_pages, "page_ready", finish_page))
             ctx.handle("finish", {"outcome": outcome, "summary": "Writer finished",
                                   "state": state,
                                   **({"next_step": "Inspect ready work"} if outcome == "continue" else {})})
@@ -296,17 +297,17 @@ class IdleWithOpenWorkTests(Fixture):
 
     def test_wait_records_one_full_inventory_and_marks_idle(self):
         ids = [self.item(key)["id"] for key in ("first-ready", "second-ready")]
-        real = self.project.work_items.page_ready
+        original = open_pages.page_ready
         pages = []
 
-        def capture(**kwargs):
-            page = real(**kwargs)
+        def capture(store, **kwargs):
+            page = original(store, **kwargs)
             pages.append(page)
             return page
 
         probe = Mock(side_effect=capture)
         snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
-        probe.assert_called_once_with(limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        probe.assert_called_once_with(self.project.work_items, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
         self.assertEqual(snap["outcome"], "wait")
         progress = snap["progress"]
         self.assertEqual(progress["schema"], 8)
@@ -337,7 +338,7 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertIs(snap["progress"]["ready_work"], False)
         self.item("later-work")
         # Even though live work is now ready, the recorded False stands.
-        with patch.object(self.project.work_items, "page_ready",
+        with patch.object(open_pages, "page_ready",
                            side_effect=AssertionError("status must not probe")):
             idle = self.status_idle()
         self.assertFalse(idle["active"])
@@ -410,7 +411,7 @@ class IdleWithOpenWorkTests(Fixture):
         self.item("ready-unreadable")
         probe = Mock(side_effect=OSError("gone"))
         snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
-        probe.assert_called_once_with(limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        probe.assert_called_once_with(self.project.work_items, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
         self.assertEqual(snap["outcome"], "wait")
         self.assertEqual(snap["progress"]["schema"], 8)
         self.assertIsNone(snap["progress"]["ready_work"])

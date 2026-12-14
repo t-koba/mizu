@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import DevelopmentWorkFixture, Fixture, bind_delivery, retired_store
 from mizu.kernel.queue_query import query_queue
 
@@ -63,7 +64,7 @@ class NoWaitReadyProjectionParityTests(Fixture):
                    "incomplete": [], "active": [_catalog_entry(item) for item in entries],
                    "stale": []}
 
-        stored = self.store.page_ready(limit=2, role_name=ROLE)
+        stored = open_pages.page_ready(self.store, limit=2, role_name=ROLE)
         projected = project_ready(catalog, role=f"role:{ROLE}",
                                   capacity_limit=10, limit=2)
 
@@ -118,7 +119,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
 
         with patch.object(self.store.snapshots, "get",
                           return_value={"id": self.SNAPSHOT_ID, "code_digest": self.CURRENT_DIGEST}):
-            stored = self.store.page_ready(limit=10, role_name=ROLE,
+            stored = open_pages.page_ready(self.store, limit=10, role_name=ROLE,
                                            writer_roles={ROLE, "reviewer"})
         projected = project_ready(
             catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
@@ -151,7 +152,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                    "incomplete": [], "active": [_catalog_entry(waiter)], "stale": []}
         with patch.object(self.store.snapshots, "get",
                           return_value={"code_digest": self.CURRENT_DIGEST}):
-            stored = self.store.page_ready(limit=10, role_name=ROLE,
+            stored = open_pages.page_ready(self.store, limit=10, role_name=ROLE,
                                            writer_roles={ROLE})
         projected = project_ready(
             catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,
@@ -181,7 +182,7 @@ class CodeChangeReadyProjectionParityTests(Fixture):
                    "stale": []}
         with patch.object(self.store.snapshots, "get",
                           return_value={"code_digest": self.CURRENT_DIGEST}):
-            stored = self.store.page_ready(limit=10, role_name=ROLE,
+            stored = open_pages.page_ready(self.store, limit=10, role_name=ROLE,
                                            writer_roles={ROLE})
         projected = project_ready(
             catalog, role=f"role:{ROLE}", capacity_limit=10, limit=10,
@@ -259,7 +260,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
                                query=request["query"],
                                cursor=request.get("cursor"))
 
-        stored = self.store.page_ready(limit=10, role_name=ROLE,
+        stored = open_pages.page_ready(self.store, limit=10, role_name=ROLE,
                                        writer_roles={ROLE})
         projected = project_ready(
             catalog, role=f"role:{ROLE}", capacity_limit=1, limit=10,

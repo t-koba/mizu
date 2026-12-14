@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture, SHA
 from test_host_records import DECLARATION, KIND
+from mizu_development import open_pages
 from support import ScriptDriver, forget_ledger
 from mizu import ci_waits, host_records, protocol, shared_records
 from mizu.shared_records import ack_handle
@@ -667,7 +668,7 @@ class PublicationNoticeTests(CiWaitFixture):
         self.assertFalse((self.project.root / "shared-records").exists())
         self.assertEqual(self.liveness()["state"], "pending")
         self.assertEqual(self.store.get(item["id"]), item)
-        self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
 
         context = self.context()
         token = context.wait_events[0]["ack_token"]

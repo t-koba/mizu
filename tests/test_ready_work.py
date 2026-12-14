@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
-from mizu_development import waits
+from mizu_development import open_pages, waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, ReadySelection, _ready_work_age
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
@@ -53,7 +53,7 @@ class ReadyWorkTests(Fixture):
         self.item('older-open')
         item = self.item('code', 'blocked', {'kind': 'code_change'})
         with patch.object(waits, 'liveness', wraps=waits.liveness) as observe:
-            ready = store.page_ready(role_name='worker')
+            ready = open_pages.page_ready(store, role_name='worker')
             observe.assert_called_once()
             observe.reset_mock()
             diagnostic = store.blocked_liveness_readonly()
@@ -70,7 +70,7 @@ class ReadyWorkTests(Fixture):
         diagnostic = store.blocked_liveness_readonly(limit=1)
         self.assertTrue(diagnostic['truncated'])
         self.assertNotIn('next_cursor', diagnostic)
-        self.assertEqual(store.page_ready(limit=1, role_name='worker')['next_cursor'],
+        self.assertEqual(open_pages.page_ready(store, limit=1, role_name='worker')['next_cursor'],
                          store.page_open(limit=1)['next_cursor'])
 
     def test_open_and_doing_ready_work_does_not_wake_done_wait_or_no_progress(self):
@@ -118,19 +118,19 @@ class ReadyWorkTests(Fixture):
         consumed = {**snapshot, "wake_generation": generation_after_clear}
         self.assertFalse(should_run(self.project, consumed, current_time=due_time,
                                     role_name="worker"))
-        self.assertEqual(self.project.work_items.page_ready(limit=1)["items"][0]["id"], item["id"])
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=1)["items"][0]["id"], item["id"])
 
     def test_blocked_rows_cannot_hide_ready_work_and_new_work_is_not_a_writer_wake(self):
         for key in range(3):
             self.item(str(key), "blocked", wait=external_wait(self.project))
         snapshot = self.parked("done")
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        self.assertEqual(self.project.work_items.page_ready(limit=1)["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=1)["total"], 0)
         ready = self.item("last")
         general = self.project.work_items.page_open(limit=2)
         self.assertTrue(general["truncated"])
         self.assertNotIn(ready["id"], [row["id"] for row in general["items"]])
-        page = self.project.work_items.page_ready(limit=1)
+        page = open_pages.page_ready(self.project.work_items, limit=1)
         self.assertEqual([row["id"] for row in page["items"]], [ready["id"]])
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
         self.project.work_items.transition(ready["id"], expected_rev=1, actor="worker",
@@ -139,7 +139,7 @@ class ReadyWorkTests(Fixture):
 
     def test_store_ready_page_bounds_and_coverage(self):
         ids = [self.item(str(index))["id"] for index in range(3)]
-        page = self.project.work_items.page_ready(limit=2)
+        page = open_pages.page_ready(self.project.work_items, limit=2)
         total = sum(int(digest(b"ready-item-v1\0" + key.encode()), 16) for key in ids)
         self.assertEqual(page["signature"], digest(canonical(
             ["ready-set-v1", 3, f"{total % (1 << 256):064x}"])))
@@ -148,17 +148,17 @@ class ReadyWorkTests(Fixture):
         self.assertTrue(page["coverage_complete"])
         for limit in (0, 101, True):
             with self.assertRaises(Denied):
-                self.project.work_items.page_ready(limit=limit)
+                open_pages.page_ready(self.project.work_items, limit=limit)
 
     def test_ready_read_fails_closed_and_explicit_wakes_keep_short_circuit(self):
         snapshot = self.parked("done")
-        with patch.object(self.project.work_items, "page_ready", side_effect=Denied("unsafe")):
+        with patch.object(open_pages, "page_ready", side_effect=Denied("unsafe")):
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
             with self.assertRaises(Denied):
                 prompt_for(self.context())
             with self.assertRaises(Denied):
                 prompt_delta_for(self.context())
-        with patch.object(self.project.work_items, "page_ready", side_effect=AssertionError("not needed")):
+        with patch.object(open_pages, "page_ready", side_effect=AssertionError("not needed")):
             self.assertTrue(should_run(self.project, {**snapshot, "goal_digest": "changed"}, role_name="worker"))
             self.project.set_control(wake_generation="explicit")
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
@@ -183,7 +183,7 @@ class ReadyWorkTests(Fixture):
         self.assertEqual(engine.run(self.project, "reviewer")["skipped"], "unchanged")
         self.assertEqual(engine.run(self.project, "reviewer", event_trigger=True)["skipped"], "no-event")
         snapshot = self.parked("done")
-        with patch.object(self.project.work_items, "page_ready", side_effect=AssertionError("read role")):
+        with patch.object(open_pages, "page_ready", side_effect=AssertionError("read role")):
             self.assertFalse(should_run(self.project, snapshot, role_name="reviewer"))
 
     def test_role_filter_precedes_ready_page_selection_and_counting(self):
@@ -192,19 +192,19 @@ class ReadyWorkTests(Fixture):
         own = self.item("own")
         self.project.work_items.transition(own["id"], expected_rev=1,
                                            status="doing", actor="reviewer")
-        page = self.project.work_items.page_ready(limit=1, role_name="reviewer")
+        page = open_pages.page_ready(self.project.work_items, limit=1, role_name="reviewer")
         self.assertEqual([row["id"] for row in page["items"]], [own["id"]])
         self.assertEqual((page["total"], page["overflow_count"]), (1, 0))
         self.project.work_items.transition(own["id"], expected_rev=2, status="blocked", actor="reviewer")
         opened = self.item("unheld")
-        page = self.project.work_items.page_ready(limit=1, role_name="reviewer")
+        page = open_pages.page_ready(self.project.work_items, limit=1, role_name="reviewer")
         self.assertEqual(page["total"], 2)
         self.assertEqual(page["overflow_count"], 1)
         self.assertNotEqual(page["items"][0]["id"], other["id"])
-        self.assertEqual(self.project.work_items.page_ready()["total"], 3)
+        self.assertEqual(open_pages.page_ready(self.project.work_items, )["total"], 3)
         self.assertEqual(self.project.work_items.get(own["id"])["rev"], 3)
         with self.assertRaises(Denied):
-            self.project.work_items.page_ready(role_name="../invalid")
+            open_pages.page_ready(self.project.work_items, role_name="../invalid")
 
     def test_transition_capable_read_role_admits_without_source_authority(self):
         role = self.config.roles["reviewer"]
@@ -327,7 +327,7 @@ class ReadyWorkTests(Fixture):
                                          "publication_id": receipt["publication_id"],
                                          "checks": ["unit"]})
         open_item = self.item("open-at-finish")
-        page = self.project.work_items.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.project.work_items, role_name="worker")
         self.assertEqual([row["id"] for row in page["items"]], [open_item["id"]])
         ctx = self.context()
         self.assertEqual(
@@ -362,7 +362,7 @@ class ReadyWorkTests(Fixture):
         item = self.item("doing-no-wait")
         self.project.work_items.transition(item["id"], expected_rev=1,
                                            status="doing", actor="worker")
-        page = self.project.work_items.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.project.work_items, role_name="worker")
         self.assertEqual([row["id"] for row in page["items"]], [item["id"]])
         ctx = self.context()
         self.assertEqual(
@@ -376,7 +376,7 @@ class ReadyWorkTests(Fixture):
             item["id"], expected_rev=2, status="blocked", actor="worker",
             wait={"kind": "ci", "publication_id": receipt["publication_id"],
                   "checks": ["unit"]})
-        page = self.project.work_items.page_ready(role_name="worker")
+        page = open_pages.page_ready(self.project.work_items, role_name="worker")
         self.assertNotIn(item["id"], [row["id"] for row in page["items"]])
         ctx = self.context()
         self.assertEqual(
@@ -391,14 +391,14 @@ class SatisfiedWorkWaitTests(Fixture):
 
     def test_pending_block_stays_out_of_ready_page(self):
         self.item('future', 'blocked', external_wait(self.project))
-        self.assertEqual(self.project.work_items.page_ready()['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.project.work_items, )['total'], 0)
 
     def test_holder_only_code_wait_is_ready_until_published_change_makes_it_due(self):
         self.parked('done')
         item = self.item('code', 'blocked', {'kind': 'code_change'})
         # A holder-only code wait has no external wake: it stays an exact
         # blocked row in the ready set from the start, while the ledger stays blocked.
-        page = self.project.work_items.page_ready()
+        page = open_pages.page_ready(self.project.work_items, )
         self.assertEqual(page['total'], 1)
         self.assertEqual(page['items'][0]['status'], 'blocked')
         self.assertEqual(page['items'][0]['wait_liveness']['state'], 'pending')
@@ -409,7 +409,7 @@ class SatisfiedWorkWaitTests(Fixture):
         self.parked('done')
         # A published code change satisfies the registered wait: the item is
         # now genuinely due-blocked work awaiting its holder's transition.
-        page = self.project.work_items.page_ready()
+        page = open_pages.page_ready(self.project.work_items, )
         self.assertEqual(page['total'], 1)
         self.assertEqual(page['items'][0]['status'], 'blocked')
         self.assertEqual(page['items'][0]['wait_liveness']['state'], 'due')
@@ -422,33 +422,33 @@ class ReadyProjectionTests(Fixture):
     def exact(self, **kwargs):
         # The unsupported-identity path retains the original live replay.
         with patch.object(work_items_module, "IS_WINDOWS", True):
-            return self.project.work_items.page_ready(**kwargs)
+            return open_pages.page_ready(self.project.work_items, **kwargs)
 
     @unittest.skipIf(os.name == "nt", "POSIX metadata cache")
     def test_next_call_sees_other_store_appends_new_items_and_corruption(self):
         store = self.project.work_items
         item = self.item("existing")
         other = work_items_module.WorkItems(store.root, store.snapshots, store._ledger, queues=store.queues)
-        before = store.page_ready()
+        before = open_pages.page_ready(store)
         other.transition(item["id"], expected_rev=1, actor="worker", status="blocked",
                          wait=external_wait(self.project))
-        self.assertEqual(store.page_ready()["total"], 0)
+        self.assertEqual(open_pages.page_ready(store)["total"], 0)
         other.transition(item["id"], expected_rev=2, actor="worker", status="open")
-        self.assertEqual(store.page_ready()["signature"], before["signature"])
+        self.assertEqual(open_pages.page_ready(store)["signature"], before["signature"])
         added = other.create(idempotency_key="other-store", title="New", actor="worker")["record"]["work_item"]
-        page = store.page_ready()
+        page = open_pages.page_ready(store)
         self.assertEqual(page["total"], 2)
         self.assertIn(added["id"], [row["id"] for row in page["items"]])
         # A terminal row is still scanned, and its old revisions still matter.
         other.transition(item["id"], expected_rev=3, actor="worker", status="dropped", reason="Settled")
-        terminal = store.page_ready(limit=1)
+        terminal = open_pages.page_ready(store, limit=1)
         self.assertEqual(terminal["total"], 1)
         self.assertEqual([row["id"] for row in terminal["items"]], [added["id"]])
         self.assertNotEqual(terminal["signature"], page["signature"])
         record = history_record(self.project, item["id"], 2)
         corrupt_history_record(self.project, item["id"], 2, record={**record, "rev": 9})
         with self.assertRaises(Denied):
-            store.page_ready(limit=1)
+            open_pages.page_ready(store, limit=1)
 
 class ReadySetChangeTests(Fixture):
     item = ReadyWorkTests.item
@@ -459,7 +459,7 @@ class ReadySetChangeTests(Fixture):
         return Engine(self.config, driver=ScriptDriver(callback))
 
     def signature(self, role='worker', limit=1):
-        return self.project.work_items.page_ready(limit=limit, role_name=role)['signature']
+        return open_pages.page_ready(self.project.work_items, limit=limit, role_name=role)['signature']
 
     def delivered_ready_base(self):
         """A historical parked snapshot: new writers cannot park with ready work."""
@@ -505,12 +505,12 @@ class ReadySetChangeTests(Fixture):
         snapshot = self.delivered_ready_base()
         write_json(self.project.root / 'observed' / 'worker.json',
                    {'code_digest': snapshot['code_digest']})
-        original = self.project.work_items.page_ready(limit=1, role_name='worker')
+        original = open_pages.page_ready(self.project.work_items, limit=1, role_name='worker')
         old_signature = self.signature()
         self.project.work_items.transition(items[-1]['id'], expected_rev=1, actor='worker',
                                            status='dropped', reason='Replaced candidate')
         self.item('replacement')
-        page = self.project.work_items.page_ready(limit=1, role_name='worker')
+        page = open_pages.page_ready(self.project.work_items, limit=1, role_name='worker')
         self.assertEqual(page['total'], original['total'])
         self.assertEqual(page['items'][0]['id'], original['items'][0]['id'])
         self.assertNotEqual(self.signature(), old_signature)
@@ -612,7 +612,6 @@ class ReadySetChangeTests(Fixture):
         self.assertFalse(should_run(self.project, self.project.snapshots.get()))
 
     def test_legacy_migration_empty_and_nonempty(self):
-        from mizu_development import open_pages
         role = self.config.roles['worker']
         base = self.parked('wait')
         v1 = base['progress']
@@ -682,8 +681,8 @@ class ReadySetChangeTests(Fixture):
         engine.run(self.project, 'worker')
         snapshot = self.project.snapshots.get()
         stamp = dt.datetime.fromisoformat(snapshot['progress']['recorded_at']).timestamp()
-        self.assertEqual(self.project.work_items.page_ready(limit=1)['total'], 1)
-        self.assertEqual(self.project.work_items.page_ready(limit=1, role_name='worker')['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=1)['total'], 1)
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=1, role_name='worker')['total'], 0)
         with patch('mizu.runtime.time.time', return_value=stamp + 301):
             self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
             calls = len(engine.driver.calls)
@@ -721,7 +720,7 @@ class ReadySetChangeTests(Fixture):
         masked = dataclasses.replace(role, event_wakes=())
         with patch.dict(self.config.roles, reviewer=masked):
             self.assertTrue(should_run(probe, snapshot, role_name='reviewer'))
-            with patch.object(probe.work_items, 'ready_admission') as scan:
+            with patch.object(open_pages, 'ready_admission') as scan:
                 self.assertEqual(engine._dispatch_state(probe, 'reviewer', masked, event_trigger=True)
                                  ['skip']['skipped'], 'no-event')
                 scan.assert_not_called()

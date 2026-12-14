@@ -2003,7 +2003,7 @@ prompt defaults are unchanged.
 | `mizu_work_order_read` | `work_order` | No arguments. Returns `status` and `rev`: `absent` has rev 0, `current`/`review_due` expose the stored revision, generation, ordered item IDs, rationale, actor, updated_at and opening_generation; `unavailable` has null rev/generation. |
 | `mizu_report_read` | `report` | No arguments. Returns `previous_report`: null, or `{artifact, snapshot, body, body_truncated}` for the latest published edition, not the role's staged document. |
 
-Ready reads use `work_items.page_ready` with the authenticated role: unheld open
+Ready reads use `mizu_development.open_pages.page_ready` with the authenticated role: unheld open
 work plus that role's held open/doing/blocked work. Wait-liveness and holder-owned
 resolution proofs have exactly the opening projection's semantics. Pending waits
 are not ready; unreadable liveness leaves `coverage_complete=false` and a bounded

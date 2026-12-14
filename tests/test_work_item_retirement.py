@@ -9,7 +9,7 @@ from unittest.mock import patch
 from support import (Fixture, corrupt_history_record, forget_ledger, history_message_path,
                      history_record, remove_history_message)
 from mizu import work_notices
-from mizu_development import lifecycle
+from mizu_development import lifecycle, open_pages
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
@@ -124,7 +124,7 @@ class RetirementTests(Fixture):
         self.assertEqual([r["rev"] for r in history], list(range(1, 257)))
         self.assertEqual(history[-1], self.last)
         self.assertEqual(self.store.explain(self.item_id, after_rev=256)["history"], [])
-        for page in (self.store.page_open(), self.store.page_open_readonly(), self.store.page_ready()):
+        for page in (self.store.page_open(), self.store.page_open_readonly(), open_pages.page_ready(self.store)):
             self.assertNotIn(self.item_id, [r["id"] for r in page["items"]])
         self.assertEqual(self.store.page_closed_readonly()["items"][0]["id"], self.item_id)
         self.assertEqual(self.store.page_closed_readonly()["total"], 1)
@@ -210,8 +210,8 @@ class RetirementTests(Fixture):
     def test_malformed_retirements_and_wrong_or_gapped_chains_fail_closed(self):
         self.exhaust()
         self.change()
-        cold = self.store.page_ready()
-        self.assertEqual(self.store.page_ready(), cold)
+        cold = open_pages.page_ready(self.store)
+        self.assertEqual(open_pages.page_ready(self.store), cold)
         original = self.retirement()
         mutations = [{}, {**original, "schema": True}, {**original, "schema": 2},
                      {**original, "chain_sha256": "0" * 64},
@@ -233,12 +233,12 @@ class RetirementTests(Fixture):
                 if index == 0:
                     self.assert_invalid_readonly()
                 with self.assertRaises(Denied):
-                    self.store.page_ready()
+                    open_pages.page_ready(self.store)
         corrupt_history_record(self.project, self.item_id, 257, raw='{"schema":')
         with self.assertRaises(Denied):
-            self.store.page_ready()
+            open_pages.page_ready(self.store)
         corrupt_history_record(self.project, self.item_id, 257, record=original)
-        self.store.page_ready()  # Warm the exact retirement chain hash again.
+        open_pages.page_ready(self.store)  # Warm the exact retirement chain hash again.
         changed_path = history_message_path(self.project, self.item_id, 4)
         saved = changed_path.read_bytes()
         record = history_record(self.project, self.item_id, 4)
@@ -246,23 +246,23 @@ class RetirementTests(Fixture):
         corrupt_history_record(self.project, self.item_id, 4, record=record)
         self.assert_invalid_readonly()
         with self.assertRaises(Denied):
-            self.store.page_ready()
+            open_pages.page_ready(self.store)
         changed_path.write_bytes(saved)
         forget_ledger(self.project.root)
-        self.store.page_ready()
+        open_pages.page_ready(self.store)
         changed_path.unlink()
         self.assert_invalid_readonly()
         with self.assertRaises(Denied):
-            self.store.page_ready()
+            open_pages.page_ready(self.store)
         changed_path.write_bytes(saved)
         forget_ledger(self.project.root)
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
         self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
-        self.store.page_ready()
+        open_pages.page_ready(self.store)
         remove_history_message(self.project, self.item_id, 257)
         # Missing committed retirement is damage, not a return to ready work.
         with self.assertRaises(Denied):
-            self.store.page_ready()
+            open_pages.page_ready(self.store)
 
     def test_early_retirement_message_cannot_be_ignored(self):
         from mizu.kernel import QueueStore

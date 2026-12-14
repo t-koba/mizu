@@ -182,7 +182,7 @@ field or default expression, and the focused config tests exercise the range.
 Safety classifications here are defensive read or validation bounds, not
 intrinsic format limits.
 
-The parameter-default slice recursively scans every Python file under `src/mizu`
+The parameter-default slice scans `src/mizu` and `src/mizu_development` recursively
 for named sync/async functions and methods, including nested scopes. It matches
 whole underscore-delimited bound words (see PARAMETER_BOUND), not arbitrary
 substrings. It records exact file, class/function scope, parameter and unparsed
@@ -1778,8 +1778,8 @@ CALLS = {
             'runtime / check-log page defaults to the bounded reader ceiling'),
     },
     '../mizu_development/open_pages.py': {
-        ('_ready_page', 'store.page_ready', 'limit', 0): (
-            '1', 'mechanism', 'work readiness / one-row presence and change probes'),
+        ('_ready_page', 'page_ready', 'limit', 0): (
+            '1', 'mechanism', 'work readiness / one-row presence probe'),
     },
     'engine_dispatch.py': {
     },
@@ -1788,7 +1788,7 @@ CALLS = {
             '1024 * 1024', 'safety', 'runtime / bounded run-state record read'),
     },
     '../mizu_development/finish.py': {
-        ('finish_facts', 'context.project.work_items.page_ready', 'limit', 0): (
+        ('finish_facts', 'open_pages.page_ready', 'limit', 0): (
             '1', 'mechanism', 'finish / one-row writer presence probe without seal facts'),
     },
     'runtime.py': {
@@ -1899,7 +1899,7 @@ CALLS = {
             'web operations / bounded result page for two preview-sized bodies'),
     },
     '../mizu_development/work_tools.py': {
-        ('ready', 'context.project.work_items.page_ready', 'limit', 0): (
+        ('ready', 'open_pages.page_ready', 'limit', 0): (
             "args.get('limit', 25)", 'mechanism',
             'runtime / ready-work tool defaults to its compact bounded page'),
         ('read', 'context.project.work_items.explain', 'limit', 0): (
@@ -1935,6 +1935,8 @@ PARAMETER_BOUND = re.compile(
 # (relative file, qualified class/function scope, parameter):
 #     (exact ast.unparse(default), classification, owner / rationale)
 PARAMETER_DEFAULTS = {
+    ('../mizu_development/open_pages.py', 'page_ready', 'limit'): (
+        '25', 'policy', 'work items / caller-selected ready-item page size'),
     ('charge_ledger.py', 'DayLedger.read_from', 'start_offset'): (
         '0', 'mechanism',
         'charge ledger / internal recovery read begins at byte zero unless a coherent checkpoint is supplied'),
@@ -2014,8 +2016,6 @@ PARAMETER_DEFAULTS = {
         '25', 'policy', 'work items / caller-selected closed-item page size'),
     ('work_items.py', 'WorkItems.page_open_for_order', 'limit'): (
         '25', 'policy', 'work items / caller-selected work-order open-item page size'),
-    ('work_items.py', 'WorkItems.page_ready', 'limit'): (
-        '25', 'policy', 'work items / caller-selected ready-item page size'),
     ('work_items.py', 'WorkItems.page_open_readonly', 'limit'): (
         '25', 'policy', 'work items / caller-selected read-only open-item page size'),
     ('work_items.py', 'WorkItems.page_changes_readonly', 'limit'): (
@@ -3555,7 +3555,8 @@ def sibling():
             self.assertIn(category, categories)
             self.assertTrue(rationale.strip())
         found = {}
-        for path in sorted(ROOT.rglob('*.py')):
+        development = ROOT / '../mizu_development'
+        for path in sorted((*ROOT.rglob('*.py'), *development.rglob('*.py'))):
             filename = path.relative_to(ROOT).as_posix()
             tree = ast.parse(path.read_text(encoding='utf-8'))
             for (scope, parameter), expression in parameter_default_inventory(tree).items():

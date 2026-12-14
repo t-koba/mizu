@@ -10,7 +10,7 @@ from mizu.fs import canonical, digest, lock, now
 from mizu.kernel.queues import INTEGER_LIMIT, MAX_REFS
 from mizu.project import Project
 from mizu.protocol import validate
-from mizu_development import waits, wait_resolutions
+from mizu_development import open_pages, wait_resolutions, waits
 from mizu_development.work_protocol import WORK_ITEM_WAIT_SCHEMA
 
 
@@ -98,8 +98,8 @@ class QueueReplyTests(Fixture):
         self.assertTrue(queue_facts.due(self.project, "worker"))
         self.store = Project(self.config, "sample").work_items
         self.assertIsNone(wait_resolutions.observe(self.store, self.item))
-        self.assertEqual(self.store.page_ready(role_name="searcher")["total"], 0)
-        page = self.store.page_ready(role_name="worker")
+        self.assertEqual(open_pages.page_ready(self.store, role_name="searcher")["total"], 0)
+        page = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(page["items"][0]["wait_liveness"]["state"], "due")
         self.assertNotIn(b"reply text", canonical(page))
         base = self.project.root / "queues"

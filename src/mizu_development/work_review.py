@@ -91,7 +91,7 @@ def _pages(store, config, role, *, review: bool) -> dict:
         opened, inventory = store.page_open(limit=limit), None
     _check_open(opened)
     opened = work_rows.decorate_open(opened, store, config, role.name)
-    ready = store.page_ready(limit=limit, role_name=role.name)
+    ready = open_pages.page_ready(store, limit=limit, role_name=role.name)
     signature = validate_generation(ready.get("signature") if isinstance(ready, dict) else None,
                         "Invalid ready signature")
     return {"open_work_items": opened, "_order_inventory": inventory,

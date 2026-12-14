@@ -29,8 +29,8 @@ def ready(context, args: dict) -> dict:
     if not operation_allowed("ready_work_read", context.role.capabilities):
         raise Denied("Ready-work read requires a work capability")
     check_request(context, "ready_work_read", args)
-    page = context.project.work_items.page_ready(
-        limit=args.get("limit", 25), role_name=context.role.name)
+    page = open_pages.page_ready(
+        context.project.work_items, limit=args.get("limit", 25), role_name=context.role.name)
     # Only the opening page records the delivered ready-set signature.
     return open_pages.ready_work_projection(page)
 

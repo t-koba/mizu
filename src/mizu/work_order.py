@@ -222,7 +222,7 @@ def status_for_project(project, *, role_name: str | None = None) -> dict:
 
 
 def _is_actionable_locked(project, role_name: str, item_id: str, published_snapshot) -> bool:
-    """Locked ready check mirroring page_ready holder/wait policy."""
+    """Locked ready check mirroring open_pages.page_ready holder/wait policy."""
     store = project.work_items
     item = store.current(item_id)
     status = item.get("status")

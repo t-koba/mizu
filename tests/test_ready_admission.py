@@ -3,6 +3,7 @@ import contextlib
 import sqlite3
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import DevelopmentWorkFixture, index_items
 from mizu.ledger import NAME
 
@@ -16,8 +17,8 @@ class ReadyAdmissionTests(DevelopmentWorkFixture):
         return self.store.create(actor="worker", idempotency_key=key, title=key)["record"]["work_item"]
 
     def parity(self, role="worker", **kwargs):
-        page = self.store.page_ready(limit=1, role_name=role, **kwargs)
-        facts = self.store.ready_admission(role_name=role, **kwargs)
+        page = open_pages.page_ready(self.store, limit=1, role_name=role, **kwargs)
+        facts = open_pages.ready_admission(self.store, role_name=role, **kwargs)
         self.assertEqual(facts, {key: page[key] for key in (
             "total", "signature", "unknown_blocked", "held_pending_waits", "coverage_complete")})
         return facts
@@ -80,7 +81,7 @@ class ReadyAdmissionTests(DevelopmentWorkFixture):
                   patch.object(self.store._ledger, "read", measured),
                   patch.object(self.store, "_decode", wraps=self.store._decode) as decode,
                   patch("mizu_development.work_rows.open_row", side_effect=AssertionError)):
-                facts = self.store.ready_admission(role_name="worker")
+                facts = open_pages.ready_admission(self.store, role_name="worker")
             self.assertEqual(decode.call_count, 2)
             snapshot.assert_called_once_with()
             with patch.object(self.store.snapshots, "get", return_value=head):

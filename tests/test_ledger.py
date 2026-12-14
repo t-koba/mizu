@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import ROOT, Fixture, forget_ledger, history_record
 from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
@@ -377,7 +378,7 @@ for _ in range(12):
         self.store.page_open()  # The index exists and is current.
         readers = {
             "page_open": self.store.page_open, "page_open_readonly": self.store.page_open_readonly,
-            "page_ready": self.store.page_ready, "page_open_for_order": self.store.page_open_for_order,
+            "page_ready": lambda: open_pages.page_ready(self.store), "page_open_for_order": self.store.page_open_for_order,
             "page_closed_readonly": self.store.page_closed_readonly,
             "open_state_readonly": self.store.open_state_readonly,
             "count_open": self.store.count_open, "count_open_readonly": self.store.count_open_readonly,

@@ -2,6 +2,7 @@
 import dataclasses
 import json
 
+from mizu_development import open_pages
 from support import external_wait, Fixture, ScriptDriver
 from mizu.engine_config import effective, session_generation, session_record, save_session
 from mizu.errors import MissingFinish, ProtocolError
@@ -90,7 +91,7 @@ class MissingFinishRecoveryTests(Fixture):
         # A sealed unit resets the streak.
         self.assertEqual(streak(self.project), 0)
         self.assertEqual(health(self.project)["consecutive_failures"], 0)
-        self.assertEqual(self.project.work_items.page_ready(limit=10)["items"], [])
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=10)["items"], [])
 
     def test_success_resets_streak(self):
         seed_open_work(self.project)
@@ -102,7 +103,7 @@ class MissingFinishRecoveryTests(Fixture):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(streak(self.project), 0)
         self.assertEqual(health(self.project)["consecutive_failures"], 0)
-        self.assertEqual(self.project.work_items.page_ready(limit=10)["items"], [])
+        self.assertEqual(open_pages.page_ready(self.project.work_items, limit=10)["items"], [])
 
     def test_non_missing_failure_resets_streak(self):
         seed_open_work(self.project)

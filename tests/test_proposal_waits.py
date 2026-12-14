@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age
 from mizu import delivery_settlement, proposal_waits, vcs
-from mizu_development import wait_resolutions, waits
+from mizu_development import open_pages, wait_resolutions, waits
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
@@ -161,9 +161,9 @@ class ProposalWaitTests(Fixture):
         self.row["state"] = "merged"
         with patch("mizu.proposal_waits.observe"):
             self.assertTrue(self.poll()["ok"])
-        self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
         self.assertTrue(self.poll()["ok"])
-        ready = self.store.page_ready(role_name="worker")
+        ready = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(ready["total"], 1)
         live = ready["items"][0]["wait_liveness"]
         self.assertEqual((live["state"], live["outcome"]), ("terminal", "merged"))
@@ -189,7 +189,7 @@ class ProposalWaitTests(Fixture):
         proposal_waits.complete(ctx, finish)
         proposal_waits.complete(ctx, finish)
         self.assertEqual(proposal_waits.pending(self.store, "worker"), [])
-        self.assertEqual(without_blocked_age(self.store.page_ready(role_name="worker")),
+        self.assertEqual(without_blocked_age(open_pages.page_ready(self.store, role_name="worker")),
                          without_blocked_age(ready))
         self.assertEqual(self.store.get(blocked["id"]), blocked)
 
@@ -251,13 +251,13 @@ class ProposalWaitTests(Fixture):
                         {"state": "open"}):
             with self.subTest(changes=changes):
                 write_json(path, {**envelope, "payload": {**envelope["payload"], **changes}})
-                page = self.store.page_ready(role_name="worker")
+                page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual(page["total"], 0)
                 self.assertEqual(page["unknown_blocked"], 1)
                 with self.assertRaises(Denied):
                     proposal_waits.pending(self.store, "worker")
         path.write_text("not JSON")
-        self.assertEqual(self.store.page_ready()["unknown_blocked"], 1)
+        self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
         with self.assertRaises(Denied):
             proposal_waits.pending(self.store, "worker")
         write_json(path, envelope)

@@ -1,7 +1,7 @@
 """Audited completion challenges: opt-in authority, immutable replay and projections."""
 import dataclasses
 
-from mizu_development import lifecycle
+from mizu_development import lifecycle, open_pages
 from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
 from mizu import object_waits, storage
 from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
@@ -237,7 +237,7 @@ class CompletionReopenTests(Fixture):
         self.assertIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
         opened = self.reopen(done)
         self.assertNotIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
-        for page in (self.store.page_open(), self.store.page_ready(role_name='worker', writer_roles=('worker',))):
+        for page in (self.store.page_open(), open_pages.page_ready(self.store, role_name='worker', writer_roles=('worker',))):
             row = next(i for i in page['items'] if i['id'] == target['id'])
             self.assertEqual(row['reason_preview'], opened['reason'])
         self.assertEqual(liveness(self.store, waiter['wait'], None, item=waiter)['state'], 'pending')

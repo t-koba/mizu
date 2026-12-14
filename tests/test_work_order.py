@@ -8,7 +8,7 @@ import sys
 
 from support import Fixture, ROOT, without_blocked_age
 from mizu import work_order as plan
-from mizu_development import work_review
+from mizu_development import open_pages, work_review
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, now, write_json
 from mizu_development.progress import PROGRESS_SIGNALS
@@ -133,7 +133,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(page, self.project.work_items.page_open(limit=1))
         all_ids = {row["id"] for row in self.project.work_items.page_open(limit=100)["items"]}
         off_page = (all_ids - {page["items"][0]["id"]}).pop()
-        ready = self.project.work_items.page_ready(limit=1, role_name="worker")
+        ready = open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")
         ctx = self.context("worker")
         original_prompt = json.loads(prompt_for(ctx))
         shown = original_prompt["work_order"]
@@ -145,7 +145,7 @@ class WorkOrderTests(Fixture):
         new_page, new_fingerprint = self.project.work_items.page_open_for_order(limit=1)
         self.assertEqual(page, new_page)
         self.assertNotEqual(fingerprint, new_fingerprint)
-        self.assertEqual(ready, self.project.work_items.page_ready(limit=1, role_name="worker"))
+        self.assertEqual(ready, open_pages.page_ready(self.project.work_items, limit=1, role_name="worker"))
         # An already-open unit keeps the exact generation and prompt projections.
         frozen_delta = json.loads(prompt_delta_for(ctx))
         self.assertEqual(frozen_delta["work_order"]["status"], "current")
@@ -165,7 +165,7 @@ class WorkOrderTests(Fixture):
                                            status="open", scope=prefix + " first", reason="scope")
         page, fingerprint = self.project.work_items.page_open_for_order(limit=1)
         self.assertTrue(page["items"][0]["scope_truncated"])
-        ready_signature = self.project.work_items.page_ready(limit=1, role_name="worker")["signature"]
+        ready_signature = open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")["signature"]
         ctx = self.context("worker")
         opening = json.loads(prompt_for(ctx))["work_order"]["opening_generation"]
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "reviewed",
@@ -178,7 +178,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(list(page), list(next_page))
         self.assertEqual([row["id"] for row in page["items"]], [row["id"] for row in next_page["items"]])
         self.assertNotEqual(fingerprint, next_fingerprint)
-        self.assertEqual(ready_signature, self.project.work_items.page_ready(limit=1, role_name="worker")["signature"])
+        self.assertEqual(ready_signature, open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")["signature"])
         fresh = self.context("worker")
         self.assertEqual(json.loads(prompt_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")
@@ -338,13 +338,13 @@ class WorkOrderTests(Fixture):
         from mizu.unit_prompts import prompt_for
         a = self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")["record"]["work_item"]
         b = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
-        before = [row["id"] for row in self.project.work_items.page_ready(limit=100, role_name="worker")["items"]]
+        before = [row["id"] for row in open_pages.page_ready(self.project.work_items, limit=100, role_name="worker")["items"]]
         ctx = self.context("worker")
         frozen = work_review.frozen_generation(ctx)
         # Plan order differs from ready order; ready order must not move.
         ctx.handle("work_order", {"items": [a["id"], b["id"]] if before[0] == b["id"] else [b["id"], a["id"]],
                                   "rationale": "explicit", "expected_rev": 0, "expected_generation": frozen})
-        after = [row["id"] for row in self.project.work_items.page_ready(limit=100, role_name="worker")["items"]]
+        after = [row["id"] for row in open_pages.page_ready(self.project.work_items, limit=100, role_name="worker")["items"]]
         self.assertEqual(before, after)
         stored = self.project.work_order_status()
         self.assertEqual(stored["items"], json.loads(prompt_for(self.context("worker")))["work_order"]["items"])
@@ -838,7 +838,7 @@ class CiRequestStateDisplayTests(Fixture):
         self.assertEqual([r["id"] for r in plain["items"]], [r["id"] for r in changed["items"]])
         # Ready rows carry no request state; the helper keeps its volatile-age contract.
         from mizu_development.work_review import _stable_ready_for_hash
-        ready = self.project.work_items.page_ready(limit=25, role_name="worker")
+        ready = open_pages.page_ready(self.project.work_items, limit=25, role_name="worker")
         from mizu_development.open_pages import ready_work_projection
         projection = ready_work_projection(ready)
         for row in projection["items"]:

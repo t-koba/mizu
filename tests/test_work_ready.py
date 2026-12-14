@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import Fixture
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -106,7 +107,7 @@ class WorkReadyProjectionTests(Fixture):
             self.item("open-two"),
         ]
         catalog = self.catalog(*items)
-        store_page = self.store.page_ready(limit=100, role_name="worker")
+        store_page = open_pages.page_ready(self.store, limit=100, role_name="worker")
         queue_all = work_ready.project_ready(
             catalog, role="role:worker", capacity_limit=10, limit=100)
         self.assertEqual({row["id"] for row in queue_all["items"]},

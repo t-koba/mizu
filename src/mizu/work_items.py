@@ -29,7 +29,7 @@ import stat
 from pathlib import Path
 
 from mizu_development import completion, creation, lifecycle, notices, ready_index, waits, work_rows
-from mizu_development.open_pages import BlockedSelection, ReadySelection
+from mizu_development.open_pages import BlockedSelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
@@ -870,66 +870,6 @@ class WorkItems:
         with lock(self.root / "locks" / "records.lock"):
             return self._page_open_impl(cursor=None, limit=limit, readonly=False,
                                         order_fingerprint=True)
-
-    def page_ready(self, *, limit=25, role_name=None, writer_roles=None) -> dict:
-        """Return open/doing work and blocked work needing replanning.
-
-        Same bounds, ordering, recovery, lock and fail-closed contract as
-        page_open. Filter before selection/counting, scanning the ledger with
-        O(limit) retained rows: blocked rows cannot hide ready work. ``signature``
-        is a fixed 64-hex fingerprint of the full eligible ID set and terminal
-        evidence and wait-resolution proof bindings (not just the selected page),
-        after role filtering. Delivery of newly resolved waits is through
-        durable native queue notices; this page carries no delivery receipts.
-        It is independent of scan order, other row metadata and limit, with
-        constant extra memory. It is change detection evidence, not authorization or a collision-free set proof. No state
-        transitions are performed. Held doing items and blocked
-        items keep their own paths. A held doing item with a registered wait
-        is ready only when that wait is due, impossible, absent or terminal;
-        pending, unknown and receipt-bound waits stay held. The
-        held-pending count is a display fact, not a signature input; without a
-        role name it is zero.
-        Held-open
-        ownership is also enforced at the transition boundary; other grant
-        authorization is checked by the caller. Satisfied generic waits re-enter
-        this page for reassessment, as do absent or confidently impossible
-        releasers; they never imply completion. Pending waits only their holder can release stay in the holder's page
-        as exact blocked rows with their wait and wait_liveness
-        (``self_resolvable`` witness), without satisfying the registered wait.
-        Sole-writer authority comes from writer_roles or the configured lookup.
-        CI holder-only readiness requires the independent requester grant and
-        fresh exact local absence evidence. Otherwise CI waits are ready
-        only from their validated terminal route, independent of event ack.
-        Unreadable
-        liveness (``unknown``) excludes only that blocked item and never
-        releases it; known ready rows are still returned with
-        ``coverage_complete`` false and a bounded ``unknown_blocked`` count,
-        so a zero total is not an exhaustive claim. Malformed ledger or
-        unsafe work-item state still fails closed.
-        """
-        with self._ready_selection(role_name, writer_roles) as selection:
-            return self._page_open_impl(cursor=None, limit=limit, readonly=False,
-                                        selection=selection)
-
-    def ready_admission(self, *, role_name=None, writer_roles=None) -> dict:
-        """Observe the exact ready set without building a display page."""
-        with self._ready_selection(role_name, writer_roles) as selection:
-            with self._ledger.read("items", locked=True) as db:
-                return selection.admission(db)
-
-    @contextlib.contextmanager
-    def _ready_selection(self, role_name, writer_roles):
-        if role_name is not None:
-            identifier(role_name)
-        # The adapter is slow and owns its timeout; gather its answers while
-        # other work-item I/O can still proceed, never under records.lock.
-        ci_unreachable = self._ci_unreachable_hints(role_name=role_name)
-        with lock(self.root / "locks" / "records.lock"):
-            if writer_roles is None and self.writer_roles_lookup is not None:
-                writer_roles = self.writer_roles_lookup()
-            yield ReadySelection(
-                self, role_name=role_name, writer_roles=writer_roles,
-                ci_unreachable=ci_unreachable)
 
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""

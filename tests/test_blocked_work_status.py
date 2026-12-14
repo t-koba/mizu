@@ -1,6 +1,7 @@
 """Blocked-work diagnostics are bounded observations, never ledger mutations."""
 import json
 
+from mizu_development import open_pages
 from support import Fixture
 from support import corrupt_history_record, history_message_path, history_record
 from mizu.runtime import prompt_for
@@ -22,8 +23,8 @@ class BlockedWorkStatusTests(Fixture):
         before = path.read_bytes()
         row = self.view()["items"][0]
         self.assertEqual((row["state"], row["reason"]), ("absent", "no_wait"))
-        self.assertEqual(store.page_ready(role_name="worker")["total"], 1)
-        self.assertEqual(store.page_ready(role_name="reviewer")["total"], 0)
+        self.assertEqual(open_pages.page_ready(store, role_name="worker")["total"], 1)
+        self.assertEqual(open_pages.page_ready(store, role_name="reviewer")["total"], 0)
         ready = json.loads(prompt_for(self.context()))["ready_work"]["items"][0]
         self.assertFalse(ready["wait_satisfied"])
         self.assertEqual(ready["wait_liveness"]["state"], "absent")

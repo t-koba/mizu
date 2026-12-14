@@ -14,6 +14,7 @@ from mizu.ledger import NAME as LEDGER_NAME
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS
 from mizu_development.waits import ci_wait_identity
+from mizu_development import open_pages
 from support import index_items
 from test_ci_waits import CiWaitFixture, SHA
 
@@ -93,7 +94,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
 
     def assert_pending(self):
         self.assertEqual(self.live()["state"], "pending")
-        self.assertEqual(self.store.page_ready(role_name="worker")["total"], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
 
     def plant_local_facts(self):
         vcs.inject_refs(self.project.root, {"published": OTHER, "other-published": SHA})
@@ -109,7 +110,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
             row = self.live()
             self.assertEqual((row["state"], row["reason"], row["wait_kind"]),
                              ("impossible", REASON, "ci"))
-            page = self.store.page_ready(role_name="worker")
+            page = open_pages.page_ready(self.store, role_name="worker")
             live = page["items"][0]["wait_liveness"]
             self.assertEqual((live["state"], live["reason"]), ("impossible", REASON))
             current = self.store.get(self.item["id"])
@@ -240,8 +241,8 @@ class UnreachableCiWaitTests(CiWaitFixture):
               patch.object(self.store, "_decode", counted_decode),
               patch.object(self.store, "_ci_unreachable_hints", counted_hints),
               self.answered("no", REASON) as query):
-            page = self.store.page_ready(role_name="worker")
-            other_role = self.store.page_ready(role_name="reviewer")
+            page = open_pages.page_ready(self.store, role_name="worker")
+            other_role = open_pages.page_ready(self.store, role_name="reviewer")
 
         self.assertEqual(hint_scans, [], "the hint pre-scan streamed the active index")
         self.assertEqual(sorted(hint_rows), sorted((self.item["id"], held["id"])),
@@ -336,7 +337,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         with patch("mizu.vcs.ci_reachable", side_effect=adapter):
             hints = self.store._ci_unreachable_hints(role_name="worker")
             self.assertEqual(hints.get(ci_wait_identity(held)), REASON)
-            page = self.store.page_ready(role_name="worker")
+            page = open_pages.page_ready(self.store, role_name="worker")
 
         by_id = {row["id"]: row for row in page["items"]}
         row = by_id[held["id"]]
@@ -410,7 +411,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
             row = self.live(item["id"])
             self.assertEqual((row["state"], row["reason"], row["wait_kind"]),
                              ("impossible", REASON, "publication_ci"))
-            ready = [r["id"] for r in self.store.page_ready(role_name="worker")["items"]]
+            ready = [r["id"] for r in open_pages.page_ready(self.store, role_name="worker")["items"]]
             self.assertIn(item["id"], ready)
         query.assert_called_with(self.store.ci_wait_settings(), SHA)
 
@@ -445,8 +446,10 @@ class UnreachableCiWaitTests(CiWaitFixture):
         with patch("mizu.vcs.ci_reachable", side_effect=adapter):
             row = self.live()  # unlocked diagnostic keeps the direct query
             self.assertEqual((row["state"], row["reason"]), ("impossible", REASON))
-            page = self.store.page_ready(role_name="worker")
-        self.assertGreaterEqual(len(probes), 2)
+            page = open_pages.page_ready(self.store, role_name="worker")
+            admission = open_pages.ready_admission(self.store, role_name="worker")
+        self.assertEqual(admission["signature"], page["signature"])
+        self.assertGreaterEqual(len(probes), 3)
         self.assertEqual(probes, [{"acquired": True}] * len(probes))
         live = page["items"][0]["wait_liveness"]
         self.assertEqual((live["state"], live["reason"]), ("impossible", REASON))

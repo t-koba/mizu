@@ -13,6 +13,7 @@ from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
 from mizu.runtime import (Engine, _progress_self_admits, prompt_for, should_run)
 from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
+from mizu_development import open_pages
 from mizu_development.waits import liveness as _live
 
 
@@ -48,13 +49,13 @@ class WriterWaitTests(Fixture):
         self.assertIs(projected['wait_satisfied'], False)
         # Holder visibility: the holder's page and the unscoped
         # read see it; other named roles do not.
-        self.assertEqual(store.page_ready()['total'], 1)
-        self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
+        self.assertEqual(open_pages.page_ready(store)['total'], 1)
+        self.assertEqual(open_pages.page_ready(store, role_name='reviewer')['total'], 0)
         # Bare stores deny published-content actionability without a subscription.
         from mizu.work_items import WorkItems
         bare = WorkItems(store.root, self.project.snapshots, self.project.ledger, queues=store.queues)
-        self.assertEqual(bare.page_ready(role_name='worker')['total'], 0)
-        self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 0)
+        self.assertEqual(open_pages.page_ready(bare, role_name='worker')['total'], 0)
+        self.assertEqual(open_pages.page_ready(bare, role_name='worker', writer_roles={'worker'})['total'], 0)
 
         self.assertIs(_writer_wait_liveness(self.project, self.role()), False)
         for outcome in ('wait', 'blocked'):
@@ -73,7 +74,7 @@ class WriterWaitTests(Fixture):
                 snapshot = self.project.snapshots.get()
                 self.assertIs(snapshot['progress']['ready_work'], True)
                 self.assertEqual(snapshot['progress']['ready_work_signature'],
-                                 store.page_ready(role_name='worker')['signature'])
+                                 open_pages.page_ready(store, role_name='worker')['signature'])
                 self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
                 self.assert_holder_ready(item)
 
@@ -86,7 +87,7 @@ class WriterWaitTests(Fixture):
             parent=snapshot['id'])
         self.project.snapshots.publish(snapshot)
         self.assertEqual(self.blocked_row(item)['state'], 'due')
-        self.assertEqual(store.page_ready(role_name='worker')['items'][0]['wait_liveness']['state'], 'due')
+        self.assertEqual(open_pages.page_ready(store, role_name='worker')['items'][0]['wait_liveness']['state'], 'due')
         self.assertEqual(store.get(item['id']), item)
 
     def test_independent_writer_prevents_holder_actionability(self):
@@ -101,7 +102,7 @@ class WriterWaitTests(Fixture):
                 self.assertIsNone(self.blocked_row(item)['self_resolvable'])
                 self.assertEqual(self.blocked_row(item)['state'], 'pending')
                 self.assertIs(_writer_wait_liveness(self.project, self.role()), True)
-                self.assertEqual(self.project.work_items.page_ready(role_name='worker')['total'], 0)
+                self.assertEqual(open_pages.page_ready(self.project.work_items, role_name='worker')['total'], 0)
                 self.assertEqual(self.project.work_items.get(item['id']), item)
 
     def blocked_row(self, item):
@@ -111,7 +112,7 @@ class WriterWaitTests(Fixture):
     def assert_holder_ready(self, item):
         """Holder-only waits stay exact blocked rows in the holder's ready set."""
         store = self.project.work_items
-        ready = store.page_ready(role_name='worker')
+        ready = open_pages.page_ready(store, role_name='worker')
         self.assertEqual(ready['total'], 1)
         row, = ready['items']
         self.assertEqual(row['id'], item['id'])
@@ -233,14 +234,14 @@ class WriterWaitTests(Fixture):
         self.assertEqual(live['self_resolvable'], 'sole_writer_code_change')
         blocked = self.block('blocked wait', {'kind': 'code_change'})
         with patch.object(store.snapshots, 'get', wraps=store.snapshots.get) as current:
-            self.assertEqual(store.page_ready(role_name='reviewer')['total'], 0)
+            self.assertEqual(open_pages.page_ready(store, role_name='reviewer')['total'], 0)
             current.assert_not_called()
-            page = store.page_ready(role_name='worker', writer_roles={'worker'})
+            page = open_pages.page_ready(store, role_name='worker', writer_roles={'worker'})
             self.assertEqual([row['id'] for row in page['items']], [blocked['id']])
             current.assert_called_once_with()
         opened = store.transition(item['id'], expected_rev=doing['rev'], actor='worker', status='open')
         self.assertIsNone(opened['wait'])
-        self.assertNotIn('wait_liveness', store.page_ready(role_name='worker', writer_roles=set())['items'][0])
+        self.assertNotIn('wait_liveness', open_pages.page_ready(store, role_name='worker', writer_roles=set())['items'][0])
 
     def test_holder_only_ci_requires_more_than_no_terminal_evidence(self):
         store = self.project.work_items
@@ -348,7 +349,7 @@ class WriterCiWaitTests(CiWaitFixture):
             self.assertTrue(self.context().handle("finish", args)["sealed"])
             self.block(key="own-unknown")
             ctx = self.context()
-            page = self.store.page_ready(role_name="worker")
+            page = open_pages.page_ready(self.store, role_name="worker")
             self.assertEqual(page["total"], 0)
             self.assertFalse(page["coverage_complete"])
             self.assertTrue(ctx.handle("finish", args)["sealed"])
@@ -435,10 +436,10 @@ class WriterParkingTests(Fixture):
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         snapshot = self.project.snapshots.get()
         self.assertIs(snapshot["progress"]["ready_work"], True)
-        signature = self.project.work_items.page_ready(role_name="worker")["signature"]
+        signature = open_pages.page_ready(self.project.work_items, role_name="worker")["signature"]
         self.assertEqual(snapshot["progress"]["ready_work_signature"], signature)
         self.assertNotIn('_earliest_deferred_until',
-                         self.project.work_items.page_ready(role_name="worker"))
+                         open_pages.page_ready(self.project.work_items, role_name="worker"))
         self.assertEqual(self.project.work_items.get(item["id"])["status"], "open")
         # The real input identity is recorded: the row is still shown, but an
         # unchanged set is not a fresh wake in either admission gate.
@@ -466,12 +467,12 @@ class WriterParkingTests(Fixture):
             self.assertEqual(self.project.work_items.get(row["id"])["status"], "open")
 
     def test_parked_ready_work_is_recorded_when_finish_probe_is_unreadable(self):
-        original = self.project.work_items.page_ready
+        original = open_pages.page_ready
         for outcome in ("wait", "blocked"):
             with self.subTest(outcome=outcome):
                 item = self.ready(f"probe-unreadable-{outcome}")
                 self.quiet_baseline()
-                signature = self.project.work_items.page_ready(role_name="worker")["signature"]
+                signature = open_pages.page_ready(self.project.work_items, role_name="worker")["signature"]
                 unreadable = []
                 def probe(*args, **kwargs):
                     if unreadable and kwargs.get("limit") == 1:
@@ -480,7 +481,7 @@ class WriterParkingTests(Fixture):
                 def finish(ctx, *_):
                     unreadable.append(True)
                     self.finish(ctx, outcome)
-                with patch.object(self.project.work_items, "page_ready", side_effect=probe):
+                with patch.object(open_pages, "page_ready", side_effect=probe):
                     engine = Engine(self.config, driver=ScriptDriver(finish))
                     result = engine.run(self.project, "worker")
                 self.assertEqual(result["status"], "completed")
@@ -497,7 +498,7 @@ class WriterParkingTests(Fixture):
         from mizu_development.progress import no_progress_recovery_due
         item = self.ready("repeated ready")
         self.quiet_baseline()
-        signature = self.project.work_items.page_ready(role_name="worker")["signature"]
+        signature = open_pages.page_ready(self.project.work_items, role_name="worker")["signature"]
         def finish_wait(ctx, *_):
             self.finish(ctx, "wait", state=ctx.snapshot["state"])
         engine = Engine(self.config, driver=ScriptDriver(finish_wait))
@@ -515,7 +516,7 @@ class WriterParkingTests(Fixture):
             self.assertEqual([row["id"] for row in
                               json.loads(prompt_for(self.context()))["ready_work"]["items"]],
                              [item["id"]])
-            self.assertEqual(self.project.work_items.page_ready(role_name="worker")["signature"],
+            self.assertEqual(open_pages.page_ready(self.project.work_items, role_name="worker")["signature"],
                              signature)
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
             self.assertFalse(_ready_work_observation(
@@ -561,7 +562,7 @@ class WriterParkingTests(Fixture):
         first = self.project.snapshots.get()
         self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
                                            status="blocked", wait=external_wait(self.project))
-        current = self.project.work_items.page_ready(role_name="worker")
+        current = open_pages.page_ready(self.project.work_items, role_name="worker")
         self.assertNotEqual(first["progress"]["ready_work_signature"], current["signature"])
         self.assertFalse(should_run(self.project, first, role_name="worker"))
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"], "no-event")
@@ -575,7 +576,7 @@ class WriterParkingTests(Fixture):
         item = store.transition(self.ready("pending dependency")["id"], expected_rev=1,
                                 actor="worker", status="blocked", wait=external_wait(self.project))
         self.quiet_baseline()
-        before = store.page_ready(role_name="worker")
+        before = open_pages.page_ready(store, role_name="worker")
         self.assertEqual(before["total"], 0)
         self.assertNotIn("_earliest_deferred_until", before)
         openings = []
@@ -673,17 +674,17 @@ class WriterParkingTests(Fixture):
 
     def test_unknown_incomplete_truncated_and_unreadable_inventory_record_unknown(self):
         store = self.project.work_items
-        page = store.page_ready(role_name="worker")
+        page = open_pages.page_ready(store, role_name="worker")
         for bad in ({**page, "coverage_complete": False},
                     {**page, "truncated": True}, {**page, "total": None},
                     {**page, "items": [], "total": 1}, {**page, "signature": None}, {}):
-            with self.subTest(page=bad), patch.object(store, "page_ready", return_value=bad):
+            with self.subTest(page=bad), patch.object(open_pages, "page_ready", return_value=bad):
                 ctx = self.context()
                 self.assertTrue(self.finish(ctx)["sealed"])
                 self.assertIsNone(ctx.finish_ready_work)
                 self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
         for error in (Denied, Busy, LimitExceeded, OSError):
-            with self.subTest(error=error), patch.object(store, "page_ready", side_effect=error("fixture")):
+            with self.subTest(error=error), patch.object(open_pages, "page_ready", side_effect=error("fixture")):
                 ctx = self.context()
                 self.assertTrue(self.finish(ctx)["sealed"])
                 self.assertIsNone(ctx.finish_ready_work)
@@ -722,7 +723,7 @@ class WriterParkingTests(Fixture):
         self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
         self.ready("historical ready")
         base = self.project.snapshots.get()
-        signature = self.project.work_items.page_ready(role_name="worker")["signature"]
+        signature = open_pages.page_ready(self.project.work_items, role_name="worker")["signature"]
         for schema, kind, reason in (
                 (6, "ci", "ready_work_with_pending_structured_wait"),
                 (7, None, "ready_work_without_proven_structured_wait")):

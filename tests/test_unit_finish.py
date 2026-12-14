@@ -9,6 +9,7 @@ from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
 from mizu_development.progress import progress_projection, validate_progress
 from mizu.engine_run import finish_progress
+from mizu_development import open_pages
 from support import Fixture, ScriptDriver
 
 HANDOFF_REFUSAL = "Next-step handoff unavailable:"
@@ -217,20 +218,20 @@ class UnitFinishTests(Fixture):
     def test_writer_without_seal_facts_uses_only_a_presence_probe(self):
         ctx = self.context()
         store = self.project.work_items
-        with patch.object(store, "page_ready", return_value={"items": [{}]}) as probe:
+        with patch.object(open_pages, "page_ready", return_value={"items": [{}]}) as probe:
             progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
                                        captured=ctx.snapshot)
-        probe.assert_called_once_with(limit=1, role_name="worker")
+        probe.assert_called_once_with(store, limit=1, role_name="worker")
         self.assertIs(progress["ready_work"], True)
         self.assertEqual(progress["schema"], 3)
 
     def test_malformed_page_bounds_leave_inventory_unknown(self):
         store = self.project.work_items
-        page = store.page_ready(role_name="worker")
+        page = open_pages.page_ready(store, role_name="worker")
         for field, value in (("truncated", 0), ("overflow_count", False), ("overflow_count", 0.0)):
             with self.subTest(field=field, value=value):
                 ctx = self.context()
-                with patch.object(store, "page_ready", return_value={**page, field: value}):
+                with patch.object(open_pages, "page_ready", return_value={**page, field: value}):
                     ctx._op_finish({"outcome": "wait", "summary": "Incomplete inventory",
                                     "state": "Waiting"})
                 self.assertIsNone(ctx.finish_ready_work)
@@ -238,10 +239,7 @@ class UnitFinishTests(Fixture):
 
     def test_evidence_gap_records_unknown_fact_without_refusing(self):
         self.ready()
-        def unavailable(*, limit=25, role_name=None, **kwargs):
-            raise OSError("unreadable inventory")
-
-        with patch.object(self.project.work_items, "page_ready", side_effect=unavailable):
+        with patch.object(open_pages, "page_ready", side_effect=OSError("unreadable inventory")):
             ctx = self.context()
             self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Inventory unavailable",
                                              "state": "Waiting without a ready verdict"}),

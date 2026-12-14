@@ -12,6 +12,7 @@ from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
+from mizu_development import open_pages
 from support import DevelopmentWorkFixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -792,7 +793,7 @@ class KernelStoreParityTests(ReadyQueueCase):
             views.append(self.view_for_catalog(target["id"]))
         catalog = self.catalog(views)
 
-        stored = store.page_ready(limit=10, role_name="worker")
+        stored = open_pages.page_ready(store, limit=10, role_name="worker")
         projected = self.ready(catalog)
         expected = ([(waiter["id"], "blocked")] if terminal else
                     [(target["id"], "open")])
@@ -835,7 +836,7 @@ class KernelStoreParityTests(ReadyQueueCase):
             views.append(self.view_for_catalog(final["id"]))
         catalog = self.catalog(views)
 
-        stored = store.page_ready(limit=10, role_name="worker")
+        stored = open_pages.page_ready(store, limit=10, role_name="worker")
         projected = self.ready(catalog)
         expected = ([(middle["id"], "blocked")] if terminal else
                     [(final["id"], "open")])
@@ -877,7 +878,7 @@ class KernelStoreParityTests(ReadyQueueCase):
                                 self.view_for_catalog(future["id"]),
                                 self.view_for_catalog(opening["id"])])
 
-        stored = store.page_ready(limit=10, role_name="worker")
+        stored = open_pages.page_ready(store, limit=10, role_name="worker")
         projected = self.ready(catalog, capacity_limit=10)
         self.assert_pages(stored, projected,
                           [(waiter["id"], "doing"), (opening["id"], "open")],

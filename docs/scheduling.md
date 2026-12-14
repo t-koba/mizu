@@ -130,11 +130,11 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 
-On a current index, `ready_admission(role_name=...)` seeks counts and modular
+On a current index, `open_pages.ready_admission(store, role_name=...)` seeks counts and modular
 sums for unheld open and held open/doing work without waits. For published
 waits it splits visible totals by status, holder and kind with one matching
 baseline lookup per group, sampling the head only for valid groups. As on
-`page_ready`, a matching field suffices for pending; due requires both fields.
+`open_pages.page_ready`, a matching field suffices for pending; due requires both fields.
 Malformed waits (including invalid smoke pins) are unknown. The unnamed view
 includes all no-wait buckets and only blocked waits. Partial indexes leave
 only other waits for per-row evaluation. Items schema 11 maintains aggregates
@@ -142,7 +142,7 @@ with each row, removing empty buckets; audit checks replay and repair rebuilds
 them. CI reachability separately stages visible CI wait identities
 and requests outside the record lock, retaining hints for the locked read.
 
-Tool, prompt and finish pages still use the full `page_ready` scan.
+Tool, prompt and finish pages still use the full `open_pages.page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer finish records store it in progress schema 8,
 retaining the schema-3 signature; schema-4/5 resolution-delivery receipts remain readable history but new records carry no delivery fields; observer
@@ -233,7 +233,7 @@ first handoff after a long wait. A malformed step or unavailable parent fails
 closed. This reads at most one parent, adds no store or task lifecycle, and
 never changes WorkItems eligibility or any wait/event routing.
 
-At finish, a writer reads the role-scoped `page_ready` inventory under its
+At finish, a writer reads the role-scoped `open_pages.page_ready` inventory under its
 100-row API bound. The full rows and inventory fingerprint are stored as raw
 progress facts when coverage is complete; overflow, truncation or unavailable
 evidence is recorded as unknown. Ready work and unchanged progress never block
@@ -474,7 +474,7 @@ and do not remove readiness or cause a new ready-set wake. Re-evaluation neither
 imports acceptance nor closes work automatically; terminal evidence is input
 for the holder, not completion authority (`wait_satisfied` remains false).
 
-The store's internal `page_ready(limit=..., role_name=...)` shares the
+The policy `open_pages.page_ready(store, limit=..., role_name=...)` shares the
 open-page validation, recovery and locking contract. It filters before bounded selection across the
 ledger, so blocked or other-holder rows cannot hide later eligible work.
 Omitting `role_name` retains the aggregate page used by prompt diagnostics;

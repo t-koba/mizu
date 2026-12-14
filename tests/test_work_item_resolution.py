@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from mizu_development import lifecycle
+from mizu_development import lifecycle, open_pages
 from support import (Fixture, ScriptDriver, bind_delivery, corrupt_history_record, forget_ledger,
                      history_message, history_message_path, history_record, index_items)
 from mizu import queue_facts, work_order
@@ -327,9 +327,9 @@ class WaitResolutionTests(Fixture):
         path.write_text(policy + 'register = true\n')
         self.project.refresh_settings()
         item = self.block()
-        self.assertEqual(self.store.page_ready(role_name='worker', writer_roles={'worker'})['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='worker', writer_roles={'worker'})['total'], 0)
         self.snapshot()
-        self.assertEqual(self.store.page_ready(role_name='worker')['total'], 1)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['total'], 1)
         with patch.object(self.store, '_decode', wraps=self.store._decode) as decode:
             self.assertEqual(self.reconcile(), 0)
             override = {'published_content_change': {'reopen': True}}
@@ -359,13 +359,13 @@ class WaitResolutionTests(Fixture):
         before = self.snapshot()
         identity = self.block('identity', 'snapshot_identity')
         self.assertEqual(identity['wait'], {'kind': 'snapshot_identity', 'snapshot_id': before['id']})
-        ready, = self.store.page_ready(role_name='worker', writer_roles={'worker'})['items']
+        ready, = open_pages.page_ready(self.store, role_name='worker', writer_roles={'worker'})['items']
         self.assertEqual(ready['wait_liveness']['self_resolvable'], 'sole_writer_snapshot_identity')
         content = self.block()
         after = self.snapshot()
         self.assertNotEqual(before['id'], after['id'])
         self.assertEqual(before['code_digest'], after['code_digest'])
-        ready, = self.store.page_ready(role_name='worker', writer_roles=set())['items']
+        ready, = open_pages.page_ready(self.store, role_name='worker', writer_roles=set())['items']
         self.assertEqual(ready['id'], identity['id'])
         self.assertEqual(self.reconcile(), 1)
         self.assertEqual(self.store.get(content['id']), content)
@@ -485,7 +485,7 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         before = {rev: history_message_path(self.project, item['id'], rev).read_bytes()
                   for rev in range(1, item['rev'] + 1)}
-        self.store.page_ready(role_name='worker')
+        open_pages.page_ready(self.store, role_name='worker')
         self.store.page_open()
         self.store.page_open_readonly()
         prompt_for(self.context())
@@ -543,13 +543,13 @@ class WaitResolutionTests(Fixture):
             'record']['work_item']
         item = self.block(kind='publication_ci')
         self.receipt(self.snapshot())
-        page = self.store.page_ready(role_name='worker', limit=1)
+        page = open_pages.page_ready(self.store, role_name='worker', limit=1)
         self.assertEqual(page['total'], 1)
         self.assertEqual(page['items'][0]['id'], filler['id'])
         parked = self.parked(page['signature'])
         self.assertTrue(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
-        page = self.store.page_ready(role_name='worker', limit=1)
+        page = open_pages.page_ready(self.store, role_name='worker', limit=1)
         self.assertEqual(page['items'][0]['id'], filler['id'])
         self.assertEqual(page['total'], 2)
         self.assertTrue(queue_facts.due(self.project, 'worker'))
@@ -559,7 +559,7 @@ class WaitResolutionTests(Fixture):
         self.store.create(actor='worker', idempotency_key='unrelated-open',
                           title='Unrelated open work')
         self.block('other-holder', actor='reviewer')
-        parked = self.parked(self.store.page_ready(role_name='worker')['signature'],
+        parked = self.parked(open_pages.page_ready(self.store, role_name='worker')['signature'],
                              outcome='wait')
         with patch.object(self.store, '_decode', wraps=self.store._decode) as decode:
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
@@ -568,7 +568,7 @@ class WaitResolutionTests(Fixture):
     def test_daemon_unproven_wait_and_reconciliation_failure_preserve_other_wakes(self):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
-        parked = self.parked(self.store.page_ready(role_name='worker')['signature'],
+        parked = self.parked(open_pages.page_ready(self.store, role_name='worker')['signature'],
                              outcome='wait')
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
@@ -638,7 +638,7 @@ class WaitResolutionTests(Fixture):
         from mizu.runtime import should_run
         item = self.block(kind='publication_ci')
         self.receipt(self.snapshot())
-        parked = self.parked(self.store.page_ready(role_name='worker')['signature'])
+        parked = self.parked(open_pages.page_ready(self.store, role_name='worker')['signature'])
         original = self.config.roles['worker']
         for missing in ('work_order', 'work_items_transition', 'queues'):
             self.config.roles['worker'] = dataclasses.replace(original, capabilities=tuple(
@@ -692,8 +692,8 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
-        self.assertEqual(self.store.page_ready(role_name='reviewer')['total'], 0)
-        self.assertEqual(self.store.page_ready(role_name='worker')['items'][0]['holder'], 'worker')
+        self.assertEqual(open_pages.page_ready(self.store, role_name='reviewer')['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['items'][0]['holder'], 'worker')
         for status in ('open', 'doing', 'blocked', 'dropped'):
             with self.subTest(status=status), self.assertRaises(Denied):
                 self.store.transition(item['id'], expected_rev=opened['rev'], status=status,
@@ -702,7 +702,7 @@ class WaitResolutionTests(Fixture):
         self.assertNotIn('wait_resolution', doing)
         released = self.store.transition(item['id'], expected_rev=doing['rev'], status='open', actor='worker')
         self.assertIsNone(released['holder'])
-        self.assertEqual(self.store.page_ready(role_name='reviewer')['total'], 1)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='reviewer')['total'], 1)
 
     def test_holder_can_explicitly_release_held_open_without_a_scope_change(self):
         item = self.block()
@@ -714,7 +714,7 @@ class WaitResolutionTests(Fixture):
         self.assertIsNone(released['holder'])
         self.assertNotIn('wait_resolution', released)
         self.assertEqual(released['scope'], item['scope'])
-        self.assertEqual(self.store.page_ready(role_name='reviewer')['total'], 1)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='reviewer')['total'], 1)
 
     def test_reconciliation_bound_and_current_role_only(self):
         items = [self.block(str(n)) for n in range(3)]
@@ -738,7 +738,7 @@ class WaitResolutionTests(Fixture):
                 self.reconcile()
                 current.assert_called_once_with()
                 current.reset_mock()
-                self.store.page_ready(role_name='worker')
+                open_pages.page_ready(self.store, role_name='worker')
                 current.assert_called_once_with()
         changed = self.snapshot('changed')
         self.reconcile()
@@ -756,7 +756,7 @@ class WaitResolutionTests(Fixture):
         pending_ids = {row['id'] for row in pending}
         # Supersession is not a terminal CI result and is absent from ready pages.
         if kind == 'publication_ci':
-            self.assertNotIn(item['id'], {row['id'] for row in self.store.page_ready()['items']})
+            self.assertNotIn(item['id'], {row['id'] for row in open_pages.page_ready(self.store)['items']})
         real_candidates = self.store.__class__.current_items
 
         def pending_first(**filters):
@@ -1087,7 +1087,7 @@ class WaitResolutionTests(Fixture):
             'publication_id': receipt['publication_id'], 'receipt_digest': digest(canonical(receipt))})
         self.assertEqual(opened['wait_resolution']['kind'], 'superseded')
         # Replay refuses a changed exact receipt even after warming projections.
-        self.store.page_ready(role_name='worker')
+        open_pages.page_ready(self.store, role_name='worker')
         path = self.project.root / 'evidence/publications' / f"{receipt['publication_id']}.receipt.json"
         raw = path.read_bytes()
         path.write_text('{}')

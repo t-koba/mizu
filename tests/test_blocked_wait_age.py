@@ -4,6 +4,7 @@ import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import external_wait, Fixture
 from mizu.errors import Denied
 from support import corrupt_history_record, history_record
@@ -49,18 +50,18 @@ class BlockedWaitAgeTests(Fixture):
             self.assertEqual(item["blocked_since"], start)
             # Holder-only work stays an exact blocked row in the ready set, including
             # in the unscoped ready read.
-            self.assertEqual(self.store.page_ready()["total"], 1)
+            self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
         with clock(10**9):
             live = self.store.blocked_liveness_readonly()["items"][0]
             self.assertEqual((live["state"], live["reason"]), ("pending", "condition_pending"))
             self.assertEqual(live["blocked_age_seconds"], 10**9)
-            row, = self.store.page_ready(role_name="worker")["items"]
+            row, = open_pages.page_ready(self.store, role_name="worker")["items"]
             self.assertEqual(row["status"], "blocked")
             self.assertEqual(row["wait"], item["wait"])
             self.assertEqual(row["blocked_since"], start)
             self.assertEqual(row["blocked_age_seconds"], 10**9)
             self.assertEqual(row["wait_liveness"]["state"], "pending")
-            self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
             self.assertEqual(self.store.get(item["id"]), item)
             item = self.change(item, "doing")
             item = self.change(item, "blocked", wait=CODE)
@@ -70,7 +71,7 @@ class BlockedWaitAgeTests(Fixture):
         with clock(10**9 + 1) as reopened:
             item = self.change(item, "blocked", wait=CODE)
             self.assertEqual(item["blocked_since"], reopened)
-            self.assertEqual(self.store.page_ready()["total"], 1)
+            self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
 
     def test_exact_code_change_releases_even_an_ancient_wait(self):
         baseline = self.project.snapshots.get()["code_digest"]
@@ -79,7 +80,7 @@ class BlockedWaitAgeTests(Fixture):
         self.assertEqual(item["wait"]["digest"], baseline)
         changed = {"id": "e" * 64, "code_digest": "f" * 64}
         with clock(10**9), patch.object(self.store.snapshots, "get", return_value=changed):
-            live = self.store.page_ready(role_name="worker")["items"][0]["wait_liveness"]
+            live = open_pages.page_ready(self.store, role_name="worker")["items"][0]["wait_liveness"]
             self.assertEqual(live["state"], "due")
             doing = self.change(item, "doing")
             self.assertEqual(doing["status"], "doing")
@@ -92,7 +93,7 @@ class BlockedWaitAgeTests(Fixture):
         with clock(10**9), patch.object(self.store.snapshots, "get", return_value={"code_digest": baseline}):
             item = self.change(item, "blocked", wait=external_wait(self.project))
             self.assertEqual(item["blocked_since"], start)
-            self.assertEqual(self.store.page_ready()["total"], 0)
+            self.assertEqual(open_pages.page_ready(self.store)["total"], 0)
 
     def test_clock_rollback_clamps_age(self):
         with clock(0):
@@ -172,7 +173,7 @@ class BlockedWaitAgeTests(Fixture):
             live = next(row for row in self.store.blocked_liveness_readonly()["items"] if row["id"] == item["id"])
             self.assertEqual(live["state"], "unknown")
             self.assertEqual(live["blocked_age_seconds"], 10**9)
-            page = self.store.page_ready(role_name="worker")
+            page = open_pages.page_ready(self.store, role_name="worker")
             self.assertEqual((page["total"], page["unknown_blocked"]), (0, 1))
             self.assertEqual(self.store.get(item["id"]), item)
             item = self.change(item, "doing")

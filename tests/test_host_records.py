@@ -1,5 +1,6 @@
 """Declared policy and fake host publisher route; no actual publisher integration."""
 import dataclasses
+from mizu_development import open_pages
 import json
 from unittest.mock import patch
 
@@ -119,9 +120,9 @@ class HostRecordTests(CiWaitFixture):
         # Acknowledgement retires the event wake, not the blocked work item;
         # ready work alone does not wake a writer.
         self.assertFalse(should_run(self.project, snap, role_name='worker'))
-        ready = self.store.page_ready(role_name='worker')
+        ready = open_pages.page_ready(self.store, role_name='worker')
         self.assertEqual(ready['items'][0]['wait_liveness']['outcome'], 'refused')
-        self.assertEqual(self.store.page_ready(role_name='reviewer')['total'], 0)
+        self.assertEqual(open_pages.page_ready(self.store, role_name='reviewer')['total'], 0)
         self.assertEqual(self.store.get(item['id']), item)
         second = self.block('another-wait')
         self.assertEqual(ci_waits.pending(self.store, 'worker')[0]['work_item'], second['id'])
@@ -265,7 +266,7 @@ class HostRecordTests(CiWaitFixture):
                 patch.object(self.store, 'record_kinds', kinds), \
                 patch('mizu.host_records.touch_directory') as wake_hint:
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
-            self.assertEqual(self.store.page_ready(role_name='worker')['total'], 0)
+            self.assertEqual(open_pages.page_ready(self.store, role_name='worker')['total'], 0)
             self.write()
             wake_hint.assert_not_called()
         context = self.delivery_context()

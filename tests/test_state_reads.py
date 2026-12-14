@@ -4,6 +4,7 @@ import dataclasses
 import json
 from unittest.mock import patch
 
+from mizu_development import open_pages
 from support import Fixture, corrupt_history_record, forget_ledger
 from mizu import report
 from mizu.errors import Denied
@@ -59,12 +60,12 @@ class StateReadTests(Fixture):
 
     def test_ready_dispatch_checks_grant_and_uses_authenticated_role(self):
         store = self.project.work_items
-        with patch.object(store, "page_ready", wraps=store.page_ready) as page:
+        with patch.object(open_pages, "page_ready", wraps=open_pages.page_ready) as page:
             with self.assertRaisesRegex(Denied, "requires a work capability"):
                 self.reader(capabilities=()).dispatch("ready_work_read", {})
             page.assert_not_called()
             self.reader(capabilities=("work_items_read",)).dispatch("ready_work_read", {})
-            page.assert_called_once_with(limit=25, role_name="worker")
+            page.assert_called_once_with(store, limit=25, role_name="worker")
 
     def test_excluded_full_and_delta_still_allow_bounded_ready_read(self):
         ctx = self.reader()
@@ -123,10 +124,10 @@ class StateReadTests(Fixture):
         self.project.prepare_queues("worker")
         before = self.state_files()
         stored = self.project.work_items.get(reopened)
-        with patch.object(self.project.work_items, "page_ready",
-                          wraps=self.project.work_items.page_ready) as read:
+        with patch.object(open_pages, "page_ready",
+                          wraps=open_pages.page_ready) as read:
             page = ctx.handle("ready_work_read", {})
-        read.assert_called_once_with(limit=25, role_name="worker")
+        read.assert_called_once_with(self.project.work_items, limit=25, role_name="worker")
         row = next(row for row in page["items"] if row["id"] == reopened)
         self.assertEqual((row["status"], row["rev"], row["holder"], row["wait_resolution"]),
                          ("open", stored["rev"], "worker", stored["wait_resolution"]))
@@ -201,18 +202,18 @@ class StateReadTests(Fixture):
 
     def test_ready_failure_and_incomplete_coverage_never_claim_exhaustive_empty(self):
         ctx = self.reader()
-        with patch.object(self.project.work_items, "page_ready", side_effect=Denied("corrupt ledger")):
+        with patch.object(open_pages, "page_ready", side_effect=Denied("corrupt ledger")):
             with self.assertRaisesRegex(Denied, "corrupt ledger"):
                 ctx.handle("ready_work_read", {})
-        raw = self.project.work_items.page_ready(role_name="worker")
+        raw = open_pages.page_ready(self.project.work_items, role_name="worker")
         raw.update(coverage_complete=False, unknown_blocked=1)
-        with patch.object(self.project.work_items, "page_ready", return_value=raw):
+        with patch.object(open_pages, "page_ready", return_value=raw):
             page = ctx.handle("ready_work_read", {})
         self.assertEqual(page["total"], 0)
         self.assertFalse(page["coverage_complete"])
         self.assertEqual(page["unknown_blocked"], 1)
         raw["unknown_blocked"] = -1
-        with patch.object(self.project.work_items, "page_ready", return_value=raw):
+        with patch.object(open_pages, "page_ready", return_value=raw):
             with self.assertRaises(Denied):
                 ctx.handle("ready_work_read", {})
 

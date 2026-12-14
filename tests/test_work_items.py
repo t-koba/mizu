@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from mizu_development import lifecycle
+from mizu_development import lifecycle, open_pages
 from support import (Fixture, corrupt_history_body, corrupt_history_record, forget_ledger,
                      history_message, history_message_path, history_ordinals, history_record,
                      remove_history_message)
@@ -57,7 +57,8 @@ class WorkItemTests(Fixture):
 
     def status_readers(self):
         return (self.store.count_open, self.store.count_open_readonly,
-                self.store.page_open, self.store.page_open_readonly, self.store.page_ready,
+                self.store.page_open, self.store.page_open_readonly,
+                lambda: open_pages.page_ready(self.store),
                 self.store.blocked_liveness_readonly, self.store.page_open_for_order)
 
     def test_nonterminal_revision_bumps_watched_directory_mtime(self):
