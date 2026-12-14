@@ -224,18 +224,15 @@ def require_wake(project, name, recipient):
                      "queues prompt section and queue wake")
 
 
-def receipt_routes(project, resolutions, report):
+def receipt_routes(project, resolutions):
     from . import wait_resolutions
     if not resolutions:
         routes = notice_queues(project.work_items)
         if not routes:
             raise Denied("Configure work-notice queues first")
-        if not report:
-            for name, decl in routes.items():
-                for actor in decl.wake:
-                    recipient = actor.removeprefix("role:")
-                    if recipient in project.roles:
-                        require_wake(project, name, recipient)
+        # Wake reachability is validated per matched route in receipt_messages,
+        # so unrelated assigned routes without a matching head never block the
+        # stopped backfill.
         return routes
     routes = resolution_queues(project.work_items.queues)
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}

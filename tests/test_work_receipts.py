@@ -269,6 +269,29 @@ class ReceiptTests(Fixture):
         self.assertEqual(plan, dict(messages=1, acknowledgements=1, legacy_receipts=1))
         self.assertEqual(self.cli("--apply")["migrated"], plan)
 
+    def test_assigned_unrelated_builder_needs_no_wake_unless_matching(self):
+        self.add_builder(self.fragment.split("[queues.terminal_acks]")[0])
+        settings = self.base / "project.toml"
+        settings.write_text(settings.read_text().replace(
+            'roles = ["worker", "searcher", "reviewer", "reporter", "consult"]',
+            'roles = ["worker", "searcher", "reviewer", "reporter", "consult", "builder"]'))
+        self.file.write_text(self.file.read_text()
+                             + '\n[roles.builder.context_sections]\nexclude = ["queues"]\n')
+        self.assertIn("builder", Project(load(self.file), self.project.name, read_only=True).roles)
+        self.receipt(self.drop())
+        # Assigned but unreachable builder route matches no head, so both
+        # preview and apply backfill only the worker head.
+        plan = self.cli()["planned"]
+        self.assertEqual(plan, dict(messages=1, acknowledgements=1, legacy_receipts=1))
+        self.assertEqual(self.cli("--apply")["migrated"], plan)
+        # A later builder head matches the unreachable route, so preview and
+        # apply must refuse before any backfill without consuming the new head.
+        self.drop("b", "builder")
+        before = self.tree()
+        self.cli(error="Cannot wake builder")
+        self.cli("--apply", error="Cannot wake builder")
+        self.assertEqual(self.tree(), before)
+
     def test_resolution_routes_are_project_specific(self):
         from mizu.project import initialize
         self.resolutions(1)
@@ -310,10 +333,15 @@ class ReceiptTests(Fixture):
         self.drop("c", "reviewer")
         config = self.file.read_text()
         self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
-        self.cli(error="queue wake")
+        # A head that matches no route needs no wake: only the reviewer head
+        # exists, so preview and apply succeed with nothing to backfill.
+        self.assertEqual(self.cli()["planned"],
+                         dict(messages=0, acknowledgements=0, legacy_receipts=0))
+        self.assertTrue(self.cli("--apply")["verified"])
         worker_head = self.drop()
         mid, _ = message_for(self.native, QUEUE, worker_head)
         before = self.tree()
+        self.cli(error="queue wake")
         self.cli("--apply", error="queue wake")
         self.assertEqual(self.tree(), before)
         self.assertIsNone(self.queues._message_by_id(mid))
