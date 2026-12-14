@@ -3,13 +3,8 @@
 The plan records only the writer's ordered unique actionable work-item IDs
 plus a bounded short rationale and the exact semantic input generation
 reviewed. WorkItems stays authoritative for status, scope and evidence; no
-field here duplicates them. The generation binds semantic inputs captured
-for the unit opening: goal digest, exact bounded open-work page, bounded
-ready-work display (without volatile ages) plus the full actionable inventory
-signature and a full open-inventory scope fingerprint, the bounded CI-failure
-projection (when granted), and the dispatch-frozen actionable inputs (queue
-facts and CI waits). It is captured once per unit so arrivals after opening are not retroactively
-treated as reviewed.
+field here duplicates them. Development policy captures the generation
+once per opening so later arrivals are never treated as reviewed.
 A change in the configured actionable-input set -- including a queue message
 disappearing after acknowledgement -- is a semantic input-set change and
 may legitimately make the next unit's order review_due; there is no
@@ -27,8 +22,8 @@ import stat
 from pathlib import Path
 
 from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, now, safe_read, write_json
-from mizu_development import open_pages, work_rows
+from .fs import canonical, identifier, now, safe_read, write_json
+from mizu_development import work_review
 from mizu_development.creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
@@ -86,12 +81,6 @@ def _validate_rationale(value) -> str:
     return value
 
 
-def _validate_generation(value) -> str:
-    if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
-        raise Denied("Invalid work-order generation")
-    return value
-
-
 def _validate_rev(value) -> int:
     if type(value) is not int or value < 0:
         raise Denied("Work-order revision must be a non-negative integer")
@@ -122,7 +111,7 @@ def _read_record(project_root: Path, name: str) -> dict:
     identifier(record["actor"])
     _validate_items(record["items"])
     _validate_rationale(record["rationale"])
-    _validate_generation(record["generation"])
+    work_review.validate_generation(record["generation"])
     if datetime.datetime.fromisoformat(record["updated_at"]).tzinfo is None:
         raise Denied("Invalid work-order timestamp")
     if len(canonical(record)) > MAX_WORK_ORDER_BYTES:
@@ -147,240 +136,6 @@ def _read_stored(project_root: Path) -> dict:
         return {"status": "unavailable", "rev": None, "record": None}
 
 
-def _stable_ready_for_hash(ready_work) -> dict:
-    """Stable ready display without volatile age indicators."""
-    if not isinstance(ready_work, dict) or not isinstance(ready_work.get("items"), list):
-        raise Denied("Invalid ready-work projection")
-    items = ready_work.get("items")
-    stable_items = []
-    for row in items:
-        if not isinstance(row, dict):
-            raise Denied("Invalid ready-work row")
-        stable_row = {k: v for k, v in row.items()
-                      if k not in {"age_seconds", "doing_age_seconds"}}
-        wait_liveness = stable_row.get("wait_liveness")
-        if isinstance(wait_liveness, dict) and "blocked_age_seconds" in wait_liveness:
-            stable_row["wait_liveness"] = {k: v for k, v in wait_liveness.items()
-                                            if k != "blocked_age_seconds"}
-        stable_items.append(stable_row)
-    stable = dict(ready_work)
-    stable["items"] = stable_items
-    # Signature lives separately; display never carries it.
-    stable.pop("signature", None)
-    if not isinstance(stable.get("total"), int):
-        raise Denied("Invalid ready-work projection")
-    if type(stable.get("unknown_blocked")) is not int or stable["unknown_blocked"] < 0:
-        raise Denied("Invalid ready-work unknown count")
-    if type(stable.get("coverage_complete")) is not bool:
-        raise Denied("Invalid ready-work coverage")
-    return stable
-
-
-def _stable_open_for_hash(open_work_items) -> dict:
-    """Keep hold age visibility out of the durable work generation."""
-    if not isinstance(open_work_items, dict) or not isinstance(open_work_items.get("items"), list):
-        raise Denied("Invalid open-work page")
-    stable = dict(open_work_items)
-    stable["items"] = []
-    for row in open_work_items["items"]:
-        if not isinstance(row, dict):
-            raise Denied("Invalid open-work row")
-        stable["items"].append({k: v for k, v in row.items()
-                                if k not in {"doing_age_seconds", "blocked_age_seconds"}})
-    return stable
-
-
-def generation_from_captured(*, goal_digest, open_work_items, ready_work,
-                             ready_signature, order_inventory, queues,
-                             ci_current_summary, wait_events) -> str:
-    """Hash the captured prompt projections and full scope fingerprint.
-
-    The prompt projections are captured for this unit (goal pin, bounded
-    open page, ready display and inventory signature, queue facts, current
-    configured-subject CI aggregates (independent of grants, prompt sections
-    and wake delivery), and dispatch-frozen event arrays including CI waits).
-    The separate constant-size scope fingerprint covers the full open
-    inventory, not just the visible page. Volatile ready ages are stripped so
-    wall time alone never moves the generation. Any malformed input raises
-    Denied for the caller to map to ``unavailable``.
-    """
-    _validate_generation(goal_digest)
-    if (not isinstance(open_work_items, dict)
-            or not isinstance(open_work_items.get("items"), list)
-            or not isinstance(open_work_items.get("total"), int)):
-        raise Denied("Invalid open-work page")
-    if not isinstance(ready_signature, str) or DIGEST.fullmatch(ready_signature) is None:
-        raise Denied("Invalid ready signature")
-    _validate_generation(order_inventory)
-    stable_open = _stable_open_for_hash(open_work_items)
-    stable_ready = _stable_ready_for_hash(ready_work)
-    from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
-    if ci_current_summary is not None and (
-            not isinstance(ci_current_summary, list)
-            or len(ci_current_summary) > MAX_CI_WAKE_ROWS
-            or any(not _valid_ci_summary_fact(fact) for fact in ci_current_summary)):
-        raise Denied("Invalid CI summary")
-    for name, value in (("queues", queues),
-                        ("wait_events", wait_events)):
-        if not isinstance(value, list):
-            raise Denied(f"Invalid {name}")
-    return digest(canonical(["work-order-generation-v8", goal_digest,
-                             stable_open, stable_ready, ready_signature, order_inventory,
-                             queues, ci_current_summary, wait_events]))
-
-
-def _capture_opening(context) -> dict:
-    """Capture the unit-opening projections once; reuse for prompt and review.
-
-    Reads each projection a single time and reuses the same objects for
-    both the full prompt and the frozen generation, so an arrival between
-    the two cannot enter the generation. Later calls on the same context
-    return the first capture; a prior failure is not retried mid-unit.
-    Current CI aggregates always cover configured wake subjects, regardless of
-    capabilities, section inclusion, or wake suppression/delivery.
-    Display-critical store failures propagate (fail-closed prompt);
-    generation-hash failures are cached as None for unavailable.
-    """
-    cached = getattr(context, "_work_order_inputs", None)
-    if isinstance(cached, dict) and cached.get("_captured") is True:
-        return cached
-    if getattr(context, "_work_order_generation", False) is None:
-        raise Denied("Work-order review is unavailable")
-    try:
-        goal_digest = getattr(context, "goal_digest", None)
-        _validate_generation(goal_digest)
-        caps = set(getattr(context.role, "capabilities", ()))
-        project = context.project
-        config = context.config
-        limit_open = config.limits.work_items_prompt
-        if "work_order" in caps:
-            open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
-        else:
-            open_work_items = project.work_items.page_open(limit=limit_open)
-            order_inventory = None
-        if (not isinstance(open_work_items, dict)
-                or not isinstance(open_work_items.get("items"), list)
-                or not isinstance(open_work_items.get("total"), int)):
-            raise Denied("Invalid open-work page")
-        open_work_items = work_rows.decorate_open(
-            open_work_items, project.work_items, config, context.role.name)
-        raw_ready = project.work_items.page_ready(limit=limit_open, role_name=context.role.name)
-        if (not isinstance(raw_ready, dict)
-                or not isinstance(raw_ready.get("signature"), str)
-                or DIGEST.fullmatch(raw_ready["signature"]) is None):
-            raise Denied("Invalid ready signature")
-        ready_signature = raw_ready["signature"]
-        ready_work = open_pages.ready_work_projection(raw_ready)
-        context.ready_work_signature = ready_signature
-        from .ci_observation import wake_ci_facts
-        ci_current_summary = wake_ci_facts(project, context.config)
-        queues = list(getattr(context, "queues", []) or [])
-        wait_events = list(getattr(context, "wait_events", []) or [])
-        inputs = {"_captured": True, "goal_digest": goal_digest,
-                  "open_work_items": open_work_items,
-                  "ready_work": ready_work, "ready_signature": ready_signature,
-                  "_order_inventory": order_inventory,
-                  "queues": queues,
-                  "ci_current_summary": ci_current_summary,
-                  "wait_events": wait_events}
-        if "work_order" not in caps:
-            context._work_order_inputs = inputs
-            return inputs
-        try:
-            generation = generation_from_captured(
-                goal_digest=goal_digest, open_work_items=open_work_items,
-                ready_work=ready_work, ready_signature=ready_signature, order_inventory=order_inventory,
-                queues=queues, ci_current_summary=ci_current_summary,
-                wait_events=wait_events)
-        except Exception:
-            # Hash failure is review-unavailable, not a prompt failure:
-            # keep the display inputs so the prompt still builds.
-            inputs["_generation"] = None
-            context._work_order_inputs = inputs
-            context._work_order_generation = None
-            return inputs
-        inputs["_generation"] = generation
-        context._work_order_inputs = inputs
-        context._work_order_generation = generation
-        return inputs
-    except (Denied, LimitExceeded):
-        # Display-critical store failures fail the prompt closed without
-        # caching: the delta-to-full fallback must observe the same
-        # fail-closed cause rather than a cached generic.
-        raise
-
-
-def _frozen_generation(context) -> str | None:
-    """Capture the unit-opening generation once; arrivals stay unreviewed."""
-    cached = getattr(context, "_work_order_generation", False)
-    if isinstance(cached, str) and DIGEST.fullmatch(cached) is not None:
-        return cached
-    if cached is None:
-        return None
-    if cached is not False:
-        return None
-    # If prompt capture already ran, reuse its generation without rereading.
-    inputs = getattr(context, "_work_order_inputs", None)
-    if isinstance(inputs, dict) and isinstance(inputs.get("_generation"), str):
-        if DIGEST.fullmatch(inputs["_generation"]) is not None:
-            context._work_order_generation = inputs["_generation"]
-            return inputs["_generation"]
-    try:
-        captured = _capture_opening(context)
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-        # Distinguish display inputs captured but hash failed (unavailable)
-        # from a store failure that already failed the prompt: both read
-        # as unavailable here without retrying mid-unit.
-        existing = getattr(context, "_work_order_inputs", None)
-        if isinstance(existing, dict) and "_generation" in existing:
-            context._work_order_generation = existing["_generation"]
-            return existing["_generation"]
-        context._work_order_generation = None
-        return None
-    gen = captured.get("_generation")
-    if isinstance(gen, str) and DIGEST.fullmatch(gen) is not None:
-        return gen
-    context._work_order_generation = None
-    return None
-
-
-def _fresh_generation_for_role(project, role) -> str:
-    """Fresh current generation from the same captured sources.
-
-    Does not write or refresh the plan. Source projections use their existing
-    locks and recognized recovery/pruning behavior; no scheduling occurs.
-    It hashes the next-unit projections and full open-inventory fingerprint,
-    including live dispatch-equivalent event sets and configured-subject CI
-    aggregates independent of wake suppression or delivery.
-    """
-    try:
-        goal = project.goal
-    except Exception as exc:
-        raise Denied("Work-order goal is unavailable") from exc
-    if not isinstance(goal, str) or not goal.strip():
-        raise Denied("Work-order goal is unavailable")
-    from .fs import digest as _digest
-    goal_digest = _digest(goal.encode("utf-8"))
-    limit_open = project.config.limits.work_items_prompt
-    open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
-    open_work_items = work_rows.decorate_open(
-        open_work_items, project.work_items, project.config, role.name)
-    raw_ready = project.work_items.page_ready(limit=limit_open, role_name=role.name)
-    ready_signature = raw_ready["signature"]
-    ready_work = open_pages.ready_work_projection(raw_ready)
-    from .ci_observation import wake_ci_facts
-    ci_current_summary = wake_ci_facts(project, project.config)
-    from . import ci_waits as _ciw
-    from .queue_facts import opening as _queue_opening
-    wait_limit = project.config.limits.wait_events_limit
-    wait_events = list(_ciw.pending(project.work_items, role.name, limit=wait_limit))
-    return generation_from_captured(
-        goal_digest=goal_digest, open_work_items=open_work_items,
-        ready_work=ready_work, ready_signature=ready_signature, order_inventory=order_inventory,
-        queues=_queue_opening(project, role.name), ci_current_summary=ci_current_summary,
-        wait_events=wait_events)
-
-
 def projection_for(context) -> dict | None:
     """Prompt projection for the owning role; None when the grant is absent.
 
@@ -396,7 +151,7 @@ def projection_for(context) -> dict | None:
     if "work_order" not in caps:
         return None
     try:
-        opening = _frozen_generation(context)
+        opening = work_review.frozen_generation(context)
     except Exception:
         opening = None
     try:
@@ -453,7 +208,7 @@ def status_for_project(project, *, role_name: str | None = None) -> dict:
         return {"status": "unavailable", "rev": None, "generation": None}
     try:
         role = project.config.roles[candidate]
-        current = _fresh_generation_for_role(project, role)
+        current = work_review.fresh_generation(project, role)
     except Exception:
         return {"status": "unavailable", "rev": None, "generation": None}
     if record["generation"] == current:
@@ -512,10 +267,10 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
     items = _validate_items(items)
     rationale = _validate_rationale(rationale)
     _validate_rev(expected_rev)
-    _validate_generation(expected_generation)
+    work_review.validate_generation(expected_generation)
     if opening_generation is None:
         raise Denied("Stale work-order review; re-read before recording")
-    _validate_generation(opening_generation)
+    work_review.validate_generation(opening_generation)
     from .fs import lock as _lock
     with _lock(project.root / "locks" / "records.lock"):
         stored = _read_stored(project.root)

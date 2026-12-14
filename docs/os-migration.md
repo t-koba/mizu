@@ -115,6 +115,14 @@ Wait grammar, registration, validation and readiness (transferred):
   query reachability of pinned CI revisions; incomplete inventories can
   prove liveness but not absence.
 
+- `mizu_development.work_review` captures the same bounded open and ready
+  pages for opening and fresh review. The v8 generation binds age-free rows,
+  full inventory fingerprints, goal, queues, wait events and configured CI
+  aggregates. Opening uses dispatch pins and caches the display even on hash
+  failure; fresh review reads live equivalents without marking delivery.
+  Roles without `work_order` skip the order fingerprint and hash. The host
+  retains record persistence, revision checks and locked actionability checks.
+
 The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not
 replaceable by configuration.

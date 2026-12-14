@@ -1,6 +1,8 @@
 """Writer work-order tool operation (one narrow write)."""
 from __future__ import annotations
 
+from mizu_development import work_review
+
 from . import work_order as _plan
 from .errors import Denied
 from .fs import canonical, digest, write_json
@@ -9,7 +11,7 @@ from .fs import canonical, digest, write_json
 def record(context, args: dict) -> dict:
     if "work_order" not in context.role.capabilities:
         raise Denied("Work-order recording requires the work_order grant")
-    opening = _plan._frozen_generation(context)
+    opening = work_review.frozen_generation(context)
     if opening is None:
         raise Denied("Work-order review is unavailable; re-read before recording")
     # Protocol already bounds items/rationale/rev/generation shapes; the

@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages, work_rows
+from mizu_development import open_pages, work_review, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
@@ -562,10 +562,9 @@ def prompt_for(context: Context) -> str:
     # `admission` is the exact normalized
     # dispatch label selected by the host. Publication/commit and `should_run`
     # transitions below are the fixed single-writer contract, not policy.
-    from . import work_order as _plan
     ci_head_state = _head_state_prompt_facts(context)
     ci_summary = _ci_summary_prompt_facts(context)
-    opening = _plan._capture_opening(context)
+    opening = work_review.capture_opening(context)
     open_work_items, checks = _row_detail_projection(
         context, opening["open_work_items"], check_jobs.prompt_projection(context))
     acceptance = list(context.project.verify) if "verify" in caps else []
@@ -667,10 +666,9 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     synthesizing an empty inventory.
     """
     caps = set(context.role.capabilities)
-    from . import work_order as _plan
     ci_head_state = _head_state_prompt_facts(context)
     ci_summary = _ci_summary_prompt_facts(context)
-    opening = _plan._capture_opening(context)
+    opening = work_review.capture_opening(context)
     acceptance = list(context.project.verify) if "verify" in caps else []
     ci_branch = context.config.vcs.get("ci_branch") or None
     if "vcs_read" not in set(context.role.capabilities):
@@ -804,8 +802,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
         return prompt_for(context), "full", key, record, session_dir
     context.previous_state_session_dir = session_dir
     try:
-        from . import work_order as _plan
-        _plan._capture_opening(context)
+        work_review.capture_opening(context)
         last = read_prompt_state(session_dir)
     except Exception:
         return prompt_for(context), "full", key, None, session_dir

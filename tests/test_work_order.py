@@ -8,8 +8,9 @@ import sys
 
 from support import Fixture, ROOT, without_blocked_age
 from mizu import work_order as plan
+from mizu_development import work_review
 from mizu.errors import Denied
-from mizu.fs import digest, now, write_json
+from mizu.fs import canonical, digest, now, write_json
 from mizu.snapshot import PROGRESS_SIGNALS
 
 
@@ -55,7 +56,15 @@ class WorkOrderTests(Fixture):
         self.assertEqual(full["work_order"]["status"], "absent")
         self.assertEqual(delta["work_order"]["status"], "absent")
         self.assertEqual(self.project.work_order_status()["status"], "absent")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
+        opening = work_review.capture_opening(ctx)
+        self.assertEqual(frozen, digest(canonical([
+            "work-order-generation-v8", ctx.goal_digest,
+            work_review._stable_open_for_hash(opening["open_work_items"]),
+            work_review._stable_ready_for_hash(opening["ready_work"]),
+            ctx.ready_work_signature, opening["_order_inventory"], opening["queues"],
+            opening["ci_current_summary"], opening["wait_events"]])))
+        self.assertEqual(work_review.fresh_generation(self.project, ctx.role), frozen)
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "do it",
                                   "expected_rev": 0, "expected_generation": frozen})
         ctx2 = self.context("worker")
@@ -85,7 +94,7 @@ class WorkOrderTests(Fixture):
         store.transition(blocked["id"], expected_rev=2, status="blocked", actor="worker",
                          wait={"kind": "object_resolved", "subject": {"type": "work_item", "id": ordered["id"]}})
         ctx = self.context("worker")
-        generation = plan._frozen_generation(ctx)
+        generation = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [ordered["id"]], "rationale": "Preserve status output",
                                    "expected_rev": 0, "expected_generation": generation})
 
@@ -199,7 +208,7 @@ class WorkOrderTests(Fixture):
         from unittest.mock import patch
         from mizu.unit_prompts import prompt_for, prompt_delta_for
         for build in (lambda ctx: prompt_for(ctx), lambda ctx: prompt_delta_for(ctx)):
-            with self.subTest(builder=build), patch.object(plan, "generation_from_captured", side_effect=Denied("bad input")):
+            with self.subTest(builder=build), patch.object(work_review, "generation_from_captured", side_effect=Denied("bad input")):
                 shown = json.loads(build(self.context("worker")))["work_order"]
                 self.assertEqual(shown["status"], "unavailable")
                 self.assertNotIn("opening_generation", shown)
@@ -208,7 +217,7 @@ class WorkOrderTests(Fixture):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         b = self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         out = ctx.handle("work_order", {"items": [a["id"]], "rationale": "first",
                                         "expected_rev": 0, "expected_generation": frozen})
         self.assertEqual(out["rev"], 1)
@@ -219,7 +228,7 @@ class WorkOrderTests(Fixture):
         # Stale generation refused even with the right rev.
         self.project.work_items.create(idempotency_key="c1", title="C", actor="worker")
         ctx2 = self.context("worker")
-        fresh = plan._frozen_generation(ctx2)
+        fresh = work_review.frozen_generation(ctx2)
         self.assertNotEqual(frozen, fresh)
         with self.assertRaises(Denied):
             ctx2.handle("work_order", {"items": [a["id"]], "rationale": "stale gen",
@@ -235,7 +244,7 @@ class WorkOrderTests(Fixture):
     def test_rejects_invalid_terminal_duplicate_and_oversize_refs(self):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         # Unknown ID.
         with self.assertRaises(Denied):
             ctx.handle("work_order", {"items": ["wi_" + "0" * 32], "rationale": "bad",
@@ -252,14 +261,14 @@ class WorkOrderTests(Fixture):
         self.project.work_items.transition(a["id"], expected_rev=1, actor="worker", status="doing")
         self.project.work_items.transition(a["id"], expected_rev=2, actor="worker", status="dropped", reason="x")
         ctx2 = self.context("worker")
-        fresh = plan._frozen_generation(ctx2)
+        fresh = work_review.frozen_generation(ctx2)
         with self.assertRaises(Denied):
             ctx2.handle("work_order", {"items": [a["id"]], "rationale": "gone",
                                        "expected_rev": 0, "expected_generation": fresh})
         # Oversize rationale refused by protocol validation.
         b = self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")["record"]["work_item"]
         ctx3 = self.context("worker")
-        fresh3 = plan._frozen_generation(ctx3)
+        fresh3 = work_review.frozen_generation(ctx3)
         with self.assertRaises(Denied):
             ctx3.handle("work_order", {"items": [b["id"]], "rationale": "x" * 2000,
                                        "expected_rev": 0, "expected_generation": fresh3})
@@ -268,42 +277,42 @@ class WorkOrderTests(Fixture):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         b = self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        before = plan._frozen_generation(ctx)
+        before = work_review.frozen_generation(ctx)
         # Same count (2 actionable) but different IDs: drop b, add c.
         self.project.work_items.transition(b["id"], expected_rev=1, actor="worker", status="doing")
         self.project.work_items.transition(b["id"], expected_rev=2, actor="worker", status="dropped", reason="x")
         self.project.work_items.create(idempotency_key="c1", title="C", actor="worker")
-        after = plan._frozen_generation(self.context("worker"))
+        after = work_review.frozen_generation(self.context("worker"))
         self.assertNotEqual(before, after)
 
     def test_scope_and_redecision_change_moves_generation(self):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        before = plan._frozen_generation(ctx)
+        before = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": before})
         # Accepted-scope change moves the generation to review_due.
         self.project.work_items.transition(a["id"], expected_rev=1, actor="worker",
                                            status="doing", scope="new accepted scope", reason="scope it")
         ctx2 = self.context("worker")
-        after = plan._frozen_generation(ctx2)
+        after = work_review.frozen_generation(ctx2)
         self.assertNotEqual(before, after)
         self.assertEqual(json.loads(__import__("mizu.unit_prompts", fromlist=["prompt_for"]).prompt_for(ctx2))["work_order"]["status"], "review_due")
 
     def test_mid_unit_arrival_is_not_retroactively_reviewed(self):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": frozen})
         # Arrival after opening does not move this unit's frozen generation.
         self.project.work_items.create(idempotency_key="b1", title="B", actor="worker")
-        self.assertEqual(plan._frozen_generation(ctx), frozen)
+        self.assertEqual(work_review.frozen_generation(ctx), frozen)
         from mizu.unit_prompts import prompt_for
         self.assertEqual(json.loads(prompt_for(ctx))["work_order"]["status"], "current")
         # The next unit observes the arrival as review_due.
         ctx2 = self.context("worker")
-        self.assertNotEqual(plan._frozen_generation(ctx2), frozen)
+        self.assertNotEqual(work_review.frozen_generation(ctx2), frozen)
         self.assertEqual(json.loads(prompt_for(ctx2))["work_order"]["status"], "review_due")
 
     def test_unchanged_plan_stays_current_and_never_admits(self):
@@ -311,11 +320,11 @@ class WorkOrderTests(Fixture):
         from mizu.unit_prompts import prompt_for
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": frozen})
         ctx2 = self.context("worker")
-        self.assertEqual(plan._frozen_generation(ctx2), frozen)
+        self.assertEqual(work_review.frozen_generation(ctx2), frozen)
         self.assertEqual(json.loads(prompt_for(ctx2))["work_order"]["status"], "current")
         # Review_due alone never admits: parked with no ready work stays parked.
         self.project.work_items.transition(a["id"], expected_rev=1, actor="worker", status="doing")
@@ -331,7 +340,7 @@ class WorkOrderTests(Fixture):
         b = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         before = [row["id"] for row in self.project.work_items.page_ready(limit=100, role_name="worker")["items"]]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         # Plan order differs from ready order; ready order must not move.
         ctx.handle("work_order", {"items": [a["id"], b["id"]] if before[0] == b["id"] else [b["id"], a["id"]],
                                   "rationale": "explicit", "expected_rev": 0, "expected_generation": frozen})
@@ -344,7 +353,7 @@ class WorkOrderTests(Fixture):
         from mizu.unit_prompts import prompt_for
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        frozen = plan._frozen_generation(ctx)
+        frozen = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [a["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": frozen})
         reporter = self.context("reporter")
@@ -356,11 +365,11 @@ class WorkOrderTests(Fixture):
     def test_goal_and_configured_inputs_move_generation(self):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        before = plan._frozen_generation(ctx)
+        before = work_review.frozen_generation(ctx)
         # Goal identity is part of the generation.
         goal_path = self.project.root / "PROJECT.md"
         goal_path.write_text("A different operator goal.\n")
-        after_goal = plan._frozen_generation(self.context("worker"))
+        after_goal = work_review.frozen_generation(self.context("worker"))
         self.assertNotEqual(before, after_goal)
         goal_path.write_text("Preserve correctness. Improve only with evidence.\n")
 
@@ -368,7 +377,7 @@ class WorkOrderTests(Fixture):
         item = self.project.work_items.create(idempotency_key="duplicate-key", title="Duplicate", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "audit",
-                                  "expected_rev": 0, "expected_generation": plan._frozen_generation(ctx)})
+                                  "expected_rev": 0, "expected_generation": work_review.frozen_generation(ctx)})
         path = self.project.root / "work-order" / "current.json"
         raw = path.read_bytes()
         self.assertIn(b'"schema":2', raw)
@@ -376,7 +385,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
 
     def test_blocked_age_is_visible_but_does_not_churn_work_generation(self):
-        from mizu.work_order import _stable_open_for_hash, _stable_ready_for_hash
+        from mizu_development.work_review import _stable_open_for_hash, _stable_ready_for_hash
 
         ready = {"items": [{"id": "wi_" + "1" * 32,
                             "wait_liveness": {"state": "pending", "reason": "condition_pending",
@@ -392,7 +401,7 @@ class WorkOrderTests(Fixture):
             state="due", reason="condition_met")
         self.assertNotEqual(_stable_ready_for_hash(ready), _stable_ready_for_hash(due_ready))
 
-        opened = {"items": [{"id": "wi_" + "1" * 32, "status": "blocked",
+        opened = {"total": 1, "items": [{"id": "wi_" + "1" * 32, "status": "blocked",
                             "blocked_since": "2030-01-01T00:00:00+00:00",
                             "blocked_age_seconds": 5}]}
         aged_opened = copy.deepcopy(opened)
@@ -408,11 +417,11 @@ class WorkOrderTests(Fixture):
             item = store.transition(seed["id"], expected_rev=1, actor="worker", status="blocked",
                                     wait={"kind": "code_change"})
             context = self.context("worker")
-            opening = plan._capture_opening(context)
-            generation = plan._frozen_generation(context)
+            opening = work_review.capture_opening(context)
+            generation = work_review.frozen_generation(context)
         with clock(10**9):
             context = self.context("worker")
-            aged = plan._capture_opening(context)
+            aged = work_review.capture_opening(context)
             self.assertEqual(without_blocked_age(aged["ready_work"]),
                              without_blocked_age(opening["ready_work"]))
             self.assertEqual(aged["ready_work"]["total"], 1)
@@ -427,7 +436,7 @@ class WorkOrderTests(Fixture):
             self.assertEqual(raw["status"], "blocked")
             self.assertEqual(raw["blocked_age_seconds"], 10**9)
             self.assertNotIn("wait_liveness", raw)
-            self.assertEqual(plan._frozen_generation(context), generation)
+            self.assertEqual(work_review.frozen_generation(context), generation)
             self.assertEqual(store.get(item["id"]), item)
 
     def test_roles_without_grant_capture_prompts_without_hashing(self):
@@ -436,7 +445,7 @@ class WorkOrderTests(Fixture):
         for role in ("reporter", "consult"):
             for build in (lambda ctx: prompt_for(ctx), lambda ctx: prompt_delta_for(ctx)):
                 with self.subTest(role=role, builder=build), patch.object(
-                        plan, "generation_from_captured", side_effect=AssertionError("unexpected hash")) as hashed:
+                        work_review, "generation_from_captured", side_effect=AssertionError("unexpected hash")) as hashed:
                     shown = json.loads(build(self.context(role)))
                     self.assertIsNone(shown["work_order"])
                     self.assertIn("ready_work", shown)
@@ -453,7 +462,7 @@ class WorkOrderTests(Fixture):
         item = self.project.work_items.create(
             idempotency_key="ci-generation", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        empty = plan._frozen_generation(ctx)
+        empty = work_review.frozen_generation(ctx)
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "solo",
                                   "expected_rev": 0, "expected_generation": empty})
         state = {"failures": {name: [{"sha": "a" * 40, "check": "core"}]
@@ -474,7 +483,7 @@ class WorkOrderTests(Fixture):
                         capabilities=caps + (("vcs_read",) if vcs_read else ()),
                         context_include=("ci",) if include_ci else (),
                         context_exclude=() if include_ci else ("ci",))
-                    values.append(plan._frozen_generation(fresh))
+                    values.append(work_review.frozen_generation(fresh))
                     self.assertEqual(json.loads(prompt_for(fresh))["work_order"]["status"], "review_due")
             self.assertEqual(len(set(values)), 1, "grants and sections must not change generation")
             return values[0]
@@ -483,13 +492,13 @@ class WorkOrderTests(Fixture):
         self.assertNotEqual(current, empty)
         # A delivery receipt changes neither an existing unit nor the next one.
         frozen_ctx = self.context("worker")
-        self.assertEqual(plan._frozen_generation(frozen_ctx), current)
+        self.assertEqual(work_review.frozen_generation(frozen_ctx), current)
         due = wake_ci_failures(self.project, self.config)
         self.assertEqual({row["branch"] for row in due}, {"main", "release"})
         self.assertEqual(_ci_due_for(self.project, self.config, "worker", "head", 1000), due)
         write_ci_wake(self.project, "worker", ("main", "release"), due, "head", 1000)
         self.assertEqual(_ci_due_for(self.project, self.config, "worker", "head", 1001), [])
-        self.assertEqual(plan._frozen_generation(frozen_ctx), current)
+        self.assertEqual(work_review.frozen_generation(frozen_ctx), current)
         self.assertEqual(generations(), current)
         # Only the aggregate changes, not the retained check identity.
         state["ci_check_summaries"]["off-wake"][0]["non_passing_checks"] = 2
@@ -502,7 +511,7 @@ class WorkOrderTests(Fixture):
             self.assertNotEqual(moved, current, subject)
             current = moved
         # Captured units remain frozen despite later real aggregate changes.
-        self.assertNotEqual(current, plan._frozen_generation(frozen_ctx))
+        self.assertNotEqual(current, work_review.frozen_generation(frozen_ctx))
 
     def test_unreadable_ci_cache_does_not_create_false_review_due(self):
         from unittest.mock import patch
@@ -527,13 +536,13 @@ class WorkOrderTests(Fixture):
             self.assertTrue(read.called, "configured wake subjects must attempt the unreadable cache")
             self.assertEqual(status["status"], "current")
             self.assertEqual(status["generation"], shown["opening_generation"])
-            self.assertEqual(plan._frozen_generation(self.context("worker")), shown["opening_generation"])
+            self.assertEqual(work_review.frozen_generation(self.context("worker")), shown["opening_generation"])
             # Cache unreadability must not mask a real inventory change.
             self.project.work_items.create(idempotency_key="real-change", title="B", actor="worker")
             changed = self.project.work_order_status()
             self.assertEqual(changed["status"], "review_due")
             self.assertNotEqual(changed["current_generation"], shown["opening_generation"])
-            self.assertEqual(plan._frozen_generation(self.context("worker")), changed["current_generation"])
+            self.assertEqual(work_review.frozen_generation(self.context("worker")), changed["current_generation"])
 
     def test_protocol_accepts_absolute_revision(self):
         from mizu.protocol import DEFINITIONS, validate
@@ -545,7 +554,7 @@ class WorkOrderTests(Fixture):
         item = self.project.work_items.create(
             idempotency_key="minimum-order", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        generation = plan._frozen_generation(ctx)
+        generation = work_review.frozen_generation(ctx)
         for args in (
                 {"items": [], "rationale": "x", "expected_rev": 0,
                  "expected_generation": generation},
@@ -565,7 +574,7 @@ class WorkOrderTests(Fixture):
 
     def _order_args(self, ctx, items, rev=0, rationale="reviewed"):
         return {"items": items, "rationale": rationale, "expected_rev": rev,
-                "expected_generation": plan._frozen_generation(ctx)}
+                "expected_generation": work_review.frozen_generation(ctx)}
 
     def test_atomic_replacement_failure_leaves_absent_old_or_new_complete_record(self):
         from unittest.mock import patch
@@ -637,7 +646,7 @@ class WorkOrderTests(Fixture):
     def test_legacy_schema_one_current_is_authoritative_and_upgrades_on_write(self):
         item = self.project.work_items.create(idempotency_key="legacy", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        generation = plan._frozen_generation(ctx)
+        generation = work_review.frozen_generation(ctx)
         legacy = {"schema": 1, "rev": 257, "generation": generation,
                   "items": [item["id"]], "rationale": "legacy", "actor": "worker",
                   "updated_at": "2026-01-01T00:00:00+00:00"}
@@ -800,7 +809,7 @@ class CiRequestStateDisplayTests(Fixture):
     """Opening decoration preserves generation, ordering and pagination."""
 
     def test_stable_open_hash_includes_display_state(self):
-        from mizu.work_order import _stable_open_for_hash
+        from mizu_development.work_review import _stable_open_for_hash
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         import dataclasses
@@ -828,7 +837,7 @@ class CiRequestStateDisplayTests(Fixture):
         # Ordering and pagination inputs are otherwise preserved.
         self.assertEqual([r["id"] for r in plain["items"]], [r["id"] for r in changed["items"]])
         # Ready rows carry no request state; the helper keeps its volatile-age contract.
-        from mizu.work_order import _stable_ready_for_hash
+        from mizu_development.work_review import _stable_ready_for_hash
         ready = self.project.work_items.page_ready(limit=25, role_name="worker")
         from mizu_development.open_pages import ready_work_projection
         projection = ready_work_projection(ready)
@@ -839,7 +848,6 @@ class CiRequestStateDisplayTests(Fixture):
 
     def test_opening_generation_captures_request_state_change(self):
         import dataclasses
-        from mizu import work_order as _plan
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
@@ -858,7 +866,7 @@ class CiRequestStateDisplayTests(Fixture):
         self.project.work_items.transition(seed["id"], expected_rev=1, status="blocked", actor="worker",
                                            wait={"kind": "ci", "publication_id": receipt["publication_id"], "checks": ["c"]})
         ctx_before = self.context("worker")
-        opening_before = _plan._capture_opening(ctx_before)
+        opening_before = work_review.capture_opening(ctx_before)
         gen_before = opening_before.get("_generation")
         self.assertIsNotNone(gen_before)
         before_row = [r for r in opening_before["open_work_items"]["items"] if r["id"] == seed["id"]][0]
@@ -869,7 +877,7 @@ class CiRequestStateDisplayTests(Fixture):
             identity, {"request_id": identity, "publication_id": receipt["publication_id"],
                        "sha": sha, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
         ctx_after = self.context("worker")
-        opening_after = _plan._capture_opening(ctx_after)
+        opening_after = work_review.capture_opening(ctx_after)
         gen_after = opening_after.get("_generation")
         self.assertIsNotNone(gen_after)
         after_row = [r for r in opening_after["open_work_items"]["items"] if r["id"] == seed["id"]][0]

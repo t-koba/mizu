@@ -1,0 +1,169 @@
+"""Development work review: one bounded display and v8 identity per opening."""
+from __future__ import annotations
+
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import DIGEST, canonical, digest
+
+from . import open_pages, work_rows
+
+
+def validate_generation(value, error="Invalid work-order generation") -> str:
+    if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
+        raise Denied(error)
+    return value
+
+
+def _stable_ready_for_hash(ready_work) -> dict:
+    """Stable ready display without volatile age indicators."""
+    if not isinstance(ready_work, dict) or not isinstance(ready_work.get("items"), list):
+        raise Denied("Invalid ready-work projection")
+    items = ready_work.get("items")
+    stable_items = []
+    for row in items:
+        if not isinstance(row, dict):
+            raise Denied("Invalid ready-work row")
+        stable_row = {k: v for k, v in row.items()
+                      if k not in {"age_seconds", "doing_age_seconds"}}
+        wait_liveness = stable_row.get("wait_liveness")
+        if isinstance(wait_liveness, dict) and "blocked_age_seconds" in wait_liveness:
+            stable_row["wait_liveness"] = {k: v for k, v in wait_liveness.items()
+                                            if k != "blocked_age_seconds"}
+        stable_items.append(stable_row)
+    stable = dict(ready_work)
+    stable["items"] = stable_items
+    # Signature lives separately; display never carries it.
+    stable.pop("signature", None)
+    if not isinstance(stable.get("total"), int):
+        raise Denied("Invalid ready-work projection")
+    if type(stable.get("unknown_blocked")) is not int or stable["unknown_blocked"] < 0:
+        raise Denied("Invalid ready-work unknown count")
+    if type(stable.get("coverage_complete")) is not bool:
+        raise Denied("Invalid ready-work coverage")
+    return stable
+
+
+def _check_open(opened):
+    if (not isinstance(opened, dict) or not isinstance(opened.get("items"), list)
+            or not isinstance(opened.get("total"), int)):
+        raise Denied("Invalid open-work page")
+
+
+def _stable_open_for_hash(open_work_items) -> dict:
+    """Keep hold age visibility out of the durable work generation."""
+    _check_open(open_work_items)
+    stable = dict(open_work_items)
+    stable["items"] = []
+    for row in open_work_items["items"]:
+        if not isinstance(row, dict):
+            raise Denied("Invalid open-work row")
+        stable["items"].append({k: v for k, v in row.items()
+                                if k not in {"doing_age_seconds", "blocked_age_seconds"}})
+    return stable
+
+
+def generation_from_captured(inputs: dict) -> str:
+    """Bind the full inventory and displayed scope, excluding volatile ages."""
+    goal_digest = validate_generation(inputs["goal_digest"])
+    ready_signature = validate_generation(inputs["ready_signature"], "Invalid ready signature")
+    order_inventory = validate_generation(inputs["_order_inventory"])
+    stable_open = _stable_open_for_hash(inputs["open_work_items"])
+    stable_ready = _stable_ready_for_hash(inputs["ready_work"])
+    ci_current_summary = inputs["ci_current_summary"]
+    from mizu.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
+    if ci_current_summary is not None and (
+            not isinstance(ci_current_summary, list)
+            or len(ci_current_summary) > MAX_CI_WAKE_ROWS
+            or any(not _valid_ci_summary_fact(fact) for fact in ci_current_summary)):
+        raise Denied("Invalid CI summary")
+    for name in ("queues", "wait_events"):
+        if not isinstance(inputs[name], list):
+            raise Denied(f"Invalid {name}")
+    return digest(canonical(["work-order-generation-v8", goal_digest,
+                             stable_open, stable_ready, ready_signature, order_inventory,
+                             inputs["queues"], ci_current_summary, inputs["wait_events"]]))
+
+
+def _pages(store, config, role, *, review: bool) -> dict:
+    limit = config.limits.work_items_prompt
+    if review:
+        opened, inventory = store.page_open_for_order(limit=limit)
+    else:
+        opened, inventory = store.page_open(limit=limit), None
+    _check_open(opened)
+    opened = work_rows.decorate_open(opened, store, config, role.name)
+    ready = store.page_ready(limit=limit, role_name=role.name)
+    signature = validate_generation(ready.get("signature") if isinstance(ready, dict) else None,
+                        "Invalid ready signature")
+    return {"open_work_items": opened, "_order_inventory": inventory,
+            "ready_work": open_pages.ready_work_projection(ready),
+            "ready_signature": signature}
+
+
+def capture_opening(context) -> dict:
+    """Share one capture across prompt variants and reads, including hash failures.
+
+    Display failures propagate uncached so fallback sees the original cause.
+    Configured CI subjects count regardless of grants or wake delivery.
+    """
+    cached = getattr(context, "_work_order_inputs", None)
+    if isinstance(cached, dict) and cached.get("_captured") is True:
+        return cached
+    if getattr(context, "_work_order_generation", False) is None:
+        raise Denied("Work-order review is unavailable")
+    from mizu.ci_observation import wake_ci_facts
+    goal = validate_generation(getattr(context, "goal_digest", None))
+    review = "work_order" in set(getattr(context.role, "capabilities", ()))
+    inputs = _pages(context.project.work_items, context.config, context.role, review=review)
+    context.ready_work_signature = inputs["ready_signature"]
+    inputs.update(_captured=True, goal_digest=goal,
+                  ci_current_summary=wake_ci_facts(context.project, context.config),
+                  queues=list(getattr(context, "queues", []) or []),
+                  wait_events=list(getattr(context, "wait_events", []) or []))
+    if review:
+        try:
+            generation = generation_from_captured(inputs)
+        except Exception:
+            generation = None
+        inputs["_generation"] = context._work_order_generation = generation
+    context._work_order_inputs = inputs
+    return inputs
+
+
+def frozen_generation(context) -> str | None:
+    """Capture the unit-opening generation once; arrivals stay unreviewed."""
+    cached = getattr(context, "_work_order_generation", False)
+    if cached is False:
+        try:
+            cached = capture_opening(context).get("_generation")
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
+            # A failed review read must not retry against later arrivals.
+            cached = None
+        context._work_order_generation = cached
+    return cached if isinstance(cached, str) and DIGEST.fullmatch(cached) else None
+
+
+def fresh_generation(project, role) -> str:
+    """Fresh current generation from the same captured sources.
+
+    Does not write or refresh the plan. Source projections use their existing
+    locks and recognized recovery/pruning behavior; no scheduling occurs.
+    It hashes the next-unit projections and full open-inventory fingerprint,
+    including live dispatch-equivalent event sets and configured-subject CI
+    aggregates independent of wake suppression or delivery.
+    """
+    try:
+        goal = project.goal
+    except Exception as exc:
+        raise Denied("Work-order goal is unavailable") from exc
+    if not isinstance(goal, str) or not goal.strip():
+        raise Denied("Work-order goal is unavailable")
+    from mizu import ci_waits, queue_facts
+    from mizu.ci_observation import wake_ci_facts
+    config = project.config
+    goal_digest = digest(goal.encode("utf-8"))
+    inputs = _pages(project.work_items, config, role, review=True)
+    inputs.update(goal_digest=goal_digest, ci_current_summary=wake_ci_facts(project, config),
+                  wait_events=list(ci_waits.pending(project.work_items, role.name,
+                                                    limit=config.limits.wait_events_limit)),
+                  queues=queue_facts.opening(project, role.name))
+    return generation_from_captured(inputs)

@@ -94,11 +94,12 @@ class UnitPromptSeamTests(Fixture):
     def test_full_delta_compaction_preserves_metadata_and_reduces_utf8_bytes(self):
         import copy
         import dataclasses
-        from mizu import check_jobs, unit_prompts, work_order
+        from mizu import check_jobs, unit_prompts
+        from mizu_development import work_review
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(ctx.role, capabilities=tuple(set(ctx.role.capabilities)
                                                                    | {"check_job", "work_items_read"}))
-        opening = copy.deepcopy(work_order._capture_opening(ctx))
+        opening = copy.deepcopy(work_review.capture_opening(ctx))
         # Bounded synthetic pages, not provider/cache or scheduler measurements.
         opening["open_work_items"] = {
             "items": [{"id": "wi_" + f"{n:032x}", "title": "Scope", "status": "blocked", "rev": 3,
@@ -117,7 +118,7 @@ class UnitPromptSeamTests(Fixture):
                   "check_discovery": {"coverage_complete": False, "summaries_omitted": 2}}
         originals = copy.deepcopy((opening, checks))
         self.prompt_size_comparison = {}
-        with patch.object(work_order, "_capture_opening", return_value=opening), \
+        with patch.object(work_review, "capture_opening", return_value=opening), \
                 patch.object(check_jobs, "prompt_projection", return_value=checks), \
                 patch.object(unit_prompts, "_prompt_clock", return_value={"now": "fixed"}):
             for mode, build in (("full", lambda: unit_prompts.prompt_for(ctx)),
