@@ -138,14 +138,13 @@ class WorkItemsCliViewTests(Fixture):
         self.assertEqual(row["id"], item_id)
 
     def test_closed_fields_and_newest_first(self):
-        import mizu.work_items as wi
         stamps = ["2030-02-01T00:00:00+00:00", "2030-03-01T00:00:00+00:00",
                   "2030-01-01T00:00:00+00:00"]
         ids = []
         for index, title in enumerate(["Alpha", "Beta", "Gamma"]):
             _, _, item_id = self.make_open(title)
             ids.append(item_id)
-            with patch.object(wi, "now", return_value=stamps[index]):
+            with patch("mizu_development.lifecycle.now", return_value=stamps[index]):
                 if index < 2:
                     self.store.transition(item_id, expected_rev=1, status="dropped",
                                           actor="worker", reason=f"Drop {title}")
@@ -154,10 +153,9 @@ class WorkItemsCliViewTests(Fixture):
                     self.store.transition(item_id, expected_rev=1, status="doing",
                                           actor="worker")
                     bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
-                    with patch.object(wi, "now", return_value=stamps[index]):
-                        self.store.transition(item_id, expected_rev=3, status="done",
-                                              actor="worker", reason=f"Finish {title}",
-                                              snapshot_id=snapshot["id"])
+                    self.store.transition(item_id, expected_rev=3, status="done",
+                                          actor="worker", reason=f"Finish {title}",
+                                          snapshot_id=snapshot["id"])
         args = parser().parse_args(
             ["--config", str(self.file), "work-items", "sample", "--closed", "10"])
         result = execute(args)
@@ -248,14 +246,13 @@ class WorkItemsCliViewTests(Fixture):
             execute(args)
 
     def test_closed_limit_two_returns_newest_two_with_overflow(self):
-        import mizu.work_items as wi
         stamps = ["2030-01-01T00:00:00+00:00", "2030-02-01T00:00:00+00:00",
                   "2030-03-01T00:00:00+00:00"]
         ids = []
         for index, title in enumerate(["Alpha", "Beta", "Gamma"]):
             _, _, item_id = self.make_open(title)
             ids.append(item_id)
-            with patch.object(wi, "now", return_value=stamps[index]):
+            with patch("mizu_development.lifecycle.now", return_value=stamps[index]):
                 self.store.transition(item_id, expected_rev=1, status="dropped",
                                       actor="worker", reason=f"Drop {title}")
         # Read-only page with limit 2 over 3 closed items: newest two only.

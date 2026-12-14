@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from support import Fixture, bind_delivery
 from mizu import work_item_operations
-from mizu import work_items as wi
+from mizu_development import lifecycle
 from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu.work_items import (
@@ -28,7 +28,7 @@ class ClosedPagingTests(Fixture):
         return origin, item_id
 
     def drop(self, item_id, stamp):
-        with patch.object(wi, "now", return_value=stamp):
+        with patch.object(lifecycle, "now", return_value=stamp):
             self.store.transition(item_id, expected_rev=1, status="dropped",
                                   actor="worker", reason=f"Drop {item_id}")
 
@@ -41,7 +41,7 @@ class ClosedPagingTests(Fixture):
         self.project.snapshots.publish(snapshot)
         self.store.transition(item_id, expected_rev=1, status="doing", actor="worker")
         bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
-        with patch.object(wi, "now", return_value=stamp):
+        with patch.object(lifecycle, "now", return_value=stamp):
             self.store.transition(item_id, expected_rev=3, status="done", actor="worker",
                                   reason=f"Finish {item_id}", snapshot_id=snapshot["id"])
 
