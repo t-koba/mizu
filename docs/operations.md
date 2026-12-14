@@ -733,8 +733,26 @@ or fails closed when no prior view exists. Replay rejects retired ids as
 `retired work-item-chain-conversion-vN chain id` (N=1-4). Do not hand-write queue
 messages.
 
-Before replay, rewrite v2–v4 chains externally in a fresh archive, not by
-appending to the old queue. Recover the seed timestamp from verified source
+Stop writers and preserve the original archive. Reconstruct externally in a
+fresh archive, never by appending to the old queue.
+
+- **Inventory only (v1):** The id proves neither content nor references.
+  Verify the complete projection body against the authoritative item at that
+  revision or an independently authenticated export. Establish the full set
+  of superseded candidates from the source history and queue order. Rebuild
+  oldest first, referencing superseded candidates by their new ids newest
+  first (`[]` if none). Hash the exact body and ordered refs with inventory
+  v2. Remap dependent references. A projection cannot establish a chain.
+- **Unsealed v1 chain:** The last visible event does not prove completeness.
+  Match every revision, including wait and completion evidence, against the
+  authoritative history from creation through an independently verified head.
+  Establish any reopen decisions and retirement from the source records.
+  Rebuild as below and seal the proven complete sequence, not an arbitrary
+  prefix. If the head, contents, ordering or required evidence for either v1
+  form cannot be established, keep the archive offline. Never infer missing
+  transitions or proofs from a title, status or revision number.
+
+For verified v1 and sealed v2–v4 chains, recover the seed timestamp from verified source
 history, never from conversion time; stop if it cannot be established.
 Recompute every event id with v5 and rebuild `refs` in order (empty on the
 seed, then the preceding event id). Remap reopen markers and dependent
