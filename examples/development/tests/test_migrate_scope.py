@@ -15,7 +15,6 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     import migrate_history as mig
 
 from mizu import work_item_retirement
-from mizu_development import wait_resolutions
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json as real_write_json
 from mizu.work_items import MAX_REVISIONS, history_id, history_inventory
@@ -107,7 +106,7 @@ class MigrateScope(support.Fixture):
         fresh = migrated.work_items
         self.assertEqual(fresh.get(item), blocked)
         self.assertEqual(fresh.page_ready(role_name="worker")["total"], 2)
-        self.assertEqual(wait_resolutions.prepare(migrated, "worker"), 1)
+        self.assertEqual(migrated.prepare_queues("worker"), 1)
         opened = fresh.get(item)
         self.assertEqual(opened["status"], "open")
         self.assertEqual(opened["wait_resolution"]["wait_rev"], blocked["rev"])
@@ -193,7 +192,7 @@ class MigrateScope(support.Fixture):
         self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": target}})
         self.transition(target, 3, "done", snapshot_id=snapshot["id"])
-        wait_resolutions.prepare(self.project, "worker")
+        self.project.prepare_queues("worker")
         expected = {item: self.legacy(item) for item in (target, waiter)}
         path = self.directory(waiter) / "5.json"
         record = json.loads(path.read_bytes())
@@ -291,12 +290,12 @@ class MigrateScope(support.Fixture):
             self.transition(waiter, rev, "blocked", wait={"kind": "object_resolved",
                             "subject": {"type": "work_item", "id": subject}})
         self.transition(target, 3, "dropped", reason="Pending acceptance")
-        wait_resolutions.prepare(self.project, "worker")
+        self.project.prepare_queues("worker")
         self.complete_retained(target, 4, snapshot)  # Proof still names the earlier drop.
         self.transition(middle, 5)
         self.transition(middle, 6, "doing", snapshot_id=delivery["id"])
         self.retire(middle, delivery, start=7)
-        wait_resolutions.prepare(self.project, "worker")
+        self.project.prepare_queues("worker")
         expected = {item: self.legacy(item) for item in (target, middle, outer)}
 
         def legacy_proof(item, rev, terminal):

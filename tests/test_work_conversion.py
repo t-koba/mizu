@@ -621,7 +621,6 @@ class WorkConversion(Fixture):
         self.assertEqual(self.messages_in_process(), before)
 
     def test_code_change_resolution_roundtrips_through_userland_gate(self):
-        from mizu_development import wait_resolutions
         from mizu import work_item_resolution
 
         self.assertEqual(load_script().MAX_WAIT_RESOLUTION_BYTES,
@@ -633,7 +632,7 @@ class WorkConversion(Fixture):
         (self.project.workspace / "wait-resolution-change.txt").write_text(
             "a later source snapshot", encoding="utf-8")
         snapshot = self.make_snapshot("wait-resolution")
-        wait_resolutions.prepare(self.project, "worker")
+        self.project.prepare_queues("worker")
         opened = self.store.get(item)
         resolution = opened["wait_resolution"]
         self.assertEqual((opened["status"], opened["holder"], opened["rev"]),

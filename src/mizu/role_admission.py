@@ -10,7 +10,6 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
-from mizu_development import queues as development_queues
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, queue_facts, reviews)
 from . import scheduling as _scheduling
@@ -240,7 +239,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = False
             for name in names:
                 if effective is not None:
-                    development_queues.prepare(project, name, effective)
+                    project.prepare_queues(name, effective)
                 if queue_facts.due(project, name):
                     value = True
                     break

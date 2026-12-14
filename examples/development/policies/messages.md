@@ -637,8 +637,9 @@ authorized writer.
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
-selects `reopen` (the default) or `manual`. Before queue sampling,
-`mizu_development.queues.prepare` checks for subscribed waits. The host
+selects `reopen` (the default) or `manual`. Under `reopen`, writable projects
+bind `wait_resolutions.prepare` on refresh for eligible writers with a holder
+route. It checks subscribed waits before queue sampling. The host
 rechecks proof under lock and recovers interrupted notices on restart.
 Under `reopen` this covers proven `code_change` (with
 `published_content_change.reopen`, omitted defaults to `true`),

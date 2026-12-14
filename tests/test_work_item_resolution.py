@@ -61,7 +61,7 @@ class WaitResolutionTests(Fixture):
     def reconcile(self, *, role='worker', limit=20):
         config = dataclasses.replace(self.project.config, limits=dataclasses.replace(
             self.project.config.limits, work_items_prompt=limit))
-        return resolutions.prepare(self.project, role, config=config)
+        return self.project.prepare_queues(role, config=config)
 
     def recorded_publication_supersession(self, key):
         item = self.block(key=key, kind='publication_ci')
@@ -483,7 +483,7 @@ class WaitResolutionTests(Fixture):
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
         self.store.create(actor='worker', idempotency_key='unrelated', title='Unrelated work')
-        with patch('mizu_development.wait_resolutions.prepare', side_effect=Denied('Unavailable proof')):
+        with patch.object(self.store, 'blocked_candidates', side_effect=Denied('Unavailable proof')):
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
             # Terminal work items no longer wake roles; an authorized wake now
             # arrives through a generic queue the role is woken by.
@@ -510,7 +510,6 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id']), item)
 
     def test_preparation_requires_project_and_effective_writer_grants(self):
-        from mizu_development import queues
         original = self.config.roles['worker']
         changes = [dict(workspace='read'), dict(event_wakes=()), dict(context_exclude=('queues',))]
         for missing in ('work_order', 'work_items_transition', 'queues'):
@@ -519,13 +518,13 @@ class WaitResolutionTests(Fixture):
             for change in changes:
                 restricted = dataclasses.replace(original, **change)
                 effective = dataclasses.replace(self.config, roles={'worker': restricted})
-                queues.prepare(self.project, 'worker', effective)
-                queues.prepare(self.project, 'worker', self.config, role=restricted)
+                self.project.prepare_queues('worker', effective)
+                self.project.prepare_queues('worker', self.config, role=restricted)
                 with patch.dict(self.config.roles, worker=restricted):
                     granted = dataclasses.replace(self.config, roles={'worker': original})
-                    queues.prepare(self.project, 'worker', granted, role=original)
+                    self.project.prepare_queues('worker', granted, role=original)
                 scan.assert_not_called()
-            queues.prepare(self.project, 'worker', self.config, role=original)
+            self.project.prepare_queues('worker', self.config, role=original)
             scan.assert_called_once()
 
     def test_restart_completes_interrupted_development_notice(self):

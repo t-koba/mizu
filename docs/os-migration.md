@@ -43,8 +43,9 @@ Transferred (shipped runtime, authoritative):
 
 - Wait-resolution delivery: [holder queues](configuration.md#work-item-wait-resolution)
   replace progress receipts and the separate proof wake. Admission and dispatch
-  still call the statically linked `mizu_development.queues.prepare` before
-  queue sampling. It isolates preparation failures from other wakes. The host
+  ask the project to prepare queues before sampling. Project refresh still
+  knows the shipped development producer; existing grants, routes and the
+  project subscription select it, not a configurable callback. The host
   retains indexed reads, limits, validation, append and restart catch-up.
 
 - Revision persistence: the host appends seeds, transitions and retirement

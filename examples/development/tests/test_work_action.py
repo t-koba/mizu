@@ -2359,7 +2359,7 @@ print((root / 'response').read_text())
         if auto_reopen:
             if wait["kind"] == "code_change":
                 self.project.snapshots.publish(self.changed_snapshot())
-            wait_resolutions.prepare(self.project, actor)
+            self.project.prepare_queues(actor)
             current = native.get(item)
             self.assertEqual(current["holder"], actor)
             self.assertEqual(current["status"], "open")

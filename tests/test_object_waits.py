@@ -26,7 +26,7 @@ class ObjectWaitTests(Fixture):
         return liveness(self.store, item['wait'], None, item=item)['state']
 
     def reconcile(self, role='worker'):
-        resolutions.prepare(self.project, role)
+        self.project.prepare_queues(role)
 
     def subject(self, item, kind='work_item'):
         return {'type': kind, 'id': item['id']}

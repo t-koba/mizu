@@ -9,7 +9,6 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from mizu_development import queues as development_queues
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
@@ -52,7 +51,7 @@ class EngineDispatchMixin:
             project=project if review_holder else None,
             config=self.config if review_holder else None, role_name=role_name)
         if prepare:
-            development_queues.prepare(project, role_name, self.config, role=role)
+            project.prepare_queues(role_name, self.config, role=role)
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
         work_items = project.work_items

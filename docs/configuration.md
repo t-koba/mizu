@@ -3550,9 +3550,11 @@ To opt in, supply all three booleans (for example all `true`). Global
 wait truth, historical proofs or manual transitions; replay uses the recorded
 binding, never current flags.
 
-Under `reopen`, admission and dispatch call `mizu_development.queues.prepare`
-before sampling queues. The shipped `wait_resolutions` policy checks the
-assigned writer's own held waits. Both project and effective roles need
+On settings refresh, writable projects under `reopen` bind the shipped
+`wait_resolutions` producer for each eligible assigned writer. `manual`,
+read-only projects and failed refreshes leave no binding. Admission and
+dispatch invoke the bound producer before sampling queues. It checks only
+the writer's own held waits. Both project and effective roles need
 `work_order`, `work_items_transition`, `queues`, the queues prompt section, `queue` event
 wakes and a declared resolution queue. Without that route preparation reads no blocked rows and no automatic
 transition occurs. Read tools, status and prompt-only

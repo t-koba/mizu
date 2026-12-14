@@ -267,8 +267,42 @@ class SchedulingParityTests(Fixture):
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.assertEqual(self.project.work_items.get(waiter)["status"], "open")
         from mizu.errors import Denied
-        with patch("mizu_development.wait_resolutions.prepare", side_effect=Denied("unavailable")):
+        with patch.object(self.project.work_items, "blocked_candidates", side_effect=Denied("unavailable")) as scan:
             self.assertTrue(should_run(self.project, parked, role_name="worker"))
+            scan.assert_called_once()
+
+    def test_queue_subscription_follows_writable_settings_refresh(self):
+        from mizu.errors import ConfigError
+        from mizu.project import Project
+        project = self.project
+        waiter = self.resolved_dependency()
+        parked = dict(project.snapshots.get(), outcome="done",
+                      wake_generation=project.control()["wake_generation"])
+        path = project.root / "project.toml"
+        original = path.read_text()
+        readonly = Project(self.config, project.name, read_only=True)
+        self.assertFalse(should_run(readonly, parked, role_name="worker"))
+        with patch.object(project.work_items, "blocked_candidates") as scan:
+            path.write_text('work_item_wait_resolution = "manual"\n' + original)
+            project.refresh_settings()
+            self.assertFalse(should_run(project, parked, role_name="worker"))
+            path.write_text(original)
+            project.refresh_settings()
+            queues = dict(self.config.queues)
+            del queues["worker_resolutions"]
+            restricted = dataclasses.replace(self.config, queues=queues)
+            self.assertFalse(should_run(project, parked, role_name="worker", config=restricted))
+            path.write_text('work_item_wait_resolution = "invalid"\n' + original)
+            with self.assertRaises(ConfigError):
+                project.refresh_settings()
+            self.assertFalse(should_run(project, parked, role_name="worker"))
+            self.assertFalse(project._queue_preparers)
+            scan.assert_not_called()
+        self.assertEqual(project.work_items.get(waiter)["status"], "blocked")
+        path.write_text('work_item_wait_resolution = "reopen"\n' + original)
+        project.refresh_settings()
+        self.assertTrue(should_run(project, parked, role_name="worker"))
+        self.assertEqual(project.work_items.get(waiter)["status"], "open")
 
     def test_missing_queue_grant_allows_order_read_and_direct_resume(self):
         waiter = self.resolved_dependency()
@@ -285,10 +319,10 @@ class SchedulingParityTests(Fixture):
         self.assertEqual(resumed["status"], "doing")
 
     def test_event_dispatch_produces_once_before_opening(self):
-        from mizu_development import wait_resolutions
         waiter = self.resolved_dependency()
         driver = ScriptDriver()
-        with patch.object(wait_resolutions, "prepare", wraps=wait_resolutions.prepare) as scan:
+        store = self.project.work_items
+        with patch.object(store, "blocked_candidates", wraps=store.blocked_candidates) as scan:
             Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
         scan.assert_called_once()
         context, prompt, _ = driver.calls[0]

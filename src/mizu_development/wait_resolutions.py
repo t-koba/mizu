@@ -3,7 +3,9 @@ appends the revision and notice, and recovers missing notices on restart.
 """
 from __future__ import annotations
 
-from mizu import ci_waits, object_waits, queue_facts, work_items, work_notices
+from functools import partial
+
+from mizu import ci_waits, object_waits, work_items, work_notices
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
@@ -11,6 +13,17 @@ from mizu.fs import canonical, digest
 from mizu.snapshot import SnapshotNotDescendant
 from mizu.work_item_waits import current_snapshot_once
 from . import published_waits
+
+
+PROJECT_KEYS = published_waits.PROJECT_KEYS | {'work_item_wait_resolution'}
+_UNAVAILABLE = (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                KeyError, AttributeError, OverflowError, RecursionError)
+
+
+def validate(settings):
+    if settings.get('work_item_wait_resolution', 'reopen') not in ('reopen', 'manual'):
+        raise ConfigError('project.work_item_wait_resolution must be reopen or manual')
+    published_waits.validate(settings)
 
 
 def writer(role):
@@ -71,34 +84,54 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
     return None
 
 
-def prepare(project, role_name, *, config=None, role=None):
+def subscriptions(project):
+    """Bind only validated holder routes (including their exact wake and ack)."""
+    if not automatic_kinds(project.settings):
+        return {}
+    config = project.config
+    try:
+        routes = work_notices.resolution_queues(config)
+    except _UNAVAILABLE:
+        return {}
+    result = {}
+    for route in routes.values():
+        holder, = route.fields['holder'].values
+        writer_role = config.roles.get(holder)
+        if holder in project.roles and authorized(writer_role) and writer_role.name == holder:
+            result[holder] = partial(prepare, route, config.queues[route.ack_queue])
+    return result
+
+
+def prepare(route, ack, project, role_name, effective, *, role):
     """Produce holder notices for proven waits; return attempts or None.
 
     Only CAS attempts consume the budget: pending evidence must not starve
     later candidates. Effective grants may narrow but never replace project grants.
     """
-    effective = config if config is not None else project.config
+    if role_name not in project.roles:
+        return None
     actual = project.config.roles.get(role_name)
     selected = effective.roles.get(role_name)
-    if (role_name not in project.roles or not authorized(actual)
-            or (selected is not actual and not authorized(selected))
-            or (role is not None and role is not selected
-                and (role.name != role_name or not authorized(role)))):
-        return None
+    for grant in (actual, selected, role) if role is not None else (actual, selected):
+        if not authorized(grant) or grant.name != role_name:
+            return None
     store = project.work_items
     kinds = automatic_kinds(store.wait_settings())
     if not kinds:
         return None
-    waking = queue_facts.waking(project.config, role_name)
-    if not any(name in waking and decl.fields['holder'].values == (role_name,)
-               for name, decl in work_notices.resolution_queues(store).items()):
-        return None
+    for queues in (project.config.queues, effective.queues, store.queues):
+        if queues.get(route.name) != route or queues.get(route.ack_queue) != ack:
+            return None
     limit = effective.limits.work_items_prompt
     work_items.validate_open_limit(limit)
-    candidates = store.blocked_candidates(role_name, kinds)
+    try:
+        candidates = store.blocked_candidates(role_name, kinds)
+        receipt_keys = ci_waits._receipt_keys(store)
+    except _UNAVAILABLE:
+        # Unavailable evidence must not suppress independent wakes.
+        return None
     attempts = 0
     receipt_cache = {}
-    receipt_keys = ci_waits._receipt_keys(store)
     published = current_snapshot_once(store)
     for item in candidates:
         if attempts == limit:
@@ -116,6 +149,6 @@ def prepare(project, role_name, *, config=None, role=None):
             store.transition(
                 item['id'], expected_rev=item['rev'], status='open', actor=role_name,
                 reason='Automatically resolved recorded wait', _resolve_wait=True)
-        except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
+        except _UNAVAILABLE:
             continue
     return attempts

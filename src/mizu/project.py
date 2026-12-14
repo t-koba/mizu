@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import published_waits
+from mizu_development import published_waits, wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -208,6 +208,17 @@ class Project(ProjectSettings):
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
+
+    def refresh_settings(self) -> None:
+        self._queue_preparers = {}
+        super().refresh_settings()
+        if not self._settings_read_only:
+            self._queue_preparers = wait_resolutions.subscriptions(self)
+
+    def prepare_queues(self, role_name, config=None, *, role=None):
+        prepare = self._queue_preparers.get(role_name)
+        if prepare is not None:
+            return prepare(self, role_name, config or self.config, role=role)
 
     @property
     def kernel_queues(self) -> QueueStore:
@@ -504,11 +515,8 @@ def check_project_settings(
         settings) -> tuple[list[str], tuple[str, ...], dict[str, tuple[str, ...]], dict | None]:
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
-                    "ci_acceptance", "acceptance", "work_item_wait_resolution",
-                    *published_waits.PROJECT_KEYS}, "project")
-    if settings.get("work_item_wait_resolution", "reopen") not in ("reopen", "manual"):
-        raise ConfigError("project.work_item_wait_resolution must be reopen or manual")
-    published_waits.validate(settings)
+                    "ci_acceptance", "acceptance", *wait_resolutions.PROJECT_KEYS}, "project")
+    wait_resolutions.validate(settings)
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
