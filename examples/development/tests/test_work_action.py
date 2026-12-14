@@ -24,6 +24,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_transitions
     import work_view
     import work_writer
+    from work_completion_evidence import CompletionEvidenceError
 
 from mizu_development import wait_resolutions
 from mizu import acceptance, host_records, proposal_waits, vcs
@@ -927,7 +928,7 @@ class WorkAction(DevelopmentWorkFixture):
         for bad, error in ((dict(reason=None), work_records.ConversionError),
                            (dict(reason=" "), work_records.ConversionError),
                            (dict(expected_rev=1), ValueError),
-                           (dict(evidence=dict(statement="checked!")), work_writer.CompletionEvidenceError)):
+                           (dict(evidence=dict(statement="checked!")), CompletionEvidenceError)):
             with self.assertRaises(error):
                 self.apply(**dict(done, **bad))
         receipt = self.apply(**done)
