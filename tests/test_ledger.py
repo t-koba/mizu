@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -297,6 +298,7 @@ project.work_items.transition({item_id!r}, expected_rev={rev - 1}, status="doing
 
     def test_concurrent_writers_and_readers_observe_only_committed_states(self):
         items = [self.item(f"Item {n}") for n in range(3)]
+        rounds = 12
         script = f"""
 import sys
 from pathlib import Path
@@ -306,14 +308,20 @@ from mizu.errors import Denied
 from mizu.project import Project
 project = Project(load(Path({str(self.file)!r})), {self.project.name!r})
 item_id, actor = sys.argv[1], sys.argv[2]
+def resume():
+    if sys.stdin.buffer.read(1) != b"+":
+        raise RuntimeError("writer gate closed")
 if sys.argv[3] == "0":
     append = project.work_items._append_history
     def pause(*args):
-        sys.stdin.read(1)
+        resume()
         project.work_items._append_history = append
         append(*args)
     project.work_items._append_history = pause
-for _ in range(12):
+for cycle in range({rounds}):
+    if cycle:
+        print("+", end="", flush=True)
+        resume()
     current = project.work_items.get(item_id)
     status = "open" if current["status"] == "doing" else "doing"
     try:
@@ -339,28 +347,39 @@ for _ in range(12):
             return samples
 
         writers = []
-        with ThreadPoolExecutor(max_workers=2) as pool:
+
+        def await_round():
+            for writer in writers:
+                self.assertEqual(writer.stdout.read(1), b"+")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
             readers = [pool.submit(read) for _ in range(2)]
             try:
                 for n, actor in enumerate(("worker", "reviewer", "worker", "searcher")):
                     args = [sys.executable, "-c", script, items[n % 3]["id"], actor, str(n)]
-                    writers.append(subprocess.Popen(args, stdin=subprocess.PIPE if not n else None))
+                    writers.append(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
                     if not n:
                         # First writer is paused between intent and append.
                         self.assertTrue(replay.wait(30))
                         with self.assertRaises(Busy), shared_lock(root / "locks/queues.lock", blocking=False):
                             pass
-                writers[0].stdin.close()
+                # Bound overtaking on nonfair locks to one CAS attempt per peer.
+                deadline = time.monotonic() + 120
+                writers[0].stdin.write(b"+")
+                for _ in range(1, rounds):
+                    pool.submit(await_round).result(timeout=deadline - time.monotonic())
+                    for writer in writers:
+                        writer.stdin.write(b"+")
                 for writer in writers:
-                    self.assertEqual(writer.wait(timeout=120), 0)
+                    self.assertEqual(writer.wait(timeout=deadline - time.monotonic()), 0)
             finally:
                 done.set()
                 for writer in writers:
                     if writer.poll() is None:
                         writer.kill()
                     writer.wait()
-                    if writer.stdin:
-                        writer.stdin.close()
+                    writer.stdin.close()
+                    writer.stdout.close()
             observed = set().union(*(reader.result() for reader in readers))
         self.assertTrue(observed)
         for raw in observed:
