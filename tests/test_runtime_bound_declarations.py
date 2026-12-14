@@ -222,8 +222,9 @@ slices use magnitude 1 for positive revisions, schema versions, nonempty
 fields and positive page sizes, including history ordinals in `work_items.py`,
 seed fields in `mizu_development/creation.py`,
 the reopen and retirement bounds in `mizu_development/lifecycle.py`,
-delivery and receipt schemas in `mizu_development/completion.py`
-and the timestamp check in `mizu_development/wait_resolutions.py`;
+delivery and receipt schemas in `mizu_development/completion.py`,
+the timestamp check in `mizu_development/wait_resolutions.py` and the
+single-holder route in `mizu_development/notices.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
 The operator-owned example `ci_costs_driver.py` keeps its five join-conflict
 comparisons under the focused magnitude-1 slice, and `ci_head_state_driver.py`
@@ -806,6 +807,7 @@ DECLARATIONS = {
         'MAX_RESOLUTION_BYTES': (
             '521', 'format', 'work items / exact maximum canonical wait-resolution member growth'),
     },
+    '../mizu_development/notices.py': {},
     'work_notices.py': {
         'INTENT_MAX_BYTES': (
             '1024', 'safety',
@@ -2502,6 +2504,8 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'wait target / insight title is nonempty'),
     ('../mizu_development/waits.py', '_liveness', 2, 0): (
         '200', 'format', 'wait target / insight title follows its 1-200-character schema'),
+    ('../mizu_development/notices.py', 'resolution_queues', 1, 0): (
+        '1', 'format', 'resolution notice / exactly one holder per route'),
     ('../mizu_development/wait_resolutions.py', 'validate_resolution', 1, 0): (
         '25', 'format', 'wait-resolution timestamp / exact UTC seconds-precision ISO-8601 text length'),
     ('delegation_jobs.py', 'DelegationJobs._validate', 1, 0): (
@@ -3813,7 +3817,7 @@ def no_defaults(limit, /, count, *, size):
                     {name: entry[0] for name, entry in declarations.items()})
                 if filename in ('work_items.py', '../mizu_development/creation.py',
                                 '../mizu_development/lifecycle.py', '../mizu_development/completion.py',
-                                '../mizu_development/wait_resolutions.py'):
+                                '../mizu_development/wait_resolutions.py', '../mizu_development/notices.py'):
                     expected = {(scope, argument, occurrence): entry[0]
                                 for (file, scope, argument, occurrence), entry
                                 in COMPARISON_BOUND_ARGUMENTS.items() if file == filename}

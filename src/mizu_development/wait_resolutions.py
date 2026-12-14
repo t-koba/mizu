@@ -4,13 +4,13 @@ from __future__ import annotations
 import datetime as dt
 from functools import partial
 
-from mizu import object_waits, work_notices
+from mizu import object_waits
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
 from mizu.fs import DIGEST, ID, canonical, digest
 from mizu.snapshot import SnapshotNotDescendant
-from . import published_waits, waits
+from . import notices, published_waits, waits
 
 
 # Intrinsic canonical member growth, including its leading comma. The exact
@@ -221,7 +221,7 @@ def compile_policy(settings, roles, writable_config):
     if not holders:
         return {}
     try:
-        routes = work_notices.resolution_queues(writable_config)
+        routes = notices.resolution_queues(writable_config)
     except _UNAVAILABLE:
         return {}
     result = {}

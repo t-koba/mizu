@@ -27,7 +27,7 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import completion, creation, lifecycle, waits
+from mizu_development import completion, creation, lifecycle, notices, waits
 from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -1387,10 +1387,9 @@ class WorkItems:
         self._append_transition(previous, record, commit, record["rev"], record)
 
     def _append_transition(self, previous, record, commit, ordinal, message):
-        notify = any(item["status"] in lifecycle.TERMINALS or "wait_resolution" in item
-                     for item in (previous, record))
-        notices = work_notices.committing(self, previous, record) if notify else contextlib.nullcontext()
-        with notices, commit:
+        notify = notices.eligible(previous) or notices.eligible(record)
+        publication = work_notices.committing(self, previous, record) if notify else contextlib.nullcontext()
+        with publication, commit:
             self._append_history(previous["id"], ordinal, message)
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):

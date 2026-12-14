@@ -1154,7 +1154,7 @@ class ImportedWorkTests(Fixture):
         with self.assertRaises(Denied):
             store.create(idempotency_key="bad", title="Bad", actor="reviewer", origin={"insight_id": "x"})
         store.transition(item["id"], expected_rev=1, status="dropped", actor="worker", reason="Not needed")
-        from mizu import work_notices as notices
+        from mizu_development import notices
         self.assertEqual(notices.detail_payload(store, store.get(item["id"]))["creator"], "reviewer")
         closed = store.page_closed(origin="f" * 32)
         self.assertEqual([row["id"] for row in closed["items"]], [item["id"]])

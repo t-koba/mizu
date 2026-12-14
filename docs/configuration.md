@@ -1823,7 +1823,7 @@ installation, login, package acquisition or deployment runs during work.
 
 Terminal delivery is not a role setting. WorkItems stays authoritative and fans
 each terminal (`done`/`dropped`) head out to every opt-in native queue
-declaration (see `src/mizu/work_notices.py`). A queue opts in by declaring the
+declaration (see `src/mizu_development/notices.py`). A queue opts in by declaring the
 five required schema fields `item` (string), `rev` (integer),
 `work_terminal` (string with values subset of `done`/`dropped`),
 `creator` (string; `values` restrict by seed creator, `":unknown"` for

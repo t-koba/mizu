@@ -32,7 +32,7 @@ Transferred (shipped runtime, authoritative):
 - Terminal queue notices: each native terminal (`done`/`dropped`) head fans
   out to every opt-in queue declaration (see
   [terminal work notices](configuration.md#terminal-work-notices),
-  `src/mizu/work_notices.py` and the `examples/development/work_notices.toml`
+  `src/mizu_development/notices.py` and the `examples/development/work_notices.toml`
   fragment). Terminal notices arrive as ordinary queue `message` input, not
   as routed work-item events; the dedicated ledger no longer owns terminal
   delivery. `work_receipts.py` converts existing heads and receipt evidence.
@@ -117,8 +117,14 @@ Work creation, successors and completion evidence (transferred):
   checks exact snapshot or retained receipt proof even on status projections;
   holder attestations do not rely on inherited deliveries. Legacy records
   without an explicit policy retain the verified-snapshot contract.
-- `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins,
-  notices and CI cleanup. The host supplies snapshot and receipt reads,
+- `mizu_development.notices` selects eligible terminal and held resolution
+  heads, validates routes and builds the same bodies for live changes and
+  stopped conversion. It maps legacy receipts to current heads; the host
+  binds queue identities, validates bodies and enforces exact source references
+  and acknowledgements. `src/mizu/work_notices.py` owns live intent recovery,
+  publication and withdrawal. Unrelated transitions skip notice planning.
+- `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins
+  and CI cleanup. The host supplies snapshot and receipt reads,
   retention and effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
 

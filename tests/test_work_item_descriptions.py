@@ -152,7 +152,7 @@ class WorkItemDescriptionTests(Fixture):
         dropped = self.store.transition(item_id, expected_rev=1, status="dropped",
                                         actor="worker", reason="Closed")
         closed = self.store.page_closed_readonly()["items"][0]
-        from mizu import work_notices as notices
+        from mizu_development import notices
         payload = notices.detail_payload(self.store, dropped)
         for compact in (row, closed, payload):
             self.assertNotIn("description", compact)

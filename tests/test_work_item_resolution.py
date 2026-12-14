@@ -281,7 +281,7 @@ class WaitResolutionTests(Fixture):
 
     def test_only_automatic_writable_projects_scan_routes(self):
         path = self.project.root / 'project.toml'
-        with patch('mizu.work_notices.resolution_queues') as routes:
+        with patch('mizu_development.notices.resolution_queues') as routes:
             ProjectSettings(self.config, 'sample')
             Project(self.config, 'sample', read_only=True)
             path.write_text(path.read_text() + 'work_item_wait_resolution = []\n')

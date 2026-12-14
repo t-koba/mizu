@@ -30,11 +30,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from mizu import queue_facts, work_notices as notices  # noqa: E402
-from mizu_development import wait_resolutions  # noqa: E402
+from mizu import work_notices  # noqa: E402
+from mizu_development import notices  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
-from mizu.fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, rename_exclusive,  # noqa: E402
+from mizu.fs import (PREVIEW_BYTES, canonical, identifier, lock, rename_exclusive,  # noqa: E402
                      reuse_owned_locks, safe_read, sync_dir, write_json)
 from mizu.kernel.queues import MAX_MESSAGE_BYTES, QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
@@ -67,29 +67,6 @@ def _receipts(directory):
                 raise Denied("Invalid work-item event receipt")
             by_event.setdefault(event, set()).add(role)
     return by_event
-
-
-def _heads(items, receipts, selected, resolutions):
-    if selected is None:
-        histories = items._iter_items(recover=False)
-    else:
-        histories = [(selected, None, items._history_revisions_locked(selected, recover=False))]
-    for key, _, revisions in histories:
-        retirement = {}
-        roles = ()
-        for head in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
-            if not resolutions and head["status"] in notices.TERMINALS:
-                roles = receipts.pop(f"{notices.SOURCE}:{key}:{head['rev']}", ())
-        head = retirement["head"]
-        if resolutions:
-            if notices._has_resolution(head) and head["holder"] is not None:
-                yield head, ()
-        elif head["status"] in notices.TERMINALS:
-            if retirement["record"] is not None:
-                roles = receipts.pop(f"{notices.SOURCE}:{key}:{head['rev']}", ())
-            yield head, roles
-    if receipts:
-        raise Denied("Receipt does not identify a terminal revision")
 
 
 def _exists(queues, queue, mid, body, refs):
@@ -125,22 +102,10 @@ def _scan(items, queues, routes, heads, selected, apply, marker, *, project=None
     result = {"roles": roles}
     if selected:
         result.update(item=selected, acknowledgements={})
-    checked = set()
-    for head, received in heads:
-        if notices._has_resolution(head):
-            routed = notices._resolution_messages(queues, routes, head)
-            if not routed:
-                raise Denied(f"Configure a work-resolution queue for holder {head['holder']!r}")
-            if project is not None and head["holder"] not in checked:
-                require_wake(project, next(iter(routed)), head["holder"])
-                checked.add(head["holder"])
-        else:
-            creator = notices._creator(items, head)
-            if creator is None:
-                for actor in {actor for decl in routes.values() for actor in decl.wake
-                              if head["status"] in decl.fields["work_terminal"].values}:
-                    roles[actor.removeprefix("role:")]["unknown_routing"] += 1
-            routed = notices._messages(items, queues, routes, head, creator)
+    for head, received, bodies, unknown in notices.receipt_messages(items, routes, heads, project):
+        routed = work_notices.bind(queues, head, bodies)
+        for actor in unknown:
+            roles[actor.removeprefix("role:")]["unknown_routing"] += 1
         for name, (mid, body) in routed.items():
             present = _exists(queues, name, mid, body, [])
             if pending and pending["id"] == mid and present:
@@ -180,69 +145,12 @@ def _scan(items, queues, routes, heads, selected, apply, marker, *, project=None
     return result, plan, messages, acks
 
 
-def require_wake(project, name, recipient):
-    """A declared wake must reach an assigned role through its opening."""
-    role = project.config.roles.get(recipient)
-    if (recipient not in project.roles or role is None or "queues" not in role.capabilities
-            or "queue" not in role.event_wakes or name not in queue_facts.waking(project.config, recipient)):
-        raise Denied(f"Cannot wake {recipient} via {name}; check project assignment, queues grant, "
-                     "queues prompt section and queue wake")
-
-
-def _resolution_routes(project):
-    routes = notices.resolution_queues(project.work_items)
-    by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
-    for name in project.roles:
-        role = project.config.roles[name]
-        if not wait_resolutions.writer(role):
-            continue
-        if wait_resolutions.effective_mode(project.settings, name) != "reopen":
-            continue
-        if name not in by_holder:
-            raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
-        if not wait_resolutions.authorized(role):
-            raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
-    return routes
-
-
-def _delivery(heads, progress):
-    # Schema 4 exact receipts survive set changes. Only the compact overflow
-    # prefix requires the entire current holder set and a still-live boundary.
-    role = progress.get("role")
-    exact = set(progress.get("wait_resolution_tokens", ()))
-    high = progress.get("wait_resolution_high_water", {})
-    boundary = high.get("token")
-    current = {}
-    for head, _ in heads:
-        if head["holder"] != role:
-            yield head, ()
-            continue
-        token = f"{head['id']}:{head['wait_resolution']['wait_rev']}"
-        if boundary is None:
-            yield head, (role,) if token in exact else ()
-        else:
-            current[token] = head
-    if boundary in current:
-        total = sum(int(digest(f"wait-resolution-token-v1\0{token}".encode()), 16) for token in current)
-        signature = digest(canonical(["wait-resolution-set-v1", role, len(current), f"{total % (1 << 256):064x}"]))
-        if signature == high["signature"]:
-            exact.update(token for token in current if token <= boundary)
-    for token, head in current.items():
-        yield head, (role,) if token in exact else ()
-
-
 def run(project, *, apply=False, report=False, item=None, resolutions=False):
     items = project.work_items
     if (apply and report) or (item is not None and not report):
         raise Denied("Invalid receipt mode")
     root = items.root
-    routes = _resolution_routes(project) if resolutions else notices.notice_queues(items)
-    if not resolutions and not routes:
-        raise Denied("Configure work-notice queues first")
-    if not report and not resolutions:
-        for name, decl in routes.items():
-            for actor in decl.wake:
-                require_wake(project, name, actor.removeprefix("role:"))
+    routes = notices.receipt_routes(project, resolutions, report)
     queues = QueueStore(root, items.queues)
     with ExitStack() as stack:
         locks = [root / "locks" / name for name in ("records.lock", "queues.lock")]
@@ -255,7 +163,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
                 absent.append(path)
         stack.enter_context(reuse_owned_locks(locks))
         items.require_native_writer()
-        if notices._pending(items):
+        if work_notices._pending(items):
             raise Denied("Work notice awaits recovery")
         legacy = root / "work-item-receipts"
         backup = root / "work-item-receipts.backup"
@@ -269,10 +177,10 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
                     raise Denied("Receipt backup already exists")
                 receipts = _receipts(legacy)
         count = sum(map(len, receipts.values()))
-        heads = _heads(items, receipts, item, resolutions)
+        heads = notices.receipt_heads(items, receipts, item, resolutions)
         if resolutions and not report:
             # SnapshotStore.get validates the manifest and progress before use.
-            heads = _delivery(heads, items.snapshots.get().get("progress", {}))
+            heads = notices.delivery(heads, items.snapshots.get().get("progress", {}))
         marker = root / "work-receipt-append.json"
         result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply, marker,
                                              project=None if report else project)

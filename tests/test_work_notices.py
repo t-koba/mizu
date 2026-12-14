@@ -17,6 +17,12 @@ from mizu.ledger import Ledger
 from mizu.message_acks import Source
 from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
 from mizu import work_notices as notices
+from mizu_development import notices as policy
+
+
+def message_for(store, queue, item):
+    queues = QueueStore(store.root, store.queues)
+    return notices.bind(queues, item, policy.messages(store, item)).get(queue)
 
 
 ACK_SCHEMA = {
@@ -66,7 +72,7 @@ class NoticeTests(unittest.TestCase):
         qs = QueueStore(store.root, store.queues)
         mid = notices.message_id("nq", item["id"], item["rev"])
         self.assertIsNotNone(qs._message_by_id(mid))
-        built = notices.message_for(store, "nq", item)
+        built = message_for(store, "nq", item)
         self.assertEqual(built[0], mid)
         body = built[1]
         self.assertEqual((body["item"], body["rev"], body["work_terminal"], body["creator"]),
@@ -82,7 +88,7 @@ class NoticeTests(unittest.TestCase):
         seed = store.create(idempotency_key="k1", title="T", actor="worker")["record"]["work_item"]
         item = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         qs = QueueStore(store.root, store.queues)
-        self.assertIsNone(notices.message_for(store, "nq", item))
+        self.assertIsNone(message_for(store, "nq", item))
         self.assertIsNone(qs._message_by_id(notices.message_id("nq", item["id"], item["rev"])))
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
@@ -159,11 +165,11 @@ class NoticeTests(unittest.TestCase):
         store = self.make_store(queues_for())
         seed = store.create(idempotency_key="k", title="T", actor="unknown")["record"]["work_item"]
         item = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
-        self.assertEqual(notices.message_for(store, "nq", item)[1]["creator"], "unknown")
+        self.assertEqual(message_for(store, "nq", item)[1]["creator"], "unknown")
         with patch.object(store, "_creation_record", return_value={"kind": "imported"}):
-            self.assertEqual(notices.message_for(store, "nq", item)[1]["creator"], ":unknown")
+            self.assertEqual(message_for(store, "nq", item)[1]["creator"], ":unknown")
             store.queues = queues_for({"creator": {"type": "string", "required": True, "values": ["unknown"]}})
-            self.assertIsNone(notices.message_for(store, "nq", item))
+            self.assertIsNone(message_for(store, "nq", item))
 
     def test_supersession_never_removes_a_caller_id_collision(self):
         other = parse_queues({"other": {"write": ["role:worker"], "read": ["host"], "remove": ["host"]}})
@@ -173,7 +179,7 @@ class NoticeTests(unittest.TestCase):
             dropped = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
             store.queues = {**queues_for(), **other}
             qs = QueueStore(store.root, store.queues)
-            mid, body = notices.message_for(store, "nq", dropped)
+            mid, body = message_for(store, "nq", dropped)
             qs.append(queue, {**body, "detail": "unrelated"}, actor=author, id=mid)
             with self.assertRaisesRegex(Denied, "expected append request"):
                 store.transition(seed["id"], expected_rev=2, status="done", actor="worker",
@@ -428,7 +434,7 @@ class ResolutionNoticeTests(unittest.TestCase):
         store = self.make_store(self.res_queues())
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])
-        with patch.object(notices, "_creator", side_effect=AssertionError):
+        with patch.object(policy, "_creator", side_effect=AssertionError):
             opened = self.auto_resolve(store, blocked)
         self.assertIn("wait_resolution", opened)
         qs = QueueStore(store.root, store.queues)

@@ -17,7 +17,7 @@ from mizu.project import Project
 from mizu.snapshot import PROGRESS_SIGNALS
 from mizu.unit_finish import _progress_record
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
-from mizu.work_notices import message_for
+from test_work_notices import message_for
 
 DEV = Path(__file__).resolve().parents[1] / "examples/development"
 sys.path.insert(0, str(DEV))
