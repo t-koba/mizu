@@ -267,7 +267,7 @@ class SchedulingParityTests(Fixture):
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.assertEqual(self.project.work_items.get(waiter)["status"], "open")
         from mizu.errors import Denied
-        with patch("mizu.work_item_resolution.reconcile", side_effect=Denied("unavailable")):
+        with patch("mizu_development.wait_resolutions.prepare", side_effect=Denied("unavailable")):
             self.assertTrue(should_run(self.project, parked, role_name="worker"))
 
     def test_missing_queue_grant_allows_order_read_and_direct_resume(self):
@@ -285,10 +285,10 @@ class SchedulingParityTests(Fixture):
         self.assertEqual(resumed["status"], "doing")
 
     def test_event_dispatch_produces_once_before_opening(self):
-        from mizu import work_item_resolution
+        from mizu_development import wait_resolutions
         waiter = self.resolved_dependency()
         driver = ScriptDriver()
-        with patch.object(work_item_resolution, "reconcile", wraps=work_item_resolution.reconcile) as scan:
+        with patch.object(wait_resolutions, "prepare", wraps=wait_resolutions.prepare) as scan:
             Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
         scan.assert_called_once()
         context, prompt, _ = driver.calls[0]

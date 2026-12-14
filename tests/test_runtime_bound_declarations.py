@@ -2511,8 +2511,6 @@ COMPARISON_BOUND_ARGUMENTS = {
         '200', 'format', 'wait target / insight title follows its 1-200-character schema'),
     ('work_item_resolution.py', 'validate', 1, 0): (
         '25', 'format', 'wait-resolution timestamp / exact UTC seconds-precision ISO-8601 text length'),
-    ('work_item_resolution.py', 'reconcile', 0, 0): (
-        '1', 'mechanism', 'wait-resolution scan / a bounded page must request at least one row'),
     ('delegation_jobs.py', 'DelegationJobs._validate', 1, 0): (
         '5', 'format',
         'delegation ledger / require the exact persisted schema version before interpreting state'),
@@ -2797,18 +2795,12 @@ COMPARISON_BOUND_ARGUMENTS = {
         '4000', 'format', 'work-item reopen request reason / follows the 4000-character transition-reason field'),
     ('work_items.py', 'WorkItems.explain', 0, 0): (
         '1', 'mechanism', 'work-item history page / a bounded page must request at least one revision'),
-    ('work_items.py', 'WorkItems._page_open_impl', 0, 0): (
-        '1', 'mechanism', 'open-item page / a bounded page must request at least one item'),
+    ('work_items.py', 'validate_open_limit', 0, 0): (
+        '1', 'mechanism', 'work-item pages and wait resolution / positive row or attempt budget'),
     ('work_items.py', 'WorkItems.page_closed', 0, 0): (
         '1', 'mechanism', 'closed-item page / a bounded page must request at least one item'),
     ('work_items.py', '_closed_cursor_key', 1, 0): (
         '4', 'format', 'closed-page cursor / the encoded cursor has four pipe-separated parts'),
-    ('work_items.py', 'WorkItems.page_changes_readonly', 0, 0): (
-        '1', 'mechanism', 'work-item change page / a bounded page must request at least one change row'),
-    ('work_items.py', 'WorkItems.blocked_liveness_readonly', 0, 0): (
-        '1', 'mechanism', 'blocked-liveness page / a bounded page must request at least one item'),
-    ('work_items.py', 'WorkItems.open_state_readonly', 0, 0): (
-        '1', 'mechanism', 'open-state page / a bounded page must request at least one item'),
     ('work_items.py', 'WorkItems.transition', 1, 0): (
         '1', 'format', 'work-item transition CAS / expected revision is positive'),
     ('pi_reselection.py', 'Reselection.bind_session', 1, 0): (

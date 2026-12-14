@@ -637,10 +637,12 @@ authorized writer.
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
-selects `reopen` (the default) or `manual`. Native `work_item_resolution.reconcile`
-remains authoritative: under `reopen` it can act on proven `code_change` (with
+selects `reopen` (the default) or `manual`. Before queue sampling,
+`mizu_development.queues.prepare` checks for subscribed waits. The host
+rechecks proof under lock and recovers interrupted notices on restart.
+Under `reopen` this covers proven `code_change` (with
 `published_content_change.reopen`, omitted defaults to `true`),
-`object_resolved` and superseded `publication_ci` waits.
+opt-in `snapshot_identity`, `object_resolved` and superseded `publication_ci` waits.
 
 The opt-in queue rehearsal reads the same project setting. Under `reopen`,
 [work_action](../README.md) accepts explicit `resolve` for proven blocked

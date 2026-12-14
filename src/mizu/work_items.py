@@ -86,6 +86,11 @@ _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replac
     "record": QueueField("record", "string", required=True, max=MAX_EVENT_BYTES)})
 
 
+def validate_open_limit(limit):
+    if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
+        raise Denied(f"Work-item page limit must be an integer in [1, {MAX_OPEN_PAGE_ROWS}]")
+
+
 def history_id(item_id: str, ordinal: int) -> str:
     """Deterministic domain-separated queue id for one item and ordinal."""
     if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
@@ -949,6 +954,19 @@ class WorkItems:
             found = _rows(db, query + " ORDER BY id", tuple(statuses or ()))
         return [json.loads(raw) for (raw,) in found]
 
+    def blocked_candidates(self, holder: str, kinds) -> list[dict]:
+        """Read all blocked rows indexed by this holder and the selected wait kinds."""
+        kinds = tuple(kinds)
+        if not kinds or any(not isinstance(kind, str) for kind in kinds):
+            raise Denied("Invalid blocked wait kinds")
+        identifier(holder)
+        slots = ','.join('?' for _ in kinds)
+        with self._ledger.read("items", locked=False) as db:
+            found = _rows(db,
+                "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
+                f" WHERE status='blocked' AND wait_kind IN ({slots}) AND holder=? ORDER BY id",
+                (*kinds, holder))
+        return [self._decode(*entry)[0] for entry in found]
 
     def creators(self) -> dict:
         """``{item id: creating role or None}``; imported items have no creator."""
@@ -1391,8 +1409,7 @@ class WorkItems:
         this page is captured fresh once afterwards.
         """
         cursor_key = _open_cursor_key(cursor)
-        if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-            raise Denied("Work-item page limit must be an integer in [1, 100]")
+        validate_open_limit(limit)
         active = self._active_rows(locked=not readonly)
         held_pending_waits = 0
 
@@ -1545,8 +1562,7 @@ class WorkItems:
         every response (including empty/completed pages) and upsert by ID/rev.
         Rebuilds invalidate cursors; pending intents refuse reads until repair.
         """
-        if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-            raise Denied("Work-item page limit must be an integer in [1, 100]")
+        validate_open_limit(limit)
         with self._ledger.read("items", locked=False, durable=True) as db:
             key, after, fence = ITEMS.change_position(db, cursor)
             found = _rows(db, "SELECT change_seq, item, doing_since, blocked_since FROM items "
@@ -1598,8 +1614,7 @@ class WorkItems:
         invalidates the whole view.
         The ledger, not this live projection, remains authoritative.
         """
-        if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-            raise Denied("Work-item page limit must be an integer in [1, 100]")
+        validate_open_limit(limit)
         try:
             return self._page_open_impl(cursor=None, limit=limit, readonly=True, blocked_only=True)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
@@ -1618,8 +1633,7 @@ class WorkItems:
         A read error reports both as unavailable;
         it never falls back to a zero or an unvalidated cache.
         """
-        if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-            raise Denied("Work-item page limit must be an integer in [1, 100]")
+        validate_open_limit(limit)
         try:
             blocked = self._page_open_impl(cursor=None, limit=limit, readonly=True,
                                            blocked_only=True, include_open_count=True,
@@ -1852,10 +1866,11 @@ class WorkItems:
                         or status != "open" or any(value is not None for value in
                             (wait, snapshot_id, scope, smoke_refs))):
                     raise Denied("Automatic resolution requires the current held waiter")
-                from .work_item_resolution import automatic_kinds, observe
-                if (current.get("wait") or {}).get("kind") not in automatic_kinds(self):
+                from mizu_development import wait_resolutions
+                subscribed = wait_resolutions.automatic_kinds(self.wait_settings())
+                if (current.get("wait") or {}).get("kind") not in subscribed:
                     raise Denied("Automatic wait reopening is not subscribed")
-                resolution = observe(self, current)
+                resolution = wait_resolutions.observe(self, current)
                 if resolution is None:
                     raise Denied("Wait has no exact resolution evidence")
             if blocked_waiter:

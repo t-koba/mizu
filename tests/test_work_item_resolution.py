@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
 from mizu import queue_facts, work_item_resolution as resolution, work_order
+from mizu_development import wait_resolutions as resolutions
 from mizu.distribution import public_source_identity
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
                          MissingPublicationPrerequisite, MissingPublicationReceipt)
@@ -58,7 +59,9 @@ class WaitResolutionTests(Fixture):
         return publication.complete(intent, 'b' * 40)
 
     def reconcile(self, *, role='worker', limit=20):
-        return resolution.reconcile(self.project, role, limit=limit)
+        config = dataclasses.replace(self.project.config, limits=dataclasses.replace(
+            self.project.config.limits, work_items_prompt=limit))
+        return resolutions.prepare(self.project, role, config=config)
 
     def recorded_publication_supersession(self, key):
         item = self.block(key=key, kind='publication_ci')
@@ -480,7 +483,7 @@ class WaitResolutionTests(Fixture):
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
         self.store.create(actor='worker', idempotency_key='unrelated', title='Unrelated work')
-        with patch('mizu.work_item_resolution.reconcile', side_effect=Denied('Unavailable proof')):
+        with patch('mizu_development.wait_resolutions.prepare', side_effect=Denied('Unavailable proof')):
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
             # Terminal work items no longer wake roles; an authorized wake now
             # arrives through a generic queue the role is woken by.
@@ -499,12 +502,48 @@ class WaitResolutionTests(Fixture):
             self.config = dataclasses.replace(self.config, queues=queues)
             self.project = Project(self.config, 'sample')
             self.store = self.project.work_items
-            with patch.object(resolution, '_blocked_candidates') as scan:
+            with patch.object(self.store, 'blocked_candidates') as scan:
                 self.assertIsNone(self.reconcile())
                 scan.assert_not_called()
         finally:
             self.config, self.project, self.store = saved
         self.assertEqual(self.store.get(item['id']), item)
+
+    def test_preparation_requires_project_and_effective_writer_grants(self):
+        from mizu_development import queues
+        original = self.config.roles['worker']
+        changes = [dict(workspace='read'), dict(event_wakes=()), dict(context_exclude=('queues',))]
+        for missing in ('work_order', 'work_items_transition', 'queues'):
+            changes.append(dict(capabilities=tuple(c for c in original.capabilities if c != missing)))
+        with patch.object(self.store, 'blocked_candidates', return_value=[]) as scan:
+            for change in changes:
+                restricted = dataclasses.replace(original, **change)
+                effective = dataclasses.replace(self.config, roles={'worker': restricted})
+                queues.prepare(self.project, 'worker', effective)
+                queues.prepare(self.project, 'worker', self.config, role=restricted)
+                with patch.dict(self.config.roles, worker=restricted):
+                    granted = dataclasses.replace(self.config, roles={'worker': original})
+                    queues.prepare(self.project, 'worker', granted, role=original)
+                scan.assert_not_called()
+            queues.prepare(self.project, 'worker', self.config, role=original)
+            scan.assert_called_once()
+
+    def test_restart_completes_interrupted_development_notice(self):
+        from mizu import work_notices
+        item = self.block()
+        self.snapshot()
+        with patch.object(self.store, 'blocked_candidates') as scan:
+            with patch.object(self.store, 'wait_settings',
+                              return_value={'work_item_wait_resolution': 'manual'}):
+                self.assertIsNone(self.reconcile())
+            self.assertIsNone(self.reconcile(role='reviewer'))
+            scan.assert_not_called()
+        with patch.object(work_notices, '_publish', side_effect=Denied('interrupted')):
+            self.assertEqual(self.reconcile(), 1)
+        self.assertFalse(queue_facts.due(self.project, 'worker'))
+        restarted = Project(self.config, 'sample')
+        self.assertTrue(queue_facts.due(restarted, 'worker'))
+        self.assertEqual(restarted.work_items.get(item['id'])['status'], 'open')
 
     def test_daemon_reconciliation_requires_writer_and_work_and_queue_grants(self):
         from mizu.runtime import should_run
@@ -629,16 +668,16 @@ class WaitResolutionTests(Fixture):
         # Supersession is not a terminal CI result and is absent from ready pages.
         if kind == 'publication_ci':
             self.assertNotIn(item['id'], {row['id'] for row in self.store.page_ready()['items']})
-        real_candidates = resolution._blocked_candidates
+        real_candidates = self.store.__class__.blocked_candidates
 
-        def pending_first(store, holder, kinds):
-            rows = real_candidates(store, holder, kinds)
+        def pending_first(holder, kinds):
+            rows = real_candidates(self.store, holder, kinds)
             rows.sort(key=lambda entry: entry['id'] not in pending_ids)
             return rows
 
-        with patch.object(resolution, '_blocked_candidates', side_effect=pending_first), \
+        with patch.object(self.store, 'blocked_candidates', side_effect=pending_first), \
                 patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
-            resolution.reconcile(self.project, 'worker', limit=2)
+            self.reconcile(limit=2)
             page, _ = self.store.page_open_for_order(limit=2)
         self.assertEqual(transition.call_count, 1)
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
@@ -674,7 +713,7 @@ class WaitResolutionTests(Fixture):
                     patch.object(snapshots, 'get', wraps=snapshots.get) as manifests, \
                     patch.object(Publication, 'receipt_for_key',
                                  wraps=Publication.receipt_for_key) as lookups:
-                self.assertIsNone(resolution.observe(self.store, item))
+                self.assertIsNone(resolutions.observe(self.store, item))
             self.assertEqual(checkers.call_args_list, [
                 unittest.mock.call(item['wait']['snapshot_id']),
                 unittest.mock.call(item['delivery']['snapshot_id'])])
@@ -803,7 +842,7 @@ class WaitResolutionTests(Fixture):
             transition(item_id, expected_rev=item['rev'], status='open', actor='worker', reason='Manual replan')
             return transition(item_id, **kwargs)
         with patch.object(self.store, 'transition', side_effect=race):
-            resolution.reconcile(self.project, 'worker', limit=20)
+            self.reconcile(limit=20)
             page, _ = self.store.page_open_for_order(limit=20)
         current = self.store.get(item['id'])
         self.assertEqual(current['rev'], item['rev'] + 1)
@@ -825,7 +864,7 @@ class WaitResolutionTests(Fixture):
             return transition(item_id, **kwargs)
 
         with patch.object(self.store, 'transition', side_effect=race):
-            resolution.reconcile(self.project, 'worker', limit=20)
+            self.reconcile(limit=20)
             page, _ = self.store.page_open_for_order(limit=20)
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
         self.assertEqual(page['items'], [])

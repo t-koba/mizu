@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, history_record
-from mizu import work_item_resolution
+from mizu_development import wait_resolutions
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock, write_json
@@ -206,7 +206,7 @@ class ReceiptTests(Fixture):
         self.publish()
         # Reproduce histories written before the notice producer was installed.
         with patch("mizu.work_notices._plan", return_value=None):
-            work_item_resolution.reconcile(self.project, "worker", limit=count)
+            wait_resolutions.prepare(self.project, "worker")
         return sorted(f"{key}:{self.store.get(key)['wait_resolution']['wait_rev']}" for key in ids)
 
     def prior(self, exact, high=None, role="worker"):

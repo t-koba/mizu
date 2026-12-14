@@ -30,7 +30,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from mizu import queue_facts, work_item_resolution, work_item_retirement, work_notices as notices  # noqa: E402
+from mizu import queue_facts, work_item_retirement, work_notices as notices  # noqa: E402
+from mizu_development import wait_resolutions  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, rename_exclusive,  # noqa: E402
@@ -195,12 +196,11 @@ def _resolution_routes(project):
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
     for name in project.roles:
         role = project.config.roles[name]
-        if role.workspace != "write" or not {"work_order", "work_items_transition"} <= set(role.capabilities):
+        if not wait_resolutions.writer(role):
             continue
         if name not in by_holder:
             raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
-        if (not work_item_resolution.authorized(role)
-                or by_holder[name] not in queue_facts.waking(project.config, name)):
+        if not wait_resolutions.authorized(role):
             raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
     return routes
 

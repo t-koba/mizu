@@ -3550,19 +3550,22 @@ To opt in, supply all three booleans (for example all `true`). Global
 wait truth, historical proofs or manual transitions; replay uses the recorded
 binding, never current flags.
 
-Under `reopen`, admission and dispatch reconcile an assigned writer's own
-held waits before capturing queue inputs. The writer needs `work_order`,
-`work_items_transition`, `queues`, the queues prompt section, `queue` event
-wakes and a declared resolution queue. Without that route no automatic
+Under `reopen`, admission and dispatch call `mizu_development.queues.prepare`
+before sampling queues. The shipped `wait_resolutions` policy checks the
+assigned writer's own held waits. Both project and effective roles need
+`work_order`, `work_items_transition`, `queues`, the queues prompt section, `queue` event
+wakes and a declared resolution queue. Without that route preparation reads no blocked rows and no automatic
 transition occurs. Read tools, status and prompt-only
-projections never reopen work. Reconciliation snapshots only blocked rows for
-that exact holder with an enabled wait kind through the
+projections never reopen work. Preparation snapshots only blocked rows for
+that exact holder with an enabled wait kind through the host-owned
 `items_ci_wait(status, wait_kind, holder)` index, so unrelated work is never
 decoded; admission builds no open/order page. Work-order rendering captures its own
 fresh page only when requested. A scan attempts at most
 `limits.work_items_prompt` transitions; pending or unknown evidence consumes
 no attempt and never starves a later due wait. Each append rechecks proof under
-locks and revision CAS. Supported resolutions are:
+locks and revision CAS. If notice delivery is interrupted after commit, the
+host finishes it on writable project startup. Preparation failures do not
+suppress other wakes. Supported resolutions are:
 
 - `object_resolved`: `{kind:"object_resolved", subject}` with
   `{type:"work_item", id}`. It is due only on validated target history with

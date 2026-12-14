@@ -15,7 +15,8 @@ import mizu.fs
 
 from support import Fixture, bind_delivery, set_project_target
 from mizu.cli import execute, parser
-from mizu import acceptance, ci_requests, ci_waits, publication_retention, work_item_resolution
+from mizu import acceptance, ci_requests, ci_waits, publication_retention
+from mizu_development import wait_resolutions
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
@@ -561,7 +562,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(history[-1]["wait"]["publication_id"], exact["publication_id"])
         from mizu.work_item_waits import liveness
         unresolved = liveness(store, current["wait"], None, item=current)
-        work_item_resolution.reconcile(self.project, "worker", limit=10)
+        wait_resolutions.prepare(self.project, "worker")
         self.assertEqual(store.get(item_id), current)
         self.assertEqual((unresolved["state"], unresolved["reason"]),
                          ("unknown", "publication_receipt_missing"))
@@ -630,7 +631,7 @@ class CollectionTests(RetentionFixture):
 
         target = publish_snapshot("unbound receipt target")
         receipt = self.record(1, code=target["code_digest"])
-        work_item_resolution.reconcile(self.project, "worker", limit=10)
+        wait_resolutions.prepare(self.project, "worker")
         opened = store.get(seed["id"])
         self.assertEqual(opened["status"], "open")
         self.assertEqual(opened["wait_resolution"]["evidence"]["publication_id"],

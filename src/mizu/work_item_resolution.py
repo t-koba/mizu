@@ -1,64 +1,15 @@
-"""Host-only wait reconciliation; reads never call this lifecycle writer."""
+"""Host-only wait-resolution validation and byte bound; planning lives in development."""
 from __future__ import annotations
 
 import datetime as dt
 
 from mizu_development import published_waits
-from .errors import (Busy, ConfigError, Denied, LimitExceeded,
-                     MissingPublicationPrerequisite, MissingPublicationReceipt)
+from .errors import Denied, MissingPublicationPrerequisite, MissingPublicationReceipt
 from .fs import DIGEST, canonical, digest
-from .snapshot import SnapshotNotDescendant
-from .work_item_waits import current_snapshot_once
 
 
 def _digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
-
-
-def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=None):
-    """Return exact local proof, or no resolution; never request CI.
-
-    Candidate and receipt discovery reuse the existing bounded CI mechanisms.
-    Ancestry checkers live only for this observation; manifests and exact receipts
-    are still validated per candidate. Discovery is advisory; transition repeats
-    it with a fresh read under the publication lock.
-    """
-    wait = store._stored_wait(item['wait'])
-    if wait['kind'] == 'object_resolved':
-        from .object_waits import observe as observe_object
-        return observe_object(store, wait, item)
-    if wait['kind'] in published_waits.TABLE:
-        snapshot = published() if published is not None else store.snapshots.get()
-        return published_waits.proof(wait, snapshot)
-    if wait['kind'] != 'publication_ci' or not item.get('delivery'):
-        return None
-    from .ci_waits import _candidates, _receipt_keys, _resolved
-    from .publication import Publication
-    wait_distance = store.snapshots._descendant_distance_from(wait['snapshot_id'])
-    delivery_distance = store.snapshots._descendant_distance_from(item['delivery']['snapshot_id'])
-    receipt_keys = _receipt_keys(store) if receipt_keys is None else receipt_keys
-    for sid, candidate in _candidates(store, item, True, newest_first=True,
-                                     wait_distance=wait_distance, receipt_keys=receipt_keys):
-        if candidate is None:
-            continue
-        try:
-            delivery_distance(sid)
-        except SnapshotNotDescendant:
-            # Discovery proves wait ancestry, not delivery ancestry. Skip only
-            # proven negatives; uncertain delivery evidence must stop resolution.
-            continue
-        snapshot = store.snapshots.get(sid)
-        if snapshot['code_digest'] in (wait['code_digest'], item['delivery']['code_digest']):
-            continue
-        evidence = {'snapshot_id': sid, 'code_digest': snapshot['code_digest']}
-        resolved = _resolved(store, wait, evidence, receipt_cache=receipt_cache,
-                             wait_distance=wait_distance, receipt_keys=receipt_keys)
-        if resolved is not None:
-            receipt = Publication.read_receipt(store.root, resolved['publication_id'])
-            return {'kind': 'superseded', 'evidence': {
-                **evidence, 'publication_id': receipt['publication_id'],
-                'receipt_digest': digest(canonical(receipt))}}
-    return None
 
 
 def validate(store, previous, record, *, allow_missing_proof=False):
@@ -149,79 +100,3 @@ def validate(store, previous, record, *, allow_missing_proof=False):
 # maximum shape (64-byte hex identities, three-digit rev, UTC seconds) is
 # checked in test_work_item_resolution; no general record budget is raised.
 MAX_RESOLUTION_BYTES = 521
-
-
-def authorized(role):
-    return (role is not None and role.workspace == 'write' and 'queue' in role.event_wakes
-            and {'work_order', 'work_items_transition', 'queues'} <= set(role.capabilities))
-
-
-def automatic_kinds(store):
-    settings = store.wait_settings()
-    if settings.get('work_item_wait_resolution', 'reopen') != 'reopen':
-        return ()
-    kinds = ('publication_ci', 'object_resolved')
-    return (*kinds, *published_waits.automatic_kinds(settings))
-
-
-def _blocked_candidates(store, holder, kinds):
-    """Materialize one holder's requests before any CAS can change the index."""
-    from .ledger import rows
-    slots = ','.join('?' for _ in kinds)
-    with store._ledger.read('items', locked=False) as db:
-        found = rows(db,
-            "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
-            f" WHERE status='blocked' AND wait_kind IN ({slots}) AND holder=? ORDER BY id",
-            (*kinds, holder))
-    return [store._decode(*entry)[0] for entry in found]
-
-
-def reconcile(project, role_name, *, limit):
-    """Produce notices for proven waits. Only CAS attempts consume the budget;
-    pending evidence must not starve a later candidate. Each append repeats
-    proof under publication and record locks. Public projections never call here.
-    """
-    from . import queue_facts, work_notices
-    from .work_items import MAX_REVISIONS, MAX_OPEN_PAGE_ROWS
-    if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-        raise Denied('Invalid wait reconciliation limit')
-    store = project.work_items
-    kinds = automatic_kinds(store)
-    if not kinds or role_name not in project.roles or not authorized(project.config.roles.get(role_name)):
-        return None
-    waking = queue_facts.waking(project.config, role_name)
-    if not any(name in waking and decl.fields['holder'].values == (role_name,)
-               for name, decl in work_notices.resolution_queues(store).items()):
-        return None
-    candidates = _blocked_candidates(store, role_name, kinds)
-    attempts = 0
-    from .ci_waits import _receipt_keys
-    receipt_cache = {}  # Call-local advisory reuse, capped by snapshot history_index.
-    receipt_keys = _receipt_keys(store)
-    published = current_snapshot_once(store)
-    for item in candidates:
-        if attempts == limit:
-            break
-        if (item['status'] != 'blocked' or item['holder'] != role_name
-                or item['rev'] == MAX_REVISIONS
-                or (item.get('wait') or {}).get('kind') not in kinds):
-            continue
-        try:
-            proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys,
-                            published=published)
-        except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
-            # Missing/corrupt/ambiguous evidence confers no transition authority.
-            continue
-        if proof is None:
-            continue
-        # Even an uncertain write may have committed. Bound all CAS attempts.
-        attempts += 1
-        try:
-            store.transition(
-                item['id'], expected_rev=item['rev'], status='open', actor=role_name,
-                reason='Automatically resolved recorded wait', _resolve_wait=True)
-        except (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError):
-            # CAS refusal or an uncertain write may follow a competing append;
-            # the fresh state stays discoverable through the normal reads.
-            continue
-    return attempts

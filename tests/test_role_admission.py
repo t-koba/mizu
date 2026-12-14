@@ -1,12 +1,11 @@
 """Focused owner tests for bounded role-admission facts and their runtime seam."""
-import types
 import unittest
 from unittest.mock import patch
 
 from mizu import role_admission, runtime
 from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
 
-OWNED = ('_reconcile_work_item_waits', '_progress_self_admits', '_on_change_observed',
+OWNED = ('_progress_self_admits', '_on_change_observed',
          '_receipt_wait_due', '_role_events_due')
 
 
@@ -57,19 +56,6 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
                                   return_value=disposition):
                     self.assertTrue(
                         role_admission._progress_self_admits(record, None, 'writer'))
-
-    def test_reconciliation_requires_writer_grants_and_queue_subscription(self):
-        grants = {'work_order', 'work_items_transition', 'queues'}
-        writer = dict(name='writer', workspace='write', capabilities=grants, event_wakes=('queue',))
-        config = types.SimpleNamespace(limits=types.SimpleNamespace(work_items_prompt=1))
-        with patch('mizu.work_item_resolution.reconcile') as reconcile:
-            for missing in [{'workspace': 'read'}, {'event_wakes': ()},
-                            *({'capabilities': grants - {grant}} for grant in grants)]:
-                role = types.SimpleNamespace(**{**writer, **missing})
-                self.assertIsNone(role_admission._reconcile_work_item_waits(None, role, config))
-            reconcile.assert_not_called()
-            role_admission._reconcile_work_item_waits(None, types.SimpleNamespace(**writer), config)
-            reconcile.assert_called_once_with(None, 'writer', limit=1)
 
 
 if __name__ == '__main__':

@@ -5,7 +5,8 @@ import uuid
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age
-from mizu import delivery_settlement, proposal_waits, vcs, work_item_resolution
+from mizu import delivery_settlement, proposal_waits, vcs
+from mizu_development import wait_resolutions
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
@@ -166,7 +167,7 @@ class ProposalWaitTests(Fixture):
         self.assertEqual(ready["total"], 1)
         live = ready["items"][0]["wait_liveness"]
         self.assertEqual((live["state"], live["outcome"]), ("terminal", "merged"))
-        self.assertIsNone(work_item_resolution.observe(self.store, blocked))
+        self.assertIsNone(wait_resolutions.observe(self.store, blocked))
         ctx = self.context()
         self.assertEqual(live["evidence"],
                          {"record_digest": ctx.proposal_wait_manifest[0].record_digest})

@@ -43,7 +43,9 @@ Transferred (shipped runtime, authoritative):
 
 - Wait-resolution delivery: [holder queues](configuration.md#work-item-wait-resolution)
   replace progress receipts and the separate proof wake. Admission and dispatch
-  still initiate reconciliation in the host.
+  still call the statically linked `mizu_development.queues.prepare` before
+  queue sampling. It isolates preparation failures from other wakes. The host
+  retains indexed reads, limits, validation, append and restart catch-up.
 
 - Revision persistence: the host appends seeds, transitions and retirement
   records to `work_history`. The ledger is a derived index. Native transition
@@ -57,12 +59,13 @@ Published subscriptions (partial transfer):
   table defines `code_change` and opt-in `snapshot_identity`; development
   policy handles registration, subscriptions and readiness witnesses.
   Proof and replay use the recorded binding independently of current flags.
-  Native orchestration still selects eligible holders, applies the manual
-  veto, authenticates snapshots, projects readiness and rechecks under lock
+  For each role sampled by the host, development policy checks grants, the
+  manual veto, holder route and subscribed kinds. It selects candidates,
+  checks advisory proof and requests transitions. The host authenticates
+  snapshots, projects readiness and rechecks under lock
   before appending a revision and delivering its notice.
 
-Next transfer: move holder selection and reconciliation out of admission.
-A statically linked policy is not yet an independently configured queue
+Next transfer: make the shipped policy an independently configured queue
 consumer. Keep restart catch-up, the locked request and publication recheck,
 and one writer for the referring successor. Lifecycle and completion remain
 native.

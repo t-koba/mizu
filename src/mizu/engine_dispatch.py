@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from mizu_development import queues as development_queues
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
@@ -16,8 +17,7 @@ from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction
 from .errors import Denied, LimitExceeded
 from .fs import digest
-from .role_admission import (_on_change_observed, _progress_self_admits,
-                             _reconcile_work_item_waits)
+from .role_admission import _on_change_observed, _progress_self_admits
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 from .work_readiness import _ready_work_observation
@@ -37,7 +37,7 @@ class EngineDispatchMixin:
         return prepare(self, project, role, project.snapshots.get(), attributes, preview=True)
 
     def _dispatch_state(self, project, role_name, role, *, event_trigger, continuation=False,
-                        reconcile=True):
+                        prepare=True):
         """Recompute scheduling inputs; a skipped attempt never claims execution.
 
         Used before queueing and again under dispatch locks. No events or
@@ -51,8 +51,8 @@ class EngineDispatchMixin:
             cursor, snapshot, exact_snapshot=review_holder,
             project=project if review_holder else None,
             config=self.config if review_holder else None, role_name=role_name)
-        if reconcile:
-            _reconcile_work_item_waits(project, role, self.config)
+        if prepare:
+            development_queues.prepare(project, role_name, self.config, role=role)
         queues = queue_facts.opening(project, role_name)
         message_due = queue_facts.due(project, role_name)
         work_items = project.work_items

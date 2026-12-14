@@ -5,7 +5,8 @@ import json
 from unittest.mock import patch
 
 from support import Fixture, corrupt_history_record, forget_ledger
-from mizu import report, work_item_resolution
+from mizu import report
+from mizu_development import wait_resolutions
 from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu.prompt_sections import WORK_CAPABILITIES
@@ -110,7 +111,7 @@ class StateReadTests(Fixture):
             wait={"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
         self.project.work_items.transition(
             target, expected_rev=1, status="dropped", actor="worker", reason="resolved")
-        work_item_resolution.reconcile(self.project, "worker", limit=20)
+        wait_resolutions.prepare(self.project, "worker")
         before = self.state_files()
         stored = self.project.work_items.get(reopened)
         with patch.object(self.project.work_items, "page_ready",

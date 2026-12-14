@@ -6,6 +6,7 @@ from support import Fixture, bind_delivery, history_message_path
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu import object_waits, work_item_resolution as resolution
+from mizu_development import wait_resolutions as resolutions
 from mizu.work_item_waits import liveness
 
 
@@ -25,7 +26,7 @@ class ObjectWaitTests(Fixture):
         return liveness(self.store, item['wait'], None, item=item)['state']
 
     def reconcile(self, role='worker'):
-        resolution.reconcile(self.project, role, limit=20)
+        resolutions.prepare(self.project, role)
 
     def subject(self, item, kind='work_item'):
         return {'type': kind, 'id': item['id']}
@@ -58,7 +59,7 @@ class ObjectWaitTests(Fixture):
                 terminal = self.store.transition(target['id'], expected_rev=target['rev'], status=state,
                     actor='worker', reason='Finished', **({'snapshot_id': snapshot['id']} if state == 'done' else {}))
                 self.assertEqual(self.state(waiter), 'due')
-                proof = resolution.observe(self.store, waiter)
+                proof = resolutions.observe(self.store, waiter)
                 self.reconcile()
                 with self.project.ledger.read("items", locked=False, durable=True):
                     pass

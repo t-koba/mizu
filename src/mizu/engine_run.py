@@ -433,7 +433,7 @@ class EngineRunMixin:
             dispatch_state = self._dispatch_state(
                 project, role_name, role, event_trigger=event_trigger,
                 # Recheck queue state after waiting for locks, not the append budget.
-                reconcile=not preflight,
+                prepare=not preflight,
                 continuation=continuation is not None or recovery is not None)
             if dispatch_state.get("skip"):
                 return dispatch_state["skip"]

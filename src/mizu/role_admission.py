@@ -1,6 +1,6 @@
 """Own bounded role-admission facts and daemon readiness: progress self-admission,
-completed-change observation, receipt waits, routed events, due queue messages,
-work-item wait reconciliation and the lazy ``should_run`` evaluator.
+completed-change observation, receipt waits, routed events, due queue messages
+and the lazy ``should_run`` evaluator.
 
 Runtime re-exports them for their established seam.
 """
@@ -10,6 +10,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
+from mizu_development import queues as development_queues
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, queue_facts, reviews)
 from . import scheduling as _scheduling
@@ -18,7 +19,7 @@ from .run_health import observed_facts
 from .config import ALLOWED_PROGRESS_OUTCOMES, failure_reaction, outcome_effects
 from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
-from .errors import Denied, LimitExceeded, MizuError
+from .errors import Denied, LimitExceeded
 from .fs import digest, lock
 from .snapshot import progress_disposition, validate_progress
 from .unit_finish import _writer_next_task
@@ -27,18 +28,6 @@ from .work_readiness import _ready_work_observation
 
 if TYPE_CHECKING:
     from .project import Project
-
-
-def _reconcile_work_item_waits(project, role, config):
-    """Produce holder notices before queue capture, independently of order rendering."""
-    from .work_item_resolution import authorized, reconcile
-    try:
-        if authorized(role):
-            return reconcile(project, role.name, limit=config.limits.work_items_prompt)
-    except (MizuError, OSError, ValueError, TypeError, KeyError, AttributeError,
-            OverflowError, RecursionError):
-        # A failed proof/read cannot reopen a waiter or suppress other wakes.
-        return None
 
 
 def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
@@ -251,7 +240,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = False
             for name in names:
                 if effective is not None:
-                    _reconcile_work_item_waits(project, effective.roles.get(name), effective)
+                    development_queues.prepare(project, name, effective)
                 if queue_facts.due(project, name):
                     value = True
                     break

@@ -24,6 +24,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_view
     import work_writer
 
+from mizu_development import wait_resolutions
 from mizu import acceptance, host_records, proposal_waits, vcs
 from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
@@ -2356,10 +2357,9 @@ print((root / 'response').read_text())
             native.transition(item, expected_rev=3, status="done", actor=actor,
                               snapshot_id=self.project.snapshots.get()["id"], reason="finished")
         if auto_reopen:
-            from mizu.work_item_resolution import reconcile
             if wait["kind"] == "code_change":
                 self.project.snapshots.publish(self.changed_snapshot())
-            reconcile(self.project, actor, limit=1)
+            wait_resolutions.prepare(self.project, actor)
             current = native.get(item)
             self.assertEqual(current["holder"], actor)
             self.assertEqual(current["status"], "open")
@@ -2669,7 +2669,6 @@ print((root / 'response').read_text())
         self.check_held_resume(dict(kind="code_change"))
 
     def check_held_resume(self, wait):
-        from mizu.work_item_resolution import observe
         from mizu.work_item_waits import liveness
 
         pin = "cd" * 16
@@ -2679,7 +2678,7 @@ print((root / 'response').read_text())
         current = native.get(item)
         snapshot = self.project.snapshots.get()
         self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"], "pending")
-        self.assertIsNone(observe(native, current))
+        self.assertIsNone(wait_resolutions.observe(native, current))
         if wait["kind"] == "code_change":
             catalog = self.catalog()
             ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=None,
