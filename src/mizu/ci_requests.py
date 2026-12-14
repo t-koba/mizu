@@ -8,10 +8,8 @@ evidence is unresolved and cannot authorize a retry. Reconciliation observes
 only. Each marker carries a single workflow; a multi-workflow request is a
 set of singleton markers sharing one aggregate batch id. A dispatch without
 an outcome stays unresolved; a request record holds only the final typed
-outcome (a run or a typed no-dispatch refusal). Obsolete multi-workflow
-dispatch markers, digest-bound singleton bindings, unknown timeout outcome
-records and resolution sidecars are refused with named errors and never
-converted; operators rewrite them outside the product.
+outcome (a run omits outcome, a no-dispatch refusal is typed not_dispatched).
+Obsolete formats are refused, never converted.
 Records live in the project's evidence tree, outside the workspace.
 """
 from __future__ import annotations
@@ -30,7 +28,7 @@ from .errors import Denied, LimitExceeded, MizuError
 from .fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from .process import ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
-                  MAX_CI_WORKFLOWS, validate_ci_request, validate_ci_runs)
+                  MAX_CI_WORKFLOWS, check_branch, validate_ci_request, validate_ci_runs)
 
 #: Ordinary CI evidence-record read bound; markers and outcomes keep this cap.
 RECORD_BYTES = 8192
@@ -92,6 +90,8 @@ class ObsoleteCiRecord(Denied):
 
 
 def _require_current(record: dict, identity: str, kind: str = "dispatch") -> None:
+    if not isinstance(record, dict):
+        raise Denied(f"Invalid CI {kind} record: {identity}")
     if _OBSOLETE_DIGEST_FIELDS.intersection(record):
         raise ObsoleteCiRecord(f"Obsolete CI digest-bound singleton: {identity}")
     if (record.get("outcome") == "unknown" or
@@ -99,6 +99,12 @@ def _require_current(record: dict, identity: str, kind: str = "dispatch") -> Non
         raise ObsoleteCiRecord(f"Obsolete CI unknown timeout outcome: {identity}")
     if kind == "dispatch" and isinstance(record.get("workflows"), list) and len(record["workflows"]) > 1:
         raise ObsoleteCiRecord(f"Obsolete CI multi-workflow dispatch marker: {identity}")
+    for field in ("attempt", "covered"):
+        if field not in record:
+            label = "dispatch marker" if kind == "dispatch" else "request outcome"
+            raise ObsoleteCiRecord(f"Obsolete CI {label} without explicit {field}: {identity}")
+    if kind == "request" and record.get("outcome") == "dispatched":
+        raise ObsoleteCiRecord(f"Obsolete CI dispatched request outcome: {identity}")
 
 
 class CiRequests:
@@ -145,8 +151,6 @@ class CiRequests:
             record = loads_finite(raw)
         except (ValueError, UnicodeError, RecursionError) as exc:
             raise Denied(f"Invalid CI request record: {identity}") from exc
-        if not isinstance(record, dict):
-            raise Denied(f"Invalid CI request record: {identity}")
         _require_current(record, identity, kind)
         if len(raw) > RECORD_BYTES and not self._has_diagnostic_outcome(record, kind):
             raise LimitExceeded(f"CI {kind} record exceeds {RECORD_BYTES} bytes")
@@ -291,16 +295,20 @@ class CiRequests:
         except (ValueError, TypeError):
             return None, True
         try:
-            batch, _ = self._validate_batch(record["markers"], publication_id, record["sha"], record["attempt"])
+            batch, _, owner = self._validate_batch(record["markers"])
         except ObsoleteCiRecord:
             raise
         except (Denied, LimitExceeded, ValueError, TypeError):
             return None, True
-        return (record, False) if batch == record["batch"] else (None, True)
+        if batch != record["batch"] or owner != (publication_id, record["sha"], record["attempt"]):
+            return None, True
+        return record, False
 
     @staticmethod
-    def _validate_batch(markers, publication, sha, attempt) -> tuple[str, set[str]]:
+    def _validate_batch(markers) -> tuple[str, set[str], tuple[str, str, int]]:
         """Use the same singleton and owner checks for reservation, read and recovery."""
+        if not isinstance(markers, list) or not markers:
+            raise Denied("Invalid CI dispatch marker")
         names = []
         for marker in markers:
             if not isinstance(marker, dict):
@@ -309,16 +317,20 @@ class CiRequests:
             _require_current(marker, identity)
             if len(canonical(marker)) > RECORD_BYTES:
                 raise LimitExceeded(f"CI dispatch record exceeds {RECORD_BYTES} bytes")
-            if (_unresolved_summary(marker, identity) is None
-                    or (marker["publication_id"], marker["sha"], marker.get("attempt"))
-                    != (publication, sha, attempt)):
+            if _unresolved_summary(marker, identity) is None:
+                raise Denied("Invalid CI dispatch marker")
+            binding = marker["publication_id"], marker["sha"], marker["attempt"]
+            if not names:
+                owner = binding
+            elif binding != owner:
                 raise Denied("Invalid CI dispatch marker")
             names.append(marker["workflows"][0])
+        publication, sha, attempt = owner
         validate_ci_request(sha, names)
         batch = request_id(publication, sha, names, attempt)
         if any(marker.get("batch_id", marker["request_id"]) != batch for marker in markers):
             raise Denied("Invalid CI dispatch marker")
-        return batch, set(names)
+        return batch, set(names), owner
 
     def _reserve_commit_locked(self, publication_id: str, batch: str) -> None:
         """Remove a validated pre-dispatch intent; caller holds the ledger lock."""
@@ -349,11 +361,7 @@ class CiRequests:
         overlapping batches. Removing the intent is the durable point of no
         return immediately before the provider call.
         """
-        if not isinstance(template, list) or not template:
-            raise Denied("Invalid CI dispatch marker")
-        first = template[0]
-        publication, sha, attempt = first.get("publication_id"), first.get("sha"), first.get("attempt")
-        expected_batch, _ = self._validate_batch(template, publication, sha, attempt)
+        expected_batch, _, (publication, sha, attempt) = self._validate_batch(template)
         if expected_batch != batch:
             raise Denied("Invalid CI dispatch marker")
         with lock(self.lock):
@@ -408,9 +416,7 @@ class CiRequests:
         caller records activity before the intent is removed; that durable
         removal is the point of no return immediately before provider call.
         """
-        first = markers[0]
-        publication, sha, attempt = first["publication_id"], first["sha"], first["attempt"]
-        batch, workflows = self._validate_batch(markers, publication, sha, attempt)
+        batch, workflows, (publication, sha, attempt) = self._validate_batch(markers)
         with lock(self.lock):
             if self.pending_batch(publication) is not None:
                 raise Denied("An earlier CI workflow reservation is still pending")
@@ -735,24 +741,14 @@ class CiRequests:
 
     def _seek_update(self, identity: str, marker: dict) -> None:
         """Update one publication's index inside the dispatch lock."""
-        row = None if not isinstance(marker, dict) else _unresolved_summary(marker, identity)
-        publication = (row["publication_id"] if row is not None else
-                       marker.get("publication_id") if isinstance(marker, dict) else None)
-        entries = None
-        if isinstance(publication, str) and _HEX64.fullmatch(publication):
-            entries, invalid = self._seek_read(publication)
-            if invalid:
-                # A corrupt or over-budget index cannot be extended. Retire it
-                # under this lock so readers keep using the conservative scan.
-                self._seek_retire_locked(publication)
-                entries, invalid = None, False
+        row = _unresolved_summary(marker, identity)
         if row is None:
-            # An unindexable marker cannot describe its publication.
-            # Retire any index so readers fall back to the full, conservative
-            # scan rather than trusting an index that cannot describe it.
-            if entries is not None:
-                self._seek_retire_locked(publication)
-            return
+            raise Denied("Invalid CI dispatch marker")
+        publication = row["publication_id"]
+        entries, invalid = self._seek_read(publication)
+        if invalid:
+            self._seek_retire_locked(publication)
+            entries = None
         if entries is None:
             if not self._seek_certifiable(publication):
                 return
@@ -1345,18 +1341,16 @@ class CiRequests:
 
 def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     """Bind the final outcome to an already validated singleton marker."""
-    if (record.get("covered", []) != marker.get("covered", [])
+    if (record.get("covered") != marker["covered"]
             or ("batch_id" in record) != ("batch_id" in marker)
             or record.get("batch_id") != marker.get("batch_id")
             or record.get("possibly_duplicate_spend", False) is not row["possibly_duplicate_spend"]):
         return None
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
-    outcome = record.get("outcome")
-    not_dispatched = outcome == "not_dispatched"
-    fields = (common | {"attempt", "covered", "outcome", "possibly_duplicate_spend",
-                      "batch_id"})
+    not_dispatched = record.get("outcome") == "not_dispatched"
+    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "batch_id", "runs"}
     if not_dispatched:
-        fields |= {"reason_code", "runs", "diagnostic"}
+        fields |= {"outcome", "reason_code", "diagnostic"}
         if (not isinstance(record.get("reason_code"), str)
                 or record["reason_code"] not in CI_NO_DISPATCH_REASONS
                 or record.get("runs") != []):
@@ -1371,17 +1365,14 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
                 return None
         runs = []
     else:
-        fields |= {"runs"}
-        if "outcome" in record and outcome != "dispatched":
-            return None
         try:
             runs = validate_ci_runs(record.get("runs"), marker["sha"], marker["workflows"])
         except Denied:
             return None
     if (not common <= set(record) or set(record) - fields
             or any(record[key] != marker[key] for key in common - {"requested_at"})
-            or type(record.get("attempt", 1)) is not int
-            or record.get("attempt", 1) != row["attempt"]):
+            or type(record.get("attempt")) is not int
+            or record["attempt"] != row["attempt"]):
         return None
     requested = record["requested_at"]
     if not isinstance(requested, str) or len(requested) > 64:
@@ -1392,7 +1383,7 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
         return None
     if moment.tzinfo is None:
         return None
-    if any(type(entry["rev"]) is not int for entry in record.get("covered", [])):
+    if any(type(entry["rev"]) is not int for entry in record["covered"]):
         return None
     return {**row, "runs": runs, "state": "not_dispatched" if not_dispatched else "resolved",
             "reason_code": record.get("reason_code")}
@@ -1400,14 +1391,14 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
 
 def _unresolved_summary(record: dict, identity: str) -> dict | None:
     """One singleton dispatch marker without an outcome, as a day row, or None."""
-    fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at"}
+    fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
+              "attempt", "covered"}
     if (not fields <= set(record)
-            or set(record) - (fields | {"covered", "attempt", "possibly_duplicate_spend",
-                                        "batch_id"})):
+            or set(record) - (fields | {"possibly_duplicate_spend", "batch_id"})):
         return None
     if record["request_id"] != identity:
         return None
-    attempt = record.get("attempt", 1)
+    attempt = record["attempt"]
     if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
         return None
     duplicate = record.get("possibly_duplicate_spend", False)
@@ -1445,16 +1436,23 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     if "batch_id" in record and (not isinstance(record["batch_id"], str)
                                  or not _HEX64.fullmatch(record["batch_id"])):
         return None
-    covered = record.get("covered", [])
+    covered = record["covered"]
     if not isinstance(covered, list) or len(covered) > 16:
         return None
     items = []
     for entry in covered:
         if (not isinstance(entry, dict)
-                or set(entry) - {"id", "rev", "kind", "publication_id", "branch",
-                                 "sha", "checks"}
-                or not isinstance(entry.get("id"), str) or not entry["id"]
-                or type(entry.get("rev")) is not int or entry["rev"] < 1):
+                or set(entry) != {"id", "rev", "kind", "publication_id", "branch", "sha", "checks"}
+                or entry["kind"] != "ci" or entry["publication_id"] != record["publication_id"]
+                or entry["sha"] != record["sha"]
+                or not isinstance(entry["id"], str) or not entry["id"]
+                or type(entry["rev"]) is not int or entry["rev"] < 1):
+            return None
+        from .ci_waits import _check_names
+        try:
+            check_branch(entry["branch"])
+            _check_names(entry["checks"])
+        except Denied:
             return None
         items.append({"id": entry["id"], "rev": entry["rev"]})
     return {"date": date,

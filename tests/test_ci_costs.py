@@ -299,7 +299,8 @@ class CostReadTests(Fixture):
         batch = request_id(pub, SHA, list(workflows))
         for workflow in workflows:
             identity = request_id(pub, SHA, [workflow])
-            base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": [workflow]}
+            base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": [workflow],
+                    "attempt": 1, "covered": []}
             if len(workflows) > 1:
                 base["batch_id"] = batch
             self.store.mark_dispatch(identity, {**base, "dispatched_at": "2026-07-21T08:59:00+09:00"})

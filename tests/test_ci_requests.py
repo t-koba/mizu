@@ -109,7 +109,8 @@ class CiRequestTests(Fixture):
         self.assertIsNotNone(CiRequests(self.project.root).dispatched(identity))
 
     def pending_marker(self, **fields):
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"], fields.get("attempt", 1))
+        fields = {"attempt": 1, "covered": [], **fields}
+        identity = request_id(self.receipt["publication_id"], SHA, ["ci"], fields["attempt"])
         store = CiRequests(self.project.root, self.config.ci_requests)
         marker = {"request_id": identity, "publication_id": self.receipt["publication_id"],
                   "sha": SHA, "workflows": ["ci"],
@@ -266,6 +267,7 @@ class CiRequestTests(Fixture):
         marker_path = store._path(identity, "dispatch")
         for changes in ({"dispatched_at": "2026-10-20T00:00:00"},
                         {"request_id": "0" * 64}, {"attempt": True},
+                        {"covered": None}, {"covered": [{"id": "x", "rev": 1}]},
                         {"possibly_duplicate_spend": True}, {"extra": 1}):
             with self.subTest(changes=changes), patch("mizu.vcs.invoke") as invoke:
                 marker_path.write_text(json.dumps({**marker, **changes}))
@@ -294,7 +296,7 @@ class CiRequestTests(Fixture):
         for identity, attempt in ((first, 1), (second, 2)):
             marker = {"request_id": identity, "publication_id": publication,
                       "sha": SHA, "workflows": ["ci"],
-                      "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": attempt}
+                      "dispatched_at": "2026-10-20T00:00:00+00:00", "covered": [], "attempt": attempt}
             if attempt == 2:
                 marker["possibly_duplicate_spend"] = True
             store.mark_dispatch(identity, marker)
@@ -612,8 +614,8 @@ class CiRequestTests(Fixture):
 
     def test_an_unresolved_dispatch_is_never_retried_blindly(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        CiRequests(self.project.root).mark_dispatch(
-            identity, {"request_id": identity, "sha": SHA, "workflows": ["ci"]})
+        write_json(CiRequests(self.project.root)._path(identity, "dispatch"), {
+            "request_id": identity, "sha": SHA, "workflows": ["ci"], "attempt": 1, "covered": []})
         ctx = self.context(runs())
         with self.assertRaises(Denied):
             self.request(ctx)
@@ -1005,6 +1007,13 @@ class CiRequestTests(Fixture):
         # An ambiguous journal (wrong batch binding, mismatched set) also refuses.
         journal_path.write_bytes(good)
         journal = read_json(journal_path)
+        for field in ("attempt", "covered"):
+            retired = {key: value for key, value in marker_lint.items() if key != field}
+            write_json(journal_path, {**journal, "markers": [marker_ci, retired]})
+            with patch("mizu.vcs.invoke") as adapter:
+                with self.assertRaisesRegex(ci_requests.ObsoleteCiRecord, f"explicit {field}"):
+                    self.request(self.context({}), workflows=workflows)
+                adapter.assert_not_called()
         bad_markers = [dict(marker_lint, request_id=ci_id)]
         journal_path.write_bytes(canonical({**journal, "markers": bad_markers}))
         with patch("mizu.vcs.run") as adapter:
@@ -1016,8 +1025,9 @@ class CiRequestTests(Fixture):
         adapter.assert_not_called()
         # A mismatched template (different covered set) refuses as well.
         journal_path.write_bytes(good)
-        other = [dict(marker_ci, covered=[{"id": "wi_x", "rev": 1}]),
-                 dict(marker_lint, covered=[{"id": "wi_x", "rev": 1}])]
+        covered = [{"id": "wi_x", "rev": 1, "kind": "ci", "publication_id": publication,
+                    "branch": "main", "sha": SHA, "checks": ["unit"]}]
+        other = [dict(marker, covered=covered) for marker in template]
         with self.assertRaises(Denied):
             store.recover_uncommitted(batch, other)
         # Restored evidence still recovers.
@@ -1067,11 +1077,13 @@ class CiRequestTests(Fixture):
         self.request(self.context(payload))
         store = CiRequests(self.project.root)
         record = store._path(identity, "request")
-        record.write_text(json.dumps({**read_json(record), "sha": OTHER_SHA}))
-        with patch("mizu.vcs.invoke") as invoke:
-            with self.assertRaisesRegex(Denied, "preceding"):
-                self.request(self.context({}), attempt=2)
-        invoke.assert_not_called()
+        proof = read_json(record)
+        for changes in ({"sha": OTHER_SHA}, {"attempt": True}, {"covered": None}):
+            write_json(record, {**proof, **changes})
+            with self.subTest(changes=changes), patch("mizu.vcs.request_runs_via") as dispatch:
+                with self.assertRaisesRegex(Denied, "preceding"):
+                    self.request(self.context({}), attempt=2)
+                dispatch.assert_not_called()
         self.assertIsNone(store.dispatched(request_id(publication, SHA, ["ci"], 2)))
         # The seek entry still witnesses a dispatch even if both files vanish.
         record.unlink()
@@ -1329,6 +1341,7 @@ class CiRequestTests(Fixture):
             store.mark_dispatch(identity, {
                 "request_id": identity, "publication_id": publication_id,
                 "sha": sha, "workflows": ["ci"], "dispatched_at": instant,
+                "attempt": 1, "covered": [],
             })
 
         daily = store.daily(limit=1)
@@ -1352,7 +1365,8 @@ class CiRequestTests(Fixture):
             store.mark_dispatch(identity, {
                 "request_id": identity, "publication_id": publication, "sha": SHA,
                 "workflows": ["ci"], "dispatched_at": f"{day}T00:00:00+00:00",
-                "attempt": attempt, "possibly_duplicate_spend": attempt == 2})
+                "attempt": attempt, "covered": [],
+                "possibly_duplicate_spend": attempt == 2})
         index = read_json(store._seek_path(publication))
         self.assertEqual(index["publication_id"], publication)
         self.assertEqual(index["entries"], [
@@ -1372,12 +1386,12 @@ class CiRequestTests(Fixture):
             identity = request_id(other, sha, ["ci"])
             write_json(store.root / f"{identity}.dispatch.json", {
                 "request_id": identity, "publication_id": other, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2020-01-01T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2020-01-01T00:00:00+00:00", "attempt": 1, "covered": []})
         publication = self.receipt["publication_id"]
         fresh = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(fresh, {
             "request_id": fresh, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         # The shared scan really is capped in this fixture, but the seek path
         # never touches it and so never reports an incomplete page.
         self.assertTrue(store._rows()[1])
@@ -1415,7 +1429,8 @@ class CiRequestTests(Fixture):
         mkdir(store.root)
         write_json(store.root / f"{identity}.dispatch.json", {
             "request_id": identity, "publication_id": publication, "sha": sha,
-            "workflows": ["ci"], "dispatched_at": "2026-01-01T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-01-01T00:00:00+00:00",
+            "attempt": 1, "covered": []})
         return identity
 
     def test_fresh_publication_without_index_needs_no_shared_scan(self):
@@ -1475,7 +1490,8 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": receipt["recorded_at"]})
+            "workflows": ["ci"], "dispatched_at": receipt["recorded_at"],
+            "attempt": 1, "covered": []})
         self.assertTrue(store._seek_path(publication).exists())
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             pages = store.matching_many({
@@ -1500,7 +1516,7 @@ class CiRequestTests(Fixture):
         identity = request_id(other, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             pages = store.matching_many({"head": ([publication], instant)})
         self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
@@ -1519,7 +1535,7 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             pages = store.matching_many({"head": ([publication], instant)})
         self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
@@ -1536,7 +1552,7 @@ class CiRequestTests(Fixture):
         other_identity = request_id(other, SHA, ["ci"])
         store.mark_dispatch(other_identity, {
             "request_id": other_identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertFalse(store._seek_path(publication).exists())
         # An unrelated write cannot deny this publication its local proof.
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")) as scan, \
@@ -1568,7 +1584,7 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
         real_seek_read = store._seek_read
         calls = 0
 
@@ -1604,11 +1620,11 @@ class CiRequestTests(Fixture):
         other_identity = request_id(other, SHA, ["ci"])
         store.mark_dispatch(other_identity, {
             "request_id": other_identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             pages = store.matching_many({"head": ([publication], instant)})
         self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
@@ -1624,7 +1640,7 @@ class CiRequestTests(Fixture):
             identities[publication] = identity
             write_json(store.root / f"{identity}.dispatch.json", {
                 "request_id": identity, "publication_id": publication, "sha": SHA,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
 
         reads = []
         real_safe_read = ci_requests.safe_read
@@ -1673,7 +1689,7 @@ class CiRequestTests(Fixture):
         identity = request_id(present, SHA, ["ci"])
         write_json(store.root / f"{identity}.dispatch.json", {
             "request_id": identity, "publication_id": present, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         window = dt.date(2026, 10, 1)
 
         with patch.object(store, "_rows",
@@ -1708,7 +1724,7 @@ class CiRequestTests(Fixture):
                         write_json(store.root / f"{identity}.dispatch.json", {
                             "request_id": identity, "publication_id": other, "sha": SHA,
                             "workflows": ["ci"],
-                            "dispatched_at": "2026-10-20T00:00:00+00:00"})
+                            "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
 
                 with patch.object(store, "_rows", return_value=([], True)) as scan:
                     page = store.matching([publication], not_before=dt.date(2026, 10, 1))
@@ -1753,7 +1769,8 @@ class CiRequestTests(Fixture):
         write_json(store.root / f"{marker}.dispatch.json", {
             "request_id": marker, "publication_id": publication, "sha": SHA,
             "workflows": ["ci"],
-            "dispatched_at": f"{dispatched.isoformat()}T00:00:00+00:00"})
+            "dispatched_at": f"{dispatched.isoformat()}T00:00:00+00:00",
+            "attempt": 1, "covered": []})
         with patch.object(store, "_rows",
                           side_effect=AssertionError("shared marker scan used")):
             page = store.matching([publication], not_before=instant)
@@ -1820,7 +1837,7 @@ class CiRequestTests(Fixture):
         publication = self.receipt["publication_id"]
         identity = request_id(publication, SHA, ["ci"])
         marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
-                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"}
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []}
         store.mark_dispatch(identity, marker)
         path = store._seek_path(publication)
         good = read_json(path)
@@ -1848,7 +1865,7 @@ class CiRequestTests(Fixture):
             identity = request_id(publication, sha, ["ci"])
             store.mark_dispatch(identity, {
                 "request_id": identity, "publication_id": publication, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         store._seek_path(first).write_text("{not-json", encoding="utf-8")
         window = dt.date(2026, 10, 1)
         pages = store.matching_many({"one": ([first], window), "two": ([second], window),
@@ -1868,7 +1885,7 @@ class CiRequestTests(Fixture):
         write_json(store.root / f"{legacy_identity}.dispatch.json", {
             "request_id": legacy_identity, "publication_id": target,
             "sha": OTHER_SHA, "workflows": ["ci"],
-            "dispatched_at": "2026-09-01T00:00:00+00:00"})
+            "dispatched_at": "2026-09-01T00:00:00+00:00", "attempt": 1, "covered": []})
         for number in range(20):
             other = f"{number:064x}"
             if other == target:
@@ -1876,7 +1893,7 @@ class CiRequestTests(Fixture):
             identity = request_id(other, SHA, ["ci"])
             store.mark_dispatch(identity, {
                 "request_id": identity, "publication_id": other, "sha": SHA,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertTrue((store.root / ci_requests.SEEK_DIR).is_dir())
         self.assertEqual(store._seek_path(target).parent.name, ci_requests.SEEK_DIR)
         ledger_names = sorted(path.name for path in store.root.iterdir())
@@ -1886,7 +1903,7 @@ class CiRequestTests(Fixture):
         fresh = request_id(target, SHA, ["ci"])
         store.mark_dispatch(fresh, {
             "request_id": fresh, "publication_id": target, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertFalse(store._seek_path(target).exists())
         found = store.matching([target], not_before=dt.date(2026, 9, 1))
         self.assertIn(legacy_identity, found["items"])
@@ -1902,18 +1919,18 @@ class CiRequestTests(Fixture):
         good_identity = request_id(good, SHA, ["ci"])
         store.mark_dispatch(good_identity, {
             "request_id": good_identity, "publication_id": good, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         bad_identity = request_id(bad, OTHER_SHA, ["ci"])
         store.mark_dispatch(bad_identity, {
             "request_id": bad_identity, "publication_id": bad, "sha": OTHER_SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         store._seek_path(bad).write_text("{not-json", encoding="utf-8")
         for number in range(6):
             sha = f"{number:040x}"
             identity = request_id(legacy_pub, sha, ["ci"])
             write_json(store.root / f"{identity}.dispatch.json", {
                 "request_id": identity, "publication_id": legacy_pub, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2020-01-01T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2020-01-01T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertTrue(store._rows()[1])
         window = dt.date(2026, 10, 1)
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
@@ -1938,7 +1955,7 @@ class CiRequestTests(Fixture):
             identity = request_id(publication, sha, ["ci"])
             write_json(store.root / f"{identity}.dispatch.json", {
                 "request_id": identity, "publication_id": publication, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertFalse(store._seek_path(publication).exists())
         with patch.object(store, "_rows", wraps=store._rows) as scan:
             found = store.matching([publication], not_before=dt.date(2026, 10, 1))
@@ -1948,7 +1965,7 @@ class CiRequestTests(Fixture):
         third = request_id(publication, "c" * 40, ["ci"])
         store.mark_dispatch(third, {
             "request_id": third, "publication_id": publication, "sha": "c" * 40,
-            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertFalse(store._seek_path(publication).exists())
 
     def test_quiet_certification_accepts_a_never_created_ledger(self):
@@ -1979,7 +1996,7 @@ class CiRequestTests(Fixture):
         publication = self.receipt["publication_id"]
         batch = request_id(publication, SHA, ["ci", "lint"])
         marker = {"request_id": batch, "publication_id": publication, "sha": SHA,
-                  "workflows": ["ci", "lint"], "dispatched_at": "2026-10-20T00:00:00+00:00"}
+                  "workflows": ["ci", "lint"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []}
         # Writing an old multi-workflow marker is refused with a named error.
         with self.assertRaisesRegex(ci_requests.ObsoleteCiRecord, "multi-workflow"):
             store.mark_dispatch(batch, marker)
@@ -2004,14 +2021,20 @@ class CiRequestTests(Fixture):
             self.request(self.context({}), workflows=("ci", "lint"))
         invoke.assert_not_called()
 
-    def test_obsolete_digest_binding_unknown_outcome_and_sidecar_raise_named_errors(self):
+    def test_obsolete_records_raise_named_errors_before_dispatch_or_retry(self):
         store, identity, marker = self.pending_marker()
         publication = self.receipt["publication_id"]
         unknown = {key: value for key, value in marker.items() if key != "dispatched_at"}
         unknown.update(requested_at="2026-10-21T00:00:00+00:00", runs=[], outcome="unknown",
                        reason_code="dispatch_outcome_timeout", unknown_after_seconds=60,
                        dispatch_digest=digest(canonical(marker)))
+        run = {**marker, **runs(), "requested_at": marker["dispatched_at"]}
+        del run["dispatched_at"]
         for kind, content, reason in (
+            *((kind, canonical({k: v for k, v in record.items() if k != field}), f"explicit {field}")
+              for kind, record in (("dispatch", marker), ("request", run))
+              for field in ("attempt", "covered")),
+            ("request", canonical(dict(run, outcome="dispatched")), "dispatched request"),
             ("dispatch", canonical({**marker, "batch_id": "0" * 64,
                                     "batch_dispatch_digest": "1" * 64}), "digest-bound"),
             ("request", canonical(unknown), "unknown timeout"),
@@ -2030,9 +2053,25 @@ class CiRequestTests(Fixture):
                 path.unlink()
                 if kind == "dispatch":
                     write_json(path, marker)
-        with self.assertRaisesRegex(ci_requests.ObsoleteCiRecord, "unknown timeout"):
-            store.record_outcome(identity, unknown)
+        for retired in (unknown, dict(run, outcome="dispatched")):
+            with self.assertRaises(ci_requests.ObsoleteCiRecord):
+                store.record_outcome(identity, retired)
         self.assertIsNone(store.outcome(identity))
+
+    def test_invalid_first_marker_cannot_reserve_or_recover(self):
+        store = CiRequests(self.project.root)
+        publication = self.receipt["publication_id"]
+        identity = request_id(publication, SHA, ["ci"])
+        marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "covered": []}
+        for invalid in ([], [None], [marker], [dict(marker, attempt=True)]):
+            with self.subTest(markers=invalid):
+                with self.assertRaises(Denied):
+                    store.mark_workflows(invalid)
+                with self.assertRaises(Denied):
+                    store.recover_uncommitted(identity, invalid)
+        self.assertIsNone(store.pending_batch(publication))
+        self.assertIsNone(store.dispatched(identity))
 
     def test_dispatch_does_not_proceed_when_its_index_cannot_be_written(self):
         store = CiRequests(self.project.root, self.config.ci_requests)
@@ -2040,11 +2079,11 @@ class CiRequestTests(Fixture):
         first = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(first, {
             "request_id": first, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         index = read_json(store._seek_path(publication))
         second = request_id(publication, SHA, ["ci"], 2)
         marker = {"request_id": second, "publication_id": publication, "sha": SHA,
-                  "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00",
+                  "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "covered": [],
                   "attempt": 2, "possibly_duplicate_spend": True}
         original = ci_requests.write_json
 
@@ -2150,16 +2189,17 @@ class CiRequestTests(Fixture):
         for revision, accepted in ((1, True), (0, False), (True, False)):
             with self.subTest(revision=revision):
                 identity = request_id(publication_id, SHA, ["ci"])
-                covered = [{"id": "wi_" + "1" * 32, "rev": revision}]
+                covered = [{"id": "wi_" + "1" * 32, "rev": revision, "kind": "ci",
+                            "publication_id": publication_id, "branch": "main", "sha": SHA, "checks": ["unit"]}]
                 outcome = {
                     "request_id": identity, "publication_id": publication_id,
                     "sha": SHA, "workflows": ["ci"], "requested_at": timestamp,
-                    "runs": runs()["runs"], "covered": covered,
+                    "attempt": 1, "runs": runs()["runs"], "covered": covered,
                 }
                 dispatch = {
                     "request_id": identity, "publication_id": publication_id,
                     "sha": SHA, "workflows": ["ci"], "dispatched_at": timestamp,
-                    "covered": covered,
+                    "attempt": 1, "covered": covered,
                 }
                 unresolved = _unresolved_summary(dispatch, identity)
                 self.assertEqual(unresolved is not None, accepted)
@@ -2200,10 +2240,11 @@ class CiRequestTests(Fixture):
         batch = request_id(publication, SHA, ["ci", "lint"])
         identity = request_id(publication, SHA, ["ci"])
         marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
-                  "workflows": ["ci"], "dispatched_at": "2026-10-20T23:59:00+00:00",
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T23:59:00+00:00", "attempt": 1, "covered": [],
                   "batch_id": batch}
         outcome = {"request_id": identity, "publication_id": publication, "sha": SHA,
                    "workflows": ["ci"], "requested_at": "2026-10-21T00:01:00+00:00",
+                   "attempt": 1, "covered": [],
                    "runs": [runs(workflow="ci")["runs"][0]], "batch_id": batch}
         store.mark_dispatch(identity, marker)
         store.record_outcome(identity, outcome)
@@ -2261,7 +2302,7 @@ class CiRequestTests(Fixture):
         self.request_covered(ctx, [])
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         path = CiRequests(self.project.root).root / f"{identity}.request.json"
-        path.write_text("{\"request_id\": \"other\"}", encoding="utf-8")
+        path.write_text("{\"request_id\": \"other\", \"attempt\": 1, \"covered\": []}", encoding="utf-8")
         # A readable outcome that names another request is never returned
         # unvalidated, and it is not a reason to hide the request: the
         # dispatch marker shows the adapter attempt began, so a CI run may
@@ -2329,7 +2370,7 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         marker = {"request_id": identity, "publication_id": publication,
                   "sha": SHA, "workflows": ["ci"],
-                  "dispatched_at": "2026-10-21T00:30:00+09:00"}
+                  "dispatched_at": "2026-10-21T00:30:00+09:00", "attempt": 1, "covered": []}
         store.mark_dispatch(identity, marker)
         before = store.daily()
         self.assertEqual(before["days"][0]["date"], "2026-10-20")
@@ -2337,6 +2378,7 @@ class CiRequestTests(Fixture):
         store.record_outcome(identity, {
             "request_id": identity, "publication_id": publication,
             "sha": SHA, "workflows": ["ci"], "runs": runs()["runs"],
+            "attempt": 1, "covered": [],
             "requested_at": "2026-10-22T00:00:00+00:00"})
         after = store.daily()
         self.assertEqual(after["days"][0]["date"], "2026-10-20")
@@ -2372,7 +2414,8 @@ class CiRequestTests(Fixture):
         store = CiRequests(self.project.root)
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         path = store.root / f"{identity}.request.json"
-        path.write_text(json.dumps({"request_id": identity, "pad": "x" * (RECORD_BYTES + 1)}),
+        path.write_text(json.dumps({"request_id": identity, "attempt": 1, "covered": [],
+                                     "pad": "x" * (RECORD_BYTES + 1)}),
                         encoding="utf-8")
         # The oversized outcome is never returned unvalidated.
         with self.assertRaises(LimitExceeded):
@@ -2391,10 +2434,9 @@ class CiRequestTests(Fixture):
         # request by, so the request is not listed at all.
         store = CiRequests(self.project.root)
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        store.mark_dispatch(identity, {"request_id": identity,
-                                       "publication_id": "e" * 64, "sha": SHA,
-                                       "workflows": ["ci"],
-                                       "dispatched_at": "not-an-instant"})
+        write_json(store._path(identity, "dispatch"), {
+            "request_id": identity, "publication_id": "e" * 64, "sha": SHA,
+            "workflows": ["ci"], "dispatched_at": "not-an-instant", "attempt": 1, "covered": []})
         listing = store.daily()
         self.assertEqual(listing["total"], 0)
         self.assertEqual(listing["days"], [])
@@ -2410,9 +2452,10 @@ class CiRequestTests(Fixture):
                 ("a" * 40, "0001-01-01T00:00:00+01:00"),
                 ("c" * 40, "2026-10-20T00:00:00+00:00")):
             identity = request_id(publication, sha, ["ci"])
-            store.mark_dispatch(identity, {
+            write_json(store._path(identity, "dispatch"), {
                 "request_id": identity, "publication_id": publication,
-                "sha": sha, "workflows": ["ci"], "dispatched_at": timestamp})
+                "sha": sha, "workflows": ["ci"], "dispatched_at": timestamp,
+                "attempt": 1, "covered": []})
         undatable = request_id(publication, "a" * 40, ["ci"])
         with self.assertRaises(Denied):
             store.dispatched(undatable)
@@ -2542,7 +2585,7 @@ class CiRequestTests(Fixture):
             identity = request_id(other, sha, ["ci"])
             write_json(store.root / f"{identity}.dispatch.json", {
                 "request_id": identity, "publication_id": other, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2026-01-01T00:00:00+00:00"})
+                "workflows": ["ci"], "dispatched_at": "2026-01-01T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertTrue(store._rows()[1])
 
     def published_head(self):
@@ -2604,7 +2647,7 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         entry = {"request_id": identity, "date": "2026-10-20"}
         self.assertEqual(read_json(store._seek_path(publication))["entries"], [entry])
         # A replay of creation is create-only: it cannot clobber a grown index.
@@ -2644,7 +2687,7 @@ class CiRequestTests(Fixture):
         identity = request_id(publication, SHA, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertNotEqual(store.activity(), before)
 
     def test_dispatch_racing_the_receipt_write_grows_the_empty_proof(self):
@@ -2661,7 +2704,7 @@ class CiRequestTests(Fixture):
         publication_id = publication.id
         identity = request_id(publication_id, SHA, ["ci"])
         marker = {"request_id": identity, "publication_id": publication_id, "sha": SHA,
-                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"}
+                  "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []}
         in_window = threading.Event()
         window_done = threading.Event()
         problems = []
@@ -2741,7 +2784,7 @@ class ExactRequestStateTests(Fixture):
         return {"request_id": identity, "publication_id": publication_id,
                 "sha": sha, "workflows": ["ci"],
                 "dispatched_at": f"2026-10-20T00:00:{attempt:02d}+00:00",
-                **({"attempt": attempt} if attempt != 1 else {})}
+                "attempt": attempt, "covered": []}
 
     def _seek_files(self):
         seek = self.project.root / "evidence" / "ci-requests" / "seek"
@@ -2789,7 +2832,7 @@ class ExactRequestStateTests(Fixture):
         self.store.record_outcome(identity, {
             "request_id": identity, "publication_id": self.receipt["publication_id"], "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "attempt": 1, "covered": [],
             "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
@@ -2937,7 +2980,7 @@ class ExactRequestStateTests(Fixture):
         self.store.record_outcome(second, {
             "request_id": second, "publication_id": pub, "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 2, "covered": [], "outcome": "dispatched",
+            "attempt": 2, "covered": [],
             "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         state = self.store.exact_request_state(pub, SHA)
@@ -2955,7 +2998,7 @@ class ExactRequestStateTests(Fixture):
         self.store.record_outcome(first, {
             "request_id": first, "publication_id": pub, "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "attempt": 1, "covered": [],
             "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         # Corrupt the sibling marker so its SHA cannot be established; it could hide a match.
@@ -2975,7 +3018,7 @@ class ExactRequestStateTests(Fixture):
         self.store.record_outcome(identity, {
             "request_id": identity, "publication_id": pub, "sha": SHA,
             "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "attempt": 1, "covered": [],
             "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": SHA, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         # Stale the index date: the indexed entry no longer matches its marker.

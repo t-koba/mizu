@@ -27,14 +27,14 @@ class ContextVcsRequestToolsMixin:
                 return {"registered": [], "waiting": [], "moved": [], "refused": [],
                         "not_applied": [entry["id"] for entry in covered]}
             state = self._coverage_state(self._recorded_coverage(record), owner, register=True)
-            recorded = {entry["id"] for entry in record.get("covered", [])}
+            recorded = {entry["id"] for entry in record["covered"]}
             state["not_applied"] = [entry["id"] for entry in covered if entry["id"] not in recorded]
             return state
 
         def activity(marker, record=None, *, existing_only=False):
             self.record_ci_request(
                 marker["request_id"], marker["dispatched_at"][:10], marker["workflows"],
-                [entry["id"] for entry in marker.get("covered", [])],
+                [entry["id"] for entry in marker["covered"]],
                 state=("unresolved" if record is None else
                        "resolved" if record["runs"] else "not_dispatched"),
                 attempt=attempt, reason_code=None if record is None else record.get("reason_code"),
@@ -153,7 +153,7 @@ class ContextVcsRequestToolsMixin:
                       next(iter(markers.values())))
         result = {"request_id": batch, "publication_id": publication, "sha": sha,
                   "workflows": workflows, "attempt": attempt, "outcomes": outcomes,
-                  "runs": runs, "covered": source.get("covered", [])}
+                  "runs": runs, "covered": source["covered"]}
         if times:
             result["requested_at"] = max(times)
         if any(row.get("possibly_duplicate_spend") for row in outcomes):
@@ -247,7 +247,7 @@ class ContextVcsRequestToolsMixin:
     def _recorded_coverage(self, recorded):
         """The waits a recorded request covered, rebuilt from its own record."""
         waits = []
-        for entry in recorded.get("covered", []):
+        for entry in recorded["covered"]:
             wait = {key: entry[key]
                     for key in ("kind", "publication_id", "branch", "sha", "checks")}
             waits.append({"id": entry["id"], "rev": entry["rev"], "wait": wait,

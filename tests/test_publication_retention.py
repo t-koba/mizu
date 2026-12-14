@@ -418,7 +418,7 @@ class CollectionTests(RetentionFixture):
         CiRequests(self.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": publication_id,
             "sha": pinned["published_sha"], "workflows": ["ci"],
-            "dispatched_at": "2026-03-01T00:00:00+00:00"})
+            "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         grown = [(identity, "2026-03-01")]
         store = CiRequests(self.root)
         self.assertEqual(store._seek_read(publication_id), (grown, False))
@@ -439,7 +439,7 @@ class CollectionTests(RetentionFixture):
         CiRequests(self.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": pinned["publication_id"],
             "sha": pinned["published_sha"], "workflows": ["ci"],
-            "dispatched_at": "2026-03-01T00:00:00+00:00"})
+            "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         for number in (2, 3):
             retired = self.record(number)
         newest = self.record(4)
@@ -715,7 +715,7 @@ class CollectionTests(RetentionFixture):
         CiRequests(self.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": pinned["publication_id"],
             "sha": f"{1:040x}", "workflows": ["ci"],
-            "dispatched_at": "2026-03-01T00:00:00+00:00"})
+            "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         other = self.record(2)
         self.record(3)
         newest = self.record(4)
@@ -872,7 +872,7 @@ class FailureTests(RetentionFixture):
         identity = request_id(target, "a" * 40, ["ci"])
         store.mark_dispatch(identity, {
             "request_id": identity, "publication_id": target, "sha": "a" * 40,
-            "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00"})
+            "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         self.assertTrue(store._seek_certifiable("8" * 64))
         self.assertFalse(store._seek_certifiable(target))
         rows, incomplete = store._rows(strict=True)

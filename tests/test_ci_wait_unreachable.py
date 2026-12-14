@@ -101,7 +101,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         CiRequests(self.project.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": self.receipt["publication_id"],
-            "sha": SHA, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
+            "sha": SHA, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         write_json(self.project.root / POLL_STATE_FILE,
                    {"failures": {"published": [{"sha": SHA, "check": "unit"}]}, "successes": {}})
 

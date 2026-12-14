@@ -3160,7 +3160,8 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         identity = ci_requests.request_id(publication, SHA, [workflow])
         stamp = "2024-01-01T00:00:00+00:00"
         marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
-                  "workflows": [workflow], "dispatched_at": stamp}
+                  "workflows": [workflow], "dispatched_at": stamp,
+                  "attempt": 1, "covered": []}
         ledger.mark_dispatch(identity, marker)
         return identity, {k: v for k, v in marker.items() if k != "dispatched_at"} | {"requested_at": stamp}
 
@@ -3206,7 +3207,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assert_readiness(items, False)
         self.observe()
         self.assert_readiness(items, True)
-        ledger.mark_dispatch("1" * 64, {"malformed": True})
+        write_json(ledger._path("1" * 64, "dispatch"), {"malformed": True, "attempt": 1, "covered": []})
         self.observe()
         self.assert_readiness(items, False)
 
@@ -3275,9 +3276,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         from mizu.ci_requests import CiRequests, request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
         marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
-                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00"}
-        if attempt != 1:
-            marker["attempt"] = attempt
+                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
+                  "attempt": attempt, "covered": []}
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, marker)
         return identity
 
@@ -3461,9 +3461,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         from mizu.ci_requests import request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
         marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
-                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00"}
-        if attempt != 1:
-            marker["attempt"] = attempt
+                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
+                  "attempt": attempt, "covered": []}
         return identity, marker
 
     def test_reservation_pending_never_not_requested_on_all_surfaces(self):
@@ -3515,7 +3514,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         store.record_outcome(second, {
             "request_id": second, "publication_id": pub, "sha": sha,
             "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 2, "covered": [], "outcome": "dispatched",
+            "attempt": 2, "covered": [],
             "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         seed = self.store.create(actor="worker", idempotency_key="r-mix", title="R")["record"]["work_item"]
@@ -3536,7 +3535,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         store.record_outcome(first, {
             "request_id": first, "publication_id": pub, "sha": sha,
             "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [], "outcome": "dispatched",
+            "attempt": 1, "covered": [],
             "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"

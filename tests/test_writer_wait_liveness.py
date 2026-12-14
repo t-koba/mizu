@@ -263,7 +263,8 @@ class WriterCiWaitTests(CiWaitFixture):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, {
             "request_id": identity, "publication_id": self.receipt["publication_id"],
-            "sha": SHA, "workflows": ["ci"], "dispatched_at": now()})
+            "sha": SHA, "workflows": ["ci"], "dispatched_at": now(),
+            "attempt": 1, "covered": []})
         return identity
 
     def ready_item(self, key="independent-ready"):
@@ -275,12 +276,13 @@ class WriterCiWaitTests(CiWaitFixture):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         store = CiRequests(self.project.root, self.config.ci_requests)
         marker = {"request_id": identity, "publication_id": self.receipt["publication_id"],
-                  "sha": SHA, "workflows": ["ci"], "dispatched_at": now(), "attempt": 1}
+                  "sha": SHA, "workflows": ["ci"], "dispatched_at": now(), "attempt": 1,
+                  "covered": []}
         store.mark_dispatch(identity, marker)
         store.record_outcome(identity, {
             "request_id": identity, "publication_id": self.receipt["publication_id"],
             "sha": SHA, "workflows": ["ci"], "runs": [], "requested_at": now(),
-            "attempt": 1, "outcome": "not_dispatched", "reason_code": "provider_rejected"})
+            "attempt": 1, "covered": [], "outcome": "not_dispatched", "reason_code": "provider_rejected"})
         self.assertIs(_writer_wait_liveness(
             self.project, self.config.roles["worker"]), None)
 
@@ -373,7 +375,8 @@ class WriterCiWaitTests(CiWaitFixture):
             identity = request_id(self.receipt['publication_id'], sha, ['ci'])
             requests.mark_dispatch(identity, {
                 'request_id': identity, 'publication_id': self.receipt['publication_id'],
-                'sha': sha, 'workflows': ['ci'], 'dispatched_at': now()})
+                'sha': sha, 'workflows': ['ci'], 'dispatched_at': now(),
+                'attempt': 1, 'covered': []})
             self.assertIs(_writer_wait_liveness(self.project, role), None if sha != SHA else True)
         # A request on another role's held publication is not this writer's source.
         self.assertIs(_writer_wait_liveness(self.project, self.config.roles['reviewer']), False)

@@ -505,6 +505,15 @@ whole set; each current key uses `[workflow]`.
   [singleton terminal records](configuration.md#vcs-ci-requests-exact-publication),
   splitting batch results by workflow. Preserve unresolved siblings as
   markers only; neither elapsed time nor missing results prove no spend.
+* On both markers and terminal records, make `attempt` and `covered`
+  explicit. Restore omitted defaults (`1` and `[]`) only after verifying
+  the request ID and absence of coverage. Match the marker exactly on
+  both fields. Remove `outcome: dispatched` from verified run records;
+  preserve `outcome: not_dispatched` on refusals.
+  Earlier readers accepted partial coverage entries with just `id` and
+  `rev`. Each now also needs `kind: ci`, the marker’s `publication_id` and
+  `sha`, the receipt’s `branch` and the original `checks` list. Recover
+  missing fields only from verified wait evidence; never guess checks.
 * Remove superseded batch records, timeout records and sidecars from the
   live tree. Rebuild affected `seek/<publication_id>.json` indexes from all
   singleton markers (version 1, `publication_id`, `entries` of `request_id`

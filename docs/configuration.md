@@ -3380,16 +3380,16 @@ See [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independe
 for ledger and risk handling.
 
 Under `evidence/ci-requests/`, `<request_id>.dispatch.json` stores
-`request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`
-(default 1), `dispatched_at`, `covered` (default `[]`), and, for a grouped
-request, `batch_id`. Preserve any historical `possibly_duplicate_spend`
-flag (default false). The pre-call journal is `seek/<publication_id>.reserve.json`.
+`request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`,
+`dispatched_at`, `covered` (`[]` for none), and `batch_id` for grouped
+requests. Preserve any historical `possibly_duplicate_spend` flag (default
+false). The pre-call journal is `seek/<publication_id>.reserve.json`.
 An unresolved attempt has no terminal record. `<request_id>.request.json`
-repeats the marker fields with `requested_at` instead of `dispatched_at` and
-either `runs` containing one validated run (writer omits `outcome`; explicit
-`dispatched` also denotes a run), or `runs: []`, `outcome: not_dispatched`,
-`reason_code` and optional `diagnostic`. The adapter's `unknown` is never a
-stored outcome. For old formats and exact ID mapping see
+repeats the marker fields with `requested_at` instead of `dispatched_at`
+and either one validated run in `runs` with no `outcome` field, or
+`runs: []`, `outcome: not_dispatched`, `reason_code` and optional
+`diagnostic`. Both records require explicit `attempt` and `covered`.
+For retired forms and exact ID mapping see
 [CI evidence migration](operations.md#ci-evidence-migration).
 
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,

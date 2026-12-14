@@ -80,7 +80,7 @@ class PublishGapTests(Fixture):
         identity = request_id(pub, sha, ["other"])
         CiRequests(self.project.root).mark_dispatch(identity, {
             "request_id": identity, "publication_id": pub, "sha": sha, "workflows": ["other"],
-            "dispatched_at": "2026-01-02T00:00:00+00:00"})
+            "dispatched_at": "2026-01-02T00:00:00+00:00", "attempt": 1, "covered": []})
         for builder in (prompt_for, prompt_delta_for):
             for cap in ("vcs_publish", "vcs_request"):
                 exact = json.loads(builder(self.opening(cap)))["publish_gap"]

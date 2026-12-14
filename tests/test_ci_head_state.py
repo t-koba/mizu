@@ -75,7 +75,8 @@ class CiHeadStateTests(Fixture):
         identity = request_id(receipt["publication_id"], sha, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, {
             "request_id": identity, "publication_id": receipt["publication_id"],
-            "sha": sha, "workflows": ["ci"], "dispatched_at": dispatched_at})
+            "sha": sha, "workflows": ["ci"], "dispatched_at": dispatched_at,
+            "attempt": 1, "covered": []})
         return identity
 
     def inject_ref(self, sha, branch="main"):
