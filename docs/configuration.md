@@ -1291,9 +1291,7 @@ the settings-file schema, truncation and MCP transport behavior.
 ## Fixed mechanism bounds
 
 Safety-critical bounds are fixed in code rather than exposed as configuration knobs.
-This table is the operator-visible subset; the exhaustive per-module classification
-is in `tests/test_runtime_bound_declarations.py`, which fails when a module adds a
-detected bound without declaring it:
+This table is the operator-visible subset of those fixed bounds:
 
 | Category | Bound | Value | Purpose |
 |---|---|---|---|
