@@ -5,10 +5,13 @@ writers remain stopped. --max-records bounds the scan (default 100000).
 Retry unchanged after interruption, including after rename to work-items.archive.
 Run migrate_reminders.py first for current deadlines.
 
---audit-queued instead counts implicit completions and affected proofs,
-retirements and notice heads in queued history without writing.
+--audit-queued counts implicit completions and affected proofs, retirements
+and notice heads without changing the project. If any completion is implicit,
+allow temporary space for a full translated history queue and its indexes.
+The audit replays this queue but never installs it. --max-records bounds each pass.
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -20,18 +23,19 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "src"), str(Path(__fil
 
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, LimitExceeded, MizuError  # noqa: E402
-from mizu.fs import PREVIEW_BYTES, canonical, lock, reuse_owned_locks, safe_read, sync_dir  # noqa: E402
+from mizu.fs import PREVIEW_BYTES, canonical, digest, lock, reuse_owned_locks, safe_read, sync_dir  # noqa: E402
 from mizu.kernel import QueueStore  # noqa: E402
 from mizu.kernel.queues import MAX_MESSAGE_BYTES  # noqa: E402
 from mizu.object_waits import subject_of  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.work_items import (  # noqa: E402
     HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL as RETIRE, MAX_EVENT_BYTES, MAX_REVISIONS, WorkItems,
-    _directory, _history_decl, _pointer, _present, _queue_inventory, _record, _reject_json_constant, history_id,
-    history_inventory,
+    _decode_history, _directory, _history_decl, _history_get, _link, _pointer, _present, _queue_inventory, _record,
+    _reject_json_constant, history_id, history_inventory,
 )
-from mizu.work_notices import INTENT_NAME as NOTICES_INTENT  # noqa: E402
-from migrate_scope import Preview  # noqa: E402
+from mizu.work_notices import INTENT_NAME as NOTICES_INTENT, bind  # noqa: E402
+from mizu_development import notices  # noqa: E402
+from migrate_scope import Preview, _explicit_completion, _proof  # noqa: E402
 
 
 NAMES = {1: "create.json", **{i: f"{i}.json" for i in range(2, MAX_REVISIONS + 1)},
@@ -136,9 +140,10 @@ class Destination(WorkItems):
 class QueuedReplay(WorkItems):
     """Share one source inventory and read budget across recursive object proofs."""
 
-    def __init__(self, items, limit):
+    def __init__(self, items, limit, history_root=None):
         self.__dict__.update(vars(items))
-        self.slots = history_inventory(self.root, self.queues, name_limit=limit)
+        self.history_root = history_root or self.root
+        self.slots = history_inventory(self.history_root, self.queues, name_limit=limit)
         self.remaining = limit
 
     def _history_revisions(self, item_id):
@@ -151,31 +156,76 @@ class QueuedReplay(WorkItems):
         if not self.remaining:
             raise LimitExceeded("Queued replay read budget exceeded; increase --max-records")
         self.remaining -= 1
-        return super()._history_record(item_id, ordinal, prior)
+        return _history_get(self.history_root, self.queues, item_id, ordinal, prior)
+
+
+def _prove_queued_conversion(replay, limit, count, completions, resolutions, retired):
+    def translate(key, record):
+        if key in completions:
+            return _explicit_completion(record)
+        if key in resolutions:
+            field = "wait_result" if "wait_result" in record else "wait_resolution"
+            return {**record, field: _proof(record[field], resolutions[key])}
+        return record
+
+    # Hash logical revisions (including the seed), not compact queue messages.
+    replay.remaining = limit
+    chains = {}
+    for item in retired:
+        chain = hashlib.sha256()
+        for record in replay.history(item):
+            chain.update(canonical(translate((item, record["rev"]), record)) + b"\n")
+        chains[item] = chain.hexdigest()
+
+    source = QueueStore(replay.root, replay.queues)
+    with TemporaryDirectory() as tmp:
+        staged = copy(replay)
+        staged.root = Path(tmp)
+        for seq in range(1, count + 1):
+            row = source._retained_row(HISTORY_QUEUE, seq)
+            body = _link(source, row, row["id"], seq)
+            item, ordinal = body["item"], body["ordinal"]
+            record = translate((item, ordinal), _decode_history(body))
+            if ordinal == RETIRE and item in chains:
+                record["chain_sha256"] = chains[item]
+            staged._append_history(item, ordinal, record)
+
+        check = QueuedReplay(replay, limit, staged.root)
+        for item, slots in check.slots.items():
+            for record in check.history(item):
+                if record["status"] == "done" and "completion_policy" not in record:
+                    raise Denied("Staged history still has implicit completion")
+            head = item, slots[-1]
+            if head in completions or head in resolutions:
+                bind(source, record, notices.messages(check, record, required=False))
 
 
 def audit_queued(items, limit):
     if _present(items.root / "queues/intent.json") or _present(items.root / NOTICES_INTENT):
         raise Denied("Pending queue or work-notice operation")
     replay = QueuedReplay(items, limit)
-    implicit = set()
     proofs = {}
+    new_digests = {}
     for item in replay.slots:
         wait = {}
         for record in replay.history(item):
             key = item, record["rev"]
             if record["status"] == "done" and "completion_policy" not in record:
-                implicit.add(key)
+                new_digests[key] = digest(canonical(_explicit_completion(record)))
             elif "wait_resolution" in record and subject_of(wait):
                 # Replay already validated the exact revision, state and digest.
                 proof = record["wait_resolution"]["evidence"]
                 proofs[key] = proof["event"], proof["rev"]
             wait = record.get("wait") or {}
-    resolutions = {key for key, target in proofs.items() if target in implicit}
-    changed = implicit | resolutions
-    return {"items": len(replay.slots), "records": sum(map(len, replay.slots.values())),
-            "implicit_done": len(implicit), "affected_resolutions": len(resolutions),
-            "affected_retirements": len({item for item, _ in changed if replay.slots[item][-1] == RETIRE}),
+    resolutions = {key: new_digests[target] for key, target in proofs.items() if target in new_digests}
+    changed = new_digests.keys() | resolutions.keys()
+    retired = {item for item, _ in changed if replay.slots[item][-1] == RETIRE}
+    count = sum(map(len, replay.slots.values()))
+    if new_digests:
+        _prove_queued_conversion(replay, limit, count, new_digests, resolutions, retired)
+    return {"items": len(replay.slots), "records": count,
+            "implicit_done": len(new_digests), "affected_resolutions": len(resolutions),
+            "affected_retirements": len(retired),
             "notice_heads": sum(replay.slots[item][-1] == rev for item, rev in changed)}
 
 
@@ -247,7 +297,7 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--apply", action="store_true")
     group.add_argument("--audit-queued", action="store_true",
-                       help="Read-only queued implicit-done preflight (no writes)")
+                       help="Read-only queued implicit-done preflight (no project writes)")
     parser.add_argument("--max-records", type=int, default=100000)
     args = parser.parse_args(argv)
     try:

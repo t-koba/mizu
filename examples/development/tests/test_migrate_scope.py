@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     import migrate_history as mig
 
 from mizu_development import lifecycle, open_pages
-from mizu.errors import Denied
+from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, write_json as real_write_json
 from mizu.work_items import MAX_REVISIONS, history_id, history_inventory
 
@@ -434,12 +434,18 @@ class MigrateScope(support.Fixture):
         self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": target}})
         self.transition(target, 3, "done", snapshot_id=snapshot["id"])
-        other, second = self.bound()
-        self.transition(other, 3, "done", snapshot_id=second["id"])
         support.corrupt_history_record(
             self.project, target, 4,
             mutate=lambda rec: {k: v for k, v in rec.items()
                                 if k not in ("completion_policy", "completion_evidence")})
+        # The implicit event fits, but staging must enforce the physical
+        # event bound again after adding the explicit completion contract.
+        size = len(canonical(self.store._history_record(target, 4)))
+        with patch("mizu.work_items.PREVIEW_BYTES", size):
+            with self.assertRaisesRegex(LimitExceeded, "event exceeds byte bound"):
+                mig.audit_queued(self.store, 100)
+        other, second = self.bound()
+        self.transition(other, 3, "done", snapshot_id=second["id"])
         self.project.prepare_queues("worker")
         self.assertTrue(self.store.audit()["consistent"])
 

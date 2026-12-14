@@ -535,14 +535,21 @@ Inspect it stopped with the read-only preflight
 `migrate_history.py --audit-queued`, which shares the paused/native guard,
 refuses `work-items/` and pending queue or work-notice intents, and replays
 queued history without using the ledger. `--max-records` (default 100000)
-bounds inventory entries and separately limits replay to that many
-logical record reads, including retirement probes and repeated or nested
-object proofs. On budget exhaustion raise the limit and retry while stopped.
+bounds each inventory and each replay pass separately. Logical reads include
+retirement probes, repeated or nested object proofs and notice seed lookups.
+On budget exhaustion raise the limit and retry while stopped.
 The report counts items, records, implicit completions (`implicit_done`),
 object resolutions citing those exact revisions (`affected_resolutions`),
 retirements covering either (`affected_retirements`) and current heads that
-are themselves such completions or resolutions (`notice_heads`). Invalid
-completion or object evidence fails replay. The audit writes nothing.
+are themselves such completions or resolutions (`notice_heads`).
+
+If any completion is implicit, allow temporary disk space for a full translated
+`work_history` queue, including its indexes. The audit replays affected retired
+chains to recompute their hashes, stages the queue in sequence order, then
+replays it against the original project evidence and validates routed notice
+bodies for affected heads. Invalid evidence or an oversized translated event
+fails the audit. The temporary queue is discarded on exit; the audit never
+writes to the project, installs the conversion or publishes notices.
 
 On failure keep the project stopped and resolve the inconsistency or restore
 with the previous release. Keep the archive separately until the upgrade and

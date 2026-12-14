@@ -17,11 +17,11 @@ def _scope(record):
     return digest(canonical(scope)) if scope is not None else None
 
 
-def _project(record):
+def _explicit_completion(record):
     if (record.get("status") == "done" and "completion_policy" not in record
             and "completion_evidence" not in record):
         record = {**record, "completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}
-    return _without_scope(record)
+    return record
 
 
 def _without_scope(record):
@@ -31,8 +31,7 @@ def _without_scope(record):
     return record
 
 
-def _proof(record, checksum):
-    resolution = record["wait_resolution"]
+def _proof(resolution, checksum):
     return {**resolution, "evidence": {**resolution["evidence"], "digest": checksum}}
 
 
@@ -79,7 +78,7 @@ class Preview(WorkItems):
         # Substitute only after replay checks the old proof, before chain hashing.
         for record in super()._validated_revisions(*args):
             if self.digests:
-                record["wait_resolution"] = _proof(record, self.digests[1])
+                record["wait_resolution"] = _proof(record["wait_resolution"], self.digests[1])
             yield record
 
     def _history_record(self, item_id, ordinal, prior=None):
@@ -103,7 +102,7 @@ class Preview(WorkItems):
             return record  # Runtime replay requires the projected hash.
         self.digests = None
         self.raw = record
-        return _project(record.copy() if "wait_resolution" in record else record)
+        return _explicit_completion(_without_scope(record.copy() if "wait_resolution" in record else record))
 
     def _iter_chain(self, item_id, **kwargs):
         retired = RETIRE in self.source.slots.get(item_id, ())
@@ -139,7 +138,7 @@ class Preview(WorkItems):
                 if delivery:
                     original = _legacy(original, self.bound)
                 if self.digests:
-                    original = {**original, "wait_resolution": _proof(record, self.digests[0])}
+                    original = {**original, "wait_resolution": _proof(record["wait_resolution"], self.digests[0])}
                 self.original.update(canonical(original) + b"\n")
                 self.projected.update(canonical(record) + b"\n")
             previous = record
