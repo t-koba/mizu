@@ -1253,28 +1253,33 @@ class CiRequests:
         except (OSError, Denied, LimitExceeded, ValueError, TypeError):
             return False
 
-    def _indexed_rows(self, publication_id: str, entries: list) -> tuple[list, bool]:
-        """Revalidate each indexed candidate against its marker and outcome."""
-        rows, invalid = [], False
+    def _indexed_rows(self, publication_id: str, entries: list, *, sha=None) -> tuple[list, bool]:
+        """Revalidate indexed markers and outcomes; exact SHA reads are newest first."""
+        matching, invalid = [], False
         for identity, date in entries:
             try:
                 marker = self._read(identity, "dispatch")
-                row = None if marker is None else _unresolved_summary(marker, identity)
-                if (row is None or row["publication_id"] != publication_id
-                        or row["date"] != date):
+                row = _unresolved_summary(marker, identity) if marker else None
+                if (not row or row["publication_id"] != publication_id or row["date"] != date):
                     invalid = True
                     continue
-                outcome = self.outcome(identity)
+                if sha is not None and row["sha"] != sha:
+                    if not self._legacy_binding_valid(marker):
+                        invalid = True
+                    continue
+                dispatched = dt.datetime.fromisoformat(marker["dispatched_at"])
+                outcome = self._outcome_for_marker(identity, marker)
                 if outcome is not None:
                     row = _validated_outcome(outcome, identity, marker, row)
-                    if (row is None or row["publication_id"] != publication_id
-                            or row["date"] != date):
+                    if row is None:
                         invalid = True
                         continue
-                rows.append(row)
-            except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+                matching.append((dispatched.astimezone(dt.timezone.utc), identity, row))
+            except Exception:
                 invalid = True
-        return rows, invalid
+        if sha is not None:
+            matching.sort(key=lambda item: item[:2], reverse=True)
+        return [row for _, _, row in matching], invalid
 
     def activity(self) -> str:
         """Cheap local identity, not proof the ledger was read or is quiet.
@@ -1560,13 +1565,22 @@ class CiRequests:
         Read-only: no lock, no ``daily()`` scan, no adapter/network call,
         no dispatch, no index creation or retirement, no remote inference.
         """
-        unknown: dict = {"state": "unknown", "request_ids": [], "truncated": False}
+        rows, uncertain = self.exact_rows(publication_id, sha)
+        states = {"unresolved" if row["state"] == "unknown" else row["state"] for row in rows}
+        state = next((s for s in ("unresolved", "resolved", "not_dispatched")
+                      if s in states), "not_requested")
+        return {"state": "unknown" if uncertain else state,
+                "request_ids": [row["request_id"] for row in rows[:MAX_EXACT_REQUEST_IDS]],
+                "truncated": len(rows) > MAX_EXACT_REQUEST_IDS}
+
+    def exact_rows(self, publication_id: str, sha: str) -> tuple[list, bool]:
+        """Validated seek rows newest first, plus uncertainty (same bounds as exact_request_state)."""
         try:
             if (not isinstance(publication_id, str)
                     or _HEX64.fullmatch(publication_id) is None):
-                return dict(unknown)
+                return [], True
             if not isinstance(sha, str) or _HEX_SHA.fullmatch(sha) is None:
-                return dict(unknown)
+                return [], True
             try:
                 journal, reserve_invalid = self._reserve_read(publication_id)
                 retirements, retirements_invalid = self._seek_pending_read()
@@ -1578,105 +1592,15 @@ class CiRequests:
                 or (retirements is not None and publication_id in retirements))
             entries, invalid = self._seek_read(publication_id)
         except Exception:
-            return dict(unknown)
+            return [], True
         if invalid:
-            return dict(unknown)
+            return [], True
         if entries is None:
             # No durable index: proving absence would need the unbounded
             # shared scan, so report unknown and never establish here.
-            return dict(unknown)
-        matching: list = []
-        uncertain_matching = False
-        uncertain_any = False
-        for identity, date in entries:
-            try:
-                marker = self._read(identity, "dispatch")
-            except Exception:
-                uncertain_any = True
-                continue
-            if marker is None:
-                uncertain_any = True
-                continue
-            try:
-                marker_row = _unresolved_summary(marker, identity)
-            except Exception:
-                marker_row = None
-            if marker_row is None:
-                uncertain_any = True
-                continue
-            try:
-                if not self._legacy_binding_valid(marker):
-                    uncertain_any = True
-                    continue
-            except Exception:
-                uncertain_any = True
-                continue
-            if (marker_row.get("publication_id") != publication_id
-                    or marker_row.get("date") != date):
-                uncertain_any = True
-                continue
-            if marker_row.get("sha") != sha:
-                continue
-            try:
-                dispatched_at = dt.datetime.fromisoformat(marker["dispatched_at"])
-                dispatched_at = dispatched_at.astimezone(dt.timezone.utc)
-            except Exception:
-                uncertain_matching = True
-                uncertain_any = True
-                continue
-            try:
-                outcome_value = self._outcome_for_marker(identity, marker)
-            except Exception:
-                uncertain_matching = True
-                uncertain_any = True
-                continue
-            if outcome_value is None:
-                matching.append((dispatched_at, identity, "unresolved"))
-                continue
-            try:
-                row = _validated_outcome(outcome_value, identity, marker, marker_row)
-            except Exception:
-                uncertain_matching = True
-                uncertain_any = True
-                continue
-            if (row is None or row.get("publication_id") != publication_id
-                    or row.get("sha") != sha):
-                uncertain_matching = True
-                uncertain_any = True
-                continue
-            state = row.get("state")
-            if state == "not_dispatched":
-                matching.append((dispatched_at, identity, "not_dispatched"))
-            elif state == "resolved":
-                matching.append((dispatched_at, identity, "resolved"))
-            elif state in ("unresolved", "unknown"):
-                matching.append((dispatched_at, identity, "unresolved"))
-            else:
-                uncertain_matching = True
-                uncertain_any = True
-                continue
-        matching_sorted = sorted(matching, key=lambda item: (item[0], item[1]), reverse=True)
-        ids_all = [identity for _, identity, _ in matching_sorted]
-        truncated = len(ids_all) > MAX_EXACT_REQUEST_IDS
-        ids_shown = ids_all[:MAX_EXACT_REQUEST_IDS]
-        # Conservative: any corrupt/incomplete entry, stale index date, or
-        # pending/invalid reservation or retirement journal could hide a match, so
-        # report unknown even when another entry is validated resolved. A
-        # pending/invalid reservation never reports not_requested. A
-        # validated unresolved entry is never hidden by a sibling resolved
-        # entry: pending work takes precedence over completed work.
-        if journal_uncertain or uncertain_matching or uncertain_any:
-            return {"state": "unknown", "request_ids": ids_shown, "truncated": truncated}
-        if not matching_sorted:
-            return {"state": "not_requested", "request_ids": [], "truncated": False}
-        states = {state for _, _, state in matching_sorted}
-        if "unresolved" in states:
-            overall = "unresolved"
-        elif "resolved" in states:
-            overall = "resolved"
-        else:
-            overall = "not_dispatched"
-        return {"state": overall, "request_ids": ids_shown, "truncated": truncated}
+            return [], True
+        rows, invalid = self._indexed_rows(publication_id, entries, sha=sha)
+        return rows, journal_uncertain or invalid
 
     def page(self, *, limit: int = 8, offset: int = 0) -> dict:
         """Read at most eight validated attempts for the derived cost view.

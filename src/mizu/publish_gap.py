@@ -1,0 +1,90 @@
+"""Read-only opening projection of local publication and CI evidence."""
+from .ci_requests import CiRequests
+from .errors import MizuError
+from .head_state_observation import MAX_IDENTITIES, _poll_cache
+from .publication import Publication, _check_snapshot_binding
+from .vcs import MAX_CI_WORKFLOWS
+
+
+def _lineage(project, page, first):
+    """Try the latest receipt alone before proving distances for a full page."""
+    head = first["publications"][0]
+    snapshots = project.snapshots
+    yield head  # Exact SHA evidence needs no ancestry proof.
+    _check_snapshot_binding(snapshots, head)
+    if not first["truncated"]:
+        return
+    history = page(100)  # Publication.list_receipts page maximum.
+    receipts = history["publications"]
+    if history["scan_stopped"] or receipts[:1] != [head]:
+        raise ValueError("Incomplete or changed publication page")
+    by_distance = {}
+    for receipt in receipts[1:]:
+        _check_snapshot_binding(snapshots, receipt)
+        _, distance = snapshots.require_descendant_proof(
+            receipt["snapshot_id"], head["snapshot_id"])
+        if not distance or distance in by_distance:
+            raise ValueError("Ambiguous publication distance")
+        by_distance[distance] = receipt
+    for index, distance in enumerate(sorted(by_distance), 1):
+        # On a partial page only a contiguous snapshot prefix proves no
+        # intermediate revision can be closer than our candidate.
+        if history["truncated"] and distance != index:
+            break
+        yield by_distance[distance]
+    if history["truncated"]:
+        raise ValueError("Publication history continues")
+
+
+def publish_gap_fact(context):
+    config, project = context.config, context.project
+    branch = config.vcs.get("ci_branch")
+    if not branch or not {"vcs_publish", "vcs_request"}.intersection(context.role.capabilities):
+        return None
+    fact = {"branch": branch, "head": None, "ancestor": None, "gap": None,
+            "pending": [], "workflows": [], "observed_runs": [],
+            "may_be_incomplete": True, "trust": "recorded-local-untrusted"}
+
+    def page(limit):
+        return Publication.list_receipts(project.root, branch=branch, limit=limit,
+                                         policy=config.publication_evidence)
+
+    def revision(receipt):
+        return {key: receipt.get(key) for key in ("publication_id", "published_sha", "snapshot_id")}
+
+    try:
+        first = page(1)
+        if first["scan_stopped"]:
+            return fact
+        if not first["publications"]:
+            return None
+        fact["head"] = revision(first["publications"][0])
+        cache, invalid, partial = _poll_cache(project, config, [branch])
+        incomplete = invalid or partial[branch]
+        store = CiRequests(project.root, config.ci_requests)
+        pending = {}
+        for receipt in _lineage(project, page, first):
+            sha = receipt["published_sha"]
+            rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
+            runs = [run for row in rows for run in row["runs"]]
+            observed = cache[branch].get(sha, [])
+            if runs or observed:
+                pending.pop(sha, None)
+                fact.update(ancestor=revision(receipt), gap=len(pending), pending=list(pending)[:MAX_IDENTITIES],
+                            workflows=[{"workflow": run["workflow"], "run_id": run["run_id"],
+                                        "result": "unknown"} for run in runs[:MAX_CI_WORKFLOWS]],
+                            observed_runs=observed[:MAX_IDENTITIES],
+                            may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
+                                               or max(len(observed), len(pending)) > MAX_IDENTITIES))
+                break
+            if uncertain or incomplete:
+                break
+            pending[sha] = None
+            fact["pending"] = list(pending)[:MAX_IDENTITIES]
+        else:
+            # Complete, proved source history with no recorded run yet.
+            fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)
+    except (MizuError, OSError, ValueError, KeyError, RecursionError):
+        # Missing bindings or unavailable proof cannot establish a gap.
+        pass
+    return fact

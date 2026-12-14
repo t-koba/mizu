@@ -26,6 +26,7 @@ from mizu_development import open_pages, work_review, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
+from .publish_gap import publish_gap_fact
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from .summary_observation import ci_summary_facts
@@ -599,6 +600,7 @@ def prompt_for(context: Context) -> str:
                        "ci_branch": ci_branch,
                        "ci_summary": ci_summary,
                        "ci_head_state": ci_head_state,
+                       "publish_gap": publish_gap_fact(context),
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),
@@ -624,6 +626,8 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     workspace markers, capability-gated acceptance commands, and a
     capability-gated ``previous_report`` preview for roles holding
     ``report``. Fixed ``ci_branch`` configuration is gated by ``vcs_read``.
+    Fixed ``publish_gap`` projects recorded publication and CI run evidence
+    for ``vcs_publish`` or ``vcs_request`` on ``ci_branch`` (else null).
     Fixed ``ci_head_state`` carries one bounded head-state fact per configured
     CI branch for roles holding ``vcs_request``, and an empty array otherwise;
     it is not a wake or request rule and is independent of the ``ci`` section.
@@ -703,6 +707,7 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
                        "ci_branch": ci_branch,
                        "ci_summary": ci_summary,
                        "ci_head_state": ci_head_state,
+                       "publish_gap": publish_gap_fact(context),
                        "previous_report": (_previous_report(context.project)
                                           if "report" in caps else None),
                        "work_order": _work_order_projection(context),

@@ -2066,7 +2066,8 @@ class CiRequestTests(Fixture):
         certify.assert_called_once()
         # One complete marker pass builds the indexes; subsequent per-request
         # reads revalidate only the indexed markers, not the shared ledger.
-        self.assertEqual(len(reads), 3 * len(publications))
+        markers = [f"{identity}.dispatch.json" for identity in identities.values()]
+        self.assertCountEqual(reads, markers * 2)
         for publication in publications:
             self.assertEqual(store._seek_read(publication),
                              ([(identities[publication], "2026-10-20")], False))
@@ -2081,7 +2082,7 @@ class CiRequestTests(Fixture):
                              side_effect=AssertionError("index certification repeated")):
             repeated = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
         self.assertEqual(repeated, pages)
-        self.assertEqual(len(reads), 2 * len(publications))
+        self.assertCountEqual(reads, markers)
 
     def test_matching_many_keeps_empty_proofs_beside_referenced_legacy_rows(self):
         store = CiRequests(self.project.root, CiRequestEvidence())

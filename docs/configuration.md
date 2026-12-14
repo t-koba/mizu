@@ -2553,6 +2553,19 @@ whose detail field admits the same 1 MiB, so UTF-8 identities at the full
 branch and identity bounds fit without escaping. These are
 read-only facts projected by the declared `ci_head_state` observation driver from existing local evidence: without that driver, or when it refuses or returns invalid detail, the array is empty. Its observation is delivered in the same unit opening, so it is not a wake, a dispatch rule, or an automatic CI request, and it never creates new requests. The optional `ci` section is strictly opt-in via `context_sections.include = ["ci"]`; when selected it carries `ci_summary` aggregates for all observed subjects and never per-check rows. Those aggregates come from the declared `ci_summary` observation driver; without it, or when it refuses or returns invalid detail, they are empty. Per-check rows stay available through the `vcs_read` read operations for CI cost accounting. Wake facts are independent of role judgements. A parked role with `ci_wake` (writable roles by default) wakes on a selected red only on change -- a new branch/SHA/check/run fact in the whole selected set, a moved published head, or every `ci_rewake_seconds` (default `1800`, range 60-86,400) for an otherwise unchanged red -- so a red belonging to a previous head cannot re-admit a waiting writer every tick while its fix is in flight. The wake record stores a bounded digest of the selected branch-specific facts. Adapters MUST keep run identity stable for the same run across polls (churn would re-wake every poll). Reporters must select CI evidence explicitly and never guess a branch. Unknown keys still fail load; `ci_branch` must be a string no longer than 256 chars and without whitespace.
 
+Full and delta openings include `publish_gap` for `vcs_publish` or `vcs_request`
+roles with a recorded `ci_branch` publication (otherwise null). From the newest
+receipt (`head`), `gap` counts distinct published SHAs since the nearest proved
+source snapshot with a recorded run (`ancestor`, possibly the head). `pending`
+lists newer SHAs nearest first. Before the first run, a complete history
+counts all distinct publications. Exact head runs need no snapshot binding. Validated request `workflows` have unknown results:
+job names cannot establish workflow conclusions. `observed_runs` are independent
+run IDs from the exact branch and SHA in the poll cache. Each list shows up to
+eight entries. `may_be_incomplete` flags omissions; `gap: null` means no proven
+answer, including missing seek evidence, ambiguous ancestry or an incomplete
+history page (up to 100 receipts) without a contiguous source path to a run. This local, untrusted projection never polls,
+writes or dispatches.
+
 CI observation retention is configured independently of polling and presentation.
 Each failure/success mapping retains at most 2048 rows, a fixed local safety
 ceiling (not a provider contract). Invalid types, ranges, or effective products
