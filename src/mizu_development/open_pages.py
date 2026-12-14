@@ -7,7 +7,7 @@ import time
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
-from . import waits
+from . import waits, work_rows
 
 
 class ReadySelection:
@@ -47,7 +47,7 @@ class ReadySelection:
         if "wait_resolution" in item:
             leaf += b"\0wait-resolution-v1\0" + canonical(item["wait_resolution"])
         self.ready_sum = (self.ready_sum + int(digest(leaf), 16)) % (1 << 256)
-        return self.store._open_row(item, view, wait_liveness=state)
+        return work_rows.open_row(item, view, wait_liveness=state)
 
     def finish(self, result):
         signature = digest(canonical(["ready-set-v1", result["total"], f"{self.ready_sum:064x}"]))
@@ -121,7 +121,7 @@ class BlockedSelection:
         state = waits.liveness(self.store, item.get("wait"), self.snapshot, item=item,
                                writer_roles=self.writer_roles)
         self.counts[state["state"]] += 1
-        key, row = self.store._open_row(item, view)
+        key, row = work_rows.open_row(item, view)
         pending = state["state"] in ("pending", "receipt_bound")
         return (pending, *key), {"id": row["id"], "rev": row["rev"], "holder": row["holder"], **state}
 

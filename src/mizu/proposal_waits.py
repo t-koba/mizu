@@ -21,7 +21,8 @@ from .publication import Publication
 from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy,
                              SharedRecords, _token, wait_page_bytes as _page_bytes)
 from .smoke_refs import validate_refs
-from .work_items import MAX_REVISIONS, _timestamp_order
+from .work_items import MAX_REVISIONS
+from mizu_development.work_rows import timestamp_order
 from . import vcs
 
 KIND = "proposal_merged"
@@ -250,7 +251,7 @@ def _candidates(store, role, *, limit):
         envelope, computed = observed
         if shared.received(role, envelope["id"], computed):
             continue
-        selected.append(((_timestamp_order(item["updated_at"]), item["id"]), envelope))
+        selected.append(((timestamp_order(item["updated_at"]), item["id"]), envelope))
         selected = heapq.nsmallest(limit, selected, key=lambda pair: pair[0])
     if _page_bytes([]) > MAX_FRAME:
         raise LimitExceeded("Proposal wait page metadata exceeds byte bound")
@@ -308,7 +309,7 @@ def readiness_feed(state, store, item):
         envelope, computed = observed
         if shared_store(store).received(state["role"], envelope["id"], computed):
             return
-        key = ((_timestamp_order(item["updated_at"]), item["id"]), envelope)
+        key = ((timestamp_order(item["updated_at"]), item["id"]), envelope)
     except (Denied, LimitExceeded, OSError, ValueError):
         return  # one broken waiter cannot hide another item's evidence
     state["selected"].append(key)

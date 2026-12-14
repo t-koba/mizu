@@ -8,10 +8,10 @@ from support import Fixture, bind_delivery
 from mizu_development import lifecycle
 from mizu.errors import Denied
 from mizu.fs import canonical
+from mizu_development.work_rows import MAX_ROW_BYTES
 from mizu.work_items import (
     MAX_CLOSED_PAGE_BYTES,
     MAX_CLOSED_PAGE_ROWS,
-    MAX_CLOSED_ROW_BYTES,
 )
 
 
@@ -65,7 +65,7 @@ class ClosedPagingTests(Fixture):
             self.assertLessEqual(len(page["items"]), 2)
             self.assertLessEqual(len(canonical(page)), MAX_CLOSED_PAGE_BYTES)
             for row in page["items"]:
-                self.assertLessEqual(len(canonical(row)), MAX_CLOSED_ROW_BYTES)
+                self.assertLessEqual(len(canonical(row)), MAX_ROW_BYTES)
                 self.assertIn(row["status"], ("done", "dropped"))
             seen.extend(row["id"] for row in page["items"])
             self.assertEqual(page["total"], 6)

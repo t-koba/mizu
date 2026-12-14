@@ -144,8 +144,7 @@ def blocked_start(since, record):
     return since
 
 
-def blocked_age(item):
-    since = item.get("blocked_since")
+def blocked_age(since):
     age = (None if since is None else max(0, int(
         (dt.datetime.fromisoformat(now()) - dt.datetime.fromisoformat(since)).total_seconds())))
     return {"blocked_since": since, "blocked_age_seconds": age}
@@ -162,7 +161,7 @@ def ci_wait_identity(item) -> str:
 def liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None):
     observed = _liveness(store, wait, snapshot, item=item, writer_roles=writer_roles,
                          ci_unreachable=ci_unreachable)
-    return observed if item is None else {**observed, **blocked_age(item)}
+    return observed if item is None else {**observed, **blocked_age(item.get("blocked_since"))}
 
 
 def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None) -> dict:

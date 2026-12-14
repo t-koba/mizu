@@ -52,6 +52,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `context_lifecycle.py` | Context wall/request deadlines, wrap-up bounds, drain refusal and activity/CI accounting, mixed back into `Context`; runtime re-exports `WRAP_UP_OPS` | When a bound is reached, which wrap-up outcome is desirable, or activity/scheduling policy |
 | `engine_execution.py` | Driver resolution, one-turn dispatch, safe-point checkpoint sealing and bounded execution, mixed back into `Engine` | Which profile or model runs, when to yield, or dispatch scheduling policy |
 | `engine_run.py` | Whole-run `Engine` orchestration: maintenance and probe service, slot admission, prompt projection, the sealed model turn and durable result/health records, mixed back into `Engine`; runtime re-exports its helpers | Which role runs, request priority, or configured limit values |
+| `mizu_development/work_rows.py` | Open and closed fields, ordering keys, hold age, bounded projections and previews shared with prompts and terminal notices | Storage reads or notice routing |
 | `mizu_development/open_pages.py` | Ready and blocked selections, ready display and ages shared by opening, work-order review and tool reads | Recording delivery or choosing work |
 | `unit_prompts.py` | Full unit prompt, resumed-session delta, and bounded display projections for decisions, research, CI, and the writer work order | Session selection/rotation/recovery, admission, scheduling, or lifecycle policy |
 | `workspace_reads.py` | Role-scoped workspace file listing, paged reads, and snapshot diff projections, including virtual upstream refs | Role grants, workspace write policy, or publication semantics |
@@ -73,7 +74,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
-| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads, bounded open pages and by-ID history | Work-item scheduling and policy |
+| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads, bounded page scans and by-ID history | Work-item scheduling and policy |
 | `work_order.py` | Writer's bounded atomic current plan with CAS, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
 | `web.py` | Allowed retrieval, policy-bounded protocol observation, and external source receipts | Scientific truth |
 | `materialize.py` | Generic offline-input adapter (spec in, digest-bound content out) plus retained-receipt apply validation (spec/result output equality, digest, path safety) | Ecosystem resolution, cache policy |

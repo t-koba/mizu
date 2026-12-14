@@ -11,7 +11,8 @@ from mizu.fs import canonical, text_preview
 from mizu.ledger import Ledger
 from mizu.project import Project
 from mizu.runtime import prompt_delta_for, prompt_for
-from mizu.work_items import MAX_OPEN_ROW_BYTES, WorkItems
+from mizu.work_items import WorkItems
+from mizu_development.work_rows import MAX_ROW_BYTES, open_row
 
 
 # Host synchronization bounds, not product deadlines; no sustained load.
@@ -154,14 +155,14 @@ class WorkItemHoldTests(Fixture):
         with patch("mizu_development.lifecycle.now", return_value="2029-12-31T23:00:00+00:00"):
             self.change(item_id, scope="Clarified", reason="Clarify scope")
             self.change(item_id, snapshot_id=snapshot["id"])
-        with patch("mizu.work_items.now", return_value="2030-01-02T00:00:00+00:00"):
+        with patch("mizu_development.work_rows.now", return_value="2030-01-02T00:00:00+00:00"):
             view = self.store.explain(item_id)
             self.assertEqual(view["doing_since"], start)
             self.assertEqual(view["doing_age_seconds"], 86400)
             self.assertNotIn("doing_stale", view)
         self.change(item_id, "blocked", wait={"kind": "code_change"})
         with (patch("mizu_development.lifecycle.now", return_value="2030-01-03T00:00:00+00:00"),
-              patch("mizu.work_items.now", return_value="2030-01-03T00:00:00+00:00")):
+              patch("mizu_development.work_rows.now", return_value="2030-01-03T00:00:00+00:00")):
             self.change(item_id)
             view = self.store.projection(item_id)
             self.assertEqual(view["doing_since"], "2030-01-03T00:00:00+00:00")
@@ -179,7 +180,7 @@ class WorkItemHoldTests(Fixture):
                 ("2030-01-01T23:59:59.999999+00:00", 86399),
                 ("2030-01-02T00:00:00+00:00", 86400),
                 ("2030-01-02T00:00:00.000001+00:00", 86400)):
-            with self.subTest(timestamp=timestamp), patch("mizu.work_items.now", return_value=timestamp):
+            with self.subTest(timestamp=timestamp), patch("mizu_development.work_rows.now", return_value=timestamp):
                 view = self.store.projection(item_id)
                 self.assertEqual(view["doing_age_seconds"], age)
                 self.assertNotIn("doing_stale", view)
@@ -192,7 +193,7 @@ class WorkItemHoldTests(Fixture):
             self.change(item_id)
         context = self.context()
         signature = self.store.page_ready(role_name="worker")["signature"]
-        with patch("mizu.work_items.now", return_value="2030-01-02T00:00:00+00:00"):
+        with patch("mizu_development.work_rows.now", return_value="2030-01-02T00:00:00+00:00"):
             self.assertEqual(self.store.page_ready(role_name="worker")["signature"], signature)
             views = [self.store.page_open()["items"][0], self.store.page_open_readonly()["items"][0],
                      self.store.explain(item_id)]
@@ -218,8 +219,8 @@ class WorkItemHoldTests(Fixture):
                 "updated_at": "2030-01-01T00:00:00+00:00",
                 "description": "\x01" * 565, "scope": "\x01" * 565, "reason": "r" * 1024}
         view = {"doing_since": item["updated_at"], "doing_age_seconds": 0}
-        _, row = self.store._open_row(item, view)
-        self.assertLessEqual(len(canonical(row)), MAX_OPEN_ROW_BYTES)
+        _, row = open_row(item, view)
+        self.assertLessEqual(len(canonical(row)), MAX_ROW_BYTES)
         self.assertTrue(row["description_truncated"] or row["scope_truncated"]
                         or row["reason_truncated"])
 
@@ -235,8 +236,8 @@ class WorkItemHoldTests(Fixture):
         for key in ("doing_since", "doing_age_seconds"):
             old_row.pop(key)
         old_bytes = len(canonical(old_row))
-        self.assertLessEqual(old_bytes, MAX_OPEN_ROW_BYTES)
-        self.assertLess(MAX_OPEN_ROW_BYTES - old_bytes, 100)
+        self.assertLessEqual(old_bytes, MAX_ROW_BYTES)
+        self.assertLess(MAX_ROW_BYTES - old_bytes, 100)
 
     def test_malformed_earlier_timestamp_fails_closed_in_reads_and_claims(self):
         first, second = self.item("bad-history"), self.item("new-claim")
@@ -278,7 +279,7 @@ class WorkItemHoldTests(Fixture):
         with patch("mizu_development.lifecycle.now", return_value="2030-01-01T00:00:00+00:00"):
             store.transition(third, expected_rev=3, status="open", actor="reviewer")
             store.transition(third, expected_rev=4, status="doing", actor="reviewer")
-        with patch("mizu.work_items.now", return_value="2030-01-01T00:00:01+00:00"):
+        with patch("mizu_development.work_rows.now", return_value="2030-01-01T00:00:01+00:00"):
             view = store.projection(third)
             self.assertEqual(view["doing_age_seconds"], 1)
             self.assertNotIn("doing_stale", view)

@@ -67,7 +67,8 @@ ceilings are mechanism or safety bounds; protocol integers and wait-seconds
 retain their format ranges.
 The `web_worker.py` include-envelope bound derives from the fixed include
 byte ceiling. `lineage.py`'s full-ref length derives from its fixed prefix and
-branch-name format bound. `work_items.py` page, cursor, row, projection and revision bounds are fixed
+branch-name format bound. `work_items.py` page, cursor, projection and revision bounds
+and `mizu_development/work_rows.py` row and preview bounds are fixed
 mechanism or safety contracts; its page-byte aliases are inventoried against
 shared declared bases rather than treated as new independent numeric policies.
 Wait-resolution delivery is through durable native queue notices, not a
@@ -826,8 +827,6 @@ DECLARATIONS = {
             '100', 'mechanism', 'work items / public open-page row contract'),
         'MAX_OPEN_CURSOR_CHARS': (
             '128', 'mechanism', 'work items / opaque cursor format bound'),
-        'MAX_OPEN_ROW_BYTES': (
-            '8192', 'safety', 'work items / bounded one-row response projection'),
         'MAX_OPEN_PAGE_BYTES': (
             '1024 * 1024', 'safety', 'work items / bounded page response'),
         'MAX_CLOSED_PAGE_ROWS': (
@@ -838,9 +837,6 @@ DECLARATIONS = {
         'MAX_HISTORY_PAGE_BYTES': (
             'MAX_OPEN_PAGE_BYTES', 'safety',
             'work items / history response shares the public open-page byte ceiling'),
-        'MAX_CLOSED_ROW_BYTES': (
-            'MAX_OPEN_ROW_BYTES', 'safety',
-            'work items / closed row shares the public open-row byte ceiling'),
         'MAX_CLOSED_PAGE_BYTES': (
             'MAX_OPEN_PAGE_BYTES', 'safety',
             'work items / closed response shares the public open-page byte ceiling'),
@@ -1298,6 +1294,12 @@ DECLARATIONS = {
         'MAX_DEPTH': (
             '8', 'mechanism',
             'storage runs / fixed traversal depth'),
+    },
+    '../mizu_development/work_rows.py': {
+        'MAX_ROW_BYTES': (
+            '8192', 'safety', 'work items / shared page row and terminal notice ceiling'),
+        'MAX_PREVIEW_BYTES': (
+            '1024', 'safety', 'work items / UTF-8 preview per compact row field'),
     },
     '../mizu_development/open_pages.py': {
         'MAX_READY_WORK_AGE_SECONDS': (
@@ -3348,7 +3350,6 @@ SYMBOLIC_BOUNDS = {
         'MAX_EVENT_BYTES': frozenset({'PREVIEW_BYTES', 'MAX_RESOLUTION_BYTES'}),
         'MAX_PROJECTION_BYTES': frozenset({'MAX_EVENT_BYTES'}),
         'MAX_HISTORY_PAGE_BYTES': frozenset({'MAX_OPEN_PAGE_BYTES'}),
-        'MAX_CLOSED_ROW_BYTES': frozenset({'MAX_OPEN_ROW_BYTES'}),
         'MAX_CLOSED_PAGE_BYTES': frozenset({'MAX_OPEN_PAGE_BYTES'}),
     },
     'delegation_jobs.py': {

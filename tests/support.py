@@ -192,9 +192,9 @@ def index_items(root, items, *, replace=False):
     import sqlite3
     from mizu.ledger import NAME
     from mizu.work_item_index import COLUMNS
-    from mizu.work_items import _timestamp_order
+    from mizu_development.work_rows import timestamp_order
     rows = [(item["id"], item["rev"], item["status"], item["holder"],
-             _timestamp_order(item["created_at"]), _timestamp_order(item["updated_at"]),
+             timestamp_order(item["created_at"]), timestamp_order(item["updated_at"]),
              item["origin"] if item["origin"] is None or isinstance(item["origin"], str)
              else canonical(item["origin"]).decode(), None,
              (item.get("wait") or {}).get("kind"), None, item.get("blocked_since"),

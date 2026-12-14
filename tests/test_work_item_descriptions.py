@@ -11,7 +11,7 @@ from mizu.runtime import prompt_for, prompt_delta_for
 from mizu.storage import backup, restore
 from mizu_development.creation import SEED_FIELDS, make_seed, validate_seed
 from mizu_development.lifecycle import DELIVERY_EVENT_FIELDS
-from mizu.work_items import MAX_OPEN_ROW_BYTES
+from mizu_development.work_rows import MAX_ROW_BYTES
 
 
 class WorkItemDescriptionTests(Fixture):
@@ -159,7 +159,7 @@ class WorkItemDescriptionTests(Fixture):
             self.assertEqual(compact["description_preview"], "😀" * 256)
             self.assertTrue(compact["description_truncated"])
             self.assertLessEqual(len(compact["description_preview"].encode()), 1024)
-            self.assertLessEqual(len(canonical(compact)), MAX_OPEN_ROW_BYTES)
+            self.assertLessEqual(len(canonical(compact)), MAX_ROW_BYTES)
         # Routing is decided by the item's recorded creator, not by its
         # opaque origin: this item was created by the worker context.
         self.assertEqual(payload["creator"], "worker")

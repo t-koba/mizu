@@ -6,6 +6,7 @@ from mizu.kernel.queues import allows
 from .completion import snapshot_completion
 from .creation import ITEM_ID
 from .lifecycle import TERMINALS
+from .work_rows import MAX_ROW_BYTES, closed_row
 
 SOURCE = "work_item"
 UNKNOWN = ":unknown"
@@ -41,8 +42,7 @@ def _routes(store, marker, required, payload, minimum):
 
 
 def notice_queues(store) -> dict:
-    from mizu.work_items import MAX_CLOSED_ROW_BYTES
-    routes = dict(_routes(store, "work_terminal", FIELDS, "detail", MAX_CLOSED_ROW_BYTES))
+    routes = dict(_routes(store, "work_terminal", FIELDS, "detail", MAX_ROW_BYTES))
     for name, decl in routes.items():
         fields = decl.fields
         statuses = fields["work_terminal"].values
@@ -92,14 +92,13 @@ def _creator(store, item):
 
 
 def detail_payload(store, item: dict) -> dict:
-    return _detail(store, item, _creator(store, item))
+    return _detail(item, _creator(store, item))
 
 
-def _detail(store, item, creator):
-    from mizu.work_items import MAX_CLOSED_ROW_BYTES
+def _detail(item, creator):
     if not isinstance(item, dict) or item.get("status") not in TERMINALS:
         raise Denied("Work notice requires a terminal work item")
-    _, row = store.closed_row(item)
+    _, row = closed_row(item)
     verification = None
     if snapshot_completion(item):
         proof = item.get("verification")
@@ -112,7 +111,7 @@ def _detail(store, item, creator):
                transition=item.get("transition"), creator=creator,
                verification=verification)
     row["routing"] = "known" if creator is not None else "unknown"
-    if len(canonical(row)) > MAX_CLOSED_ROW_BYTES:
+    if len(canonical(row)) > MAX_ROW_BYTES:
         raise LimitExceeded("Work-item event exceeds row byte bound")
     return row
 
@@ -145,7 +144,7 @@ def messages(store, item, *, routes=None, required=True, unknown=None):
     if not routes:
         return {}
     creator = _creator(store, item)
-    return _terminal(store, item, routes, creator, unknown)
+    return _terminal(item, routes, creator, unknown)
 
 
 def changes(store, previous, current):
@@ -155,12 +154,12 @@ def changes(store, previous, current):
         if not routes:
             return {}, {}
         creator = _creator(store, current)
-        return (_terminal(store, previous, routes, creator),
-                _terminal(store, current, routes, creator))
+        return (_terminal(previous, routes, creator),
+                _terminal(current, routes, creator))
     return messages(store, previous, required=False), messages(store, current)
 
 
-def _terminal(store, item, routes, creator, unknown=None):
+def _terminal(item, routes, creator, unknown=None):
     sender = creator if creator is not None else UNKNOWN
     names = []
     for name, decl in routes.items():
@@ -174,7 +173,7 @@ def _terminal(store, item, routes, creator, unknown=None):
     if not names:
         return {}
     body = {"item": item["id"], "rev": item["rev"], "work_terminal": item["status"],
-            "creator": sender, "detail": canonical(_detail(store, item, creator)).decode()}
+            "creator": sender, "detail": canonical(_detail(item, creator)).decode()}
     return dict.fromkeys(names, body)
 
 

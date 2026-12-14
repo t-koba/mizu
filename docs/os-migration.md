@@ -93,13 +93,18 @@ Wait grammar, registration, validation and readiness (transferred):
   opening signature untouched. CI request diagnostics decorate transition
   responses only. No handler is loaded from a project workspace.
 
-- `mizu_development.open_pages` projects ready rows and blocked diagnostics,
+- `mizu_development.work_rows` builds bounded by-ID projections and open
+  and closed rows from supplied records and hold starts. It owns ordering
+  keys, hold age and preview clipping. Terminal notices reuse the closed
+  row; CI prompt decoration shares the open row's preview budget and
+  shortening order. None of these projections reads storage.
+  `mizu_development.open_pages` projects ready rows and blocked diagnostics,
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. Opening capture, work-order review and tool reads
   use the same display projection, validating coverage and held-pending
   counts and sampling one clock per page for idle ages. Only opening capture
   records the delivered signature. The host gathers CI hints before locking, checks
-  projection, row and page bounds, and retains only O(limit) rows in one
+  page bounds and retains only O(limit) rows in one
   scan. Blocked diagnostics do not carry open-page cursors. `mizu_development.open_pages`
   probes one role-filtered row for presence and validates progress before
   reading the signature and total for change detection. Parked-writer

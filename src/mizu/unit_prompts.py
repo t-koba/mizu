@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages
+from mizu_development import open_pages, work_rows
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
@@ -155,8 +155,6 @@ def _shrink_open_row_for_state(row, state):
     """Fit one decorated row within the byte bound without dropping its state."""
     from .ci_requests import MAX_EXACT_REQUEST_IDS
     from .errors import LimitExceeded
-    from .fs import canonical as _canonical
-    from .work_items import MAX_OPEN_ROW_BYTES as _ROW_CAP
 
     known = {"not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}
     if not isinstance(state, dict):
@@ -174,38 +172,11 @@ def _shrink_open_row_for_state(row, state):
     ids = ids[:MAX_EXACT_REQUEST_IDS]
     state = {"state": name, "request_ids": ids, "truncated": truncated}
     candidate = {**row, "ci_request_state": state}
-    previews = (("description_preview", "description_truncated"),
-                ("scope_preview", "scope_truncated"),
-                ("reason_preview", "reason_truncated"))
-
-    def size():
-        return len(_canonical(candidate))
-
-    def shrink_previews():
-        for preview, clipped in previews:
-            excess = size() - _ROW_CAP
-            if excess <= 0:
-                return
-            value = candidate.get(preview)
-            if not isinstance(value, str) or not value:
-                continue
-            encoded = value.encode("utf-8")
-            cut = min(len(encoded), excess + 32)
-            candidate[preview] = encoded[:len(encoded) - cut].decode("utf-8", "ignore")
-            candidate[clipped] = True
-
-    if size() <= _ROW_CAP:
-        return candidate
-    shrink_previews()
-    if size() <= _ROW_CAP:
-        return candidate
-
-    if ids:
-        state = {"state": name, "request_ids": [], "truncated": True}
-        candidate["ci_request_state"] = state
-        shrink_previews()
-    if size() > _ROW_CAP:
-        raise LimitExceeded("Decorated work-item row exceeds byte bound")
+    if not work_rows.fit_previews(candidate, margin=32):
+        if ids:
+            candidate["ci_request_state"] = {"state": name, "request_ids": [], "truncated": True}
+        if not ids or not work_rows.fit_previews(candidate, margin=32):
+            raise LimitExceeded("Decorated work-item row exceeds byte bound")
     return candidate
 
 
@@ -467,7 +438,7 @@ def _row_detail_projection(context: Context, work: dict, checks: dict, prior=Non
                       if k not in {"age_seconds", "doing_age_seconds", "blocked_age_seconds"}}
             fingerprint = digest(canonical(stable))
             fingerprints[group][identifier] = fingerprint
-            detail_keys = ({"description_preview", "scope_preview", "reason_preview"}
+            detail_keys = (work_rows.PREVIEW_KEYS
                            if group == "open_work_items" else {"command_preview", "error"})
             # Shared candidates are projected before full input validation.
             # `join` revalidates and subscribes, so it is not a guaranteed read.

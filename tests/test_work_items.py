@@ -14,10 +14,11 @@ from support import (Fixture, corrupt_history_body, corrupt_history_record, forg
 from support import history_write_json as write_json
 from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
+from mizu_development.work_rows import MAX_ROW_BYTES, timestamp_order
 from mizu.work_items import (
-    MAX_EVENT_BYTES, MAX_HISTORY_PAGE_BYTES, MAX_OPEN_CURSOR_CHARS, MAX_OPEN_ROW_BYTES,
+    MAX_EVENT_BYTES, MAX_HISTORY_PAGE_BYTES, MAX_OPEN_CURSOR_CHARS,
     MAX_PROJECTION_BYTES, MAX_REVISIONS,
-    WorkItems, _timestamp_order,
+    WorkItems,
 )
 
 
@@ -617,7 +618,7 @@ class WorkItemTests(Fixture):
             with self.subTest(limit=limit), self.assertRaises(Denied):
                 self.store.page_open(limit=limit)
         self.assertEqual(self.store.page_open(limit=1)["items"][0]["id"], self.item_id)
-        future = f"wi1|open|{_timestamp_order('9999-12-31T23:59:59+00:00')}|wi_" + "f" * 32
+        future = f"wi1|open|{timestamp_order('9999-12-31T23:59:59+00:00')}|wi_" + "f" * 32
         self.assertEqual(self.store.page_open(cursor=future, limit=100)["items"], [])
 
     def test_page_open_includes_blocked_wait_and_bounded_reason(self):
@@ -631,7 +632,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(row["wait"], {"kind": "code_change", "digest": self.project.snapshots.get()["code_digest"]})
         self.assertEqual(len(row["reason_preview"].encode("utf-8")), 1024)
         self.assertTrue(row["reason_truncated"])
-        self.assertLessEqual(len(canonical(row)), MAX_OPEN_ROW_BYTES)
+        self.assertLessEqual(len(canonical(row)), MAX_ROW_BYTES)
 
     def test_concurrent_same_revision_has_one_winner(self):
         barrier = threading.Barrier(2)

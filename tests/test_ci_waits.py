@@ -3616,7 +3616,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def test_row_size_preserves_state_with_reduced_previews_then_omitted_ids(self):
         from unittest.mock import Mock
         from mizu.unit_prompts import _decorate_open_ci_request_state, _shrink_open_row_for_state
-        from mizu.work_items import MAX_OPEN_ROW_BYTES
+        from mizu_development.work_rows import MAX_ROW_BYTES
         from mizu.fs import canonical
         # Build a holder row with large previews near the byte cap.
         big = "x" * 3000
@@ -3641,12 +3641,12 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual((decorated["total"], decorated["truncated"], decorated["overflow_count"], decorated["cursor"]),
                          (page["total"], page["truncated"], page["overflow_count"], page["cursor"]))
         for r in decorated["items"]:
-            self.assertLessEqual(len(canonical(r)), MAX_OPEN_ROW_BYTES)
+            self.assertLessEqual(len(canonical(r)), MAX_ROW_BYTES)
         # Force the state to overflow a near-cap row with only a tiny preview:
         # shorten the preview first, then omit IDs while preserving the state.
         holder_row = {"description_preview": "x", "description_truncated": False,
                       "padding": ""}
-        target = MAX_OPEN_ROW_BYTES - 80
+        target = MAX_ROW_BYTES - 80
         holder_row["padding"] = "x" * (target - len(canonical(holder_row)))
         self.assertEqual(len(canonical(holder_row)), target)
         full_state = {"state": "unresolved", "request_ids": ["f" * 64] * 8, "truncated": False}
@@ -3654,4 +3654,4 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(fitted["ci_request_state"],
                          {"state": "unresolved", "request_ids": [], "truncated": True})
         self.assertTrue(fitted["description_truncated"])
-        self.assertLessEqual(len(canonical(fitted)), MAX_OPEN_ROW_BYTES)
+        self.assertLessEqual(len(canonical(fitted)), MAX_ROW_BYTES)

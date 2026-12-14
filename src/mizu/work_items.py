@@ -27,7 +27,7 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import completion, creation, lifecycle, notices, waits
+from mizu_development import completion, creation, lifecycle, notices, waits, work_rows
 from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -35,8 +35,8 @@ from . import lock_diagnostics
 from . import work_notices
 from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded
-from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, now,
-                 can_reuse_lock, reuse_owned_locks, shared_lock, text_preview)
+from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock,
+                 can_reuse_lock, reuse_owned_locks, shared_lock)
 from .kernel import Queue, QueueField, QueueStore
 from .kernel.queues import MAX_MESSAGE_BYTES
 from .ledger import rows as _rows
@@ -48,11 +48,9 @@ MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 MAX_OPEN_PAGE_ROWS = 100
 MAX_OPEN_CURSOR_CHARS = 128
-MAX_OPEN_ROW_BYTES = 8192
 MAX_OPEN_PAGE_BYTES = 1024 * 1024
 MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 MAX_CLOSED_PAGE_ROWS = 100
-MAX_CLOSED_ROW_BYTES = MAX_OPEN_ROW_BYTES
 MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 
 HISTORY_QUEUE = "work_history"
@@ -240,18 +238,6 @@ def _timestamp(value) -> bool:
         return False
 
 
-def _timestamp_order(value: str) -> int:
-    """Convert a timezone-aware timestamp to exact UTC microseconds."""
-    try:
-        parsed = dt.datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            raise ValueError("naive timestamp")
-        delta = parsed - dt.datetime(1, 1, 1, tzinfo=dt.timezone.utc)
-    except (OverflowError, TypeError, ValueError) as exc:
-        raise Denied("Invalid work-item cursor timestamp") from exc
-    return ((delta.days * 86400 + delta.seconds) * 1_000_000) + delta.microseconds
-
-
 def _open_cursor_key(cursor: str | None):
     if cursor is None:
         return None
@@ -265,7 +251,7 @@ def _open_cursor_key(cursor: str | None):
 
 
 def _open_cursor_token(row: dict) -> str:
-    created = _timestamp_order(row["created_at"])
+    created = work_rows.timestamp_order(row["created_at"])
     token = f"wi1|{row['status']}|{created}|{row['id']}"
     if len(token) > MAX_OPEN_CURSOR_CHARS:
         raise LimitExceeded("Work-item cursor exceeds character bound")
@@ -285,7 +271,7 @@ def _closed_cursor_key(cursor: str | None):
 
 
 def _closed_cursor_token(row: dict) -> str:
-    updated = _timestamp_order(row["updated_at"])
+    updated = work_rows.timestamp_order(row["updated_at"])
     token = f"wc2|{row['status']}|{updated}|{row['id']}"
     if len(token) > MAX_OPEN_CURSOR_CHARS:
         raise LimitExceeded("Work-item cursor exceeds character bound")
@@ -351,12 +337,6 @@ class WorkItems:
         self.effective_verification_projection = effective_verification_projection
         self._ledger = ledger
         self._ledger.attach(ITEMS, self)
-
-    def _hold_projection(self, since: str | None) -> dict:
-        """Visibility only; future starts clamp to zero."""
-        elapsed = None if since is None else _timestamp_order(now()) - _timestamp_order(since)
-        return {"doing_since": since,
-                "doing_age_seconds": None if elapsed is None else max(0, elapsed) // 1_000_000}
 
     def check_source(self):
         _check_source(self.root, self.queues)
@@ -578,7 +558,7 @@ class WorkItems:
             item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True)
         origin = item["origin"]
         return (item["id"], item["rev"], item["status"], item["holder"],
-                _timestamp_order(item["created_at"]), _timestamp_order(item["updated_at"]),
+                work_rows.timestamp_order(item["created_at"]), work_rows.timestamp_order(item["updated_at"]),
                 origin if origin is None or isinstance(origin, str) else canonical(origin).decode(),
                 creator, (item.get("wait") or {}).get("kind"), since, blocked_since,
                 canonical(item).decode())
@@ -750,10 +730,7 @@ class WorkItems:
     def _projection_unlocked(self, item_id: str) -> dict:
         """Build a bounded projection while the caller holds records.lock."""
         item, since = self._indexed(item_id, locked=True)
-        view = {"item": item, **self._hold_projection(since), **waits.blocked_age(item)}
-        if len(canonical(view)) > MAX_PROJECTION_BYTES:
-            raise LimitExceeded("Work-item projection exceeds byte bound")
-        return view
+        return work_rows.projection(item, since, item.get("blocked_since"), MAX_PROJECTION_BYTES)
 
     def explain(self, item_id: str, *, after_rev=0, limit=25) -> dict:
         """Return current status plus a byte-bounded ascending history page.
@@ -813,10 +790,7 @@ class WorkItems:
             current = retirement["head"]
             if terminal:
                 since = None
-            projection = {"item": current, **self._hold_projection(since),
-                          **waits.blocked_age({**current, "blocked_since": blocked_since})}
-            if len(canonical(projection)) > MAX_PROJECTION_BYTES:
-                raise LimitExceeded("Work-item projection exceeds byte bound")
+            projection = work_rows.projection(current, since, blocked_since, MAX_PROJECTION_BYTES)
             history_total = current["rev"]
             last_returned = history[-1]["rev"] if history else after_rev
             more = last_returned < history_total
@@ -921,90 +895,6 @@ class WorkItems:
             return self._page_open_impl(cursor=None, limit=limit, readonly=False,
                                         selection=selection)
 
-    @staticmethod
-    def _open_row(item: dict, view: dict, *, wait_liveness=None) -> tuple:
-        """Build one bounded open-page row and its ordering key."""
-        sort_key = (lifecycle.OPEN_STATUS_ORDER[item["status"]],
-                    _timestamp_order(item["created_at"]),
-                    int(item["id"][3:], 16))
-        row = {key: item[key] for key in
-               ("id", "title", "origin", "status", "rev", "holder",
-                "created_at", "updated_at")}
-        row.update({key: view[key] for key in
-                    ("doing_since", "doing_age_seconds")})
-        if "wait_resolution" in item:
-            row["wait_resolution"] = item["wait_resolution"]
-        if item["status"] == "blocked" or item.get("wait") is not None:
-            row["wait"] = item["wait"]
-            if wait_liveness is not None:
-                row["wait_liveness"] = wait_liveness
-        if item["status"] == "blocked":
-            row.update({key: view[key] for key in
-                        ("blocked_since", "blocked_age_seconds")})
-        if "description" in item:
-            preview, clipped = text_preview(item["description"], 1024)
-            row["description_preview"] = preview
-            row["description_truncated"] = clipped
-        scope = item.get("scope")
-        if scope is not None:
-            preview, clipped = text_preview(scope, 1024)
-            row["scope_preview"] = preview
-            row["scope_truncated"] = clipped
-        reason = item.get("reason")
-        if reason is not None:
-            preview, clipped = text_preview(reason, 1024)
-            row["reason_preview"] = preview
-            row["reason_truncated"] = clipped
-        row_bytes = len(canonical(row))
-        if row_bytes > MAX_OPEN_ROW_BYTES:
-            # New visibility fields share the existing fixed row budget. When
-            # necessary, shorten previews (and mark them) rather than making a
-            # formerly readable row fail or raising the established cap.
-            for source, preview_key, truncated_key in (
-                    ("description", "description_preview", "description_truncated"),
-                    ("scope", "scope_preview", "scope_truncated"),
-                    ("reason", "reason_preview", "reason_truncated")):
-                if source not in item or preview_key not in row or row_bytes <= MAX_OPEN_ROW_BYTES:
-                    continue
-                old_bytes = len(row[preview_key].encode("utf-8"))
-                if not old_bytes:
-                    continue
-                excess = row_bytes - MAX_OPEN_ROW_BYTES
-                preview, clipped = text_preview(item[source], max(0, old_bytes - excess))
-                row[preview_key] = preview
-                row[truncated_key] = clipped
-                row_bytes = len(canonical(row))
-        if row_bytes > MAX_OPEN_ROW_BYTES:
-            raise LimitExceeded("Work-item page row exceeds byte bound")
-        return sort_key, row
-
-    @staticmethod
-    def closed_row(item: dict) -> tuple:
-        """Build one bounded closed-page row and its newest-first key."""
-        sort_key = (-_timestamp_order(item["updated_at"]), int(item["id"][3:], 16))
-        row = {key: item[key] for key in ("id", "title", "status", "origin", "rev", "updated_at")}
-        row["actor"] = item.get("actor")
-        if not isinstance(row["actor"], str) or not row["actor"]:
-            raise Denied("Closed work item lacks actor attribution")
-        if "description" in item:
-            preview, clipped = text_preview(item["description"], 1024)
-            row["description_preview"] = preview
-            row["description_truncated"] = clipped
-        scope = item.get("scope")
-        if scope is not None:
-            preview, clipped = text_preview(scope, 1024)
-            row["scope_preview"] = preview
-            row["scope_truncated"] = clipped
-        reason = item.get("reason")
-        if reason is not None:
-            preview, clipped = text_preview(reason, 1024)
-            row["reason_preview"] = preview
-            row["reason_truncated"] = clipped
-        row.update(completion.closed_fields(item))
-        if len(canonical(row)) > MAX_CLOSED_ROW_BYTES:
-            raise LimitExceeded("Closed work-item page row exceeds byte bound")
-        return sort_key, row
-
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""
         with self._ledger.read("items", locked=locked, durable=durable) as db:
@@ -1090,14 +980,12 @@ class WorkItems:
         active = self._active_rows(locked=not readonly)
         selected = []
         total = 0
-        project = self._open_row if selection is None else selection.project
+        project = work_rows.open_row if selection is None else selection.project
         eligible = 0
         order_sum = 0
         for entry in active:
             item, since = self._decode(*entry)
-            view = {"item": item, **self._hold_projection(since), **waits.blocked_age(item)}
-            if len(canonical(view)) > MAX_PROJECTION_BYTES:
-                raise LimitExceeded("Work-item projection exceeds byte bound")
+            view = work_rows.projection(item, since, item.get("blocked_since"), MAX_PROJECTION_BYTES)
             if order_fingerprint:
                 leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
                 order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
@@ -1144,7 +1032,7 @@ class WorkItems:
         selected = []
         for (raw,) in newest:
             item = json.loads(raw)
-            sort_key, row = self.closed_row(item)
+            sort_key, row = work_rows.closed_row(item)
             selected.append((None, sort_key, row, item if include_items else None))
         rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
         overflow_count = max(0, total - len(rows))
@@ -1274,7 +1162,7 @@ class WorkItems:
         the whole set. ``status`` (done or dropped), ``origin`` (exact origin text),
         ``closed_after`` and ``closed_before`` (timezone-aware timestamps)
         narrow matching; they never cap ``total``. Each row is at most
-        MAX_CLOSED_ROW_BYTES and the page at most MAX_CLOSED_PAGE_BYTES. Reads
+        work_rows.MAX_ROW_BYTES and the page at most MAX_CLOSED_PAGE_BYTES. Reads
         never lock or mutate. Malformed cursors, filters or committed rows fail
         closed.
         """
@@ -1286,8 +1174,8 @@ class WorkItems:
         if origin is not None and (not isinstance(origin, str) or not origin
                                    or len(origin) > MAX_OPEN_CURSOR_CHARS):
             raise Denied("Invalid closed work-item origin filter")
-        after_key = _timestamp_order(closed_after) if closed_after is not None else None
-        before_key = _timestamp_order(closed_before) if closed_before is not None else None
+        after_key = work_rows.timestamp_order(closed_after) if closed_after is not None else None
+        before_key = work_rows.timestamp_order(closed_before) if closed_before is not None else None
         if after_key is not None and before_key is not None and after_key > before_key:
             raise Denied("Closed work-item time range is inverted")
 
@@ -1330,7 +1218,7 @@ class WorkItems:
             found = _rows(db, query, tuple(params))
 
         items = [json.loads(raw) for (raw,) in found[:limit]]
-        selected = [self.closed_row(item)[1] for item in items]
+        selected = [work_rows.closed_row(item)[1] for item in items]
         more = len(found) > limit
         result = {"items": selected, "total": total, "cursor": cursor,
                   "next_cursor": _closed_cursor_token(selected[-1]) if more and selected else None,

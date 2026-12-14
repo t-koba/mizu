@@ -8,14 +8,12 @@ from unittest.mock import patch
 
 from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
-from mizu import work_items as work_items_module
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
+from mizu_development.work_rows import MAX_ROW_BYTES
 from mizu.work_items import (
     MAX_CLOSED_PAGE_BYTES,
-    MAX_CLOSED_ROW_BYTES,
     MAX_OPEN_PAGE_BYTES,
-    MAX_OPEN_ROW_BYTES,
 )
 
 
@@ -133,7 +131,7 @@ class WorkItemsCliViewTests(Fixture):
         for key in ("id", "title", "origin", "status", "rev", "holder",
                     "created_at", "updated_at"):
             self.assertIn(key, row)
-        self.assertLessEqual(len(canonical(row)), MAX_OPEN_ROW_BYTES)
+        self.assertLessEqual(len(canonical(row)), MAX_ROW_BYTES)
         self.assertLessEqual(len(canonical(result["open"])), MAX_OPEN_PAGE_BYTES)
         self.assertEqual(row["id"], item_id)
 
@@ -176,7 +174,7 @@ class WorkItemsCliViewTests(Fixture):
                 self.assertIsNone(row["snapshot_id"])
             if "reason_preview" in row:
                 self.assertIn("reason_truncated", row)
-            self.assertLessEqual(len(canonical(row)), MAX_CLOSED_ROW_BYTES)
+            self.assertLessEqual(len(canonical(row)), MAX_ROW_BYTES)
         self.assertLessEqual(len(canonical(closed)), MAX_CLOSED_PAGE_BYTES)
         # done row carries the verified snapshot id
         done_rows = [row for row in closed["items"] if row["status"] == "done"]
