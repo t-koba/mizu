@@ -15,7 +15,6 @@ Records live in the project's evidence tree, outside the workspace.
 """
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import os
 import re
@@ -66,7 +65,6 @@ MAX_EXACT_REQUEST_IDS = 8
 #: changed or deleted source refuses the proof and any retry it would allow.
 BATCH_DIGEST_FIELDS = frozenset(
     {"batch_dispatch_digest", "batch_outcome_digest", "batch_resolution_digest"})
-#: Superseded flat index layout; removed under the writer lock before seek use.
 LEGACY_SEEK_FILE = re.compile(r"seek-[0-9a-f]{64}\.json\Z")
 #: Single complete pre-dispatch reservation inside ``seek/`` (never at the
 #: ledger root). One atomic file per publication names the full workflow set
@@ -90,6 +88,10 @@ def request_id(publication_id: str, sha: str, workflows: list[str], attempt: int
     base = digest(canonical({"publication_id": publication_id, "sha": sha,
                              "workflows": sorted(workflows)}))
     return base if attempt == 1 else digest(canonical({"request_id": base, "attempt": attempt}))
+
+
+class _ObsoleteSeek(Denied):
+    """A flat index cannot be treated as a missing derived proof."""
 
 
 class CiRequests:
@@ -314,7 +316,7 @@ class CiRequests:
     def mark_dispatch(self, identity: str, record: dict) -> None:
         """Write the point of no return before the provider is called.
 
-        A publication certified free of legacy markers gets a bounded seek
+        A publication certified free of dispatch markers gets a bounded seek
         index, updated in the same lock generation as its dispatch marker.
         """
         self._write(identity, "dispatch", record, before=self._seek_update)
@@ -960,7 +962,7 @@ class CiRequests:
         return entries, False
 
     def _seek_certifiable(self, publication_id: str) -> bool:
-        """Under the writer lock, certify that no legacy marker can hide here."""
+        """Under the writer lock, certify that no dispatch marker can hide here."""
         empty = self._seek_certifiable_many((publication_id,))
         return empty is not None and publication_id in empty
 
@@ -971,7 +973,7 @@ class CiRequests:
         return _unresolved_summary(marker, identity) if isinstance(marker, dict) else None
 
     def _seek_certifiable_many(self, publication_ids) -> set[str] | None:
-        """Certify empty indexes for candidates with no legacy markers in one pass."""
+        """Certify empty indexes for candidates with no dispatch markers in one pass."""
         candidates = {publication_id for publication_id in publication_ids
                       if isinstance(publication_id, str)
                       and _HEX64.fullmatch(publication_id)}
@@ -980,19 +982,7 @@ class CiRequests:
         maximum = self.policy.name_processing_limit
         empty = set(candidates)
         try:
-            with os.scandir(self.root) as entries:
-                raw = list(islice(entries, maximum + 2))
-            if len(raw) > maximum + 1:
-                return None
-            names = []
-            for entry in raw:
-                if entry.name == SEEK_DIR:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            continue
-                    except OSError:
-                        return None
-                names.append(entry.name)
+            names = list(self._ledger_names(strict=True))
             if len(names) > maximum:
                 return None
             for name in names:
@@ -1009,6 +999,8 @@ class CiRequests:
                 empty.discard(row["publication_id"])
                 if not empty:
                     return set()
+        except _ObsoleteSeek:
+            raise
         except (OSError, Denied, LimitExceeded, ValueError, TypeError):
             return None
         return empty
@@ -1030,19 +1022,7 @@ class CiRequests:
         seen = set()
         maximum = self.policy.name_processing_limit
         try:
-            with os.scandir(self.root) as names:
-                raw = list(islice(names, maximum + 2))
-            if len(raw) > maximum + 1:
-                return None
-            names = []
-            for entry in raw:
-                if entry.name == SEEK_DIR:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            continue
-                    except OSError:
-                        return None
-                names.append(entry.name)
+            names = list(self._ledger_names(strict=True))
             if len(names) > maximum:
                 return None
             for name in names:
@@ -1058,6 +1038,8 @@ class CiRequests:
                     return None
                 if row["publication_id"] in candidates:
                     entries[row["publication_id"]].append((identity, row["date"]))
+        except _ObsoleteSeek:
+            raise
         except (OSError, Denied, LimitExceeded, ValueError, TypeError, RecursionError):
             return None
         certified = {}
@@ -1092,8 +1074,6 @@ class CiRequests:
                 self._seek_retire_locked(publication)
             return
         if entries is None:
-            if not self._retire_legacy_seeks():
-                return
             if not self._seek_certifiable(publication):
                 return
             entries = []
@@ -1152,15 +1132,8 @@ class CiRequests:
     def establish_publication_empty(self, publication_id: str) -> list | None:
         """Serve a publication's durable seek index, creating it if certifiable.
 
-        Under the writer lock this returns the validated ``(request_id, date)``
-        entries of an index that already exists, which may name real requests,
-        or ``[]`` after writing a fresh empty index for a publication certified
-        free of legacy markers naming it. It returns ``None`` when the
-        publication id or existing index is invalid, or the publication-local
-        certification cannot be completed. Callers treat ``None`` as uncertain
-        and keep the publication on the conservative shared scan. No activity
-        token is rotated here; callers suppress OSError, Denied, LimitExceeded,
-        ValueError, TypeError and MizuError as before.
+        Return existing entries or certify an empty index under the writer
+        lock. Uncertain proofs return ``None`` for the shared scan.
         """
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
             return None
@@ -1170,8 +1143,6 @@ class CiRequests:
                 return None
             if entries is not None:
                 return entries
-            if not self._retire_legacy_seeks():
-                return None
             if not self._seek_certifiable(publication_id):
                 return None
             mkdir(self.root / SEEK_DIR)
@@ -1211,11 +1182,6 @@ class CiRequests:
                     missing.append(publication_id)
             if not missing:
                 return result
-            try:
-                if not self._retire_legacy_seeks():
-                    return result
-            except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
-                return result
             certified = self._seek_index_entries_many(missing)
             if certified is None:
                 return result
@@ -1235,23 +1201,6 @@ class CiRequests:
                     continue
                 result[publication_id] = entries
         return result
-
-    def _retire_legacy_seeks(self) -> bool:
-        """Remove superseded flat index files before first seek certification."""
-        maximum = self.policy.name_processing_limit
-        try:
-            with os.scandir(self.root) as entries:
-                names = [entry.name for entry in islice(entries, maximum + 1)]
-            if len(names) > maximum:
-                return False
-            for name in names:
-                if LEGACY_SEEK_FILE.fullmatch(name):
-                    (self.root / name).unlink()
-            return True
-        except FileNotFoundError:
-            return True  # A ledger that was never created has nothing to retire.
-        except (OSError, Denied, LimitExceeded, ValueError, TypeError):
-            return False
 
     def _indexed_rows(self, publication_id: str, entries: list, *, sha=None) -> tuple[list, bool]:
         """Revalidate indexed markers and outcomes; exact SHA reads are newest first."""
@@ -1319,8 +1268,6 @@ class CiRequests:
     def quiet_activity(self) -> str | None:
         """Certify one complete, quiescent ledger generation under the writer lock."""
         with lock(self.lock, blocking=False):
-            if not self._retire_legacy_seeks():
-                return None
             activity = self.activity()
             rows, incomplete = self._rows(strict=True)
             if (not incomplete and all(row["state"] in ("resolved", "not_dispatched") for row in rows)
@@ -1451,9 +1398,12 @@ class CiRequests:
                 legacy.add(publication_id)
         if missing:
             established = {}
-            with contextlib.suppress(OSError, Denied, LimitExceeded,
-                                     ValueError, TypeError, MizuError):
+            try:
                 established = self.establish_publications(missing)
+            except _ObsoleteSeek:
+                raise
+            except (OSError, LimitExceeded, ValueError, TypeError, MizuError):
+                established = {}
             if not isinstance(established, dict):
                 established = {}
             for publication_id in missing:
@@ -1476,6 +1426,8 @@ class CiRequests:
                 rows, stopped = self._rows(dropped=dropped)
                 shared_stopped = bool(stopped or dropped)
                 shared_rows = [row for row in rows if row["publication_id"] in legacy]
+            except _ObsoleteSeek:
+                raise
             except Exception:
                 shared_rows = []
                 shared_stopped = True
@@ -1618,6 +1570,23 @@ class CiRequests:
                 "next_offset": end if end < len(rows) else None,
                 "truncated": offset > 0 or end < len(rows), "scan_stopped": stopped}
 
+    def _ledger_names(self, *, strict):
+        """Strict scans allow one seek directory and one overflow sentinel."""
+        with os.scandir(self.root) as entries:
+            if strict:
+                entries = islice(entries, self.policy.name_processing_limit + 2)
+            for entry in entries:
+                name = entry.name
+                if LEGACY_SEEK_FILE.fullmatch(name):
+                    raise _ObsoleteSeek(f"Obsolete CI seek index: {name}")
+                if name == SEEK_DIR:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        pass  # Count as an unknown name; strict scans reject it.
+                yield name
+
     def _rows(self, *, strict=False, dropped=None) -> tuple[list, bool]:
         """Bound name retention and validation; strict consumers cannot skip ambiguity.
 
@@ -1628,37 +1597,13 @@ class CiRequests:
         """
         maximum = self.policy.name_processing_limit
         try:
+            candidates = self._ledger_names(strict=strict)
             if strict:
-                with os.scandir(self.root) as entries:
-                    raw = list(islice(entries, maximum + 2))
-                if len(raw) > maximum + 1:
-                    return [], True
-                names = []
-                for entry in raw:
-                    if entry.name == SEEK_DIR:
-                        try:
-                            if entry.is_dir(follow_symlinks=False):
-                                continue
-                        except OSError:
-                            return [], True
-                    names.append(entry.name)
+                names = list(candidates)
                 if len(names) > maximum:
                     return [], True
             else:
-                with os.scandir(self.root) as entries:
-                    def candidates():
-                        for entry in entries:
-                            name = entry.name
-                            if name == SEEK_DIR:
-                                try:
-                                    if (not entry.is_symlink()
-                                            and entry.is_dir(follow_symlinks=False)):
-                                        continue
-                                except OSError:
-                                    pass
-                            yield name
-
-                    names = nsmallest(maximum + 1, candidates())
+                names = nsmallest(maximum + 1, candidates)
         except FileNotFoundError:
             return [], False
         except NotADirectoryError:

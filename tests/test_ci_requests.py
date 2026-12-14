@@ -2374,49 +2374,23 @@ class CiRequestTests(Fixture):
         self.assertFalse(store.root.exists())
         self.assertEqual(store.quiet_activity(), store.activity())
 
-    def test_idle_ledger_cleans_superseded_flat_seek_for_quiet_certification(self):
-        store, identity, marker = self.pending_marker()
-        no_spend = {key: value for key, value in marker.items() if key != "dispatched_at"}
-        no_spend.update(outcome="not_dispatched", reason_code="provider_rejected",
-                        runs=[], requested_at="2026-10-21T00:00:00+00:00")
-        store.record_outcome(identity, no_spend)
-        for path in (store.root / "seek").glob("*.json"):
-            path.unlink()
-        publication = self.receipt["publication_id"]
-        legacy_path = store.root / f"seek-{publication}.json"
-        write_json(legacy_path, {"version": 1, "publication_id": publication,
-                                 "entries": [{"request_id": identity,
-                                              "date": "2026-10-20"}]})
-        first = store.quiet_activity()
-        self.assertIsNotNone(first)
-        self.assertFalse(legacy_path.exists())
-        self.assertIsNotNone(store.quiet_activity())
-
-    def test_superseded_flat_seek_index_is_removed_before_new_seek(self):
-        store = CiRequests(self.project.root, self.config.ci_requests)
-        old_publication = self.receipt["publication_id"]
-        old_identity = request_id(old_publication, SHA, ["ci"])
-        mkdir(store.root)
-        write_json(store.root / f"{old_identity}.dispatch.json", {
-            "request_id": old_identity, "publication_id": old_publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00"})
-        legacy_path = store.root / f"seek-{old_publication}.json"
-        write_json(legacy_path, {"version": 1, "publication_id": old_publication,
-                                 "entries": [{"request_id": old_identity,
-                                              "date": "2026-10-20"}]})
-        fresh_publication = "f" * 64
-        fresh = request_id(fresh_publication, SHA, ["ci"])
-        store.mark_dispatch(fresh, {
-            "request_id": fresh, "publication_id": fresh_publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00"})
-        self.assertFalse(legacy_path.exists())
-        self.assertTrue(store._seek_path(fresh_publication).exists())
-        rows, stopped = store._rows(strict=True)
-        self.assertFalse(stopped)
-        self.assertIn(old_identity, {row["request_id"] for row in rows})
-        self.assertEqual(store.matching([fresh_publication],
-                                        not_before=dt.date(2026, 10, 1)),
-                         {"items": [fresh], "incomplete": False})
+    def test_obsolete_flat_seek_is_refused_without_migration(self):
+        store, _, marker = self.pending_marker()
+        publication = marker["publication_id"]
+        flat = store.root / f"seek-{publication}.json"
+        store._seek_path(publication).rename(flat)
+        fresh = "f" * 64
+        key = request_id(fresh, SHA, ["ci"])
+        with self.assertRaises(Denied):
+            store.quiet_activity()
+        with self.assertRaises(Denied):
+            store.daily()
+        with self.assertRaises(Denied):
+            store.matching([fresh], not_before=dt.date(2026, 10, 1))
+        with self.assertRaises(Denied):
+            store.mark_dispatch(key, dict(marker, publication_id=fresh, request_id=key))
+        self.assertTrue(flat.exists())
+        self.assertFalse(store._seek_path(fresh).exists())
 
     def test_dispatch_does_not_proceed_when_its_index_cannot_be_written(self):
         store = CiRequests(self.project.root, self.config.ci_requests)
