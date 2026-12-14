@@ -208,8 +208,10 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             value = not observer and digest(project.goal.encode()) != snapshot["goal_digest"]
         elif needed == "operator_woke":
             value = _operator_woke(control, role_record, observer=observer)
-        elif needed == "ready_work_changed":
-            value = observer and project.ready_work_observation(role_name, role, role_record, effective)[0]
+        elif needed == "consumer_wake":
+            # Lazy queue-consumer wake label (empty means none). Writers
+            # never wake here; the installed consumer enforces grants.
+            value = project.consumer_wake(role_name, role, role_record, effective) if observer else ""
         elif needed == "ci_wait_due":
             names = [role_name] if role_name in project.roles else [
                 name for name in project.roles

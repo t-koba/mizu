@@ -756,11 +756,11 @@ class ReadySetChangeTests(Fixture):
         with patch.dict(self.config.roles, reviewer=original):
             refused(self.project, self.config)
         self.project.roles = ('worker',)
-        self.assertEqual(self.project.ready_work_observation(name, role, {}, self.config), (False, False))
+        self.assertEqual(self.project.consumer_wake(name, role, {}, self.config), "")
         (self.project.root / 'project.toml').write_text('invalid')
         with self.assertRaises(ConfigError):
             self.project.refresh_settings()
-        self.assertEqual(self.project._ready_subscriptions, {})
+        self.assertEqual(self.project._consumer_wakes, {})
 
     def test_fingerprint_scan_memory_output_and_order_are_bounded(self):
         import tracemalloc

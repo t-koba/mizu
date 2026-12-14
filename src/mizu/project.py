@@ -144,7 +144,7 @@ class ProjectSettings:
         self.recorded_batches = {}
         self.lineage_target = None
         self._queue_preparers = {}
-        self._ready_subscriptions = {}
+        self._consumer_wakes = {}
 
     def refresh_settings(self) -> None:
         """Reload and validate mutable project.toml without rebuilding stores.
@@ -155,7 +155,7 @@ class ProjectSettings:
         authority cannot be used after a caller handles the error.
         """
         self._queue_preparers = {}
-        self._ready_subscriptions = {}
+        self._consumer_wakes = {}
         try:
             if self._settings_read_only:
                 raw_settings = safe_read(self.root, "project.toml", 65536)
@@ -172,7 +172,7 @@ class ProjectSettings:
             if not roles or any(role not in self.config.roles for role in roles):
                 raise ConfigError("Project roles must refer to configured roles")
             published_waits.apply_defaults(settings)
-            self._queue_preparers, self._ready_subscriptions = consumers.bind(
+            self._queue_preparers, self._consumer_wakes = consumers.bind(
                 self.config, settings, roles, read_only=self._settings_read_only)
         except ConfigError:
             self._clear_settings()
@@ -220,11 +220,12 @@ class Project(ProjectSettings):
         if prepare is not None:
             return prepare(self, role_name, config or self.config, role=role)
 
-    def ready_work_observation(self, role_name, role, record, effective):
-        consumer = self._ready_subscriptions.get(role_name)
-        if consumer is None:
-            return False, False
-        return consumer.observe(self, effective, role_name, role, record)
+    def consumer_wake(self, role_name, role, record, effective, *, allowed=None) -> str:
+        """Check the event mask before observing a subscribed source."""
+        consumer = self._consumer_wakes.get(role_name)
+        if consumer is None or (allowed is not None and not allowed(consumer.wake_label)):
+            return ""
+        return consumer.wake_label if consumer.changed(self, effective, role_name, role, record) else ""
 
     @property
     def kernel_queues(self) -> QueueStore:

@@ -3539,7 +3539,9 @@ exposes history bodies. Only assigned non-writers with `work_items_transition`
 qualify (the templates do not grant it to these roles). Read-only projects
 can observe too. A failed settings refresh or disagreement on the role,
 subscription or source between project and effective configuration prevents
-this wake. `event_wakes` masks `ready_work` only for standalone `--event`.
+this wake. The installed `ready_set` evaluator supplies the `ready_work`
+admission label; the kernel composes it lazily without recording delivery.
+`event_wakes` masks `ready_work` only for standalone `--event`.
 
 ### Work-item wait resolution
 

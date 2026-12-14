@@ -14,16 +14,18 @@ class ReadySet:
     history: Queue
     roles: tuple[str, ...]
 
-    def observe(self, project, effective, name, role, record):
+    wake_label = "ready_work"
+
+    def changed(self, project, effective, name, role, record) -> bool:
         # The index is host-owned. No queue grant or history payload is involved.
         if (name not in project.roles or role.name != name or role.workspace == 'write'
                 or project.work_items.queues.get(self.history.name) != self.history):
-            return False, False
+            return False
         for config in (project.config, effective):
             if (config.roles.get(name) != role or config.queue_consumers.get(self.name) != self
                     or config.queues.get(self.history.name) != self.history):
-                return False, False
-        return open_pages._ready_work_observation(project, record, role)
+                return False
+        return open_pages._ready_work_observation(project, record, role)[0]
 
 
 def parse(raw, queues, roles):

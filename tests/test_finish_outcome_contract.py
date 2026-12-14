@@ -91,7 +91,7 @@ class FinishOutcomeContractTests(Fixture):
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         base = dict(armed=True, outcome="done", continuation_ready=False,
                     goal_changed=False, operator_woke=False,
-                    ready_work_changed=False, ci_wait_due=False, messages_due=False)
+                    consumer_wake="", ci_wait_due=False, messages_due=False)
         closed = evaluate_daemon(DaemonFacts(**base))
         self.assertIs(closed.ready, False)
         self.assertEqual(closed.reason, "done")

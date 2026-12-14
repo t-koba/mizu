@@ -34,8 +34,10 @@ class DaemonFacts:
     # evaluator returns which fact to collect, preserving short-circuit I/O.
     goal_changed: bool | None = None
     operator_woke: bool | None = None
-    # Ready-set change is an admission fact only for observer roles.
-    ready_work_changed: bool | None = None
+    # Lazy queue-consumer wake label; ``None`` means not yet collected,
+    # empty means no wake. The label itself is supplied by the installed
+    # consumer. Only observer roles subscribe.
+    consumer_wake: str | None = None
     ci_wait_due: bool | None = None
     # Due unacknowledged messages in a queue that wakes this role.
     messages_due: bool | None = False
@@ -75,8 +77,9 @@ class DispatchFacts:
     # exit with no-event when no queue message, wait or CI is due.
     has_code_event: bool = False
     has_message: bool = False
-    # A read-only role's configured readiness admission; writers mask it.
-    ready_work_changed: bool = False
+    # Queue-consumer wake label supplied by the installed consumer;
+    # empty/None means none. Writers mask it.
+    consumer_wake: str | None = None
     has_unit_failure: bool = False
     has_held_fact: bool = False
     has_wait: bool = False
@@ -99,7 +102,7 @@ class DispatchDecision:
 
 
 def _has_event(facts: DispatchFacts) -> bool:
-    return bool(facts.has_message or facts.ready_work_changed
+    return bool(facts.has_message or facts.consumer_wake
                 or facts.has_unit_failure
                 or facts.has_held_fact or facts.has_wait or facts.has_ci
                 or (facts.event_trigger and facts.operator_woke))
@@ -108,8 +111,8 @@ def _has_event(facts: DispatchFacts) -> bool:
 def _event_label(facts: DispatchFacts) -> str:
     if facts.has_message:
         return "queue"
-    if facts.ready_work_changed:
-        return "ready_work"
+    if facts.consumer_wake:
+        return facts.consumer_wake
     if facts.has_unit_failure:
         return "unit_failure"
     if facts.has_held_fact:
@@ -137,10 +140,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="operator_woke")
     if facts.operator_woke:
         return DaemonDecision(ready=True, reason="operator")
-    if facts.ready_work_changed is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="ready_work_changed")
-    if facts.ready_work_changed:
-        return DaemonDecision(ready=True, reason="ready_work")
+    if facts.consumer_wake is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="consumer_wake")
+    if facts.consumer_wake:
+        return DaemonDecision(ready=True, reason=facts.consumer_wake)
     if facts.ci_wait_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="ci_wait_due")
     if facts.ci_wait_due:

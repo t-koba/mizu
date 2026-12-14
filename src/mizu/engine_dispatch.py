@@ -128,9 +128,9 @@ class EngineDispatchMixin:
         has_code_event = has_code_event and wakes("code")
         operator_woke = operator_woke and wakes("operator")
         has_wait = has_wait and wakes("wait")
-        ready_work_wake = (role.workspace != "write" and (not event_trigger or autonomous)
-                           and wakes("ready_work")
-                           and project.ready_work_observation(role_name, role, cursor, self.config)[0])
+        consumer_wake = ""
+        if role.workspace != "write" and (not event_trigger or autonomous):
+            consumer_wake = project.consumer_wake(role_name, role, cursor, self.config, allowed=wakes)
         ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
@@ -145,7 +145,7 @@ class EngineDispatchMixin:
                 operator_woke=operator_woke and role.workspace != "write",
                 explicit_wake=operator_woke and role.workspace != "write",
                 has_message=message_wake,
-                ready_work_changed=ready_work_wake,
+                consumer_wake=consumer_wake,
                 has_unit_failure=unit_failure_wake,
                 has_held_fact=held_fact_wake,
                 has_wait=has_wait,
@@ -180,7 +180,7 @@ class EngineDispatchMixin:
             has_code_event=bool(has_code_event),
             explicit_wake=bool(explicit_wake),
             has_message=message_wake,
-            ready_work_changed=ready_work_wake,
+            consumer_wake=consumer_wake,
             has_unit_failure=unit_failure_wake,
             has_held_fact=held_fact_wake,
             has_wait=has_wait,

@@ -995,7 +995,7 @@ class QueueFactsTests(QueueFixture):
         self.write("Wake")
         self.assertTrue(queue_facts.due(self.project, "worker"))
         self.assertTrue((self.project.root / "wake" / "worker").exists())
-        with patch("mizu.project.Project.ready_work_observation", side_effect=AssertionError("writer scan")):
+        with patch("mizu.project.Project.consumer_wake", side_effect=AssertionError("writer scan")):
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
         self.project.kernel_queues.record_delivery("notes", 1, "role:worker", "test")
         self.assertFalse(queue_facts.due(self.project, "worker"))

@@ -85,9 +85,10 @@ waits). For an enabled writer, an exact committed/reserved internal continuation
 then supplies readiness, subject to the producer veto. Prepared intents never
 supply readiness; see [the registry](#internal-writer-continuation-registry).
 Otherwise it checks changed goal digest and operator wake-generation, then a
-new exact item-wait fact, an observer-only ready-set change, owned check-result
+new exact item-wait fact, an observer-only lazy queue-consumer wake, owned check-result
 wake / receipt-pinned CI wait, and pending role-readable queue messages in
-evaluator order. Generic ready-set changes never admit writers. Owned check
+evaluator order. Queue-consumer wakes never admit writers; the installed
+`ready_set` evaluator supplies the `ready_work` label. Owned check
 results and queue messages are checked before the `done` gate; the existing
 project wake-generation cursor remains a separate signal.
 `mizu arm` and explicit `mizu wake` advance the operator wake generation.
@@ -243,7 +244,9 @@ handoff gate. A host-imposed bounded yield may retain ready work.
 
 Ready-work presence alone never authorizes a timed re-admission, for either
 `wait` or no-progress `continue`/`bounded` records. Only [subscribed observers](configuration.md#observer-ready-set-subscription)
-may wake on ready-set changes through `should_run` or dispatch. A standalone
+may wake on ready-set changes through `should_run` or dispatch; the
+installed `ready_set` evaluator supplies the `ready_work` label and no delivery
+is recorded. A standalone
 `--event` skips this probe when `event_wakes` masks `ready_work`; that mask
 does not apply to daemon readiness or scheduled dispatch. A
 drain-to-undrained control edge is also one operator wake, consumed by the next
@@ -316,8 +319,8 @@ due waits, and CI facts are fetched by separate readers with their own role,
 route, and batch policies.
 
 Event-triggered dispatch (`mizu run --event`, invoked by the platform file
-triggers or the recovery/poll triggers below) admits on a pending role-readable queue message, a terminal work notice, a due structured wait, a due CI red for that role, a changed role-eligible
-ready set for a read-only observer role, an unconsumed role-cursored operator
+triggers or the recovery/poll triggers below) admits on a pending role-readable queue message, a terminal work notice, a due structured wait, a due CI red for that role, a lazy queue-consumer wake
+for a read-only observer role (installed `ready_set` label `ready_work`), an unconsumed role-cursored operator
 wake for a read-only role, or an unobserved code change for an `on_change` role,
 and otherwise exits with `skipped: no-event` before
 allocating a run directory or any model use. The code-change event carries
@@ -327,7 +330,7 @@ unchanged-code dispatch unless there is a pending role-readable queue message,
 a terminal event, a due wait, an observer ready-set change, or a due CI red.
 The snapshot-publishing role additionally bypasses that skip for changed goal,
 operator wake or prior-wait expiry. Operator wakes bypass it for their authorized
-roles; ready-set changes bypass it only for read-only observers. A writer next-step handoff or a read-only role-specific
+roles; queue-consumer wakes bypass it only for read-only observers. A writer next-step handoff or a read-only role-specific
 progress continuation can also bypass the unchanged-code gate. Writers have no
 self-resolvable-wait timer fallback to bypass it. Read-only roles
 never inherit goal/inbox/run-wait generations or the
