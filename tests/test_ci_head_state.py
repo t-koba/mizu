@@ -19,7 +19,6 @@ from mizu.fs import canonical
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import mkdir, write_json
-from mizu.kernel.queues import MAX_RETAIN_LAST, PAGE_MAX
 from mizu.publication import Publication
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 
@@ -668,13 +667,14 @@ class CiHeadStateTests(Fixture):
         reviewer_rows = [r.get("queue") for r in queue_facts.opening(self.project, "reviewer")]
         self.assertNotIn("ci_head_state_observations", reviewer_rows)
 
-    def test_prompt_time_observations_stay_bounded_past_one_page(self):
-        """A readable observation cannot keep the worker runnable, even at scale."""
+    def test_prompt_time_observations_keep_only_latest_past_one_opening(self):
+        """Only the latest observation reaches the opening and none wake the worker."""
         for name in ("ci_head_state_observations", "ci_summary_observations"):
             with self.subTest(queue=name):
                 declaration = self.config.queues[name]
                 self.assertEqual(declaration.wake, ())
-                self.assertLessEqual(declaration.retain_last, MAX_RETAIN_LAST)
+                self.assertEqual(declaration.retain_last, 1)
+                count = self.config.limits.queue_opening_messages + 1
                 store = self.project.kernel_queues
                 wake = self.project.root / "wake" / "worker"
                 wake_before = (wake.exists(),
@@ -682,7 +682,7 @@ class CiHeadStateTests(Fixture):
                 body = {"driver": name, "kind": name, "summary": "observed fact",
                         "observed_at": "2026-10-01T00:00:00+00:00",
                         "detail": '{"branches": [], "facts": []}'}
-                for _ in range(PAGE_MAX + 1):
+                for _ in range(count):
                     store.append(name, body, "host")
                 self.assertEqual((wake.exists(),
                                   wake.stat().st_mtime_ns if wake.exists() else None),
@@ -694,10 +694,10 @@ class CiHeadStateTests(Fixture):
                 openings = [row for row in rows if row.get("queue") == name]
                 self.assertEqual(len(openings), 1)
                 self.assertEqual(openings[0]["count"], 1)
-                self.assertEqual(openings[0]["through"], PAGE_MAX + 1)
+                self.assertEqual(openings[0]["through"], count)
                 self.assertFalse(openings[0]["more"])
                 self.assertEqual(len(openings[0]["messages"]), 1)
-                self.assertEqual(openings[0]["messages"][0]["seq"], PAGE_MAX + 1)
+                self.assertEqual(openings[0]["messages"][0]["seq"], count)
                 self.assertEqual(openings[0]["messages"][0]["body"]["summary"],
                                  body["summary"])
                 self.assertFalse(queue_facts.due(self.project, "worker"))
@@ -710,7 +710,7 @@ class CiHeadStateTests(Fixture):
                 self.assertEqual(len(list(live)), 1)
                 retained = json.loads(
                     (self.project.root / "queues" / name / "retain.json").read_text())
-                self.assertGreaterEqual(retained["seq"], PAGE_MAX)
+                self.assertEqual(retained["seq"], count - 1)
 
 
 if __name__ == "__main__":
