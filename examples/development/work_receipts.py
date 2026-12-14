@@ -14,7 +14,8 @@ recipient of a matching route must be reachable before any backfill.
 --resolutions leaves terminal receipts alone. It migrates held open resolution
 heads using the current published snapshot's exact delivery tokens and any
 still-valid covered prefix. Under reopen, configure a waking resolution queue
-for each assigned work-order writer before migrating. Only this project's
+and its [queue_consumers.<queue>] entry for each assigned work-order writer
+before migrating. Only this project's
 assigned writers and retained holders are checked, so one shared daemon
 configuration may declare disjoint queues for other projects.
 

@@ -20,6 +20,11 @@ class ShippedQueueDeclarations(unittest.TestCase):
     def test_template_and_example_declare_the_core_queues(self):
         shipped = declarations(ROOT / "config/config.example.toml")
         example = declarations(ROOT / "examples/development/queues.toml")
+        for path in ('config/config.example.toml', 'examples/development/queues.toml'):
+            document = tomllib.loads((ROOT / path).read_text(encoding='utf-8'))
+            self.assertEqual(document['queue_consumers'], {'worker_resolutions': {
+                'source': 'work_history', 'evaluators': ['publication_ci', 'object_resolved',
+                                                        'code_change', 'snapshot_identity']}})
         self.assertEqual(set(shipped), NAMES)
         self.assertEqual(set(example), NAMES | {"work_wait_results", "work_wait_result_acks",
                                                 "work_catalog", "work_catalog_activations",

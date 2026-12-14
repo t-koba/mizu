@@ -41,10 +41,6 @@ def subscribed(settings, kind, action):
     return settings.get(TABLE[kind].setting, {}).get(action) is True
 
 
-def automatic_kinds(settings):
-    return tuple(kind for kind in TABLE if subscribed(settings, kind, "reopen"))
-
-
 def stored(wait):
     kind = wait["kind"]
     key = TABLE[kind].baseline

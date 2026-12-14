@@ -261,7 +261,8 @@ class WaitResolutionTests(Fixture):
         self.project.refresh_settings()
         self.assertIsNone(self.reconcile())
         with self.assertRaisesRegex(Denied, 'not subscribed'):
-            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker')
+            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker',
+                                       lambda: resolutions.EVALUATORS)
         self.assertEqual(self.store.get(item['id']), item)
         path.write_text(original)
         self.project.refresh_settings()
@@ -309,7 +310,8 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(first['id'])['status'], 'open')
         self.assertEqual(self.store.get(second['id']), second)
         with self.assertRaisesRegex(Denied, 'not subscribed'):
-            resolutions.resolve_locked(self.store, second['id'], second['rev'], 'builder')
+            resolutions.resolve_locked(self.store, second['id'], second['rev'], 'builder',
+                                       lambda: resolutions.EVALUATORS)
         path.write_text(original + 'work_item_wait_resolution = ["worker", "builder"]\n')
         self.project.refresh_settings()
         self.assertEqual(self.reconcile(role='builder'), 1)
@@ -327,9 +329,13 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.page_ready(role_name='worker')['total'], 1)
         with patch.object(self.store, '_decode', wraps=self.store._decode) as decode:
             self.assertEqual(self.reconcile(), 0)
+            override = {'published_content_change': {'reopen': True}}
+            with patch.object(self.store, 'wait_settings', return_value=override):
+                self.assertEqual(self.reconcile(), 0)
             decode.assert_not_called()
         with self.assertRaisesRegex(Denied, 'not subscribed'):
-            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker')
+            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker',
+                                       lambda: resolutions.EVALUATORS)
         path.write_text(policy + 'register = false\n')
         self.project.refresh_settings()
         with self.assertRaisesRegex(Denied, 'not subscribed'):
@@ -456,9 +462,9 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         locked = resolutions.resolve_locked
 
-        def race(store, item_id, expected_rev, actor):
+        def race(store, item_id, expected_rev, actor, selection):
             self.revert()
-            return locked(store, item_id, expected_rev, actor)
+            return locked(store, item_id, expected_rev, actor, selection)
 
         with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.assertEqual(self.reconcile(), 1)
@@ -835,9 +841,9 @@ class WaitResolutionTests(Fixture):
         self.receipt(newer)
         locked = resolutions.resolve_locked
 
-        def race(store, item_id, expected_rev, actor):
+        def race(store, item_id, expected_rev, actor, selection):
             self.receipt(newer, source='e' * 40)
-            return locked(store, item_id, expected_rev, actor)
+            return locked(store, item_id, expected_rev, actor, selection)
 
         with patch.object(resolutions, 'resolve_locked', side_effect=race), \
                 patch.object(Publication, 'receipt_for_key',
@@ -918,9 +924,9 @@ class WaitResolutionTests(Fixture):
         item = self.block()
         self.snapshot()
         locked = resolutions.resolve_locked
-        def race(store, item_id, expected_rev, actor):
+        def race(store, item_id, expected_rev, actor, selection):
             store.transition(item_id, expected_rev=item['rev'], status='open', actor='worker', reason='Manual replan')
-            return locked(store, item_id, expected_rev, actor)
+            return locked(store, item_id, expected_rev, actor, selection)
         with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
             page, _ = self.store.page_open_for_order(limit=20)
@@ -938,10 +944,10 @@ class WaitResolutionTests(Fixture):
         self.snapshot()
         locked = resolutions.resolve_locked
 
-        def race(store, item_id, expected_rev, actor):
+        def race(store, item_id, expected_rev, actor, selection):
             store.transition(item_id, expected_rev=item['rev'], status='dropped', actor='worker',
                        reason='Concurrent decision')
-            return locked(store, item_id, expected_rev, actor)
+            return locked(store, item_id, expected_rev, actor, selection)
 
         with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
@@ -949,12 +955,73 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
         self.assertEqual(page['items'], [])
 
-    def test_result_binds_legacy_request_without_derived_blocked_start(self):
+    def test_consumer_accepts_only_named_shipped_evaluators(self):
+        text = self.file.read_text()
+        start = text.index('[queue_consumers.worker_resolutions]')
+        end = text.index('[queues.resolution_acks]')
+        declaration = text[start:end]
+        prefix = text[:text.index('evaluators =', start)]
+        for bad in ('[]', '"code_change"', '[1]', '["worker.py:run"]',
+                    '["code_change", "code_change"]', '["code_change"]\ncommand = "run"'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'queue_consumers'):
+                self.file.write_text(prefix + 'evaluators = ' + bad + '\n' + text[end:])
+                load(self.file)
+        for value in (declaration.replace('work_history', 'work'),
+                      declaration.replace('worker_resolutions', 'notices')):
+            self.file.write_text(text[:start] + value + text[end:])
+            with self.assertRaisesRegex(ConfigError, 'queue_consumers'):
+                load(self.file)
+
+    def test_consumer_rechecked_before_scan_and_under_lock(self):
+        item = self.block()
+        self.snapshot()
+        with (patch.object(self.store, 'current_items') as scan,
+              patch.object(self.store, 'wait_settings', side_effect=AssertionError('unbound'))):
+            for name in ('work_history', 'resolution_acks', 'worker_resolutions'):
+                queues = dict(self.config.queues)
+                del queues[name]
+                self.project.prepare_queues('worker', dataclasses.replace(self.config, queues=queues))
+            self.project.prepare_queues('worker', dataclasses.replace(self.config, queue_consumers={}))
+            scan.assert_not_called()
+        locked = resolutions.resolve_locked
+
+        def revoke(*args):
+            with patch.dict(self.config.queue_consumers, clear=True):
+                return locked(*args)
+
+        with patch.object(resolutions, 'resolve_locked', side_effect=revoke):
+            self.assertEqual(self.reconcile(), 1)
+        self.assertEqual(self.store.get(item['id']), item)
+
+    def test_consumer_restart_binds_legacy_request_without_derived_blocked_start(self):
         item = self.block()
         del item['blocked_since']
         corrupt_history_record(self.project, item['id'], item['rev'], record=item)
         self.snapshot()
-        self.reconcile()
+        text = self.file.read_text()
+        start = text.index('[queue_consumers.worker_resolutions]')
+        end = text.index('[queues.resolution_acks]')
+        self.file.write_text(text[:start] + text[end:])
+        omitted = load(self.file)
+        manual = Project(omitted, 'sample')
+        with patch.object(manual.work_items, 'current_items') as scan:
+            self.assertIsNone(manual.prepare_queues('worker', self.config))
+            scan.assert_not_called()
+        prefix = text[:text.index('evaluators =', start)]
+        self.file.write_text(prefix + 'evaluators = ["object_resolved"]\n' + text[end:])
+        restricted = Project(load(self.file), 'sample')
+        with patch.object(restricted.work_items, 'current_items', wraps=restricted.work_items.current_items) as scan:
+            self.assertIsNone(restricted.prepare_queues('worker', self.config))
+            self.assertEqual(restricted.prepare_queues('worker'), 0)
+            scan.assert_called_once_with(statuses=('blocked',), wait_kinds=('object_resolved',),
+                                         holder='worker', include_blocked_since=True)
+        self.file.write_text(prefix + 'evaluators = ["code_change"]\n' + text[end:])
+        active = Project(load(self.file), 'sample')
+        with patch('mizu.ci_waits._receipt_keys', side_effect=AssertionError('unselected CI')):
+            self.assertEqual(active.prepare_queues('worker'), 1)
+        self.project = Project(omitted, 'sample')
+        self.store = self.project.work_items
+        self.assertTrue(queue_facts.due(self.project, 'worker'))
         opened = self.store.get(item['id'])
         self.assertEqual(opened['status'], 'open')
         message = history_message(self.project, item['id'], opened['rev'])

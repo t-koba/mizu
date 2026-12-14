@@ -12,7 +12,8 @@ silently change grants or paths. Prefer literal model aliases for systemd servic
 
 ## Shipped queues
 
-The shipped template declares four queues: `proposals` for product knowledge,
+Alongside `work_history` and the [resolution and acknowledgement queues](#work-item-wait-resolution),
+the shipped template declares `proposals` for product knowledge,
 `questions` as threads in which the operator's later message carries the answer,
 `notices` for operator and host facts, and `work` for stage-3 work messages
 (items, transitions, waits and completions). Declaring `work` changes no runtime
@@ -3519,6 +3520,25 @@ particularly when the repository's tests are editable. Use independent review
 and external acceptance fixtures for critical requirements.
 
 ### Work-item wait resolution
+
+In **config.toml**, each automatic holder route needs a top-level consumer
+named for its resolution queue. Both shipped templates select all four
+installed evaluators:
+
+```toml
+[queue_consumers.worker_resolutions]
+source = "work_history"
+evaluators = ["publication_ci", "object_resolved", "code_change", "snapshot_identity"]
+```
+
+These two keys are required and exhaustive. The source must be the immutable
+`work_history` queue; choose a nonempty subset of the listed wait kinds without
+duplicates. Names select installed proof functions, never commands, imports or
+workspace code. Omitting the consumer disables automatic preparation even if
+the holder queue exists. Manual transitions, proof replay and receipt delivery
+do not require a consumer. Project settings and grants can only narrow the
+selection. The project and effective config must agree on the consumer, history,
+holder queue and acknowledgement queue before discovery and again under lock.
 
 In **project.toml**, `work_item_wait_resolution` selects `"reopen"` for all
 holders (default), `"manual"` for none, or a list of unique assigned role

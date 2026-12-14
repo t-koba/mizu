@@ -16,9 +16,9 @@ RESOLUTION_FIELDS = {"item": "string", "rev": "integer", "work_resolution": "str
                      "holder": "string"}
 
 
-def _routes(store, marker, required, payload, minimum):
+def _routes(queues, marker, required, payload, minimum):
     from mizu.work_items import MAX_REVISIONS
-    for name, decl in store.queues.items():
+    for name, decl in queues.items():
         fields = decl.fields
         if marker not in fields:
             continue
@@ -31,7 +31,7 @@ def _routes(store, marker, required, payload, minimum):
             field = fields[key]
             if field.values or (field.max is not None and field.max < size):
                 raise Denied(f"Invalid work-notice {key} constraints for {name}")
-        ack = store.queues.get(decl.ack_queue)
+        ack = queues.get(decl.ack_queue)
         if (decl.write != ("host",) or decl.remove != ("host",) or decl.replace
                 or decl.retain_days or decl.retain_last is not None or not decl.until_ack
                 or not ack or ack.retain_days or ack.retain_last is not None
@@ -42,7 +42,7 @@ def _routes(store, marker, required, payload, minimum):
 
 
 def notice_queues(store) -> dict:
-    routes = dict(_routes(store, "work_terminal", FIELDS, "detail", MAX_ROW_BYTES))
+    routes = dict(_routes(store.queues, "work_terminal", FIELDS, "detail", MAX_ROW_BYTES))
     for name, decl in routes.items():
         fields = decl.fields
         statuses = fields["work_terminal"].values
@@ -60,9 +60,9 @@ def notice_queues(store) -> dict:
     return routes
 
 
-def resolution_queues(store) -> dict:
+def resolution_queues(queues) -> dict:
     from .wait_resolutions import MAX_RESOLUTION_BYTES
-    routes = dict(_routes(store, "work_resolution", RESOLUTION_FIELDS, "work_resolution", MAX_RESOLUTION_BYTES))
+    routes = dict(_routes(queues, "work_resolution", RESOLUTION_FIELDS, "work_resolution", MAX_RESOLUTION_BYTES))
     holders = set()
     for name, decl in routes.items():
         field = decl.fields["holder"]
@@ -128,7 +128,7 @@ def messages(store, item, *, routes=None, required=True, unknown=None):
     """One body per head. Superseded resolutions may lack a current route."""
     if _has_resolution(item):
         if routes is None:
-            routes = resolution_queues(store)
+            routes = resolution_queues(store.queues)
         holder = item["holder"]
         for name, decl in routes.items():
             if decl.fields["holder"].values == (holder,):
@@ -237,7 +237,7 @@ def receipt_routes(project, resolutions, report):
                     if recipient in project.roles:
                         require_wake(project, name, recipient)
         return routes
-    routes = resolution_queues(project.work_items)
+    routes = resolution_queues(project.work_items.queues)
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
     for name in project.roles:
         role = project.config.roles[name]
@@ -247,6 +247,9 @@ def receipt_routes(project, resolutions, report):
             continue
         if name not in by_holder:
             raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
+        consumer = project.config.queue_consumers.get(by_holder[name])
+        if consumer is None or not consumer.matches(project.work_items.queues):
+            raise Denied(f"Configure queue_consumers.{by_holder[name]} for assigned writer {name!r}")
         if not wait_resolutions.authorized(role):
             raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")
     return routes

@@ -43,9 +43,10 @@ Transferred (shipped runtime, authoritative):
 
 - Wait-resolution delivery: [holder queues](configuration.md#work-item-wait-resolution)
   replace progress receipts and the separate proof wake. Admission and dispatch
-  ask the project to prepare queues before sampling. Project refresh still
-  knows the shipped development producer; existing grants, routes and the
-  project subscription select it, not a configurable callback. The host
+  ask the project to prepare queues before sampling. Project refresh binds
+  `[queue_consumers.<holder queue>]` declarations to installed `work_history`
+  evaluators. Grants and project subscriptions only narrow this selection;
+  a delivery queue alone does not enable production. The host
   retains indexed reads, limits, validation, append and restart catch-up.
 
 - Revision persistence: the host appends seeds, transitions and retirement
@@ -315,7 +316,7 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
   Operator reopening requires the expected revision and reason; submitting a
   [request](../examples/development/policies/messages.md#work_open_requests)
   is not success. Preserve role history access and separate reopen grants.
-- `work_item_wait_resolution`: for the same eligible holder and proven wait,
+- `work_item_wait_resolution`: for an eligible holder and selected, proven wait,
   `reopen` (default) records evidence and preserves holder and scope; `manual`
   leaves the item blocked for holder action. A TOML list of unique assigned
   roles selects `reopen` holders independently (`[]` is all `manual`); others

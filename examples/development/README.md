@@ -1947,9 +1947,9 @@ roles is the `wake` list of each declaration; a reply also wakes the author of
 the message it refers to.
 
 To use it in a manually authored config, include the files and add the policy
-part. For a config created by `mizu configure`, omit the two observation
-fragments: its CI observation queues and drivers are already declared and
-including them again is a duplicate-key error.
+part. A config created by `mizu configure` already declares the core queues,
+resolution consumer and CI observation queues and drivers. Replace overlapping
+declarations rather than including them twice (duplicate keys are errors).
 
 ```toml
 include = ["../examples/development/queues.toml", "../examples/development/outcomes.toml",
@@ -1966,7 +1966,10 @@ capabilities = [..., "queues"]
 The declarations name `role:worker` and `role:auditor`; rename them to the
 roles of the deployment.
 
-Wait resolution is project-scoped, not part of the shared daemon config above.
+For automatic wait resolution, keep `[queue_consumers.worker_resolutions]`
+from `queues.toml` alongside the holder and acknowledgement queues. Its
+[installed evaluators](../../docs/configuration.md#work-item-wait-resolution)
+are the deployment's maximum selection; omit the consumer for delivery only.
 Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](work_policy.toml)
 into `project.toml`. Choose `"reopen"` (default), `"manual"` for explicit holder
 transitions, or a list of unique assigned roles to enable reopening only for

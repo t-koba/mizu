@@ -637,8 +637,9 @@ authorized writer.
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
 selects `reopen` (default), `manual`, or a list of unique assigned roles
 (`reopen` for those holders, `manual` for all others). In `reopen` mode, writable projects
-bind `wait_resolutions.prepare` on refresh for eligible writers with a holder
-route. It checks subscribed waits before queue sampling. The host
+bind `wait_resolutions.prepare` only for eligible writers whose holder queue
+has a `[queue_consumers.<queue>]` declaration. Only its selected `work_history`
+evaluators check subscribed waits before queue sampling. The host
 rechecks proof under lock and recovers interrupted notices on restart.
 Under `reopen` this covers proven `code_change` (with
 `published_content_change.reopen`, omitted defaults to `true`),

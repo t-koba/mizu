@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from functools import partial
+from types import MappingProxyType
 
 from mizu import object_waits
+from mizu.kernel.queues import Queue
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
@@ -55,12 +58,6 @@ def writer(role):
 def authorized(role):
     return (writer(role) and 'queue' in role.event_wakes and 'queues' in role.capabilities
             and 'queues' in included(role))
-
-
-def automatic_kinds(settings, holder):
-    if effective_mode(settings, holder) != 'reopen':
-        return ()
-    return ('publication_ci', 'object_resolved', *published_waits.automatic_kinds(settings))
 
 
 def _digest(value):
@@ -146,22 +143,18 @@ def validate_resolution(store, previous, record, *, allow_missing_proof=False):
         raise Denied('Unsupported automatic wait resolution')
 
 
-def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=None):
-    """Return exact local proof, or no resolution; never request CI.
+def _object(store, wait, item, **context):
+    return object_waits.observe(store, wait, item)
 
-    Candidate and receipt discovery reuse the existing bounded CI mechanisms.
-    Ancestry checkers live only for this observation; manifests and exact receipts
-    are still validated per candidate. Discovery is advisory; locked resolution
-    repeats it with a fresh read under the publication lock.
-    """
+
+def _published(store, wait, item, *, published=None, **context):
+    snapshot = published() if published is not None else store.snapshots.get()
+    return published_waits.proof(wait, snapshot)
+
+
+def _publication(store, wait, item, *, receipt_cache=None, receipt_keys=None, **context):
     from mizu import ci_waits
-    wait = waits.stored(store, item['wait'])
-    if wait['kind'] == 'object_resolved':
-        return object_waits.observe(store, wait, item)
-    if wait['kind'] in published_waits.TABLE:
-        snapshot = published() if published is not None else store.snapshots.get()
-        return published_waits.proof(wait, snapshot)
-    if wait['kind'] != 'publication_ci' or not item.get('delivery'):
+    if not item.get('delivery'):
         return None
     wait_distance = store.snapshots._descendant_distance_from(wait['snapshot_id'])
     delivery_distance = store.snapshots._descendant_distance_from(item['delivery']['snapshot_id'])
@@ -186,6 +179,19 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
                 **evidence, 'publication_id': receipt['publication_id'],
                 'receipt_digest': digest(canonical(receipt))}}
     return None
+
+
+# Installed proof functions only. Direct observations validate stored waits
+# independently of subscriptions; preparation supplies the selected subset.
+EVALUATORS = MappingProxyType({'publication_ci': _publication, 'object_resolved': _object,
+                               'code_change': _published, 'snapshot_identity': _published})
+
+
+def observe(store, item, evaluators=EVALUATORS, **context):
+    wait = waits.stored(store, item['wait'])
+    evaluate = evaluators.get(wait['kind'])
+    if evaluate is not None:
+        return evaluate(store, wait, item, **context)
 
 
 def reduce_message(message, predecessor, item_id, ordinal):
@@ -216,16 +222,28 @@ def reduce_message(message, predecessor, item_id, ordinal):
     return record
 
 
-def resolve_locked(store, item_id, expected_rev, actor):
+def _subscribed(settings, holder, evaluators):
+    if effective_mode(settings, holder) != 'reopen':
+        return {}
+    return {k: fn for k, fn in evaluators.items()
+            if k not in published_waits.TABLE or published_waits.subscribed(settings, k, 'reopen')}
+
+
+def _active(store, holder, selection):
+    selected = selection()
+    return selected and _subscribed(store.wait_settings(), holder, selected)
+
+
+def resolve_locked(store, item_id, expected_rev, actor, selection):
     """Recheck subscription and local evidence under the host CAS locks."""
 
     def build(current, previous):
         if current['status'] != 'blocked' or current['holder'] != actor:
             raise Denied('Automatic resolution requires the current held waiter')
-        subscribed = automatic_kinds(store.wait_settings(), actor)
+        subscribed = _active(store, actor, selection)
         if (current.get('wait') or {}).get('kind') not in subscribed:
             raise Denied('Automatic wait reopening is not subscribed')
-        proof = observe(store, current)
+        proof = observe(store, current, subscribed)
         if proof is None:
             raise Denied('Wait has no exact resolution evidence')
         # Bind the logical revision, not a blocked_since projection of legacy history.
@@ -235,53 +253,80 @@ def resolve_locked(store, item_id, expected_rev, actor):
     return store._transition_cas(item_id, expected_rev, build, publication=True)
 
 
-def compile_policy(settings, roles, writable_config):
-    """Apply published defaults and bind eligible writers on writable projects."""
-    published_waits.apply_defaults(settings)
-    if writable_config is None:
-        return {}
-    holders = set(_holders(settings, roles))
-    if not holders:
+@dataclass(frozen=True)
+class Consumer:
+    history: Queue
+    route: Queue
+    ack: Queue
+    evaluators: tuple[str, ...]
+
+    def matches(self, queues):
+        return all(queues.get(q.name) == q for q in (self.history, self.route, self.ack))
+
+    def bind(self, config, settings, roles):
+        holder, = self.route.fields['holder'].values
+        if holder not in roles or not authorized(config.roles[holder]) or not self.matches(config.queues):
+            return None
+        selected = _subscribed(settings, holder, {k: EVALUATORS[k] for k in self.evaluators})
+        if selected:
+            return holder, partial(prepare, self, selected)
+
+
+def parse_consumers(raw, queues):
+    from mizu.work_items import HISTORY_QUEUE
+    if not isinstance(raw, dict):
+        raise ConfigError('queue_consumers must be a table')
+    if not raw:
         return {}
     try:
-        routes = notices.resolution_queues(writable_config)
-    except _UNAVAILABLE:
-        return {}
+        routes = notices.resolution_queues(queues)
+    except (Denied, LimitExceeded) as exc:
+        raise ConfigError(str(exc)) from exc
     result = {}
-    for route in routes.values():
-        holder, = route.fields['holder'].values
-        if holder in holders and authorized(writable_config.roles[holder]):
-            result[holder] = partial(prepare, route, writable_config.queues[route.ack_queue])
+    for name, spec in raw.items():
+        if (name not in routes or not isinstance(spec, dict) or spec.keys() != {'source', 'evaluators'}
+                or spec['source'] != HISTORY_QUEUE or HISTORY_QUEUE not in queues):
+            raise ConfigError(f'Invalid queue_consumers.{name} work-history resolution route')
+        names = spec['evaluators']
+        if (not isinstance(names, list) or not names
+                or any(not isinstance(k, str) or k not in EVALUATORS for k in names)
+                or len(set(names)) != len(names)):
+            raise ConfigError(f'queue_consumers.{name}.evaluators requires unique shipped evaluator names')
+        route = routes[name]
+        result[name] = Consumer(queues[HISTORY_QUEUE], route, queues[route.ack_queue], tuple(names))
     return result
 
 
-def prepare(route, ack, project, role_name, effective, *, role):
-    """Produce holder notices for proven waits; return attempts or None.
-
-    Only CAS attempts consume the budget: pending evidence must not starve
-    later candidates. Effective grants may narrow but never replace project grants.
-    """
+def prepare(consumer, selected, project, role_name, effective, *, role):
+    """Only CAS attempts consume the budget. Recheck all grants under lock."""
     from mizu import ci_waits, work_items
-    if role_name not in project.roles:
-        return None
-    actual = project.config.roles.get(role_name)
-    selected = effective.roles.get(role_name)
-    for grant in (actual, selected, role) if role is not None else (actual, selected):
-        if not authorized(grant) or grant.name != role_name:
-            return None
     store = project.work_items
-    kinds = automatic_kinds(store.wait_settings(), role_name)
-    if not kinds:
+
+    def selection():
+        if (role_name not in project.roles or not consumer.matches(store.queues)
+                or role is not None and (not authorized(role) or role.name != role_name)):
+            return {}
+        for config in (project.config, effective):
+            grant = config.roles.get(role_name)
+            if (not authorized(grant) or grant.name != role_name
+                    or config.queue_consumers.get(consumer.route.name) != consumer
+                    or not consumer.matches(config.queues)):
+                return {}
+        return _subscribed(project.settings, role_name, selected)
+
+    try:
+        evaluators = _active(store, role_name, selection)
+    except _UNAVAILABLE:
         return None
-    for queues in (project.config.queues, effective.queues, store.queues):
-        if queues.get(route.name) != route or queues.get(route.ack_queue) != ack:
-            return None
+    if not evaluators:
+        return None
+    kinds = tuple(evaluators)
     limit = effective.limits.work_items_prompt
     work_items.validate_open_limit(limit)
     try:
         candidates = store.current_items(statuses=('blocked',), wait_kinds=kinds,
                                          holder=role_name, include_blocked_since=True)
-        receipt_keys = ci_waits._receipt_keys(store)
+        receipt_keys = ci_waits._receipt_keys(store) if 'publication_ci' in kinds else None
     except _UNAVAILABLE:
         return None
     attempts = 0
@@ -295,12 +340,12 @@ def prepare(route, ack, project, role_name, effective, *, role):
                 or (item.get('wait') or {}).get('kind') not in kinds):
             continue
         try:
-            proof = observe(store, item, receipt_cache=receipt_cache, receipt_keys=receipt_keys,
+            proof = observe(store, item, evaluators, receipt_cache=receipt_cache, receipt_keys=receipt_keys,
                             published=published)
             if proof is None:
                 continue
             attempts += 1
-            resolve_locked(store, item['id'], item['rev'], role_name)
+            resolve_locked(store, item['id'], item['rev'], role_name, selection)
         except _UNAVAILABLE:
             continue
     return attempts

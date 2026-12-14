@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import wait_resolutions
+from mizu_development import published_waits, wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -168,8 +168,13 @@ class ProjectSettings:
             roles, verify, recorded_batches, lineage_target = check_project_settings(settings)
             if not roles or any(role not in self.config.roles for role in roles):
                 raise ConfigError("Project roles must refer to configured roles")
-            self._queue_preparers = wait_resolutions.compile_policy(
-                settings, roles, None if self._settings_read_only else self.config)
+            published_waits.apply_defaults(settings)
+            if not self._settings_read_only:
+                for consumer in self.config.queue_consumers.values():
+                    binding = consumer.bind(self.config, settings, roles)
+                    if binding is not None:
+                        holder, prepare = binding
+                        self._queue_preparers[holder] = prepare
         except ConfigError:
             self._clear_settings()
             raise

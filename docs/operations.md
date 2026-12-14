@@ -535,8 +535,12 @@ complete the following check before restarting.
 
 ### Wait-resolution delivery upgrade
 
-With writers paused, stopped and backed up, copy the `worker_resolutions`
-and `resolution_acks` declarations from `config/config.example.toml`. Adapt
+With writers paused, stopped and backed up, install the `work_history`,
+`worker_resolutions` and `resolution_acks` queues from `config/config.example.toml`.
+For automatic reopening also copy `[queue_consumers.worker_resolutions]` into
+`config.toml`, even when the queues already exist. Clone the consumer with each
+holder route, naming its destination queue. Do not rewrite active waits,
+baselines or receipt pins. Adapt
 [the grants and route](configuration.md#work-item-wait-resolution) for each
 assigned work-order writer. Preview checks the `reopen` requirements even
 without current proofs. `manual` skips automation but existing held proofs

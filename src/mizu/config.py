@@ -417,7 +417,7 @@ ROOT_KEYS = frozenset({
     "selectors", "include", "workspace_cache",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "ci_requests", "publication_evidence", "publication",
-    "project_import", "doctor", "completion_evidence", "queues", "drivers", "smoke_ownership", "persistent"})
+    "project_import", "doctor", "completion_evidence", "queues", "queue_consumers", "drivers", "smoke_ownership", "persistent"})
 
 
 def _load_merged(top: Path) -> tuple[dict, tuple[Path, ...]]:
@@ -1593,6 +1593,8 @@ class Config:
     record_kinds: dict = dataclasses.field(default_factory=dict)
     #: Kernel message queues declared by the deployment (docs/kernel.md).
     queues: dict = dataclasses.field(default_factory=dict)
+    #: Installed userland producers keyed by destination queue.
+    queue_consumers: Mapping = dataclasses.field(default_factory=dict)
     #: Kernel persistent directory declarations (docs/kernel.md).
     persistent: Mapping = dataclasses.field(default_factory=dict)
     #: Kernel observation drivers declared by the deployment (docs/kernel.md).
@@ -2294,6 +2296,7 @@ def load(file: Path) -> Config:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
+    from mizu_development.wait_resolutions import parse_consumers
     queues = _kernel_queues(data.get("queues", {}))
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
@@ -2337,6 +2340,7 @@ def load(file: Path) -> Config:
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
                   workspace_cache=workspace_cache_policy(data.get("workspace_cache", {})), record_kinds=kinds,
                   queues=queues,
+                  queue_consumers=parse_consumers(data.get("queue_consumers", {}), queues),
                   persistent=persistent,
                   drivers=drivers,
                   smoke_ownership=_smoke_ownership(data.get("smoke_ownership", {})),

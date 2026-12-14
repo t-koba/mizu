@@ -315,8 +315,9 @@ class ResolutionNoticeTests(unittest.TestCase):
         return store.transition(subj["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
 
     def auto_resolve(self, store, blocked):
-        from mizu_development.wait_resolutions import resolve_locked
-        return resolve_locked(store, blocked["id"], blocked["rev"], blocked["holder"])
+        from mizu_development.wait_resolutions import EVALUATORS, resolve_locked
+        return resolve_locked(store, blocked["id"], blocked["rev"], blocked["holder"],
+                                  lambda: EVALUATORS)
 
     def test_publish_and_deterministic_helper(self):
         store = self.make_store(self.res_queues())

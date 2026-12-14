@@ -178,6 +178,11 @@ rev = {type = "integer", required = true}
 work_resolution = {type = "string", max = 8192, required = true}
 holder = {type = "string", values = ["worker"], required = true}
 
+# Omit this consumer for delivery only. Project flags may narrow these evaluators.
+[queue_consumers.worker_resolutions]
+source = "work_history"
+evaluators = ["publication_ci", "object_resolved", "code_change", "snapshot_identity"]
+
 [queues.resolution_acks]
 write = ["host"]
 read = ["host"]

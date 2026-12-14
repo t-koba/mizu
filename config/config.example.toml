@@ -162,7 +162,6 @@ delivery = {type = "string", max = 1024}
 # A transition carries its same-revision wait as canonical JSON.
 wait = {type = "string", max = 32768}
 
-# Wait-resolution notices: only the holder's own open resolution heads wake worker.
 [queues.work_history]   # immutable work-item history; the live authority
 write = ["host"]
 read = ["host"]
@@ -174,6 +173,7 @@ item = {type = "string", max = 35, required = true}
 ordinal = {type = "integer", min = 1, max = 257, required = true}
 record = {type = "string", max = 131593, required = true}
 
+# Wait-resolution notices: only the holder's own open resolution heads wake worker.
 [queues.worker_resolutions]
 write = ["host"]
 read = ["host", "role:worker"]
@@ -188,6 +188,11 @@ item = {type = "string", max = 35, required = true}
 rev = {type = "integer", required = true}
 work_resolution = {type = "string", max = 8192, required = true}
 holder = {type = "string", values = ["worker"], required = true}
+
+# Omit this consumer for delivery only. Project flags may narrow these evaluators.
+[queue_consumers.worker_resolutions]
+source = "work_history"
+evaluators = ["publication_ci", "object_resolved", "code_change", "snapshot_identity"]
 
 [queues.resolution_acks]
 write = ["host"]

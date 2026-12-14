@@ -324,9 +324,16 @@ class ReceiptTests(Fixture):
 
     def test_resolution_wake_requires_queues_section_manual(self):
         self.resolutions(1)
+        config = self.file.read_text()
+        start = config.index("[queue_consumers.worker_resolutions]")
+        config = config[:start] + config[config.index("[queues.resolution_acks]"):]
+        self.file.write_text(config)
+        before = self.tree()
+        for mode in ((), ("--apply",)):
+            self.cli("--resolutions", *mode, error="queue_consumers.worker_resolutions")
+        self.assertEqual(self.tree(), before)
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
-        config = self.file.read_text()
         self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
         before = self.tree()
         self.cli("--resolutions", error="queue wake")
