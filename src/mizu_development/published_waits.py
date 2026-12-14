@@ -19,7 +19,7 @@ TABLE = MappingProxyType({
 })
 ACTIONS = frozenset({"register", "reopen", "sole_writer_actionable"})
 PROJECT_KEYS = frozenset(spec.setting for spec in TABLE.values())
-TOOL_HELP = ", ".join(f"{kind} for a different published snapshot {spec.field}"
+TOOL_HELP = ", ".join(f"{kind} for {spec.field}"
                       for kind, spec in TABLE.items())
 
 
