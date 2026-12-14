@@ -477,52 +477,6 @@ def diagnose(wait, data):
     return result
 
 
-def ci_request_state_for_receipt(store, publication_id, sha, *, policy=None) -> dict:
-    """Bounded read-only exact-receipt request state; fail-closed unknown.
-
-    One shared helper for the transition response, the opening projection
-    and receipt-bound status diagnostics (Stage-5 driver reusable). It
-    matches the exact ``publication_id`` and SHA over validated local
-    ``CiRequests`` records only: no ``daily()`` scan, no adapter/network
-    call, no dispatch, no lock, no index creation/retirement, no remote
-    inference. Invalid, incomplete or not safely establishable evidence
-    reports ``unknown``, never ``not_requested``. See
-    ``CiRequests.exact_request_state`` for the schema, trust and bounds.
-
-    The caller supplies the configured ``CiRequestEvidence`` policy
-    (``context.config.ci_requests``); the lookup stays read-only and fail
-    closed. Missing policy returns ``unknown``. Pending or invalid reservation
-    journals, invalid retirement journals, or retirement naming this receipt
-    never report ``not_requested``.
-    """
-    try:
-        if policy is None:
-            return {"state": "unknown", "request_ids": [], "truncated": False}
-        from .ci_requests import CiRequests
-        requests = CiRequests(store.root, policy)
-        return requests.exact_request_state(publication_id, sha)
-    except Exception:
-        return {"state": "unknown", "request_ids": [], "truncated": False}
-
-
-def wait_ci_request_state(store, wait, *, policy=None) -> dict | None:
-    """Exact request state for a receipt-pinned ``kind=ci`` wait, else None.
-
-    Returns None for non-``ci`` waits so callers decorate only matching CI
-    waits. Any invalid wait shape or unreadable evidence reports ``unknown``
-    (never ``not_requested``) without raising, writing or calling the
-    adapter. The caller supplies the configured ``CiRequestEvidence``
-    policy; missing policy returns ``unknown`` and the lookup stays read-only.
-    """
-    try:
-        if not isinstance(wait, dict) or wait.get("kind") != "ci":
-            return None
-        return ci_request_state_for_receipt(
-            store, wait.get("publication_id"), wait.get("sha"), policy=policy)
-    except Exception:
-        return {"state": "unknown", "request_ids": [], "truncated": False}
-
-
 def status_diagnostics(store, role, publication, data, *, policy=None):
     """Read-only, holder-only bounded projection using this status response.
 
@@ -543,14 +497,9 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
     if not selected:
         return None
     rows = parse_status_checks(data)
-    try:
-        request_state = ci_request_state_for_receipt(
-            store, publication["publication_id"], publication["published_sha"], policy=policy)
-    except Exception:
-        request_state = {"state": "unknown", "request_ids": [], "truncated": False}
-    if (not isinstance(request_state, dict) or request_state.get("state") not in
-            {"not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}):
-        request_state = {"state": "unknown", "request_ids": [], "truncated": False}
+    from mizu_development import work_rows
+    request_state = work_rows.request_state(
+        store, publication["publication_id"], publication["published_sha"], policy)
     return {"items": [{"work_item": item["id"], "rev": item["rev"],
                        "checks": diagnose(item["wait"], data),
                        **({"acknowledgement": "corrupt"}

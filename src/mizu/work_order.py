@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, now, safe_read, write_json
-from mizu_development import open_pages
+from mizu_development import open_pages, work_rows
 from mizu_development.creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
@@ -262,15 +262,8 @@ def _capture_opening(context) -> dict:
                 or not isinstance(open_work_items.get("items"), list)
                 or not isinstance(open_work_items.get("total"), int)):
             raise Denied("Invalid open-work page")
-        # Decorate the visible exact request fact before the generation is
-        # computed, so a request-state change is a semantic input change.
-        # The same decorated page feeds the prompt and the hash.
-        from .unit_prompts import _decorate_open_ci_request_state
-        open_work_items = _decorate_open_ci_request_state(context, open_work_items)
-        if (not isinstance(open_work_items, dict)
-                or not isinstance(open_work_items.get("items"), list)
-                or not isinstance(open_work_items.get("total"), int)):
-            raise Denied("Invalid open-work page")
+        open_work_items = work_rows.decorate_open(
+            open_work_items, project.work_items, config, context.role.name)
         raw_ready = project.work_items.page_ready(limit=limit_open, role_name=context.role.name)
         if (not isinstance(raw_ready, dict)
                 or not isinstance(raw_ready.get("signature"), str)
@@ -370,12 +363,8 @@ def _fresh_generation_for_role(project, role) -> str:
     goal_digest = _digest(goal.encode("utf-8"))
     limit_open = project.config.limits.work_items_prompt
     open_work_items, order_inventory = project.work_items.page_open_for_order(limit=limit_open)
-    # Match the unit-opening capture: the visible exact request fact is part
-    # of the semantic inputs, using the configured policy.
-    from types import SimpleNamespace as _SimpleNamespace
-    from .unit_prompts import _decorate_open_ci_request_state as _decorate
-    _ctx = _SimpleNamespace(role=role, project=project, config=project.config)
-    open_work_items = _decorate(_ctx, open_work_items)
+    open_work_items = work_rows.decorate_open(
+        open_work_items, project.work_items, project.config, role.name)
     raw_ready = project.work_items.page_ready(limit=limit_open, role_name=role.name)
     ready_signature = raw_ready["signature"]
     ready_work = open_pages.ready_work_projection(raw_ready)

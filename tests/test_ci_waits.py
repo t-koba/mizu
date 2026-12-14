@@ -18,7 +18,7 @@ from support import history_write_json as write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
-from mizu_development import waits
+from mizu_development import waits, work_rows
 from mizu.distribution import public_source_identity
 from mizu.runtime import (Context, Engine, _role_events_due,
                           poll_project_vcs, refresh_poll_state, should_run)
@@ -3297,7 +3297,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             "wait": self.wait if wait is None else wait})
 
     def test_missing_policy_fails_closed(self):
-        self.assertEqual(ci_waits.wait_ci_request_state(self.store, self.wait),
+        self.assertEqual(work_rows.request_state(self.store, self.publication.id, SHA),
                          {"state": "unknown", "request_ids": [], "truncated": False})
 
     def test_transition_no_request_reports_not_requested_without_persisting(self):
@@ -3362,20 +3362,17 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(self.store.get(seed2["id"]), direct)
 
     def test_opening_decorates_only_holder_matching_preserving_pagination(self):
-        from mizu.unit_prompts import _decorate_open_ci_request_state
-        from unittest.mock import Mock
         identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
         mine = self.block(key="mine")
         foreign = self.block(key="foreign", actor="editor", wait={**self.wait, "checks": ["private"]})
-        ctx = Mock()
-        ctx.role.name = "worker"
-        ctx.project = self.project
-        ctx.config = self.config
         page = self.store.page_open(limit=25)
         total, truncated, overflow, cursor = (page["total"], page["truncated"], page["overflow_count"], page["cursor"])
         order = [row["id"] for row in page["items"]]
         before = canonical(page).decode()
-        decorated = _decorate_open_ci_request_state(ctx, page)
+        with patch.object(work_rows, "request_state") as lookup:
+            self.assertIs(work_rows.decorate_open(page, self.store, self.config, "other"), page)
+            lookup.assert_not_called()
+        decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
         self.assertEqual([row["id"] for row in decorated["items"]], order)
         self.assertEqual((decorated["total"], decorated["truncated"], decorated["overflow_count"], decorated["cursor"]),
                          (total, truncated, overflow, cursor))
@@ -3387,25 +3384,15 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                          {"state": "unresolved", "request_ids": [identity], "truncated": False})
         self.assertNotIn("ci_request_state", by_id[foreign["id"]])
         # Other holder sees their own wait, not mine.
-        ctx2 = Mock()
-        ctx2.role.name = "editor"
-        ctx2.project = self.project
-        ctx2.config = self.config
-        decorated2 = _decorate_open_ci_request_state(ctx2, page)
+        decorated2 = work_rows.decorate_open(page, self.store, self.config, "editor")
         by_id2 = {row["id"]: row for row in decorated2["items"]}
         self.assertIn("ci_request_state", by_id2[foreign["id"]])
         self.assertNotIn("ci_request_state", by_id2[mine["id"]])
 
     def test_opening_no_request_and_unknown(self):
-        from mizu.unit_prompts import _decorate_open_ci_request_state
-        from unittest.mock import Mock
         mine = self.block(key="mine2")
-        ctx = Mock()
-        ctx.role.name = "worker"
-        ctx.project = self.project
-        ctx.config = self.config
         page = self.store.page_open(limit=25)
-        decorated = _decorate_open_ci_request_state(ctx, page)
+        decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
         by_id = {row["id"]: row for row in decorated["items"]}
         self.assertEqual(by_id[mine["id"]]["ci_request_state"],
                          {"state": "not_requested", "request_ids": [], "truncated": False})
@@ -3418,7 +3405,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         bad = json.loads(path.read_text())
         bad["sha"] = "c" * 40
         path.write_text(json.dumps(bad))
-        decorated2 = _decorate_open_ci_request_state(ctx, self.store.page_open(limit=25))
+        decorated2 = work_rows.decorate_open(self.store.page_open(limit=25), self.store, self.config, "worker")
         by_id2 = {row["id"]: row for row in decorated2["items"]}
         self.assertEqual(by_id2[mine["id"]]["ci_request_state"]["state"], "unknown")
 
@@ -3484,8 +3471,6 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         return identity, marker
 
     def test_reservation_pending_never_not_requested_on_all_surfaces(self):
-        from unittest.mock import Mock
-        from mizu.unit_prompts import _decorate_open_ci_request_state
         # No markers, only a pending reservation: all surfaces report unknown, never not_requested.
         _, marker = self._marker_for(self.publication.id, SHA, ("unit",))
         self._write_reserve(self.publication.id, SHA, [marker])
@@ -3499,12 +3484,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                             / f"{self.publication.id}.reserve.json")
             self.assertTrue(reserve_path.exists())
             # Opening decorates with unknown, preserving pagination.
-            ctx = Mock()
-            ctx.role.name = "worker"
-            ctx.project = self.project
-            ctx.config = self.config
             page = self.store.page_open(limit=25)
-            decorated = _decorate_open_ci_request_state(ctx, page)
+            decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
             by_id = {row["id"]: row for row in decorated["items"]}
             # The blocked item is decorated; others without CI waits are untouched.
             self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unknown")
@@ -3574,10 +3555,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_configured_limit_is_used_on_all_surfaces(self):
         import dataclasses
-        from unittest.mock import Mock
         from mizu.ci_requests import CiRequests
         from mizu.config import CiRequestEvidence
-        from mizu.unit_prompts import _decorate_open_ci_request_state
         pub, sha = self.publication.id, SHA
         first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
         second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
@@ -3585,13 +3564,11 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         request_store.mark_dispatch(first, m1)
         request_store.mark_dispatch(second, m2)
         # Default policy sees both entries as unresolved.
-        from mizu import ci_waits as _ciw
-        exact_wait = {"kind": "ci", "publication_id": pub, "sha": sha}
-        default_state = _ciw.wait_ci_request_state(self.store, exact_wait, policy=self.config.ci_requests)
+        default_state = work_rows.request_state(self.store, pub, sha, self.config.ci_requests)
         self.assertEqual(default_state["state"], "unresolved")
         # Tight configured limit cannot describe the two-entry index, so every surface reports unknown.
         tight_policy = CiRequestEvidence(record_limit=1, name_processing_limit=10000)
-        tight_state = _ciw.wait_ci_request_state(self.store, exact_wait, policy=tight_policy)
+        tight_state = work_rows.request_state(self.store, pub, sha, tight_policy)
         self.assertEqual(tight_state["state"], "unknown")
         tight_config = dataclasses.replace(self.config, ci_requests=tight_policy)
         # Transition with tight config.
@@ -3600,12 +3577,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             item = self._block(seed["id"], config=tight_config)
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         # Opening with tight config.
-        ctx2 = Mock()
-        ctx2.role.name = "worker"
-        ctx2.project = self.project
-        ctx2.config = tight_config
         page = self.store.page_open(limit=25)
-        decorated = _decorate_open_ci_request_state(ctx2, page)
+        decorated = work_rows.decorate_open(page, self.store, tight_config, "worker")
         by_id = {row["id"]: row for row in decorated["items"]}
         self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unknown")
         # Exact status with tight config.
@@ -3614,8 +3587,6 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
 
     def test_row_size_preserves_state_with_reduced_previews_then_omitted_ids(self):
-        from unittest.mock import Mock
-        from mizu.unit_prompts import _decorate_open_ci_request_state, _shrink_open_row_for_state
         from mizu_development.work_rows import MAX_ROW_BYTES
         from mizu.fs import canonical
         # Build a holder row with large previews near the byte cap.
@@ -3626,12 +3597,8 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         # Create many matching requests so the full state is large (eight ids).
         for attempt in range(1, 10):
             self._dispatch_marker(self.publication.id, SHA, ("unit",), attempt=attempt)
-        ctx = Mock()
-        ctx.role.name = "worker"
-        ctx.project = self.project
-        ctx.config = self.config
         page = self.store.page_open(limit=25)
-        decorated = _decorate_open_ci_request_state(ctx, page)
+        decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
         by_id = {row["id"]: row for row in decorated["items"]}
         row = by_id[blocked["id"]]
         self.assertIn("ci_request_state", row)
@@ -3645,12 +3612,12 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         # Force the state to overflow a near-cap row with only a tiny preview:
         # shorten the preview first, then omit IDs while preserving the state.
         holder_row = {"description_preview": "x", "description_truncated": False,
-                      "padding": ""}
+                      "padding": "", "holder": "worker", "wait": blocked["wait"]}
         target = MAX_ROW_BYTES - 80
         holder_row["padding"] = "x" * (target - len(canonical(holder_row)))
         self.assertEqual(len(canonical(holder_row)), target)
-        full_state = {"state": "unresolved", "request_ids": ["f" * 64] * 8, "truncated": False}
-        fitted = _shrink_open_row_for_state(holder_row, full_state)
+        fitted = work_rows.decorate_open(
+            {"items": [holder_row]}, self.store, self.config, "worker")["items"][0]
         self.assertEqual(fitted["ci_request_state"],
                          {"state": "unresolved", "request_ids": [], "truncated": True})
         self.assertTrue(fitted["description_truncated"])

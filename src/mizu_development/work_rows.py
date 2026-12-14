@@ -2,7 +2,7 @@
 import datetime as dt
 
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, now, text_preview
+from mizu.fs import DIGEST, canonical, now, text_preview
 from . import completion, lifecycle, waits
 
 MAX_ROW_BYTES = 8192
@@ -53,6 +53,57 @@ def fit_previews(row, *, margin=0):
             row[key], row[field + "_truncated"] = text_preview(value, max(0, keep))
             size = len(canonical(row))
     return size <= MAX_ROW_BYTES
+
+
+def request_state(store, publication_id, sha, policy=None):
+    """One exact local receipt lookup; uncertainty never implies no dispatch."""
+    from mizu.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
+
+    unknown = {"state": "unknown", "request_ids": [], "truncated": False}
+    if policy is None:
+        return unknown
+    try:
+        state = CiRequests(store.root, policy).exact_request_state(publication_id, sha)
+        ids = state["request_ids"]
+        if (set(state) != set(unknown) or state["state"] not in {
+                "not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}
+                or not isinstance(ids, list) or len(ids) > MAX_EXACT_REQUEST_IDS
+                or not all(DIGEST.fullmatch(value) for value in ids)
+                or type(state["truncated"]) is not bool):
+            state = unknown
+    except Exception:
+        state = unknown
+    return state
+
+
+def with_request_state(record, store, config):
+    """Copy only CI waits, adding bounded local evidence, never persisted state."""
+    wait = record.get("wait")
+    if not isinstance(wait, dict) or wait.get("kind") != "ci":
+        return record
+    state = request_state(store, wait.get("publication_id"), wait.get("sha"),
+                          getattr(config, "ci_requests", None))
+    return {**record, "ci_request_state": state}
+
+
+def decorate_open(page, store, config, holder):
+    """Only the holder sees request evidence in the prompt and order hash."""
+    items = None
+    for index, row in enumerate(page["items"]):
+        if row.get("holder") != holder:
+            continue
+        candidate = with_request_state(row, store, config)
+        if candidate is row:
+            continue
+        if not fit_previews(candidate, margin=32):
+            state = candidate["ci_request_state"]
+            candidate["ci_request_state"] = {**state, "request_ids": [], "truncated": True}
+            if not state["request_ids"] or not fit_previews(candidate, margin=32):
+                raise LimitExceeded("Decorated work-item row exceeds byte bound")
+        if items is None:
+            items = page["items"].copy()
+        items[index] = candidate
+    return page if items is None else {**page, "items": items}
 
 
 def open_row(item: dict, view: dict, *, wait_liveness=None) -> tuple:

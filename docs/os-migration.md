@@ -96,8 +96,11 @@ Wait grammar, registration, validation and readiness (transferred):
 - `mizu_development.work_rows` builds bounded by-ID projections and open
   and closed rows from supplied records and hold starts. It owns ordering
   keys, hold age and preview clipping. Terminal notices reuse the closed
-  row; CI prompt decoration shares the open row's preview budget and
-  shortening order. None of these projections reads storage.
+  row. These builders read no storage. A separate decoration step in the
+  same module reads exact local CI request evidence for transition replies
+  and holder-matching opening rows, never calling an adapter or writing
+  diagnostics. Opening and work-order review use the same bounded rows,
+  shortening previews before omitting request IDs.
   `mizu_development.open_pages` projects ready rows and blocked diagnostics,
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. Opening capture, work-order review and tool reads
