@@ -2,6 +2,8 @@
 import io
 import json
 import os
+import subprocess
+import sys
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
@@ -443,6 +445,15 @@ class StorageReclaimTests(Fixture):
                 reclaim(self.project, apply=True)
 
     def test_oversized_snapshot_metadata_stops_before_reading_full_field(self):
+        # tracemalloc counts the entire process, including other tests' threads
+        # and finalizers. Measure both scans together in a fresh interpreter.
+        child = subprocess.run(
+            [sys.executable, "-EB", "-m", "unittest", "-q",
+             "test_storage_audit.StorageReclaimTests._check_oversized_metadata"],
+            cwd=Path(__file__).parent, capture_output=True, text=True)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+    def _check_oversized_metadata(self):
         path = self.project.root / "snapshots" / ("a" * 64 + ".json")
         # Do not allocate the oversized fixture in the test either.
         with path.open("wb") as stream:
@@ -479,11 +490,7 @@ class StorageReclaimTests(Fixture):
                     read_bytes.append(wrapped.total)
             return safe_read_stream(root, name, maximum, count)
 
-        already_tracing = tracemalloc.is_tracing()
-        if not already_tracing:
-            tracemalloc.start()
-        baseline, _ = tracemalloc.get_traced_memory()
-        tracemalloc.reset_peak()
+        tracemalloc.start()
         try:
             with mock.patch("mizu.snapshot.safe_read_stream", side_effect=tracked):
                 self.assertEqual(audit(self.project)["snapshots"]["skipped"], 1)
@@ -491,9 +498,8 @@ class StorageReclaimTests(Fixture):
                 result = _automatic_snapshot_gc(self.project, 2_000_000_000)
             _, peak = tracemalloc.get_traced_memory()
         finally:
-            if not already_tracing:
-                tracemalloc.stop()
-        self.assertLess(peak - baseline, 4 * _AUDIT_JSON_BYTES)
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * _AUDIT_JSON_BYTES)
         self.assertEqual(result["status"], "refused", result)
         self.assertTrue(path.exists())
         self.assertTrue(read_bytes)
