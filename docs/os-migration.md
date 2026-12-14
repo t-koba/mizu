@@ -93,7 +93,19 @@ Wait grammar, registration, validation and readiness (transferred):
 
 The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not
-replaceable by configuration. Lifecycle and completion remain native.
+replaceable by configuration.
+
+Delivery and completion evidence (transferred):
+
+- `mizu_development.completion` selects the actor's contract for new requests,
+  constructs delivery bindings and completion evidence under the host's locks,
+  and validates recorded contracts independently of current settings. Replay
+  checks exact snapshot or retained receipt proof even on status projections;
+  holder attestations do not rely on inherited deliveries. Legacy records
+  without an explicit policy retain the verified-snapshot contract.
+- `WorkItems` retains lifecycle, record layout, history, locking and CAS. The
+  host supplies snapshot and receipt reads and effective verification callbacks.
+  The shipped policy is release-linked, not loaded from a managed workspace.
 
 ## Why
 
@@ -217,7 +229,7 @@ cutover.
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
-| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, completion_evidence and completion_* modules, ready-work projection |
+| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
 | 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |

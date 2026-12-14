@@ -219,7 +219,8 @@ minimum and 31-day maximum repetition interval. Lower-threshold slices are
 explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 `pi_durable.py` uses magnitude 1 for attempt identity; selected work-item
 slices use magnitude 1 for positive revisions, schema versions, nonempty
-fields and positive page sizes, including history ordinals in `work_items.py`
+fields and positive page sizes, including history ordinals in `work_items.py`,
+delivery and receipt schemas in `mizu_development/completion.py`
 and the timestamp check in `mizu_development/wait_resolutions.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
 The operator-owned example `ci_costs_driver.py` keeps its five join-conflict
@@ -347,7 +348,7 @@ DECLARATIONS = {
             '65536', 'safety',
             'MCP proxy / transient socket-read allocation bound; MAX_FRAME independently caps the full reply'),
     },
-    'completion_evidence.py': {
+    '../mizu_development/completion.py': {
         'MAX_EVIDENCE_BYTES': (
             '65536', 'safety',
             'completion evidence / bound inline attestation JSON before canonical validation'),
@@ -2781,9 +2782,9 @@ COMPARISON_BOUND_ARGUMENTS = {
         'work items / cap caller-supplied idempotency key before canonical hashing'),
     ('work_items.py', 'WorkItems._create_id', 0, 0): (
         '1', 'format', 'work-item create key / the caller-supplied idempotency key is nonempty'),
-    ('work_items.py', 'WorkItems._validate_delivery', 1, 0): (
+    ('../mizu_development/completion.py', 'validate_delivery', 1, 0): (
         '1', 'format', 'work-item delivery / require the exact persisted delivery schema'),
-    ('work_items.py', 'WorkItems._retained_verification', 1, 0): (
+    ('../mizu_development/completion.py', 'validate_retained', 1, 0): (
         '2', 'format', 'retained acceptance evidence / schema two carries its publication binding'),
     ('work_items.py', 'WorkItems._validate_transition', 1, 0): (
         '1', 'format', 'work-item transition / revision-one predecessor is the immutable seed'),
@@ -3822,7 +3823,8 @@ def no_defaults(limit, /, count, *, size):
                     inventory(tree, EXTRA_CANDIDATES.get(filename, ()),
                               SYMBOLIC_BOUNDS.get(filename)),
                     {name: entry[0] for name, entry in declarations.items()})
-                if filename in ('work_items.py', '../mizu_development/wait_resolutions.py'):
+                if filename in ('work_items.py', '../mizu_development/completion.py',
+                                '../mizu_development/wait_resolutions.py'):
                     expected = {(scope, argument, occurrence): entry[0]
                                 for (file, scope, argument, occurrence), entry
                                 in COMPARISON_BOUND_ARGUMENTS.items() if file == filename}

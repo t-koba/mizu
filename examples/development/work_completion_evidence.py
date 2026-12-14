@@ -1,9 +1,9 @@
 """Development-userland work-completion evidence format.
 
 Replay-only copy of the versioned inline completion contract used by
-``work_view.py``. It mirrors ``src/mizu/completion_evidence.py`` semantics
+``work_view.py``. It mirrors ``src/mizu_development/completion.py`` semantics
 for the development replay path; the runtime and cutover paths keep using
-``mizu.completion_evidence`` unchanged. This module depends only on the
+``mizu_development.completion``. This module depends only on the
 standard library so development replay owns its validation.
 """
 from __future__ import annotations

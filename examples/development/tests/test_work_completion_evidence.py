@@ -1,4 +1,4 @@
-"""Bounded acceptance/refusal and kernel-parity cover for completion evidence."""
+"""Bounded acceptance/refusal and runtime-parity cover for completion evidence."""
 import hashlib
 import sys
 from pathlib import Path
@@ -11,17 +11,9 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from convert_work import ConversionError
 
-from mizu.completion_evidence import (
-    HOLDER_ATTESTATION as KERNEL_HOLDER_ATTESTATION,
-    MAX_EVIDENCE_BYTES as KERNEL_MAX_EVIDENCE_BYTES,
-    MAX_EVIDENCE_DEPTH as KERNEL_MAX_EVIDENCE_DEPTH,
-    POLICIES as KERNEL_POLICIES,
-    VERIFIED_SNAPSHOT as KERNEL_VERIFIED_SNAPSHOT,
-    recorded_policy as kernel_recorded_policy,
-    validate_attestation as kernel_validate_attestation,
-)
+from mizu_development import completion
 from mizu.errors import Denied
-from mizu.fs import canonical as kernel_canonical
+from mizu.fs import canonical as runtime_canonical
 
 
 def _result(call):
@@ -71,24 +63,24 @@ class PolicyTests(unittest.TestCase):
 
 
 class KernelParityTests(unittest.TestCase):
-    def assert_same_result(self, userland_call, kernel_call):
-        self.assertEqual(_result(userland_call), _result(kernel_call))
+    def assert_same_result(self, userland_call, runtime_call):
+        self.assertEqual(_result(userland_call), _result(runtime_call))
 
     def test_policy_names_defaults_and_refusals_match(self):
-        self.assertEqual(userland.VERIFIED_SNAPSHOT, KERNEL_VERIFIED_SNAPSHOT)
-        self.assertEqual(userland.HOLDER_ATTESTATION, KERNEL_HOLDER_ATTESTATION)
-        self.assertEqual(userland.POLICIES, KERNEL_POLICIES)
+        self.assertEqual(userland.VERIFIED_SNAPSHOT, completion.VERIFIED_SNAPSHOT)
+        self.assertEqual(userland.HOLDER_ATTESTATION, completion.HOLDER_ATTESTATION)
+        self.assertEqual(userland.POLICIES, completion.POLICIES)
         for record in ({}, {"completion_policy": userland.VERIFIED_SNAPSHOT},
                        {"completion_policy": userland.HOLDER_ATTESTATION},
                        {"completion_policy": "unknown"}, {"completion_policy": None}):
             with self.subTest(record=record):
                 self.assert_same_result(
                     lambda: userland.recorded_policy(record),
-                    lambda: kernel_recorded_policy(record))
+                    lambda: completion.recorded_policy(record))
 
     def test_attestation_acceptance_refusal_and_boundaries_match(self):
-        self.assertEqual(userland.MAX_EVIDENCE_BYTES, KERNEL_MAX_EVIDENCE_BYTES)
-        self.assertEqual(userland.MAX_EVIDENCE_DEPTH, KERNEL_MAX_EVIDENCE_DEPTH)
+        self.assertEqual(userland.MAX_EVIDENCE_BYTES, completion.MAX_EVIDENCE_BYTES)
+        self.assertEqual(userland.MAX_EVIDENCE_DEPTH, completion.MAX_EVIDENCE_DEPTH)
 
         nested_ok = None
         for _ in range(userland.MAX_EVIDENCE_DEPTH - 1):
@@ -111,15 +103,15 @@ class KernelParityTests(unittest.TestCase):
         ]
         for evidence in accepted:
             with self.subTest(evidence=repr(evidence)[:80]):
-                self.assertEqual(userland.canonical(evidence), kernel_canonical(evidence))
+                self.assertEqual(userland.canonical(evidence), runtime_canonical(evidence))
         for evidence in accepted + refused:
             with self.subTest(evidence=repr(evidence)[:80]):
                 self.assert_same_result(
                     lambda: userland.validate_attestation(evidence),
-                    lambda: kernel_validate_attestation(evidence))
+                    lambda: completion.validate_attestation(evidence))
         self.assert_same_result(
             lambda: userland.validate_attestation({"statement": "ok"}, maximum_bytes=1),
-            lambda: kernel_validate_attestation({"statement": "ok"}, maximum_bytes=1))
+            lambda: completion.validate_attestation({"statement": "ok"}, maximum_bytes=1))
 
 
 class AttestationTests(unittest.TestCase):

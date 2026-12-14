@@ -575,7 +575,7 @@ class SmokeRetentionScanConfigTests(Fixture):
 
 class CompletionEvidenceConfigTests(Fixture):
     def test_omission_and_role_override(self):
-        from mizu.completion_evidence import VERIFIED_SNAPSHOT, HOLDER_ATTESTATION
+        from mizu_development.completion import VERIFIED_SNAPSHOT, HOLDER_ATTESTATION
         base = re.sub(r'(?ms)^\[completion_evidence\].*?(?=^\[(?!completion_evidence\.)|\Z)', '', self.file.read_text())
         self.file.write_text(base)
         policy = load(self.file).completion_evidence

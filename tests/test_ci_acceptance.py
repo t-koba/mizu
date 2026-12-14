@@ -14,6 +14,7 @@ from mizu.fs import canonical, digest
 from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
 from mizu.publication import Publication
+from mizu_development.completion import validate_retained
 
 
 class CIAcceptanceTests(Fixture):
@@ -212,7 +213,7 @@ class CIAcceptanceTests(Fixture):
         receipt_id = self.retain()
         proof = acceptance.effective(self.project, self.snapshot)
         with self.assertRaises(Denied):
-            self.project.work_items._retained_verification(proof, self.snapshot['code_digest'],
+            validate_retained(self.project.work_items, proof, self.snapshot['code_digest'],
                 digest(canonical(acceptance.get(self.project.root, receipt_id)['scope'])), 'f' * 64)
         self.assertIsNone(acceptance.effective(self.project, {**self.snapshot, 'id': 'f' * 64}))
 

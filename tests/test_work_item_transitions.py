@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger
 from mizu import acceptance, storage
-from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
+from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
 from mizu.config import CompletionEvidence
 from mizu.errors import Denied
 from mizu.fs import canonical

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
-from .completion_evidence import VERIFIED_SNAPSHOT, recorded_policy
+from mizu_development.completion import snapshot_completion
 from .errors import Denied, LimitExceeded
 from .kernel.queues import AckSource, QueueStore, allows
 from .fs import DIGEST, canonical, digest, identifier, safe_read, sync_dir, write_json
@@ -129,7 +129,7 @@ def _detail(store, item, creator):
         raise Denied("Work notice requires a terminal work item")
     _, row = store.closed_row(item)
     verification = None
-    if item["status"] == "done" and recorded_policy(item) == VERIFIED_SNAPSHOT:
+    if snapshot_completion(item):
         proof = item.get("verification")
         if (not isinstance(proof, dict) or not isinstance(proof.get("code_digest"), str)):
             raise Denied("Closed done item lacks snapshot evidence")

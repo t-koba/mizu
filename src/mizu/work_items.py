@@ -27,17 +27,15 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import waits
+from mizu_development import completion, waits
 from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
-from .config import CompletionEvidence, PublicationEvidence
-from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
-                                  validate_attestation)
+from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded, MissingPublicationReceipt
-from .fs import (DIGEST, PREVIEW_BYTES, canonical, digest, identifier, lock, now,
+from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, now,
                  can_reuse_lock, reuse_owned_locks, shared_lock, text_preview)
 from .kernel import Queue, QueueField, QueueStore
 from .kernel.queues import MAX_MESSAGE_BYTES
@@ -352,7 +350,7 @@ class WorkItems:
                  wait_settings=dict,
                  ci_wait_settings=None, ci_request_roles=None,
                  publication_evidence: PublicationEvidence | None = None,
-                 completion_evidence: CompletionEvidence | None = None):
+                 completion_evidence: completion.CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
         self.wait_settings = wait_settings
@@ -365,7 +363,7 @@ class WorkItems:
         self.publication_evidence = (publication_evidence if publication_evidence is not None
                                      else PublicationEvidence())
         self.completion_evidence = (completion_evidence if completion_evidence is not None
-                                    else CompletionEvidence())
+                                    else completion.CompletionEvidence())
         self.effective_verification = effective_verification
         # Optional proof+diagnostic callback; legacy proof-only callers keep
         # their existing contract. The selected callback runs once per attempt.
@@ -558,76 +556,16 @@ class WorkItems:
             raise Denied("Work-item history lost an indexed revision")
         return revisions
 
-    def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
-        """Replay the explicit binding, without consulting mutable history/config."""
-        snapshot = None
-        strict_done = record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT
-        attested_done = record["status"] == "done" and not strict_done
-        marked = "delivery_schema" in record
-        if "delivery_schema" in previous and not marked:
-            raise Denied("A work-item transition cannot remove the delivery schema")
-        if not marked:
-            return False, None
-        if type(record["delivery_schema"]) is not int or record["delivery_schema"] != 1:
-            raise Denied("Invalid work-item delivery schema")
-        delivery = record["delivery"]
-        # Only the validated reopen event may discard an active binding.
-        clearing = "reopen" in record and delivery is None
-        binding = delivery != previous.get("delivery") and not clearing
-        if binding:
-            if previous["status"] != "doing" or record["status"] != "doing":
-                raise Denied("Delivery binding requires doing-to-doing")
-            if (not isinstance(delivery, dict)
-                    or set(delivery) != {"snapshot_id", "code_digest", "binding_rev"}
-                    or type(delivery["binding_rev"]) is not int
-                    or delivery["binding_rev"] != record["rev"]):
-                raise Denied("Invalid work-item delivery binding")
-        if delivery is not None:
-            if (not isinstance(delivery, dict) or not isinstance(delivery.get("snapshot_id"), str)
-                    or not DIGEST.fullmatch(delivery["snapshot_id"])
-                    or not isinstance(delivery.get("code_digest"), str)
-                    or not DIGEST.fullmatch(delivery["code_digest"])):
-                raise Denied("Invalid delivery snapshot")
-            if verify_snapshots and not attested_done:
-                snapshot = self.snapshots.binding(delivery["snapshot_id"])
-                if (snapshot.get("id") != delivery["snapshot_id"]
-                        or snapshot.get("code_digest") != delivery["code_digest"]):
-                    raise Denied("Delivery does not match its immutable snapshot")
-        if strict_done:
-            if (delivery is None or delivery != previous.get("delivery")
-                    or record["snapshot_id"] != delivery["snapshot_id"]):
-                raise Denied("verified_snapshot_v1: Completion requires a prior exact snapshot delivery binding")
-        return binding, snapshot
-
-    def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
+    def acceptance_receipt(self, receipt_id):
         from .acceptance import get
-        if (not isinstance(verification, dict)
-                or set(verification) != {"source", "receipt_id", "passed", "code_digest"}
-                or verification["source"] != "retained_acceptance"
-                or verification["passed"] is not True
-                or verification["code_digest"] != code_digest
-                or not isinstance(verification["receipt_id"], str)
-                or not DIGEST.fullmatch(verification["receipt_id"])
-                or not isinstance(scope_digest, str) or not DIGEST.fullmatch(scope_digest)):
-            raise Denied("verified_snapshot_v1: Invalid retained completion verification")
-        receipt = get(self.root, verification["receipt_id"])
-        if (receipt["code_digest"] != code_digest
-                or digest(canonical(receipt["scope"])) != scope_digest
-                or receipt["schema"] == 2 and receipt["scope"]["ci"]["snapshot_id"] != snapshot_id):
-            raise Denied("verified_snapshot_v1: Completion acceptance receipt code or scope mismatch")
+        return get(self.root, receipt_id)
 
     def _validate_transition(self, previous: dict, record: dict, *, verify_snapshots: bool = True,
                              allow_missing_proof: bool = False) -> None:
         """Validate transitions; only history replay tolerates absent proof bytes."""
         fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
                                 "completion_policy", "completion_evidence", "reopen"}
-        policy = recorded_policy(record)
-        if ("completion_policy" in record) != ("completion_evidence" in record):
-            raise Denied(f"{policy}: completion policy and evidence fields must appear together")
-        if record.get("status") != "done" and "completion_policy" in record:
-            raise Denied(f"{policy}: only done records carry completion policy and evidence")
-        if policy == VERIFIED_SNAPSHOT and record.get("completion_evidence") is not None:
-            raise Denied(f"{policy}: inline evidence is not accepted")
+        policy = completion.stored_policy(record)
         if "blocked_since" in previous and "blocked_since" not in record:
             raise Denied("A transition cannot remove its blocked start")
         if "blocked_since" in record:
@@ -682,10 +620,8 @@ class WorkItems:
         refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
                         or (record.get("wait") or {}).get("smoke_refs", []) !=
                            (previous.get("wait") or {}).get("smoke_refs", []))
-        # Status projections may skip historical delivery manifests, never the
-        # current proof of completion, including on a source-backed sidecar hit.
-        binding, delivery_snapshot = self._validate_delivery(
-            previous, record, verify_snapshots=verify_snapshots or status == "done")
+        binding, delivery_snapshot = completion.validate_delivery(
+            self, previous, record, verify_snapshots=verify_snapshots)
         release = (status == previous["status"] == "open" and previous["holder"] is not None
                    and record["holder"] is None and "wait_resolution" not in record)
         if (status not in STATUSES or (previous["status"] == "done" and not reopening)
@@ -693,9 +629,7 @@ class WorkItems:
                 or (status == previous["status"] and not scope_changed and not refs_changed
                     and not binding and not release and not wait_changed)):
             raise Denied("Invalid work-item status transition")
-        if (status == "done" and policy == HOLDER_ATTESTATION
-                and previous["status"] != "dropped" and actor != previous["holder"]):
-            raise Denied(f"{policy}: ordinary completion requires the current holder")
+        completion.check_holder(previous, status, actor, policy)
         if previous["status"] == "open" and previous["holder"] not in (None, actor):
             raise Denied("Held-open work belongs to its holder")
         if "wait_resolution" in record:
@@ -723,44 +657,7 @@ class WorkItems:
                     raise
         elif record["wait"] is not None:
             raise Denied("Only blocked or doing work items carry waits")
-        if status == "done" and policy == HOLDER_ATTESTATION:
-            validate_attestation(record.get("completion_evidence"))
-            if any(record.get(key) is not None for key in
-                   ("snapshot_id", "verification", "delivered_tree", "verification_scope")):
-                raise Denied(f"{policy}: snapshot-related fields must be null")
-            if previous["status"] == "dropped" and reason is None:
-                raise Denied(f"{policy}: dropped correction requires a nonempty reason")
-        elif status == "done":
-            sid, verification = record["snapshot_id"], record["verification"]
-            if (not isinstance(sid, str) or not DIGEST.fullmatch(sid)
-                    or not isinstance(verification, dict) or verification.get("passed") is not True
-                    or not isinstance(verification.get("code_digest"), str)
-                    or not DIGEST.fullmatch(verification["code_digest"])):
-                raise Denied("verified_snapshot_v1: passing digest-bound verification required")
-            snapshot = delivery_snapshot if delivery_snapshot is not None else self.snapshots.binding(sid)
-            code_digest = snapshot["code_digest"]
-            if verification["code_digest"] != code_digest:
-                raise Denied("verified_snapshot_v1: Completion evidence does not match its delivery")
-            retained = verification.get("source") == "retained_acceptance"
-            if retained and "delivery_schema" in record:
-                self._retained_verification(verification, code_digest,
-                                            record["verification_scope"], sid)
-            elif (record.get("verification_scope") is not None
-                    or snapshot.get("id") != sid
-                    or snapshot.get("verification") != verification
-                    or verification["code_digest"] != snapshot.get("code_digest")):
-                raise Denied("verified_snapshot_v1: Completion evidence does not match its verified snapshot")
-            if previous["status"] == "dropped" and (not retained or "delivery_schema" not in record):
-                raise Denied("verified_snapshot_v1: Dropped correction requires independently retained acceptance")
-            # A closure states the tree that carries its delivery. A record
-            # written before the claim existed stays readable history; a
-            # closure that states a tree its snapshot does not carry fails.
-            if "delivered_tree" in record and record["delivered_tree"] != code_digest:
-                raise Denied("verified_snapshot_v1: Completion does not name the tree that carries the delivery")
-        elif (record["snapshot_id"] is not None or record["verification"] is not None
-                or record.get("delivered_tree") is not None
-                or record.get("verification_scope") is not None):
-            raise Denied("Only completed work items carry snapshot evidence")
+        completion.validate_completion(self, previous, record, policy, delivery_snapshot)
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
                     verify_snapshots: bool = True, superseded_ci=None):
@@ -823,7 +720,7 @@ class WorkItems:
                 and current["status"] in OPEN_STATUS_ORDER and current.get("delivery") is not None):
             if last_transition is None:
                 raise Denied("Current delivery lacks a validated transition")
-            self._validate_delivery(*last_transition, verify_snapshots=True)
+            completion.validate_delivery(self, *last_transition)
         return (work_item_retirement.project(current, terminal),
                 None if terminal else since, blocked_since)
 
@@ -1067,31 +964,7 @@ class WorkItems:
             if after_rev > current["rev"]:
                 raise Denied("Work-item history cursor is ahead of current revision")
             terminal = retirement["record"]
-            verified_snapshots = {}
-            current_delivery = current.get("delivery")
-            if current_delivery is not None:
-                if current["status"] == "done":
-                    if recorded_policy(current) == VERIFIED_SNAPSHOT:
-                        # Only snapshot completion validated this manifest as proof.
-                        snapshot_id = current_delivery["snapshot_id"]
-                        verified_snapshots[snapshot_id] = current_delivery["code_digest"]
-                else:
-                    if last_transition is None:
-                        raise Denied("Current delivery lacks a validated transition")
-                    _, snapshot = self._validate_delivery(*last_transition, verify_snapshots=True)
-                    verified_snapshots[current_delivery["snapshot_id"]] = snapshot["code_digest"]
-            for record in history:
-                delivery = record.get("delivery")
-                if delivery is None:
-                    continue
-                snapshot_id = delivery["snapshot_id"]
-                if snapshot_id not in verified_snapshots:
-                    snapshot = self.snapshots.binding(snapshot_id)
-                    if snapshot.get("id") != snapshot_id:
-                        raise Denied("Delivery does not match its immutable snapshot")
-                    verified_snapshots[snapshot_id] = snapshot.get("code_digest")
-                if verified_snapshots[snapshot_id] != delivery["code_digest"]:
-                    raise Denied("Delivery does not match its immutable snapshot")
+            completion.validate_page(self, current, last_transition, history)
             current = work_item_retirement.project(current, terminal)
             if terminal:
                 since = None
@@ -1282,19 +1155,7 @@ class WorkItems:
             preview, clipped = text_preview(reason, 1024)
             row["reason_preview"] = preview
             row["reason_truncated"] = clipped
-        row["snapshot_id"] = item.get("snapshot_id")
-        row["delivered_tree"] = item.get("delivered_tree")
-        if "completion_policy" in item:
-            row["completion_policy"] = item["completion_policy"]
-        if item["status"] == "done" and recorded_policy(item) == VERIFIED_SNAPSHOT:
-            if not isinstance(row["snapshot_id"], str) or not DIGEST.fullmatch(row["snapshot_id"]):
-                raise Denied("Closed done item lacks snapshot evidence")
-            if row["delivered_tree"] is not None and (
-                    not isinstance(row["delivered_tree"], str)
-                    or not DIGEST.fullmatch(row["delivered_tree"])):
-                raise Denied("Closed done item carries an invalid delivery tree")
-        elif row["snapshot_id"] is not None or row["delivered_tree"] is not None:
-            raise Denied("Only completed work items carry snapshot evidence")
+        row.update(completion.closed_fields(item))
         if len(canonical(row)) > MAX_CLOSED_ROW_BYTES:
             raise LimitExceeded("Closed work-item page row exceeds byte bound")
         return sort_key, row
@@ -1811,26 +1672,15 @@ class WorkItems:
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
-        policy = self.completion_evidence.for_actor(actor)
-        if evidence is not None and status != "done":
-            raise Denied(f"{policy}: inline evidence is accepted only for done")
-        if status == "done":
-            if policy == VERIFIED_SNAPSHOT and evidence is not None:
-                raise Denied(f"{policy}: inline evidence is not accepted")
-            if policy == HOLDER_ATTESTATION:
-                validate_attestation(evidence, self.completion_evidence.maximum_evidence_bytes)
-                if snapshot_id is not None:
-                    raise Denied(f"{policy}: snapshot-related fields must be null")
+        policy, binding_request = completion.select(
+            self.completion_evidence, actor, status, snapshot_id, evidence)
         # Publication membership and this record append stay ordered together.
         # Smoke retention serializes candidate admission and then scans this
         # project's record lock, so no machine-wide lock belongs on this write.
-        binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
 
         def build(current):
-            if (status == "done" and policy == HOLDER_ATTESTATION
-                    and current["status"] != "dropped" and actor != current["holder"]):
-                raise Denied(f"{policy}: ordinary completion requires the current holder")
+            completion.check_holder(current, status, actor, policy)
             if current["status"] == "open" and current["holder"] not in (None, actor):
                 raise Denied("Held-open work belongs to its holder")
             registered = None
@@ -1841,59 +1691,12 @@ class WorkItems:
             holder = self._manual_holder(current, status, actor)
             record = self._successor(current, status, actor, holder, reason)
             record["wait"] = registered
-            if status == "done" and policy == VERIFIED_SNAPSHOT:
-                delivery = current.get("delivery")
-                if not delivery or snapshot_id != delivery["snapshot_id"]:
-                    raise Denied("verified_snapshot_v1: Completion requires a prior exact snapshot delivery binding")
-                snapshot = self.snapshots.get(snapshot_id)
-                verification = snapshot.get("verification")
-                if (current["status"] == "dropped" or not isinstance(verification, dict)
-                        or verification.get("passed") is not True
-                        or verification.get("code_digest") != snapshot["code_digest"]):
-                    diagnostic = None
-                    if self.effective_verification is not None:
-                        # Explicit proof-only callbacks remain authoritative for
-                        # standalone callers and existing project integrations.
-                        verification = self.effective_verification(snapshot)
-                    elif self.effective_verification_projection is not None:
-                        verification, diagnostic = self.effective_verification_projection(snapshot)
-                    else:
-                        verification = None
-                    if not isinstance(verification, dict):
-                        message = "verified_snapshot_v1: Completion snapshot must have passing digest-bound verification"
-                        # Emit only fixed reason tokens, never receipt contents,
-                        # paths, or arbitrary diagnostic text from a callback.
-                        if isinstance(diagnostic, dict):
-                            cause = diagnostic.get("reason")
-                            if cause in ("nonempty_cache_input", "cache_input_unbound",
-                                          "cache_input_unclassified", "cache_owned"):
-                                message += f": {cause}"
-                                if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
-                                    message += " (allow_nonempty_cache=false)"
-                        raise Denied(message)
-                    from .acceptance import get
-                    receipt = get(self.root, verification.get("receipt_id"))
-                    record["verification_scope"] = digest(canonical(receipt["scope"]))
-                record.update(snapshot_id=snapshot_id, verification=verification,
-                              delivered_tree=delivery["code_digest"])
-            elif binding_request:
-                if current["status"] != "doing":
-                    raise Denied("Delivery binding requires doing-to-doing")
-                snapshot = self.snapshots.get(snapshot_id)
-                if snapshot_id not in self.snapshots._history_ids():
-                    raise Denied("Delivery snapshot must be retained published history")
-                record["delivery"] = {"snapshot_id": snapshot_id, "code_digest": snapshot["code_digest"],
-                                      "binding_rev": record["rev"]}
-            elif snapshot_id is not None:
-                raise Denied("Only completed work items carry snapshot evidence")
+            completion.attach(self, current, record, policy, snapshot_id, evidence, binding_request)
             if scope is not None:
                 validate_scope(scope)
                 record["scope"] = scope
             if smoke_refs is not None:
                 record["smoke_refs"] = smoke_refs
-            if status == "done":
-                record["completion_policy"] = policy
-                record["completion_evidence"] = evidence
             return record
 
         return self._transition_cas(

@@ -24,7 +24,7 @@ from pathlib import Path
 from .delegation_jobs import DelegationJobs
 from .admission import check_slot_exclusions, role_exclusions
 from .config import DEFAULT_WEB_CACHE_SECONDS, MAX_PROJECT_GOAL_BYTES, MEBIBYTE_BYTES
-from .completion_evidence import VERIFIED_SNAPSHOT, recorded_policy
+from mizu_development.completion import snapshot_completion
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, read_json,
@@ -923,7 +923,7 @@ def _work_item_references(project: Project):
                     references.add(wait["snapshot_id"])
                 if record.get("delivery"):
                     references.add(record["delivery"]["snapshot_id"])
-                if record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT:
+                if snapshot_completion(record):
                     snapshot = _audit_digest(record.get("snapshot_id"))
                     if snapshot is None:
                         raise Denied("Invalid completed snapshot reference")

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from mizu_development.completion import CompletionEvidence, MAX_EVIDENCE_BYTES, POLICIES
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
@@ -1541,21 +1542,10 @@ def editor_settings(raw: dict, queues=None) -> Editor:
     }, queue=queue)
 
 
-@dataclasses.dataclass(frozen=True)
-class CompletionEvidence:
-    default: str = "verified_snapshot_v1"
-    maximum_evidence_bytes: int = 8192
-    by_role: dict[str, str] = dataclasses.field(default_factory=dict)
-    reopen_roles: tuple[str, ...] = ()
-
-    def for_actor(self, actor: str) -> str:
-        return self.by_role.get(actor, self.default)
-
-
 def completion_evidence_policy(raw, roles) -> CompletionEvidence:
-    from .completion_evidence import POLICIES, MAX_EVIDENCE_BYTES
     keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles"}, "completion_evidence")
-    values = {"default": "verified_snapshot_v1", "maximum_evidence_bytes": 8192,
+    values = {"default": CompletionEvidence.default,
+              "maximum_evidence_bytes": CompletionEvidence.maximum_evidence_bytes,
               "by_role": {}, **raw}
     overrides = values["by_role"]
     if not isinstance(overrides, dict) or any(role not in roles for role in overrides):

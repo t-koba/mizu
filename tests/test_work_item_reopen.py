@@ -3,7 +3,7 @@ import dataclasses
 
 from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
 from mizu import object_waits, storage
-from mizu.completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
+from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
 from mizu.config import CompletionEvidence, completion_evidence_policy, CAPABILITIES
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest

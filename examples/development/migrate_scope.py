@@ -7,7 +7,7 @@ import hashlib
 from types import SimpleNamespace
 
 from mizu import work_item_retirement
-from mizu.completion_evidence import VERIFIED_SNAPSHOT, recorded_policy
+from mizu_development.completion import snapshot_completion
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL as RETIRE, WorkItems
@@ -121,7 +121,7 @@ class Preview(WorkItems):
                         raise Denied("Old delivery binding requires unchanged scope")
                 if legacy:
                     if (self.raw["delivery"]["scope_digest"] != self.bound
-                            or (record["status"] == "done" and recorded_policy(record) == VERIFIED_SNAPSHOT
+                            or (snapshot_completion(record)
                                 and self.bound != _scope(record))):
                         raise Denied(f"Old delivery scope binding mismatch at rev {record['rev']}")
             if retired:

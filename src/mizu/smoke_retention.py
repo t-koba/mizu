@@ -644,11 +644,10 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     from .work_items import WorkItems
 
     class ReferenceItems(WorkItems):
-        def _retained_verification(self, verification, code_digest, scope_digest, snapshot_id):
-            if isinstance(verification, dict) and isinstance(verification.get("receipt_id"), str):
-                from .acceptance import object_name
-                metadata.read(self.root / object_name(self.root, verification["receipt_id"]))
-            return super()._retained_verification(verification, code_digest, scope_digest, snapshot_id)
+        def acceptance_receipt(self, receipt_id):
+            from .acceptance import object_name
+            metadata.read(self.root / object_name(self.root, receipt_id))
+            return super().acceptance_receipt(receipt_id)
 
     class ReferenceSnapshots(Snapshots):
         def get(self, snapshot_id):
