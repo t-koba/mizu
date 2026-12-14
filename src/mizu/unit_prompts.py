@@ -12,10 +12,8 @@ that does not wake the role, so CI admission stays kernel-side. Opt-in
 ``ci_summary`` aggregates are projected by the ``ci_summary`` observation
 driver the same way. Session selection and its rotation/recovery/fallback
 policy (:func:`session_prompt`) now also live here, re-exported by ``runtime``.
-Work-ready scheduling (``work_readiness._has_ready_work`` and
-``work_readiness._ready_work_changed``, re-exported by ``runtime``, plus
-``role_admission.should_run``, re-exported by ``runtime``), admission and the
-scheduler stay in ``runtime``. This module also owns the display-only ready
+Session selection uses the ready-work presence probe in
+``mizu_development.open_pages``. This module owns the display-only ready
 work projection and its age formatter; the projection preserves its
 ``ready_work_signature`` side effect without depending back on runtime.
 """
@@ -26,6 +24,8 @@ import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from mizu_development import open_pages
 
 from .shared_records import ack_handle
 from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
@@ -38,7 +38,6 @@ from .protocol import DEFINITIONS, tool_definitions
 from .report import previous as _previous_report
 from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
 from .snapshot import no_progress_recovery_due, validate_next_step
-from .work_readiness import _has_ready_work
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
@@ -928,7 +927,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
                         continue
                     if reaction_rules.select(facts, (rule,)) != [{"kind": "rotate"}]:
                         continue
-                    if _has_ready_work(context.project, context.role):
+                    if open_pages._has_ready_work(context.project, context.role):
                         streak = facts.get(MISSING_FINISH_COUNT_FACT, 0)
                         missing_reason = f"missing-finish units {streak} >={rule['at_least']}"
                     break

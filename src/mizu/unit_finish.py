@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 
+from mizu_development import open_pages
+
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, reviews)
 from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
@@ -395,7 +397,8 @@ class ContextFinishMixin:
         if self.role.workspace == "write":
             self._record_writer_finish_facts(args)
             if args["outcome"] == "wait":
-                args["wait_liveness"] = self._writer_wait_liveness(releases=releases)
+                args["wait_liveness"] = open_pages._writer_wait_liveness(
+                    self.project, self.role, releases=releases)
         self.close_exec()
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.

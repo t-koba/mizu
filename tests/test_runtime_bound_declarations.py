@@ -1771,9 +1771,9 @@ CALLS = {
             "args.get('limit', 8192)", 'safety',
             'runtime / check-log page defaults to the bounded reader ceiling'),
     },
-    'work_readiness.py': {
-        ('_has_ready_work', 'project.work_items.page_ready', 'limit', 0): (
-            '1', 'mechanism', 'work readiness / one-row readiness existence check'),
+    '../mizu_development/open_pages.py': {
+        ('_ready_page', 'store.page_ready', 'limit', 0): (
+            '1', 'mechanism', 'work readiness / one-row presence and change probes'),
     },
     'engine_dispatch.py': {
     },

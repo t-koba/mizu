@@ -84,7 +84,12 @@ Wait grammar, registration, validation and readiness (transferred):
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. The host gathers CI hints before locking, checks
   projection, row and page bounds, and retains only O(limit) rows in one
-  scan. Blocked diagnostics do not carry open-page cursors.
+  scan. Blocked diagnostics do not carry open-page cursors. `mizu_development.open_pages`
+  probes one role-filtered row for presence and validates progress before
+  reading the signature and total for change detection. Parked-writer
+  liveness combines owned checks and blocked diagnostics. The latter may
+  query reachability of pinned CI revisions; incomplete inventories can
+  prove liveness but not absence.
 
 The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not

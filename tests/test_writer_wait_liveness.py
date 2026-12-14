@@ -11,8 +11,8 @@ from mizu.config import wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
 from support import history_write_json as write_json
-from mizu.runtime import (Engine, _progress_self_admits, _ready_work_observation,
-                           _writer_wait_liveness, _writer_wait_sources, prompt_for, should_run)
+from mizu.runtime import (Engine, _progress_self_admits, prompt_for, should_run)
+from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
 from mizu_development.waits import liveness as _live
 
 
@@ -56,7 +56,7 @@ class WriterWaitTests(Fixture):
         self.assertEqual(bare.page_ready(role_name='worker')['total'], 0)
         self.assertEqual(bare.page_ready(role_name='worker', writer_roles={'worker'})['total'], 0)
 
-        self.assertIs(_writer_wait_sources(self.project, self.role()), False)
+        self.assertIs(_writer_wait_liveness(self.project, self.role()), False)
         for outcome in ('wait', 'blocked'):
             with self.subTest(outcome=outcome):
                 # Unchanged holder-ready work is not a wake: each disposition
@@ -280,7 +280,7 @@ class WriterCiWaitTests(CiWaitFixture):
             "request_id": identity, "publication_id": self.receipt["publication_id"],
             "sha": SHA, "workflows": ["ci"], "runs": [], "requested_at": now(),
             "attempt": 1, "outcome": "not_dispatched", "reason_code": "provider_rejected"})
-        self.assertIs(_writer_wait_sources(
+        self.assertIs(_writer_wait_liveness(
             self.project, self.config.roles["worker"]), None)
 
     def test_exact_request_index_uses_configured_policy_and_caches_same_pair(self):
@@ -297,7 +297,7 @@ class WriterCiWaitTests(CiWaitFixture):
                           side_effect=AssertionError("global request scan")), \
                 patch.object(CiRequests, "exact_request_state", autospec=True,
                              side_effect=observe) as exact:
-            self.assertIs(_writer_wait_sources(
+            self.assertIs(_writer_wait_liveness(
                 self.project, self.config.roles["worker"]), None)
 
         self.assertEqual(observations, [(self.config.ci_requests,
@@ -323,20 +323,20 @@ class WriterCiWaitTests(CiWaitFixture):
                     patch.object(CiRequests, "daily",
                                  side_effect=AssertionError("global request scan")), \
                     patch.object(CiRequests, "exact_request_state", return_value=result):
-                self.assertIs(_writer_wait_sources(
+                self.assertIs(_writer_wait_liveness(
                     self.project, self.config.roles["worker"]), expected)
 
         malformed = {"state": "resolved", "request_ids": [identity]}
         with patch.object(CiRequests, "daily",
                           side_effect=AssertionError("global request scan")), \
                 patch.object(CiRequests, "exact_request_state", return_value=malformed):
-            self.assertIsNone(_writer_wait_sources(
+            self.assertIsNone(_writer_wait_liveness(
                 self.project, self.config.roles["worker"]))
         with patch.object(CiRequests, "daily",
                           side_effect=AssertionError("global request scan")), \
                 patch.object(CiRequests, "exact_request_state",
                              side_effect=OSError("unreadable request index")):
-            self.assertIsNone(_writer_wait_sources(
+            self.assertIsNone(_writer_wait_liveness(
                 self.project, self.config.roles["worker"]))
 
     def test_unknown_ci_inventory_records_unknown_only_for_its_holder(self):
@@ -744,6 +744,6 @@ class WriterParkingTests(Fixture):
             due = dt.datetime.fromisoformat(progress["recorded_at"]).timestamp() + 301
             self.assertFalse(should_run(self.project, snapshot, role_name="worker", current_time=due))
             for live in (True, False, None):
-                with patch("mizu.work_readiness._writer_wait_sources", return_value=live):
+                with patch("mizu_development.open_pages._writer_wait_liveness", return_value=live):
                     self.assertFalse(_progress_self_admits(snapshot, self.config, "worker", due))
                     self.assertFalse(should_run(self.project, snapshot, role_name="worker", current_time=due))

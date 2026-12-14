@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from mizu_development import open_pages
+
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
@@ -19,7 +21,6 @@ from .fs import digest
 from .role_admission import _on_change_observed, _progress_self_admits
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
-from .work_readiness import _ready_work_observation
 
 if TYPE_CHECKING:
     from .runtime import Project
@@ -119,7 +120,7 @@ class EngineDispatchMixin:
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
         ready_work_changed = False
         if role.workspace != "write" and (not event_trigger or autonomous):
-            ready_work_changed, _ = _ready_work_observation(
+            ready_work_changed, _ = open_pages._ready_work_observation(
                 project, cursor, role, work_items=work_items)
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.

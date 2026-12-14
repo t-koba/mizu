@@ -1,8 +1,8 @@
-"""Work readiness owns bounded observation; runtime keeps its re-export seam."""
+"""Ready probe and parked writer liveness live in shipped development policy."""
 import unittest
-from unittest.mock import patch
 
-from mizu import runtime, work_readiness
+from mizu import runtime
+from mizu_development import open_pages as policy
 from mizu.snapshot import PROGRESS_SIGNALS
 
 
@@ -42,30 +42,36 @@ def _progress(role, **extra):
 
 
 class WorkReadinessOwnerTests(unittest.TestCase):
-    def test_runtime_reexports_the_owner_functions(self):
-        for name in ('_has_ready_work', '_ready_work_observation', '_ready_work_changed',
-                     '_writer_wait_liveness', '_writer_wait_sources'):
-            with self.subTest(name=name):
-                owner = getattr(work_readiness, name)
-                self.assertEqual(owner.__module__, 'mizu.work_readiness')
-                self.assertIs(getattr(runtime, name), owner)
+    def test_ready_probes_belong_to_development_policy(self):
+        for name in ('_has_ready_work', '_ready_work_observation', '_writer_wait_liveness'):
+            self.assertEqual(getattr(policy, name).__module__, policy.__name__)
+            self.assertFalse(hasattr(runtime, name))
 
     def test_has_ready_work_needs_the_capability_and_reads_one_row(self):
         project = FakeProject({'items': [{'id': 'wi_1'}]})
         reader = FakeRole(capabilities=())
-        self.assertFalse(work_readiness._has_ready_work(project, reader))
+        self.assertFalse(policy._has_ready_work(project, reader))
         self.assertEqual(project.work_items.calls, [])
-        self.assertTrue(work_readiness._has_ready_work(project, FakeRole()))
+        self.assertTrue(policy._has_ready_work(project, FakeRole()))
         self.assertEqual(project.work_items.calls,
                          [{'limit': 1, 'role_name': 'worker'}])
         project.work_items.page = {'items': []}
-        self.assertFalse(work_readiness._has_ready_work(project, FakeRole()))
+        self.assertFalse(policy._has_ready_work(project, FakeRole()))
         self.assertEqual(project.work_items.calls[-1],
                          {'limit': 1, 'role_name': 'worker'})
 
+    def test_presence_needs_only_items_while_change_needs_signature(self):
+        # Presence reads items even when the change signature is absent.
+        project = FakeProject({'items': [{'id': 'wi_1'}]})
+        self.assertTrue(policy._has_ready_work(project, FakeRole()))
+        self.assertEqual(
+            policy._ready_work_observation(project, {}, FakeRole()),
+            (False, False))
+        self.assertEqual(len(project.work_items.calls), 2)
+
     def test_observation_fails_closed_on_malformed_progress(self):
         project = FakeProject({'signature': 'a' * 64, 'total': 1})
-        self.assertEqual(work_readiness._ready_work_observation(
+        self.assertEqual(policy._ready_work_observation(
             project, {'progress': {'schema': 3}}, FakeRole()), (False, False))
         self.assertEqual(project.work_items.calls, [])
 
@@ -73,22 +79,11 @@ class WorkReadinessOwnerTests(unittest.TestCase):
         progress = _progress(
             'reporter', schema=4, ready_work=False, ready_work_signature='1' * 64,
             wait_resolution_tokens=['wi_' + 'a' * 32 + ':1'])
-        project = FakeProject({'signature': 'b' * 64, 'total': 1})
-        self.assertEqual(work_readiness._ready_work_observation(
-            project, {'progress': progress}, FakeRole()), (True, True))
-        self.assertEqual(project.work_items.calls,
+        store = FakeStore({'signature': 'b' * 64, 'total': 1})
+        self.assertEqual(policy._ready_work_observation(
+            object(), {'progress': progress}, FakeRole(), work_items=store), (True, True))
+        self.assertEqual(store.calls,
                          [{'limit': 1, 'role_name': 'worker'}])
-
-    def test_writer_wait_liveness_only_delegates(self):
-        project, role, releases = object(), FakeRole(), ('wi_1',)
-        for live in (True, False, None):
-            with self.subTest(live=live):
-                with patch('mizu.work_readiness._writer_wait_sources',
-                           return_value=live) as sources:
-                    result = work_readiness._writer_wait_liveness(
-                        project, role, releases=releases)
-                self.assertIs(result, live)
-                sources.assert_called_once_with(project, role, releases=releases)
 
 
 if __name__ == '__main__':

@@ -20,8 +20,9 @@ from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
 from mizu_development import waits
 from mizu.distribution import public_source_identity
-from mizu.runtime import (Context, Engine, _ready_work_observation, _role_events_due, _writer_wait_sources,
+from mizu.runtime import (Context, Engine, _role_events_due,
                           poll_project_vcs, refresh_poll_state, should_run)
+from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
 
 SHA = "b" * 40
 
@@ -150,7 +151,7 @@ class CiWaitTests(CiWaitFixture):
                 self.poll()
             return due
 
-        with (patch("mizu.role_admission._ready_work_observation", side_effect=AssertionError("writer scan")),
+        with (patch("mizu_development.open_pages._ready_work_observation", side_effect=AssertionError("writer scan")),
               patch("mizu.runtime.check_jobs.wake_ready", return_value=False),
               patch("mizu.role_admission._receipt_wait_due", side_effect=due_then_publish) as wait_due):
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
@@ -2932,7 +2933,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assertEqual(self.store.page_ready(role_name="reviewer")["total"], 0)
             for item in items:
                 self.assertEqual(self.store.get(item["id"]), item)
-            self.assertIs(_writer_wait_sources(self.project, self.config.roles["worker"]), False)
+            self.assertIs(_writer_wait_liveness(self.project, self.config.roles["worker"]), False)
             adapter.assert_not_called()
 
     def observe(self, **changes):

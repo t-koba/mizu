@@ -1,7 +1,8 @@
-"""Per-scan projections for ready work and blocked diagnostics."""
+"""Ready and blocked projections, ready-set probes and parked-writer liveness."""
 from __future__ import annotations
 
-from mizu.fs import canonical, digest
+from mizu.errors import Busy, Denied, LimitExceeded
+from mizu.fs import DIGEST, canonical, digest
 
 from . import waits
 
@@ -81,3 +82,147 @@ class BlockedSelection:
         return {**diagnostic, "total": result["total"] if complete else None,
                 "counts": self.counts if complete else None, "coverage_complete": complete,
                 "diagnostic": None if complete else "incomplete"}
+
+
+def _ready_page(project, role, work_items=None):
+    if role is not None and "work_items_transition" not in role.capabilities:
+        return None
+    store = project.work_items if work_items is None else work_items
+    return store.page_ready(limit=1, **({"role_name": role.name} if role is not None else {}))
+
+
+def _has_ready_work(project, role=None) -> bool:
+    """Presence needs only items, not a ready-set signature."""
+    try:
+        page = _ready_page(project, role)
+        return page is not None and bool(page["items"])
+    except Exception:
+        return False
+
+
+def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool]:
+    """Return ready-set change and presence.
+
+    Current store/read or malformed progress errors close both facts.
+    The full signature is an observation only. Newly resolved waits wake
+    through their durable native queue notice, never through this probe.
+    An aggregate ready-set change neither authorizes nor renews the wake.
+    """
+    try:
+        from mizu.snapshot import validate_progress
+
+        previous = record.get("progress")
+        if previous is not None:
+            validate_progress(previous)
+        page = _ready_page(project, role, work_items)
+        if page is None:
+            return False, False
+        signature = page.get("signature")
+        total = page.get("total")
+        if (not isinstance(signature, str) or not DIGEST.fullmatch(signature)
+                or type(total) is not int or total < 0):
+            return False, False
+        present = total > 0
+        if (previous is None or previous.get("ready_work_signature") is None
+                or role is not None and previous["role"] != role.name):
+            changed = present
+        else:
+            changed = signature != previous["ready_work_signature"]
+        return changed, present
+    except Exception:
+        return False, False
+
+
+def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
+    """Return parked-writer external liveness from checks and pending waits.
+
+    True for live external evidence, False when none remains, None when
+    unknown. Pending holder-only rows are actionable, not external sources.
+    CI request evidence is read by exact publication/SHA through its bounded
+    index, using configured limits; this probe never scans the global request
+    listing or infers remote completion. The blocked diagnostic itself is
+    read through ``open_state_readonly``, which evaluates each row with
+    ``waits.liveness`` and so may query ``ci_reachable`` for pinned CI
+    revisions via ``ci_waits.unreachable``. Incomplete inventories can prove
+    positive liveness, never absence.
+    """
+    try:
+        from mizu import ci_waits
+        from mizu.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
+        from mizu.config import wait_writer_roles
+
+        unknown = False
+        if "check_job" in role.capabilities:
+            from mizu.acceptance import discover
+            jobs, invalid = discover(project)
+            if any(job["role"] == role.name and job["id"] not in releases
+                   and job["status"] in ("queued", "running") for job in jobs.values()):
+                return True
+            unknown = bool(invalid)
+        store = project.work_items
+        writers = wait_writer_roles(project.config, project.roles)
+        status = store.open_state_readonly(
+            limit=project.config.limits.work_items_prompt, writer_roles=writers)
+        blocked = status.get("blocked_work") if isinstance(status, dict) else None
+        if not isinstance(blocked, dict) or not isinstance(blocked.get("items"), list):
+            return None
+        page_complete = (blocked.get("coverage_complete") is True
+                         and blocked.get("truncated") is False
+                         and blocked.get("diagnostic") is None)
+        unknown |= not page_complete
+        request_store = None
+        request_states = {}
+        for row in blocked["items"]:
+            if row.get("holder") != role.name:
+                continue
+            kind = row.get("wait_kind")
+            if row.get("state") == "unknown":
+                unknown = True
+                continue
+            if row.get("state") == "pending" and row.get("self_resolvable"):
+                continue
+            if kind in ("ci", "publication_ci"):
+                if row.get("state") not in ("pending", "receipt_bound"):
+                    continue
+                item = store.get(row["id"])
+                if (item["rev"] != row["rev"] or item["status"] != "blocked"
+                        or item["holder"] != role.name or item["wait"]["kind"] != kind):
+                    unknown = True
+                    continue
+                if ci_waits.terminal_evidence(store, item) is not None:
+                    continue
+                wait = ci_waits._resolved(store, item["wait"])
+                if wait is None:
+                    unknown = True
+                    continue
+                request_key = (wait["publication_id"], wait["sha"])
+                if request_key not in request_states:
+                    if request_store is None:
+                        request_store = CiRequests(project.root, project.config.ci_requests)
+                    request_states[request_key] = request_store.exact_request_state(*request_key)
+                request_state = request_states[request_key]
+                request_ids = (request_state.get("request_ids")
+                               if isinstance(request_state, dict) else None)
+                valid_request_state = (
+                    isinstance(request_state, dict)
+                    and set(request_state) == {"state", "request_ids", "truncated"}
+                    and request_state.get("state") in {
+                        "not_requested", "not_dispatched", "unresolved", "resolved", "unknown"}
+                    and isinstance(request_ids, list)
+                    and len(request_ids) <= MAX_EXACT_REQUEST_IDS
+                    and len(set(request_ids)) == len(request_ids)
+                    and type(request_state.get("truncated")) is bool
+                    and all(isinstance(identity, str) and DIGEST.fullmatch(identity)
+                            for identity in request_ids))
+                if (valid_request_state and request_state["state"] in ("unresolved", "resolved")
+                        and request_ids):
+                    return True
+                # No local request or a non-spend/uncertain request is not proof
+                # of remote inactivity; keep liveness unknown, never false.
+                unknown = True
+                continue
+            if row.get("state") in ("pending", "receipt_bound"):
+                return True
+        return None if unknown else False
+    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None

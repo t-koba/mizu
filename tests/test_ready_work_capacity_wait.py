@@ -3,7 +3,7 @@ from support import external_wait, Fixture
 
 from mizu.errors import Denied
 from mizu.unit_prompts import _ready_work_projection
-from mizu.work_readiness import _has_ready_work
+from mizu_development.open_pages import _has_ready_work
 
 
 class ReadyWorkCapacityWaitTests(Fixture):

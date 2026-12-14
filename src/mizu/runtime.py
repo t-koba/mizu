@@ -98,10 +98,6 @@ from .web_worker import sandbox_decoder
 # the established re-export seam for existing callers and tests.
 from .context_protocol import INFRA_WAIT, is_deferred, is_infra_wait
 from .role_state_ops import _reject_constant  # preserve the established runtime seam
-# Ready-work observation keeps its established runtime import seam.
-from .work_readiness import (_has_ready_work, _ready_work_changed,
-                             _ready_work_observation, _writer_wait_liveness,
-                             _writer_wait_sources)
 from .vcs_poll_policy import (MAX_CI_BRANCHES, POLL_CALL_TIMEOUT_CAP,
                               POLL_FETCH_TIMEOUT_CAP, _vcs_poll_number,
                               capped_vcs_settings, upstream_fetch_due,
@@ -639,9 +635,6 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         return workspace_reads.op_read(
             self, args, max_identities=MAX_READ_IDENTITIES)
 
-
-    def _writer_wait_liveness(self, *, releases=()):
-        return _writer_wait_liveness(self.project, self.role, releases=releases)
 
     _DISPATCH = {
         "diff": ContextReadToolsMixin._op_diff, "files": ContextReadToolsMixin._op_files, "read": _op_read, "result_read": ContextReadToolsMixin._op_result_read,

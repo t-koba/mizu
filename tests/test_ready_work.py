@@ -612,24 +612,24 @@ class ReadySetChangeTests(Fixture):
         self.assertFalse(should_run(self.project, self.project.snapshots.get()))
 
     def test_legacy_migration_empty_and_nonempty(self):
-        from mizu.runtime import _ready_work_changed
+        from mizu_development import open_pages
         role = self.config.roles['worker']
         base = self.parked('wait')
         v1 = base['progress']
         v2 = {**v1, 'schema': 2, 'ready_work': False}
         for progress in (None, v1, v2):
             record = {**base, 'progress': progress}
-            self.assertFalse(_ready_work_changed(self.project, record, role))
+            self.assertFalse(open_pages._ready_work_observation(self.project, record, role)[0])
         self.item('new-to-legacy')
         for progress in (None, v1, v2):
-            self.assertTrue(_ready_work_changed(self.project, {**base, 'progress': progress}, role))
+            self.assertTrue(open_pages._ready_work_observation(self.project, {**base, 'progress': progress}, role)[0])
         self.engine()
         snapshot = self.delivered_ready_base()
         self.assertEqual(snapshot['progress']['schema'], 3)
-        self.assertFalse(_ready_work_changed(self.project, snapshot, role))
+        self.assertFalse(open_pages._ready_work_observation(self.project, snapshot, role)[0])
         # Invalid evidence closes, never reinterpreted as permissive legacy.
         for bad in ({}, {**snapshot['progress'], 'ready_work_signature': 'bad'}):
-            self.assertFalse(_ready_work_changed(self.project, {'progress': bad}, role))
+            self.assertFalse(open_pages._ready_work_observation(self.project, {'progress': bad}, role)[0])
 
     def test_signature_schema_validation_and_projection(self):
         from mizu.snapshot import progress_projection, validate_progress
