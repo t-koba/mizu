@@ -62,9 +62,13 @@ Published subscriptions (partial transfer):
   Proof and replay use the recorded binding independently of current flags.
   For each role sampled by the host, development policy checks grants, the
   manual veto, holder route and subscribed kinds. It selects candidates,
-  checks advisory proof and requests transitions. The host authenticates
-  snapshots, projects readiness and rechecks under lock
-  before appending a revision and delivering its notice.
+  checks advisory proof and calls the same host CAS as manual transitions.
+  Under the publication and record locks, `wait_resolutions` rechecks the
+  holder, subscription and proof and builds the held-open successor. It also
+  validates recorded resolutions on replay. The host still recognizes the
+  proof field, imports its validator and size bound, supplies the record
+  format and checks history, liveness, snapshots and smoke pins. It appends
+  one `work_history` revision and delivers the holder notice.
 
 Next transfer: make the shipped policy an independently configured queue
 consumer. Keep restart catch-up, the locked request and publication recheck,

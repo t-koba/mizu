@@ -230,8 +230,8 @@ class CompletionReopenTests(Fixture):
         self.assertEqual(liveness(self.store, waiter['wait'], None, item=waiter)['state'], 'due')
         proof = object_waits.observe(self.store, waiter['wait'], waiter)['evidence']
         resolved_waiter = self.change(self.seed(), 'blocked', wait=wait)
-        resolved = self.store.transition(resolved_waiter['id'], expected_rev=resolved_waiter['rev'],
-            status='open', actor='worker', reason='Exact historical resolution', _resolve_wait=True)
+        from mizu_development.wait_resolutions import resolve_locked
+        resolved = resolve_locked(self.store, resolved_waiter['id'], resolved_waiter['rev'], 'worker')
         self.assertIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
         opened = self.reopen(done)
         self.assertNotIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from support import Fixture, bind_delivery, history_message_path
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from mizu import object_waits, work_item_resolution as resolution
+from mizu import object_waits
 from mizu_development import wait_resolutions as resolutions
 from mizu.work_item_waits import liveness
 
@@ -67,7 +67,7 @@ class ObjectWaitTests(Fixture):
                 self.assertEqual(opened['wait_resolution']['evidence'], proof['evidence'])
                 self.assertEqual(self.store.get(target['id']), terminal)
                 self.assertEqual(opened['wait_resolution']['wait_digest'], digest(canonical(waiter['wait'])))
-                resolution.validate(self.store, waiter, opened)
+                resolutions.validate_resolution(self.store, waiter, opened)
                 if state == 'done':
                     from mizu.storage import audit
                     self.assertGreaterEqual(audit(self.project)['references']['work_item_snapshots'], 1)
@@ -76,7 +76,7 @@ class ObjectWaitTests(Fixture):
                     forged = copy.deepcopy(opened)
                     forged['wait_resolution']['evidence'][field] = bad
                     with self.subTest(field=field), self.assertRaises(Denied):
-                        resolution.validate(self.store, waiter, forged)
+                        resolutions.validate_resolution(self.store, waiter, forged)
                 with self.assertRaises(Denied):
                     self.store.transition(waiter['id'], expected_rev=opened['rev'], status='doing', actor='reviewer')
 
@@ -104,7 +104,7 @@ class ObjectWaitTests(Fixture):
             corrected = self.store.transition(target['id'], expected_rev=dropped['rev'], actor='worker',
                 status='done', snapshot_id=snapshot['id'])
         self.assertEqual(corrected['status'], 'done')
-        resolution.validate(self.store, waiter, opened)
+        resolutions.validate_resolution(self.store, waiter, opened)
         self.assertEqual(opened['wait_resolution']['evidence']['state'], 'dropped')
 
         exhausted = self.create('exhausted')
@@ -118,7 +118,7 @@ class ObjectWaitTests(Fixture):
         self.reconcile()
         opened = self.store.get(waiter['id'])
         self.assertEqual(opened['wait_resolution']['evidence']['rev'], 256)
-        resolution.validate(self.store, waiter, opened)
+        resolutions.validate_resolution(self.store, waiter, opened)
 
     def test_held_doing_wait_blocks_cycle_until_cleared(self):
         a, b = self.create('a'), self.create('b')
@@ -153,5 +153,5 @@ class ObjectWaitTests(Fixture):
                    'evidence': {'event': 'operator/' + 'p' * 63 + '/' + 'e' * 63,
                                 'digest': 'f' * 64, 'rev': 'f' * 64, 'state': 'answered'}}
         growth = len(canonical({'a': 1, 'wait_resolution': maximum})) - len(canonical({'a': 1}))
-        self.assertLessEqual(growth, resolution.MAX_RESOLUTION_BYTES)
+        self.assertLessEqual(growth, resolutions.MAX_RESOLUTION_BYTES)
 

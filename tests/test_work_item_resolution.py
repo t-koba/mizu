@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
-from mizu import queue_facts, work_item_resolution as resolution, work_order
+from mizu import queue_facts, work_order
 from mizu_development import wait_resolutions as resolutions
 from mizu.distribution import public_source_identity
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
@@ -259,8 +259,7 @@ class WaitResolutionTests(Fixture):
         self.project.refresh_settings()
         self.assertIsNone(self.reconcile())
         with self.assertRaisesRegex(Denied, 'not subscribed'):
-            self.store.transition(item['id'], expected_rev=item['rev'], status='open',
-                                  actor='worker', _resolve_wait=True)
+            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker')
         self.assertEqual(self.store.get(item['id']), item)
         path.write_text(original)
         self.project.refresh_settings()
@@ -284,8 +283,7 @@ class WaitResolutionTests(Fixture):
             self.assertEqual(self.reconcile(), 0)
             decode.assert_not_called()
         with self.assertRaisesRegex(Denied, 'not subscribed'):
-            self.store.transition(item['id'], expected_rev=item['rev'], status='open',
-                                  actor='worker', _resolve_wait=True)
+            resolutions.resolve_locked(self.store, item['id'], item['rev'], 'worker')
         path.write_text(policy + 'register = false\n')
         self.project.refresh_settings()
         with self.assertRaisesRegex(Denied, 'not subscribed'):
@@ -373,13 +371,13 @@ class WaitResolutionTests(Fixture):
     def test_locked_recheck_rejects_change_reverted_after_discovery(self):
         item = self.block()
         self.snapshot()
-        transition = self.store.transition
+        locked = resolutions.resolve_locked
 
-        def race(*args, **kwargs):
+        def race(store, item_id, expected_rev, actor):
             self.revert()
-            return transition(*args, **kwargs)
+            return locked(store, item_id, expected_rev, actor)
 
-        with patch.object(self.store, 'transition', side_effect=race):
+        with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.assertEqual(self.reconcile(), 1)
         self.assertEqual(self.store.get(item['id']), item)
 
@@ -411,13 +409,13 @@ class WaitResolutionTests(Fixture):
         item = self.block()
         self.snapshot()
         context = self.context()
-        with patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
+        with patch.object(resolutions, 'resolve_locked', wraps=resolutions.resolve_locked) as locked:
             Engine(self.config)._dispatch_state(
                 self.project, 'worker', context.role, event_trigger=False)
             opening = json.loads(prompt_for(context))
             prompt_for(context)
         self.assertTrue(queue_facts.due(self.project, 'worker'))
-        self.assertEqual(transition.call_count, 1)
+        self.assertEqual(locked.call_count, 1)
         self.assertEqual(opening['open_work_items']['items'][0]['status'], 'open')
         self.assertEqual(opening['ready_work']['items'][0]['id'], item['id'])
         self.assertTrue(work_order._is_actionable_locked(self.project, 'worker', item['id'], None))
@@ -630,9 +628,9 @@ class WaitResolutionTests(Fixture):
         items = [self.block(str(n)) for n in range(3)]
         other = self.block('other', actor='reviewer')
         self.snapshot()
-        with patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
+        with patch.object(resolutions, 'resolve_locked', wraps=resolutions.resolve_locked) as locked:
             self.reconcile(limit=1)
-        self.assertEqual(transition.call_count, 1)
+        self.assertEqual(locked.call_count, 1)
         self.assertEqual(sum(self.store.get(i['id'])['status'] == 'open' for i in items), 1)
         self.assertEqual(self.store.get(other['id']), other)
 
@@ -675,10 +673,10 @@ class WaitResolutionTests(Fixture):
             return rows
 
         with patch.object(self.store, 'blocked_candidates', side_effect=pending_first), \
-                patch.object(self.store, 'transition', wraps=self.store.transition) as transition:
+                patch.object(resolutions, 'resolve_locked', wraps=resolutions.resolve_locked) as locked:
             self.reconcile(limit=2)
             page, _ = self.store.page_open_for_order(limit=2)
-        self.assertEqual(transition.call_count, 1)
+        self.assertEqual(locked.call_count, 1)
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
         self.assertEqual(len(page['items']), 2)
         for row in pending:
@@ -752,13 +750,13 @@ class WaitResolutionTests(Fixture):
         item = self.block(kind='publication_ci')
         newer = self.snapshot()
         self.receipt(newer)
-        transition = self.store.transition
+        locked = resolutions.resolve_locked
 
-        def race(item_id, **kwargs):
+        def race(store, item_id, expected_rev, actor):
             self.receipt(newer, source='e' * 40)
-            return transition(item_id, **kwargs)
+            return locked(store, item_id, expected_rev, actor)
 
-        with patch.object(self.store, 'transition', side_effect=race), \
+        with patch.object(resolutions, 'resolve_locked', side_effect=race), \
                 patch.object(Publication, 'receipt_for_key',
                              wraps=Publication.receipt_for_key) as lookups:
             self.reconcile()
@@ -836,11 +834,11 @@ class WaitResolutionTests(Fixture):
     def test_stale_cas_cannot_append_resolution(self):
         item = self.block()
         self.snapshot()
-        transition = self.store.transition
-        def race(item_id, **kwargs):
-            transition(item_id, expected_rev=item['rev'], status='open', actor='worker', reason='Manual replan')
-            return transition(item_id, **kwargs)
-        with patch.object(self.store, 'transition', side_effect=race):
+        locked = resolutions.resolve_locked
+        def race(store, item_id, expected_rev, actor):
+            store.transition(item_id, expected_rev=item['rev'], status='open', actor='worker', reason='Manual replan')
+            return locked(store, item_id, expected_rev, actor)
+        with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
             page, _ = self.store.page_open_for_order(limit=20)
         current = self.store.get(item['id'])
@@ -855,14 +853,14 @@ class WaitResolutionTests(Fixture):
     def test_concurrent_terminal_transition_is_not_returned_in_open_projection(self):
         item = self.block()
         self.snapshot()
-        transition = self.store.transition
+        locked = resolutions.resolve_locked
 
-        def race(item_id, **kwargs):
-            transition(item_id, expected_rev=item['rev'], status='dropped', actor='worker',
+        def race(store, item_id, expected_rev, actor):
+            store.transition(item_id, expected_rev=item['rev'], status='dropped', actor='worker',
                        reason='Concurrent decision')
-            return transition(item_id, **kwargs)
+            return locked(store, item_id, expected_rev, actor)
 
-        with patch.object(self.store, 'transition', side_effect=race):
+        with patch.object(resolutions, 'resolve_locked', side_effect=race):
             self.reconcile(limit=20)
             page, _ = self.store.page_open_for_order(limit=20)
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
@@ -1062,14 +1060,14 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         opened = self.store.get(item['id'])
         base = {key: value for key, value in opened.items() if key != 'wait_resolution'}
-        self.assertLessEqual(len(canonical(opened)) - len(canonical(base)), resolution.MAX_RESOLUTION_BYTES)
+        self.assertLessEqual(len(canonical(opened)) - len(canonical(base)), resolutions.MAX_RESOLUTION_BYTES)
         maximum = {'wait_rev': 255, 'wait_digest': 'f' * 64, 'kind': 'superseded',
                    'resolved_at': '9999-12-31T23:59:59+00:00',
                    'evidence': {key: 'f' * 64 for key in
                                 ('snapshot_id', 'code_digest', 'publication_id', 'receipt_digest')}}
         self.assertEqual(len(canonical({'a': 1, 'wait_resolution': maximum})) - len(canonical({'a': 1})),
-                         resolution.MAX_RESOLUTION_BYTES)
-        self.assertEqual(MAX_EVENT_BYTES, PREVIEW_BYTES + resolution.MAX_RESOLUTION_BYTES)
+                         resolutions.MAX_RESOLUTION_BYTES)
+        self.assertEqual(MAX_EVENT_BYTES, PREVIEW_BYTES + resolutions.MAX_RESOLUTION_BYTES)
         # A current pointer is not the only reason this exact proof must survive reclamation.
         self.snapshot('later')
         report = audit(self.project)

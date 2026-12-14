@@ -621,10 +621,10 @@ class WorkConversion(Fixture):
         self.assertEqual(self.messages_in_process(), before)
 
     def test_code_change_resolution_roundtrips_through_userland_gate(self):
-        from mizu import work_item_resolution
+        from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 
         self.assertEqual(load_script().MAX_WAIT_RESOLUTION_BYTES,
-                         work_item_resolution.MAX_RESOLUTION_BYTES)
+                         MAX_RESOLUTION_BYTES)
         item = self.make_item("resolved-wait", "Resolved wait", "Wait resolution description",
                               scope="Wait resolution scope")
         blocked = self.store.transition(item, expected_rev=1, status="blocked", actor="worker",

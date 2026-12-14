@@ -212,15 +212,15 @@ occurrence. Most slices use magnitude 3 in `check_jobs.py`, `codex.py`,
 `ci_wake.py`, `selection.py`, `usage.py`,
 `config.py`, `runtime.py`, `project.py`, `services.py`, `persistent_exec.py`,
 `cli.py`, `vcs.py`, `pi_durable.py`, `platform.py`,
-`work_item_seed.py`, `work_item_retirement.py`, `work_item_waits.py`,
-`work_item_resolution.py`; numeric-only arithmetic
+`work_item_seed.py`, `work_item_retirement.py`, `work_item_waits.py`; numeric-only arithmetic
 operands, including bounded integer powers, are evaluated without source
 execution. The `services.py` entries pin Windows Task Scheduler's one-minute
 minimum and 31-day maximum repetition interval. Lower-threshold slices are
 explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 `pi_durable.py` uses magnitude 1 for attempt identity; selected work-item
 slices use magnitude 1 for positive revisions, schema versions, nonempty
-fields and positive page sizes, including history ordinals in `work_items.py`;
+fields and positive page sizes, including history ordinals in `work_items.py`
+and the timestamp check in `mizu_development/wait_resolutions.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
 The operator-owned example `ci_costs_driver.py` keeps its five join-conflict
 comparisons under the focused magnitude-1 slice, and `ci_head_state_driver.py`
@@ -794,7 +794,7 @@ DECLARATIONS = {
         'OBSERVED_CURSOR_MAX_BYTES': (
             '4096', 'safety', 'wake evidence / bounded role cursor state read'),
     },
-    'work_item_resolution.py': {
+    '../mizu_development/wait_resolutions.py': {
         'MAX_RESOLUTION_BYTES': (
             '521', 'format', 'work items / exact maximum canonical wait-resolution member growth'),
     },
@@ -2509,7 +2509,7 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'wait target / insight title is nonempty'),
     ('work_item_waits.py', '_liveness', 2, 0): (
         '200', 'format', 'wait target / insight title follows its 1-200-character schema'),
-    ('work_item_resolution.py', 'validate', 1, 0): (
+    ('../mizu_development/wait_resolutions.py', 'validate_resolution', 1, 0): (
         '25', 'format', 'wait-resolution timestamp / exact UTC seconds-precision ISO-8601 text length'),
     ('delegation_jobs.py', 'DelegationJobs._validate', 1, 0): (
         '5', 'format',
@@ -2801,7 +2801,7 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'mechanism', 'closed-item page / a bounded page must request at least one item'),
     ('work_items.py', '_closed_cursor_key', 1, 0): (
         '4', 'format', 'closed-page cursor / the encoded cursor has four pipe-separated parts'),
-    ('work_items.py', 'WorkItems.transition', 1, 0): (
+    ('work_items.py', 'WorkItems._transition_cas', 1, 0): (
         '1', 'format', 'work-item transition CAS / expected revision is positive'),
     ('pi_reselection.py', 'Reselection.bind_session', 1, 0): (
         '4096', 'safety',
@@ -3822,7 +3822,11 @@ def no_defaults(limit, /, count, *, size):
                     inventory(tree, EXTRA_CANDIDATES.get(filename, ()),
                               SYMBOLIC_BOUNDS.get(filename)),
                     {name: entry[0] for name, entry in declarations.items()})
-
+                if filename in ('work_items.py', '../mizu_development/wait_resolutions.py'):
+                    expected = {(scope, argument, occurrence): entry[0]
+                                for (file, scope, argument, occurrence), entry
+                                in COMPARISON_BOUND_ARGUMENTS.items() if file == filename}
+                    self.assertEqual(comparison_argument_inventory(tree, minimum_magnitude=1), expected)
 
     def test_acceptance_scope_uses_named_receipt_envelope(self):
         tree = ast.parse((ROOT / 'acceptance.py').read_text(encoding='utf-8'))

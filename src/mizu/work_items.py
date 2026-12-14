@@ -34,7 +34,7 @@ from . import work_item_retirement, work_notices
 from .work_item_waits import (split_wait, stored_wait, liveness, blocked_start,
                               blocked_age, ci_wait_identity,
                               current_snapshot_once, visible_to_role)
-from .work_item_resolution import MAX_RESOLUTION_BYTES
+from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
 from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
                                   validate_attestation)
@@ -719,16 +719,14 @@ class WorkItems:
             raise Denied(f"{policy}: ordinary completion requires the current holder")
         if previous["status"] == "open" and previous["holder"] not in (None, actor):
             raise Denied("Held-open work belongs to its holder")
-        resolved = "wait_resolution" in record
-        if resolved:
-            from .work_item_resolution import validate
-            validate(self, previous, record, allow_missing_proof=allow_missing_proof)
-        holder = (previous["holder"] if resolved else actor if status == "doing" else
-                  (previous["holder"] or actor) if status == "blocked" else None)
+        if "wait_resolution" in record:
+            validate_resolution(self, previous, record, allow_missing_proof=allow_missing_proof)
+        elif record["holder"] != self._manual_holder(previous, status, actor):
+            raise Denied("Invalid work-item revision chain")
         if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
                 + (("description",) if "description" in previous else ()))
                 or type(record["rev"]) is not int or record["rev"] != previous["rev"] + 1
-                or record["rev"] > MAX_REVISIONS or record["holder"] != holder
+                or record["rev"] > MAX_REVISIONS
                 or not _timestamp(record["updated_at"])
                 or record["transition"] != {"from": previous["status"], "to": status}):
             raise Denied("Invalid work-item revision chain")
@@ -1782,8 +1780,101 @@ class WorkItems:
                 self._append_history(item_id, record["rev"], record)
             return record
 
+    def _check_blocked_liveness(self, current, blocked_waiter, ci_unreachable, *, status, reason) -> None:
+        """Check the pre-lock CI hint against the locked wait without adapter I/O."""
+        if not blocked_waiter:
+            return
+        blocked_wait = blocked_waiter.get("wait")
+        if (isinstance(blocked_wait, dict)
+                and blocked_wait.get("kind") in ("ci", "publication_ci")):
+            if ci_unreachable is None:
+                raise Denied("Cannot verify CI wait reachability: work-item change index "
+                             "unavailable; retry after locked recovery")
+            if (current["status"] == "blocked"
+                    and ci_wait_identity(blocked_waiter) not in ci_unreachable):
+                raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
+                             "re-read and retry")
+        hints = ci_unreachable if ci_unreachable is not None else {}
+        state = liveness(self, blocked_wait, None, item=blocked_waiter,
+                         ci_unreachable=hints)
+        needs_open = state["state"] in ("terminal", "impossible")
+        if needs_open and (status == "blocked" or (status == "doing" and current["status"] == "blocked")):
+            raise Denied(f"Reopen blocked work with a reason before renewing its wait: {state['reason']}")
+        if (status == "open" and needs_open
+                and (not isinstance(reason, str) or not reason.strip())):
+            raise Denied("Reopening blocked work requires a reason")
+
+    @staticmethod
+    def _manual_holder(current, status, actor):
+        return (actor if status == "doing" else
+                (current["holder"] or actor) if status == "blocked" else None)
+
+    @staticmethod
+    def _successor(current, status, actor, holder, reason):
+        """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
+        record = {**current, "rev": current["rev"] + 1, "status": status,
+                  "updated_at": now(), "actor": actor, "holder": holder, "reason": reason,
+                  "transition": {"from": current["status"], "to": status},
+                  "wait": None, "snapshot_id": None, "verification": None, "delivered_tree": None,
+                  "scope": current.get("scope"), "delivery_schema": 1,
+                  "delivery": current.get("delivery"), "verification_scope": None}
+        record.pop("reopen", None)
+        record.pop("wait_resolution", None)
+        return record
+
+    def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
+        """Build against locked exact history, validate and append one successor."""
+        from .ci_waits import retire_waiter
+        if type(expected_rev) is not int or expected_rev < 1:
+            raise Denied("Expected revision must be a positive integer")
+        # Only the target peek may query CI. Locked liveness checks its identity.
+        ci_unreachable = self._transition_ci_unreachable(item_id)
+        guard = (lock(self.snapshots.root / "locks" / "publication.lock")
+                 if publication else contextlib.nullcontext())
+        with guard, record_lock(self.root):
+            commit = self.committing([item_id])
+            work_notices.recover_locked(self)
+            if expected_rev == MAX_REVISIONS:
+                if retirement is None:
+                    raise Denied("Transition requires explicit retirement")
+                return work_item_retirement.retire(
+                    self, item_id, commit=commit, expected_rev=expected_rev, **retirement)
+            blocked_waiter = {}
+            superseded_ci = []
+            current, _, blocked = self._current_hold(
+                item_id, blocked_waiter=blocked_waiter,
+                superseded_ci=superseded_ci)
+            previous = current
+            if blocked is not None:
+                current = {**current, "blocked_since": blocked}
+            if current["rev"] != expected_rev:
+                for waiter in superseded_ci:
+                    retire_waiter(self, waiter, replay=True)
+                raise Denied("Work item changed; re-read before transitioning")
+            record = build(current)
+            self._check_blocked_liveness(current, blocked_waiter, ci_unreachable,
+                                         status=record["status"], reason=record["reason"])
+            record["blocked_since"] = blocked_start(current.get("blocked_since"), record)
+            if record.get("smoke_refs") is not None:
+                validate_refs(record["smoke_refs"])
+                require_pairs(self.root, record["smoke_refs"])
+            if record["wait"] is not None:
+                require_pairs(self.root, record["wait"].get("smoke_refs", []))
+            self._validate_transition(current, record)
+            if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
+                raise LimitExceeded("Work-item event exceeds byte bound")
+            notices = (work_notices.committing(self, previous, record)
+                       if record.get("status") in work_notices.TERMINALS or "wait_resolution" in record
+                       or "wait_resolution" in previous else contextlib.nullcontext())
+            with notices, commit:
+                self._append_history(item_id, record["rev"], record)
+            retire_waiter(self, current)
+            for waiter in superseded_ci:
+                retire_waiter(self, waiter, replay=True)
+            return record
+
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
-                   wait=None, snapshot_id=None, scope=None, smoke_refs=None, evidence=None, _resolve_wait=False) -> dict:
+                   wait=None, snapshot_id=None, scope=None, smoke_refs=None, evidence=None) -> dict:
         """Append one immutable full-state CAS event; terminal metadata wakes subscribers.
 
         The event states the optional descriptive scope for the item at that revision: a
@@ -1802,10 +1893,10 @@ class WorkItems:
         pins an independently retained acceptance receipt by immutable ID.
         All validation precedes the exclusive atomic
         write. Stale CAS appends nothing but can replay CI delivery retirement;
-        cancellation/process death releases the shared project lock.
+        cancellation/process death releases the shared project lock. Manual
+        transitions never carry wait-resolution proof; automatic reopening
+        lives only in the shipped development wait policy.
         """
-        from .ci_waits import retire_waiter
-
         policy = self.completion_evidence.for_actor(actor)
         if evidence is not None and status != "done":
             raise Denied(f"{policy}: inline evidence is accepted only for done")
@@ -1816,86 +1907,19 @@ class WorkItems:
                 validate_attestation(evidence, self.completion_evidence.maximum_evidence_bytes)
                 if snapshot_id is not None:
                     raise Denied(f"{policy}: snapshot-related fields must be null")
-        if type(expected_rev) is not int or expected_rev < 1:
-            raise Denied("Expected revision must be a positive integer")
         # Publication membership and this record append stay ordered together.
         # Smoke retention serializes candidate admission and then scans this
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
         publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
                             and wait.get("kind") in ("publication_ci", *published_waits.TABLE))
-        # Peek at the target alone before locking: a held CI waiter needs an
-        # adapter answer, and that answer must be gathered without records.lock.
-        # The peek never scans other items or repairs the index. An unavailable
-        # durable index yields an unverifiable sentinel, so locked liveness
-        # cannot silently mistake a held waiter for a pending one.
-        ci_unreachable = self._transition_ci_unreachable(item_id)
-        publication = (lock(self.snapshots.root / "locks" / "publication.lock")
-                       if binding_request or publication_wait or _resolve_wait
-                       else contextlib.nullcontext())
-        with publication, record_lock(self.root):
-            commit = self.committing([item_id])
-            work_notices.recover_locked(self)
-            if expected_rev == MAX_REVISIONS:
-                if _resolve_wait:
-                    raise Denied("Automatic resolution cannot retire an item")
-                return work_item_retirement.retire(
-                    self, item_id, commit=commit, expected_rev=expected_rev, status=status, actor=actor, reason=reason,
-                    wait=wait, snapshot_id=snapshot_id,
-                    scope=scope, smoke_refs=smoke_refs)
-            blocked_waiter = {}
-            superseded_ci = []
-            current, _, blocked = self._current_hold(
-                item_id, blocked_waiter=blocked_waiter,
-                superseded_ci=superseded_ci)
-            previous = current
-            if blocked is not None:
-                current = {**current, "blocked_since": blocked}
-            if current["rev"] != expected_rev:
-                for waiter in superseded_ci:
-                    retire_waiter(self, waiter, replay=True)
-                raise Denied("Work item changed; re-read before transitioning")
-            resolution = None
+
+        def build(current):
             if (status == "done" and policy == HOLDER_ATTESTATION
                     and current["status"] != "dropped" and actor != current["holder"]):
                 raise Denied(f"{policy}: ordinary completion requires the current holder")
             if current["status"] == "open" and current["holder"] not in (None, actor):
                 raise Denied("Held-open work belongs to its holder")
-            if _resolve_wait:
-                if (current["status"] != "blocked" or current["holder"] != actor
-                        or status != "open" or any(value is not None for value in
-                            (wait, snapshot_id, scope, smoke_refs))):
-                    raise Denied("Automatic resolution requires the current held waiter")
-                from mizu_development import wait_resolutions
-                subscribed = wait_resolutions.automatic_kinds(self.wait_settings())
-                if (current.get("wait") or {}).get("kind") not in subscribed:
-                    raise Denied("Automatic wait reopening is not subscribed")
-                resolution = wait_resolutions.observe(self, current)
-                if resolution is None:
-                    raise Denied("Wait has no exact resolution evidence")
-            if blocked_waiter:
-                blocked_wait = blocked_waiter.get("wait")
-                if (isinstance(blocked_wait, dict)
-                        and blocked_wait.get("kind") in ("ci", "publication_ci")):
-                    if ci_unreachable is None:
-                        raise Denied("Cannot verify CI wait reachability: work-item change index "
-                                     "unavailable; retry after locked recovery")
-                    if (current["status"] == "blocked"
-                            and ci_wait_identity(blocked_waiter) not in ci_unreachable):
-                        raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
-                                     "re-read and retry")
-                # A stale waiter from an earlier blocked episode has no pre-read
-                # identity, but it must never trigger a direct adapter query
-                # while records.lock is held.
-                hints = ci_unreachable if ci_unreachable is not None else {}
-                state = liveness(self, blocked_wait, None, item=blocked_waiter,
-                                 ci_unreachable=hints)
-                needs_open = state["state"] in ("terminal", "impossible")
-                if needs_open and (status == "blocked" or (status == "doing" and current["status"] == "blocked")):
-                    raise Denied(f"Reopen blocked work with a reason before renewing its wait: {state['reason']}")
-                if (status == "open" and needs_open
-                        and (not isinstance(reason, str) or not reason.strip())):
-                    raise Denied("Reopening blocked work requires a reason")
             registered = None
             if wait is not None:
                 if status not in ("blocked", "doing"):
@@ -1929,9 +1953,9 @@ class WorkItems:
                 else:
                     raise Denied("Unsupported wait kind")
                 registered = {**registered, **pins}
-            verification = None
-            verification_scope = None
-            delivered_tree = None
+            holder = self._manual_holder(current, status, actor)
+            record = self._successor(current, status, actor, holder, reason)
+            record["wait"] = registered
             if status == "done" and policy == VERIFIED_SNAPSHOT:
                 delivery = current.get("delivery")
                 if not delivery or snapshot_id != delivery["snapshot_id"]:
@@ -1955,74 +1979,39 @@ class WorkItems:
                         # Emit only fixed reason tokens, never receipt contents,
                         # paths, or arbitrary diagnostic text from a callback.
                         if isinstance(diagnostic, dict):
-                            reason = diagnostic.get("reason")
-                            if reason in ("nonempty_cache_input", "cache_input_unbound",
+                            cause = diagnostic.get("reason")
+                            if cause in ("nonempty_cache_input", "cache_input_unbound",
                                           "cache_input_unclassified", "cache_owned"):
-                                message += f": {reason}"
-                                if reason == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
+                                message += f": {cause}"
+                                if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
                                     message += " (allow_nonempty_cache=false)"
                         raise Denied(message)
                     from .acceptance import get
                     receipt = get(self.root, verification.get("receipt_id"))
-                    verification_scope = digest(canonical(receipt["scope"]))
-                delivered_tree = delivery["code_digest"]
+                    record["verification_scope"] = digest(canonical(receipt["scope"]))
+                record.update(snapshot_id=snapshot_id, verification=verification,
+                              delivered_tree=delivery["code_digest"])
             elif binding_request:
-                pass
-            elif snapshot_id is not None:
-                raise Denied("Only completed work items carry snapshot evidence")
-            # Scope is optional descriptive text inherited when omitted; it may
-            # change with any transition.
-            if scope is not None:
-                validate_scope(scope)
-            in_force = current.get("scope") if scope is None else scope
-            delivery = current.get("delivery")
-            stored_snapshot_id = snapshot_id
-            if binding_request:
-                if current["status"] != "doing" or status != "doing":
+                if current["status"] != "doing":
                     raise Denied("Delivery binding requires doing-to-doing")
                 snapshot = self.snapshots.get(snapshot_id)
                 if snapshot_id not in self.snapshots._history_ids():
                     raise Denied("Delivery snapshot must be retained published history")
-                delivery = {"snapshot_id": snapshot_id, "code_digest": snapshot["code_digest"],
-                            "binding_rev": current["rev"] + 1}
-                stored_snapshot_id = None
-            record = {**current, "rev": current["rev"] + 1, "status": status,
-                      "updated_at": now(), "actor": actor,
-                      "transition": {"from": current["status"], "to": status},
-                      "holder": actor if status == "doing" else
-                          (current["holder"] or actor) if status == "blocked" else None,
-                      "reason": reason, "wait": registered, "snapshot_id": stored_snapshot_id,
-                      "verification": verification, "delivered_tree": delivered_tree,
-                      "scope": in_force, "delivery_schema": 1, "delivery": delivery,
-                      "verification_scope": verification_scope}
+                record["delivery"] = {"snapshot_id": snapshot_id, "code_digest": snapshot["code_digest"],
+                                      "binding_rev": record["rev"]}
+            elif snapshot_id is not None:
+                raise Denied("Only completed work items carry snapshot evidence")
+            if scope is not None:
+                validate_scope(scope)
+                record["scope"] = scope
+            if smoke_refs is not None:
+                record["smoke_refs"] = smoke_refs
             if status == "done":
                 record["completion_policy"] = policy
                 record["completion_evidence"] = evidence
-            record.pop("reopen", None)
-            record.pop("wait_resolution", None)
-            if resolution is not None:
-                record["holder"] = current["holder"]
-                record["wait_resolution"] = {
-                    **resolution, "wait_rev": current["rev"],
-                    "wait_digest": digest(canonical(current["wait"])),
-                    "resolved_at": record["updated_at"]}
-            record["blocked_since"] = blocked_start(current.get("blocked_since"), record)
-            effective_smoke_refs = (current.get("smoke_refs") if smoke_refs is None else smoke_refs)
-            if effective_smoke_refs is not None:
-                validate_refs(effective_smoke_refs)
-                require_pairs(self.root, effective_smoke_refs)
-                record["smoke_refs"] = effective_smoke_refs
-            if registered is not None:
-                require_pairs(self.root, registered.get("smoke_refs", []))
-            self._validate_transition(current, record)
-            if len(canonical(record)) > (MAX_EVENT_BYTES if resolution is not None else PREVIEW_BYTES):
-                raise LimitExceeded("Work-item event exceeds byte bound")
-            notices = (work_notices.committing(self, previous, record)
-                       if status in work_notices.TERMINALS or "wait_resolution" in record
-                       or "wait_resolution" in previous else contextlib.nullcontext())
-            with notices, commit:
-                self._append_history(item_id, record["rev"], record)
-            retire_waiter(self, current)
-            for waiter in superseded_ci:
-                retire_waiter(self, waiter, replay=True)
             return record
+
+        return self._transition_cas(
+            item_id, expected_rev, build, publication=binding_request or publication_wait,
+            retirement=dict(status=status, actor=actor, reason=reason, wait=wait,
+                            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs))

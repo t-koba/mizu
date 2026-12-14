@@ -3564,8 +3564,12 @@ that exact holder with an enabled wait kind through the host-owned
 decoded; admission builds no open/order page. Work-order rendering captures its own
 fresh page only when requested. A scan attempts at most
 `limits.work_items_prompt` transitions; pending or unknown evidence consumes
-no attempt and never starves a later due wait. Each append rechecks proof under
-locks and revision CAS. If notice delivery is interrupted after commit, the
+no attempt and never starves a later due wait. Automatic and manual transitions share
+one host revision CAS and `work_history` append. Under the publication and
+record locks, the shipped `wait_resolutions` policy rechecks the holder,
+subscription and exact proof before building a held-open successor. The host
+calls the same policy to validate recorded proof on replay. Manual transitions
+cannot supply resolution proof. If notice delivery is interrupted after commit, the
 host finishes it on writable project startup. Preparation failures do not
 suppress other wakes. Supported resolutions are:
 

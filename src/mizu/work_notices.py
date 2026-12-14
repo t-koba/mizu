@@ -77,7 +77,7 @@ def notice_queues(store) -> dict:
 
 
 def resolution_queues(store) -> dict:
-    from .work_item_resolution import MAX_RESOLUTION_BYTES
+    from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
     routes = dict(_routes(store, "work_resolution", RESOLUTION_FIELDS, "work_resolution", MAX_RESOLUTION_BYTES))
     holders = set()
     for name, decl in routes.items():

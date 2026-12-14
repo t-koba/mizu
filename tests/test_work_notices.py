@@ -10,7 +10,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mizu.config import CompletionEvidence
-from mizu.errors import Denied
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.ledger import Ledger
 from mizu.message_acks import Source
@@ -307,14 +308,21 @@ class ResolutionNoticeTests(unittest.TestCase):
         subj = store.create(idempotency_key=key, title="S", actor="worker")["record"]["work_item"]
         return store.transition(subj["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
 
-    def auto_resolve(self, store, blocked, reason="auto"):
-        return store.transition(blocked["id"], expected_rev=blocked["rev"], status="open",
-                                actor=blocked["holder"], reason=reason, _resolve_wait=True)
+    def auto_resolve(self, store, blocked):
+        from mizu_development.wait_resolutions import resolve_locked
+        return resolve_locked(store, blocked["id"], blocked["rev"], blocked["holder"])
 
     def test_publish_and_deterministic_helper(self):
         store = self.make_store(self.res_queues())
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])
+        with self.assertRaisesRegex(Denied, "positive integer"):
+            self.auto_resolve(store, {**blocked, "rev": float(blocked["rev"])})
+        with patch("mizu.work_items.MAX_EVENT_BYTES", len(canonical(blocked))), \
+                self.assertRaisesRegex(LimitExceeded, "event exceeds byte bound"):
+            self.auto_resolve(store, blocked)
+        self.assertEqual(store.current(blocked["id"]), blocked)
+        self.assertFalse((store.root / notices.INTENT_NAME).exists())
         opened = self.auto_resolve(store, blocked)
         self.assertEqual(opened["status"], "open")
         self.assertIn("wait_resolution", opened)
@@ -324,7 +332,6 @@ class ResolutionNoticeTests(unittest.TestCase):
         body = qs._message_by_id(mid)["body"]
         self.assertEqual((body["item"], body["rev"], body["holder"]),
                          (opened["id"], opened["rev"], "worker"))
-        from mizu.fs import canonical
         self.assertEqual(body["work_resolution"], canonical(opened["wait_resolution"]).decode())
         self.assertEqual(json.loads(body["work_resolution"]), opened["wait_resolution"])
         self.assertFalse((store.root / notices.INTENT_NAME).exists())

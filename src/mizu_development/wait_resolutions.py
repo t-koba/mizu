@@ -1,19 +1,23 @@
-"""Plan development wait resolutions. The host rechecks proof under lock,
-appends the revision and notice, and recovers missing notices on restart.
-"""
+"""Select, construct and replay automatic held-open wait resolutions."""
 from __future__ import annotations
 
+import datetime as dt
 from functools import partial
 
-from mizu import ci_waits, object_waits, work_items, work_notices
+from mizu import object_waits, work_notices
 from mizu.prompt_sections import included
 from mizu.publication import Publication
-from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
-from mizu.fs import canonical, digest
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
+from mizu.fs import DIGEST, canonical, digest
 from mizu.snapshot import SnapshotNotDescendant
-from mizu.work_item_waits import current_snapshot_once
+from mizu.work_item_waits import current_snapshot_once, evaluated
 from . import published_waits
 
+
+# Intrinsic canonical member growth, including its leading comma. The exact
+# maximum shape (64-byte hex identities, three-digit rev, UTC seconds) is
+# checked in test_work_item_resolution; no general record budget is raised.
+MAX_RESOLUTION_BYTES = 521
 
 PROJECT_KEYS = published_waits.PROJECT_KEYS | {'work_item_wait_resolution'}
 _UNAVAILABLE = (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, TypeError,
@@ -43,14 +47,98 @@ def automatic_kinds(settings):
     return ('publication_ci', 'object_resolved', *published_waits.automatic_kinds(settings))
 
 
+def _digest(value):
+    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def validate_resolution(store, previous, record, *, allow_missing_proof=False):
+    """Replay proof structure; only history replay tolerates absent publication proof."""
+    value = record['wait_resolution']
+    wait = previous.get('wait')
+    if (not isinstance(value, dict)
+            or set(value) != {'wait_rev', 'wait_digest', 'kind', 'evidence', 'resolved_at'}
+            or previous['status'] != 'blocked' or record['status'] != 'open'
+            or previous['holder'] is None or record['actor'] != previous['holder']
+            or record['holder'] != previous['holder']
+            or type(value['wait_rev']) is not int or value['wait_rev'] != previous['rev']
+            or value['wait_digest'] != digest(canonical(wait))
+            or value['resolved_at'] != record['updated_at']
+            or any(record.get(key) != previous.get(key) for key in
+                   ('scope', 'delivery', 'smoke_refs'))):
+        raise Denied('Invalid work-item wait resolution binding')
+    stamp = value['resolved_at']
+    try:
+        valid_stamp = (isinstance(stamp, str) and len(stamp) == 25
+                       and dt.datetime.fromisoformat(stamp).isoformat(timespec='seconds') == stamp
+                       and stamp.endswith('+00:00'))
+    except ValueError:
+        valid_stamp = False
+    if not valid_stamp:
+        raise Denied('Invalid wait resolution time')
+    if not evaluated(wait):
+        return
+    try:
+        wait = store._stored_wait(wait)
+    except MissingPublicationReceipt:
+        if not allow_missing_proof:
+            raise
+        wait = previous['wait']
+    evidence = value['evidence']
+    if wait['kind'] == 'object_resolved':
+        if value['kind'] != 'due':
+            raise Denied('Invalid object resolution outcome')
+        object_waits.validate(store, wait, previous['holder'], evidence)
+        return
+    publication = wait['kind'] == 'publication_ci'
+    fields = {'snapshot_id', 'code_digest'} | ({'publication_id', 'receipt_digest'} if publication else set())
+    if (not isinstance(evidence, dict) or set(evidence) != fields
+            or not all(_digest(v) for v in evidence.values())):
+        raise Denied('Invalid wait resolution evidence')
+    snapshot = store.snapshots.binding(evidence['snapshot_id'])
+    if wait['kind'] in published_waits.TABLE:
+        published_waits.replay(wait, snapshot, value['kind'], evidence)
+    elif publication:
+        if snapshot['code_digest'] != evidence['code_digest']:
+            raise Denied('Wait resolution snapshot digest mismatch')
+        delivery = previous.get('delivery')
+        if (value['kind'] != 'superseded' or not delivery
+                or snapshot['code_digest'] in (wait['code_digest'], delivery['code_digest'])):
+            raise Denied('Wait resolution does not supersede delivery')
+        store.snapshots.require_descendant(delivery['snapshot_id'], snapshot['id'])
+        store.snapshots.require_descendant(wait['snapshot_id'], snapshot['id'])
+        incomplete = False
+        try:
+            receipt = Publication.read_receipt(store.root, evidence['publication_id'])
+        except MissingPublicationPrerequisite as exc:
+            if not allow_missing_proof:
+                raise
+            receipt = exc.partial_receipt
+            if not isinstance(receipt, dict):
+                raise Denied('Missing publication prerequisite lacks a validated receipt')
+            incomplete = True
+        except MissingPublicationReceipt:
+            if allow_missing_proof:
+                return
+            raise
+        if (receipt['branch'] != wait['branch'] or receipt['code_digest'] != snapshot['code_digest']
+                or receipt.get('snapshot_id', snapshot['id']) != snapshot['id']
+                or digest(canonical(receipt)) != evidence['receipt_digest']):
+            raise Denied('Wait resolution publication mismatch')
+        if incomplete:
+            return
+    else:
+        raise Denied('Unsupported automatic wait resolution')
+
+
 def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=None):
     """Return exact local proof, or no resolution; never request CI.
 
     Candidate and receipt discovery reuse the existing bounded CI mechanisms.
     Ancestry checkers live only for this observation; manifests and exact receipts
-    are still validated per candidate. Discovery is advisory; transition repeats
-    it with a fresh read under the publication lock.
+    are still validated per candidate. Discovery is advisory; locked resolution
+    repeats it with a fresh read under the publication lock.
     """
+    from mizu import ci_waits
     wait = store._stored_wait(item['wait'])
     if wait['kind'] == 'object_resolved':
         return object_waits.observe(store, wait, item)
@@ -84,6 +172,28 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
     return None
 
 
+def resolve_locked(store, item_id, expected_rev, actor):
+    """Recheck subscription and local evidence under the host CAS locks."""
+    def build(current):
+        if current['status'] != 'blocked' or current['holder'] != actor:
+            raise Denied('Automatic resolution requires the current held waiter')
+        subscribed = automatic_kinds(store.wait_settings())
+        if (current.get('wait') or {}).get('kind') not in subscribed:
+            raise Denied('Automatic wait reopening is not subscribed')
+        proof = observe(store, current)
+        if proof is None:
+            raise Denied('Wait has no exact resolution evidence')
+        record = store._successor(current, 'open', actor, current['holder'],
+                                  'Automatically resolved recorded wait')
+        record['wait_resolution'] = {
+            **proof, 'wait_rev': current['rev'],
+            'wait_digest': digest(canonical(current['wait'])),
+            'resolved_at': record['updated_at']}
+        return record
+
+    return store._transition_cas(item_id, expected_rev, build, publication=True)
+
+
 def subscriptions(project):
     """Bind only validated holder routes (including their exact wake and ack)."""
     if not automatic_kinds(project.settings):
@@ -108,6 +218,7 @@ def prepare(route, ack, project, role_name, effective, *, role):
     Only CAS attempts consume the budget: pending evidence must not starve
     later candidates. Effective grants may narrow but never replace project grants.
     """
+    from mizu import ci_waits, work_items
     if role_name not in project.roles:
         return None
     actual = project.config.roles.get(role_name)
@@ -128,7 +239,6 @@ def prepare(route, ack, project, role_name, effective, *, role):
         candidates = store.blocked_candidates(role_name, kinds)
         receipt_keys = ci_waits._receipt_keys(store)
     except _UNAVAILABLE:
-        # Unavailable evidence must not suppress independent wakes.
         return None
     attempts = 0
     receipt_cache = {}
@@ -146,9 +256,7 @@ def prepare(route, ack, project, role_name, effective, *, role):
             if proof is None:
                 continue
             attempts += 1
-            store.transition(
-                item['id'], expected_rev=item['rev'], status='open', actor=role_name,
-                reason='Automatically resolved recorded wait', _resolve_wait=True)
+            resolve_locked(store, item['id'], item['rev'], role_name)
         except _UNAVAILABLE:
             continue
     return attempts
