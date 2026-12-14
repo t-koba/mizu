@@ -35,14 +35,36 @@ def manual_holder(current, status, actor):
             (current["holder"] or actor) if status == "blocked" else None)
 
 
+_RESET = {"snapshot_id": None, "verification": None, "delivered_tree": None,
+          "delivery_schema": 1, "verification_scope": None}
+_REQUEST_FIELDS = (DELIVERY_EVENT_FIELDS - _RESET.keys() - {"status", "transition"}
+                   | {"from", "blocked_since"})
+
+
+def expand_request(message, item_id, ordinal):
+    """Decode a self-contained subscription; full history still checks its chain and pins."""
+    if "wait_request" not in message:
+        return message
+    request = message["wait_request"]
+    if (set(message) != {"wait_request"} or not isinstance(request, dict)
+            or request.keys() - {"description", "smoke_refs"} != _REQUEST_FIELDS
+            or request["id"] != item_id or type(request["rev"]) is not int
+            or request["rev"] != ordinal or ordinal < 2 or request["from"] not in ("open", "doing", "blocked")
+            or not isinstance(request["wait"], dict) or not isinstance(request["wait"].get("kind"), str)):
+        raise Denied("Invalid work-item wait request")
+    identifier(request["actor"])
+    identifier(request["holder"])
+    record = {**request, **_RESET, "status": "blocked"}
+    record["transition"] = {"from": record.pop("from"), "to": "blocked"}
+    return record
+
+
 def successor(current, status, actor, holder, reason, *, stamp=None):
     """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
     record = {**current, "rev": current["rev"] + 1, "status": status,
               "updated_at": now() if stamp is None else stamp, "actor": actor, "holder": holder, "reason": reason,
               "transition": {"from": current["status"], "to": status},
-              "wait": None, "snapshot_id": None, "verification": None, "delivered_tree": None,
-              "scope": current.get("scope"), "delivery_schema": 1,
-              "delivery": current.get("delivery"), "verification_scope": None}
+              "wait": None, **_RESET, "scope": current.get("scope"), "delivery": current.get("delivery")}
     record["blocked_since"] = waits.blocked_start(current.get("blocked_since"), record)
     record.pop("reopen", None)
     record.pop("wait_resolution", None)
@@ -80,6 +102,10 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
             record["scope"] = scope
         if smoke_refs is not None:
             record["smoke_refs"] = smoke_refs
+        if status == "blocked" and registered is not None:
+            request = {key: value for key, value in record.items()
+                       if key not in _RESET and key not in ("status", "transition")}
+            return {"wait_request": {**request, "from": current["status"]}}
         return record
 
     def request_retirement(expected_rev):

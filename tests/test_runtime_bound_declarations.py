@@ -2496,6 +2496,8 @@ COMPARISON_BOUND_ARGUMENTS = {
         '200', 'format', 'work-item seed title / follows the 1-200-character title schema'),
     ('../mizu_development/creation.py', 'validate_seed', 1, 0): (
         '1', 'format', 'work-item seed / initial persisted revision is exactly one'),
+    ('../mizu_development/lifecycle.py', 'expand_request', 1, 0): (
+        '2', 'format', 'work-item wait request / ordinal one is reserved for the seed'),
     ('../mizu_development/lifecycle.py', 'replay_retirement', 1, 0): (
         '1', 'format', 'work-item retirement message / require exact schema version one'),
     ('../mizu_development/waits.py', '_liveness', 1, 0): (

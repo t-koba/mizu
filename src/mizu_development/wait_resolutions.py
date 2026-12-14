@@ -8,7 +8,7 @@ from mizu import object_waits
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
-from mizu.fs import DIGEST, ID, canonical, digest, now
+from mizu.fs import DIGEST, ID, PREVIEW_BYTES, canonical, digest, now
 from mizu.snapshot import SnapshotNotDescendant
 from . import notices, published_waits, waits
 
@@ -189,20 +189,23 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
 
 
 def reduce_message(message, predecessor, item_id, ordinal):
-    """Expand only referring results. Full revisions retain their exact digest."""
+    """Replay a request independently or a result with exactly its linked request."""
+    from .lifecycle import expand_request, successor
     if 'wait_result' not in message:
-        return message
-    from .lifecycle import successor
-    request = predecessor()
+        return expand_request(message, item_id, ordinal)
+    prior = predecessor()
+    request = expand_request(prior, item_id, ordinal - 1) if prior else None
+    encoded = canonical(request)
     result = message['wait_result']
     if (set(message) != {'wait_result'} or not isinstance(result, dict)
             or set(result) != {'request_digest', 'kind', 'resolved_at', 'evidence'}
             or not isinstance(result['resolved_at'], str) or len(canonical(message)) > MAX_RESOLUTION_BYTES
-            or not request or request.get('id') != item_id
+            or not request or 'wait_result' in request or 'wait_resolution' in request
+            or request.get('id') != item_id
             or type(request.get('rev')) is not int or request['rev'] != ordinal - 1
             or request.get('status') != 'blocked' or not request.get('holder')
             or not waits.evaluated(request.get('wait'))
-            or result['request_digest'] != digest(canonical(request))):
+            or len(encoded) > PREVIEW_BYTES or result['request_digest'] != digest(encoded)):
         raise Denied('Invalid wait result request binding')
     holder = request['holder']
     record = successor(request, 'open', holder, holder, 'Automatically resolved recorded wait',
@@ -225,7 +228,7 @@ def resolve_locked(store, item_id, expected_rev, actor):
         proof = observe(store, current)
         if proof is None:
             raise Denied('Wait has no exact resolution evidence')
-        # Bind the stored revision, not a blocked_since projection of legacy history.
+        # Bind the logical revision, not a blocked_since projection of legacy history.
         return {'wait_result': {**proof, 'request_digest': digest(canonical(previous)),
                                 'resolved_at': now()}}
 

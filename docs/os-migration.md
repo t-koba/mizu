@@ -74,7 +74,7 @@ Wait grammar, registration, validation and readiness (transferred):
   checks advisory proof and calls the same host CAS as manual transitions.
   Under the publication and record locks, `wait_resolutions` rechecks the
   holder, subscription and proof and produces a compact result referring to the
-  existing blocked request. Its reducer derives the held-open successor on
+  self-contained `wait_request`. Its reducer derives blocked and held-open revisions on
   write and replay, with the recorded timestamp and unchanged proof checks. The host still recognizes the
   proof field and applies its size bound. It supplies history, snapshots
   and ledger append. `WorkItems` delegates wait

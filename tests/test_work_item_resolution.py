@@ -371,6 +371,32 @@ class WaitResolutionTests(Fixture):
         from mizu.storage import _work_item_references
         self.assertIn(after['id'], _work_item_references(fresh)[0])
 
+    def test_blocked_request_preserves_distinct_holder_and_rejects_collisions(self):
+        item = self.store.create(actor='worker', idempotency_key='held', title='Held')['record']['work_item']
+        key = item['id']
+        self.store.transition(key, expected_rev=1, status='doing', actor='worker')
+        blocked = self.store.transition(key, expected_rev=2, status='blocked', actor='reviewer',
+                                        reason='Pending', wait={'kind': 'code_change'})
+        raw = json.loads(history_message(self.project, key, 3)['body']['record'])
+        request = raw['wait_request']
+        self.assertEqual((request['from'], request['holder'], request['actor']), ('doing', 'worker', 'reviewer'))
+        inferred = {'transition', 'status', 'delivery_schema', 'snapshot_id', 'verification',
+                    'verification_scope', 'delivered_tree'}
+        self.assertEqual(raw, {'wait_request': {'from': 'doing', **{
+            k: v for k, v in blocked.items() if k not in inferred}}})
+        self.assertEqual(history_record(self.project, key, 3), blocked)
+        oversized = 'x' * (PREVIEW_BYTES - len(canonical(blocked)) + len(request['reason']) + 1)
+        for change in ({'status': 'blocked'}, {'transition': {}}, {'wait_resolution': {}},
+                       {'rev': True}, {'wait': None}, {'holder': None}, {'reason': oversized}):
+            broken = {'wait_request': {**request, **change}}
+            self.assertLess(len(canonical(broken)), PREVIEW_BYTES)
+            corrupt_history_record(self.project, key, 3, record=broken)
+            with self.subTest(fields=list(change)), self.assertRaises(Denied):
+                history_record(self.project, key, 3)
+        corrupt_history_record(self.project, key, 3, record={**raw, **blocked})
+        with self.assertRaises(Denied):
+            self.store.get(key)
+
     def test_due_code_change_records_exact_proof_and_preserves_history_scope_and_holder(self):
         item = self.block()
         original = canonical(item)
@@ -386,8 +412,13 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(json.loads(message['body']['record']), {'wait_result': {
             'request_digest': digest(original), 'resolved_at': opened['updated_at'],
             'kind': 'due', 'evidence': proof['evidence']}})
-        with patch.object(lifecycle, 'now', side_effect=AssertionError('replay consulted clock')):
+        from mizu import work_items
+        with patch.object(lifecycle, 'now', side_effect=AssertionError('replay consulted clock')), \
+                patch.object(work_items, '_record', wraps=work_items._record) as read:
             self.assertEqual(history_record(self.project, item['id'], opened['rev']), opened)
+            self.assertEqual([call.args[-1] for call in read.call_args_list], [3, 2])
+        forget_ledger(self.project.root)
+        self.assertEqual(Project(self.config, 'sample').work_items.get(item['id']), opened)
         self.assertEqual((opened['status'], opened['holder'], opened['scope']),
                          ('open', 'worker', item['scope']))
         self.assertEqual(proof, {'wait_rev': item['rev'], 'wait_digest': digest(canonical(item['wait'])),
@@ -942,7 +973,9 @@ class WaitResolutionTests(Fixture):
         message = history_message(self.project, item['id'], opened['rev'])
         result = json.loads(message['body']['record'])['wait_result']
         # Same holder and wait, different request bytes.
-        corrupt_history_record(self.project, item['id'], item['rev'], record={**item, 'reason': 'Changed'})
+        raw = json.loads(history_message(self.project, item['id'], item['rev'])['body']['record'])
+        corrupt_history_record(self.project, item['id'], item['rev'],
+                               record={'wait_request': {**raw['wait_request'], 'reason': 'Changed'}})
         with self.assertRaisesRegex(Denied, 'request binding'):
             history_record(self.project, item['id'], opened['rev'])
         corrupt_history_record(self.project, item['id'], item['rev'], record=item)

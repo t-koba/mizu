@@ -510,8 +510,10 @@ retries use a shared storage/chain validator.
 Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
 replay of the item's queue chain; each change atomically appends one message
 to `queues/work_history` at the next ordinal and updates its ledger index row.
-Automatic wait results refer to the blocked revision rather than repeating its
-state. The same policy reducer reconstructs the full revision for validation,
+A blocked wait is a self-contained request. Automatic results refer to it
+by logical revision digest. A standalone read needs at most the preceding
+slot; chain replay reuses the previous revision. The same policy reducer
+reconstructs the full revision for validation,
 indexing, notice recovery, conversion and revision digest pins.
 The writer takes `queues.lock` exclusively after `records.lock`, before marking
 the index dirty, and keeps it through append and index repair. This prevents

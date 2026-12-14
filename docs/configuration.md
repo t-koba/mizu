@@ -3569,11 +3569,21 @@ attempts per preparation, not rows examined. Pending or unknown evidence
 consumes no attempt. Automatic and manual transitions share
 one host revision CAS and `work_history` append. Under the publication and
 record locks, the shipped `wait_resolutions` policy rechecks the holder,
-subscription and exact proof. The blocked revision is the request. The next
-ordinal references it by the usual predecessor ID; its canonical `record` is
+subscription and exact proof. Every new blocked wait registration, automatic
+or manual, stores `{wait_request:{...}}` in `record`. The request contains
+`id`, `rev`, `title`, `origin`, `created_at`, `updated_at`, `from`, `actor`,
+original `holder`, `reason`, `blocked_since`, `scope`, `delivery`, the exact
+registered `wait` and any `description` and `smoke_refs`. Policy restores
+blocked status and transition destination, delivery schema 1 and null
+completion fields without reading another slot. The expanded revision must
+fit 128 KiB. Doing waits and blocks without waits remain full revisions.
+
+An automatic result at the next ordinal references the request by the usual
+predecessor ID; its canonical `record` is
 `{wait_result:{request_digest,kind,evidence,resolved_at}}` (within the 521-byte
 resolution allowance). `request_digest` is SHA-256 of the entire canonical
-blocked record, not just its wait. A broken link or binding fails closed.
+logical blocked revision, not the envelope or just its wait. A broken
+link or binding fails closed.
 Policy derives the held-open revision from that pair on write and replay,
 using the recorded UTC time. Replay validates the recorded proof without
 resampling current subscriptions. Full legacy revisions remain readable;

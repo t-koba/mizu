@@ -167,6 +167,10 @@ def _record(store, item_id, ordinal):
     return value
 
 
+def _event_bound(record):
+    return MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES
+
+
 def history_get(root, queues, item_id: str, ordinal: int):
     """Read a logical slot, fetching at most one linked input, without recovery."""
     return _history_get(root, queues, item_id, ordinal, None)
@@ -185,7 +189,7 @@ def _history_get(root, queues, item_id, ordinal, prior):
         def predecessor():
             return prior if prior is not None else _record(store, item_id, ordinal - 1)
         expanded = reduce_message(record, predecessor, item_id, ordinal)
-        if expanded is not record and len(canonical(expanded)) > MAX_EVENT_BYTES:
+        if expanded is not record and len(canonical(expanded)) > _event_bound(expanded):
             raise Denied("Expanded work-item event exceeds byte bound")
         return expanded
     return record
@@ -1266,7 +1270,7 @@ class WorkItems:
 
     def _commit_transition(self, previous, record, commit, *, blocked_since=None, message=None):
         lifecycle.validate_transition(self, previous, record, blocked_since=blocked_since)
-        if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
+        if len(canonical(record)) > _event_bound(record):
             raise LimitExceeded("Work-item event exceeds byte bound")
         self._append_transition(previous, record, commit, record["rev"], record if message is None else message)
 
@@ -1330,7 +1334,7 @@ class WorkItems:
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
                    wait=None, snapshot_id=None, scope=None, smoke_refs=None, evidence=None) -> dict:
-        """Append one immutable full-state CAS event; terminal metadata wakes subscribers.
+        """Append one immutable CAS event; terminal metadata wakes subscribers.
 
         The event states the optional descriptive scope for the item at that revision: a
         supplied scope sets it from this revision on, an omitted one inherits
