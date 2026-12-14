@@ -7,8 +7,8 @@ from support import Fixture, ScriptDriver
 from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.fs import now
-from mizu.project import idle_with_open_work
-from mizu.runtime import Engine, _progress_record
+from mizu.runtime import Engine
+from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
 from mizu.snapshot import PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
@@ -256,6 +256,12 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertEqual(projected["ready_inventory"], base["ready_inventory"])
         self.assertIsNot(projected["ready_inventory"], base["ready_inventory"])
         self.assertEqual(projected["parked_with_undelivered_facts"], 3)
+        historical = dict(base, schema=9, ready_work_signature=None,
+                          deadline_wait_delivery={"tokens": [], "high_water": {
+                              "signature": "a" * 64, "token": None}})
+        validate_progress(historical)
+        self.assertEqual(progress_projection(historical), dict(projected, ready_work_signature=None))
+        self.assertEqual(historical["schema"], 9)
         for bad in ({"status": "observed"}, {"status": "unknown", "total": 0},
                     {**base["ready_inventory"], "total": 101},
                     {**base["ready_inventory"], "signature": "bad"},

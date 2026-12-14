@@ -656,7 +656,7 @@ class EngineContinuationTests(ContinuationFixture):
     """Real Engine/queue with a local ScriptDriver, never provider replay."""
     def quiet_head(self, *, source=None, outcome="continue"):
         # A head with no ordinary input wake or progress self-admission.
-        from mizu.runtime import _progress_record
+        from mizu_development.finish import progress_record as _progress_record
         current = self.store.get()
         progress = _progress_record(current, "worker", self.config.limits.progress_signals,
                                     {key: False for key in ("tool", "code", "state", "decision", "insight", "input")}, outcome)

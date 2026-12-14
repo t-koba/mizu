@@ -1,31 +1,14 @@
-"""Own unit-finish validation, acknowledgement selection, writer-parking evidence and progress records."""
+"""Own unit-finish validation, acknowledgement selection and writer handoff."""
 from __future__ import annotations
-
-import datetime as dt
-
-from mizu_development import open_pages
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, reviews)
-from .config import FINISH_OUTCOMES, outcome_effects, role_progress_signals
+from .config import FINISH_OUTCOMES, outcome_effects
 from .errors import Busy, Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, now, write_json
+from .fs import now, write_json
 from .protocol import _writer_continuation_contract
 from .shared_records import ack_handle
-from .snapshot import (MAX_READY_INVENTORY_BYTES, PROGRESS_SIGNALS,
-                       validate_next_step, validate_progress)
-from .work_items import MAX_OPEN_PAGE_ROWS
-
-
-#: Progress records keep their ``obligations_digest`` field: the digest of an
-#: empty identity list, constant since records stopped carrying obligations.
-_NO_OBLIGATIONS_DIGEST = digest(canonical([]))
-
-
-#: Sentinel for _progress_record callers that carry no ready-work or finish-fact
-#: observation. Omission keeps legacy shapes; run completion supplies the
-#: bounded finish facts explicitly.
-_READY_WORK_UNSET: object = object()
+from .snapshot import validate_next_step
 
 
 def _resolve_ack_handles(context, selections, delivered) -> list[str]:
@@ -64,108 +47,6 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
     if issues:
         raise Denied(f"{requirement}; zero-based indices: " + "; ".join(issues))
     return resolved
-
-
-def _progress_input_unchanged(previous: dict, signals: dict,
-                              ready_work, ready_work_signature) -> bool:
-    """Whether a finish observes the same bounded input facts as ``previous``.
-
-    Outcome is deliberately absent: a wait or blocked finish carries the same
-    input evidence as a continuation, so only changed observations start a new
-    streak. Fields omitted by legacy callers cannot prove a change and are
-    ignored.
-    """
-    if previous.get("obligations_digest") != _NO_OBLIGATIONS_DIGEST:
-        return False
-    if any(previous["signals"].get(name) != bool(signals.get(name, False))
-           for name in PROGRESS_SIGNALS):
-        return False
-    if ("ready_work" in previous and ready_work is not _READY_WORK_UNSET
-            and previous["ready_work"] != ready_work):
-        return False
-    if ("ready_work_signature" in previous and ready_work_signature is not _READY_WORK_UNSET
-            and previous["ready_work_signature"] != ready_work_signature):
-        return False
-    return True
-
-
-def _progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
-                    signals: dict[str, bool], outcome: str, *,
-                    ready_work: bool | None | object = _READY_WORK_UNSET,
-                    ready_work_signature: str | None | object = _READY_WORK_UNSET,
-                    ready_inventory: dict | object = _READY_WORK_UNSET,
-                    parked_with_undelivered_facts: int | None | object = _READY_WORK_UNSET) -> dict:
-    """Build compact unit evidence and its bounded consecutive no-progress count.
-
-    Every finish outcome with no selected progress signal and unchanged input
-    advances the streak; progress or a genuine input change restarts it. The
-    outcome never decides whether input changed.
-
-    Current sealed writer records (schema 8) derive ``ready_work`` from the bounded full role-scoped finish
-    inventory: True for nonempty, False for empty, and None for unknown.
-    Schema 8 stores that inventory and the pending held-fact count on a
-    schema-2–5 base. Legacy schema 2 stores the existence observation without
-    the inventory. That observation came from a one-row probe or, if the probe
-    was unreadable, a validated nonempty parking inventory. Schema 1 has no
-    observation. Schema 3 adds ``ready_work_signature`` for the ready-set event
-    baseline. It normally reflects the unit input; a complete empty finish-time
-    page may reanchor it so the unit's own dispositions do not trigger a redundant
-    wake. Schemas 4–5 historically carried exact wait-resolution delivery
-    receipts; new finish records use the ordinary ready signature without
-    delivery fields. Schemas 6–7 remain readable; new finish records do not
-    carry wait-conversion diagnostics.
-    """
-    obligations_digest = _NO_OBLIGATIONS_DIGEST
-    has_progress = any(signals.get(name, False) for name in selected)
-    previous = snapshot.get("progress")
-    previous_count = 0
-    if isinstance(previous, dict):
-        try:
-            validate_progress(previous)
-            if (previous["role"] == role_name and set(previous["selected"]) == set(selected)
-                    and _progress_input_unchanged(
-                        previous, signals, ready_work, ready_work_signature)):
-                previous_count = previous["no_progress_count"]
-        except Denied:
-            # Snapshot loading validates persisted records; direct callers with
-            # malformed records rebase rather than trusting their counter.
-            previous_count = 0
-    # 101 is one above the largest allowed continuation policy and is
-    # sufficient to preserve the parked disposition without unbounded growth.
-    count = 0 if has_progress else min(101, previous_count + 1)
-    has_finish_facts = (ready_inventory is not _READY_WORK_UNSET
-                        or parked_with_undelivered_facts is not _READY_WORK_UNSET)
-    if ((ready_work_signature is not _READY_WORK_UNSET or has_finish_facts)
-            and ready_work is _READY_WORK_UNSET):
-        ready_work = None
-    if ready_work is _READY_WORK_UNSET:
-        record = {"schema": 1, "signals": {name: bool(signals.get(name, False))
-                                            for name in PROGRESS_SIGNALS},
-                  "selected": list(selected), "role": role_name,
-                  "has_progress": has_progress, "no_progress_count": count,
-                  "obligations_digest": obligations_digest,
-                  "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")}
-        return validate_progress(record)
-    if ready_work is not None and type(ready_work) is not bool:
-        raise Denied("Invalid ready-work observation")
-    record = {"schema": 2, "signals": {name: bool(signals.get(name, False))
-                                        for name in PROGRESS_SIGNALS},
-              "selected": list(selected), "role": role_name,
-              "has_progress": has_progress, "no_progress_count": count,
-              "obligations_digest": obligations_digest,
-              "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"),
-              "ready_work": ready_work}
-    if ready_work_signature is not _READY_WORK_UNSET:
-        record.update(schema=3, ready_work_signature=ready_work_signature)
-    if has_finish_facts:
-        record.update(
-            schema=8,
-            ready_inventory=(dict(ready_inventory) if ready_inventory is not _READY_WORK_UNSET
-                             else {"status": "unknown"}),
-            parked_with_undelivered_facts=(parked_with_undelivered_facts
-                                           if parked_with_undelivered_facts is not _READY_WORK_UNSET
-                                           else 0))
-    return validate_progress(record)
 
 
 def _writer_handoff(project, snapshot, role_name):
@@ -217,100 +98,35 @@ class ContextFinishMixin:
         return (f"Next-step handoff unavailable: {reason}. "
                 + _writer_continuation_contract(outcomes, config, role))
 
-    def _finish_progress(self, captured, finished, *, ready_work=None):
-        if getattr(self, "_finish_ready_recorded", False):
-            # The finish path took the full role-scoped page: use its fact,
-            # including an unknown result, instead of a later one-row probe.
-            ready_work = self.finish_ready_work
-        elif ready_work is None:
-            ready_work = getattr(self, "finish_ready_work", None)
-        return _progress_record(
-            self.snapshot, self.role.name, tuple(role_progress_signals(self.config, self.role)),
-            {"tool": self.progress_tool,
-             "code": captured["code_digest"] != self.snapshot["code_digest"],
-             "state": finished["state"] != self.snapshot["state"],
-             "message": self.progress_message,
-             "input": self.progress_input}, finished["outcome"],
-            ready_work=ready_work,
-            ready_work_signature=getattr(self, "ready_work_signature", None),
-            ready_inventory=getattr(self, "finish_ready_inventory", _READY_WORK_UNSET),
-            parked_with_undelivered_facts=getattr(self, "parked_with_undelivered_facts", _READY_WORK_UNSET))
-
     def _record_writer_finish_facts(self, finished):
-        """Record bounded finish facts; refuse only a broken handoff.
+        """Keep read order: held facts, continuation parent, then ready page."""
+        from mizu_development import finish
 
-        Ready work and an unchanged progress record are observations, not
-        verdicts. The role-scoped page is still read at its bounded maximum:
-        a complete page records the ready inventory, while any evidence gap
-        records an unknown inventory instead of refusing the finish. New held
-        facts pending for this author are counted from that author's bounded
-        fact and acknowledgement files. A configured continuation still needs
-        a structurally valid handoff; progress is recorded separately and does
-        not gate it. The daemon applies its declared spacing between runs.
-        """
-        self.finish_ready_work = None
-        self.finish_ready_inventory = {"status": "unknown"}
-        self._finish_ready_recorded = True
-        self.parked_with_undelivered_facts = 0
         roles = getattr(self.config, "roles", {})
         role = roles.get(self.role.name) if isinstance(roles, dict) else None
         role = role or self.role
-        subscribed_held = (bool(getattr(role, "held_fact_wake", True))
-                           and "held_fact" in (getattr(role, "event_wakes", ()) or ()))
-        self.parked_with_undelivered_facts = held_fact_events.pending_count(
-            self.project, self.role.name, roles=tuple(roles), subscribed=subscribed_held)
+        finish.record_held_facts(self, role, roles)
+        self._validate_writer_handoff(finished, role)
+        finish.record_ready_inventory(self)
 
-        effects = outcome_effects(self.config, role)
-        if (finished["outcome"] in effects.continuation
-                and not (finished["outcome"] == "bounded" and self.bound_hit is not None)):
-            reason = None
-            try:
-                self.project.snapshots.get(self.snapshot["id"])
-            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
-                    KeyError, AttributeError, RecursionError):
-                reason = "published parent snapshot is missing or malformed"
-            step = finished.get("next_step")
-            if reason is None and step is None:
-                reason = "no next_step was given"
-            elif reason is None:
-                try:
-                    validate_next_step(step)
-                except (Denied, OSError, ValueError, TypeError):
-                    reason = "next_step is malformed"
-            if reason is not None:
-                raise Denied(self._handoff_refusal(reason))
-
-        try:
-            page = self.project.work_items.page_ready(
-                role_name=self.role.name, limit=MAX_OPEN_PAGE_ROWS)
-            if (not isinstance(page, dict) or type(page.get("total")) is not int
-                    or not 0 <= page["total"] <= MAX_OPEN_PAGE_ROWS
-                    or page.get("coverage_complete") is not True
-                    or type(page.get("truncated")) is not bool or page["truncated"]
-                    or type(page.get("overflow_count")) is not int
-                    or page["overflow_count"] != 0
-                    or not isinstance(page.get("items"), list)
-                    or len(page["items"]) != page["total"]
-                    or any(not isinstance(row, dict) for row in page["items"])
-                    or len(canonical(page["items"])) > MAX_READY_INVENTORY_BYTES
-                    or not isinstance(page.get("signature"), str)
-                    or DIGEST.fullmatch(page["signature"]) is None
-                    or type(page.get("unknown_blocked")) is not int
-                    or not 0 <= page["unknown_blocked"] <= MAX_OPEN_PAGE_ROWS):
-                raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")
-        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-                AttributeError, RecursionError):
+    def _validate_writer_handoff(self, finished, role):
+        """Require a readable parent and typed step only for a continuation."""
+        outcome = finished["outcome"]
+        if (outcome not in outcome_effects(self.config, role).continuation
+                or (outcome == "bounded" and self.bound_hit is not None)):
             return
-        self.finish_ready_work = bool(page["total"])
-        self.finish_ready_inventory = {
-            "status": "observed", "total": page["total"], "items": page["items"],
-            "signature": page["signature"],
-            "coverage_complete": page["coverage_complete"],
-            "unknown_blocked": page["unknown_blocked"]}
-        if not page["total"]:
-            # Anchor the next event probe to the validated finish-time empty
-            # set, not the opening set whose removals were handled by this run.
-            self.ready_work_signature = page["signature"]
+        try:
+            self.project.snapshots.get(self.snapshot["id"])
+        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                KeyError, AttributeError, RecursionError):
+            raise Denied(self._handoff_refusal("published parent snapshot is missing or malformed")) from None
+        step = finished.get("next_step")
+        if step is None:
+            raise Denied(self._handoff_refusal("no next_step was given"))
+        try:
+            validate_next_step(step)
+        except (Denied, OSError, ValueError, TypeError):
+            raise Denied(self._handoff_refusal("next_step is malformed")) from None
 
     def _op_finish(self, args: dict) -> dict:
         if args["outcome"] not in self.role.finish_outcomes:
@@ -395,6 +211,7 @@ class ContextFinishMixin:
             # a fresh verdict: the unit saved what it could and runs again.
             args = {**args, "outcome": "bounded"}
         if self.role.workspace == "write":
+            from mizu_development import open_pages
             self._record_writer_finish_facts(args)
             if args["outcome"] == "wait":
                 args["wait_liveness"] = open_pages._writer_wait_liveness(

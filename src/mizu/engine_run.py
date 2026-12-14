@@ -38,11 +38,27 @@ from .fs import canonical, digest, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
                          emit_success_event, observed_facts)
-from .unit_finish import _progress_record
+from mizu_development.finish import finish_facts, progress_record
 from .wake_evidence import _operator_woke, _role_cursor, _wake_generation_digest
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context, Project
+
+
+def finish_progress(context, previous, finished, *, captured=None, state_digest=None):
+    """Compare a writer capture or observer cursor and add policy observations."""
+    if captured is not None:
+        code = captured["code_digest"] != previous["code_digest"]
+        state = finished["state"] != previous["state"]
+    else:
+        code = False
+        state = state_digest != previous.get(
+            "state_digest", digest(context.snapshot["state"].encode()))
+    signals = {"tool": context.progress_tool, "code": code, "state": state,
+               "message": context.progress_message, "input": context.progress_input}
+    selected = tuple(role_progress_signals(context.config, context.role))
+    return progress_record(previous, context.role.name, selected, signals, finished["outcome"],
+                           **finish_facts(context))
 
 
 def _bound_started_evidence(record, queue, maximum=MAX_STARTED_EVIDENCE_BYTES):
@@ -966,16 +982,7 @@ class EngineRunMixin:
                         verification = {**verification, "passed": False, "invalidated": "code changed or final snapshot is unrepresentable"}
                     if finished["outcome"] == "done" and not (verification and verification["passed"]):
                         raise Denied("Code changed after verification; completion refused")
-                    ready_work_at_finish = None
-                    if not getattr(context, "_finish_ready_recorded", False):
-                        # Fallback only when finish facts were not recorded.
-                        try:
-                            ready_work_at_finish = bool(project.work_items.page_ready(
-                                limit=1, role_name=role_name)["items"])
-                        except (Denied, OSError):
-                            pass
-                    progress = context._finish_progress(
-                        captured, finished, ready_work=ready_work_at_finish)
+                    progress = finish_progress(context, context.snapshot, finished, captured=captured)
                     snapshot = project.snapshots.create(
                         captured, goal=context.goal, state=finished["state"], run=run_id,
                         outcome=finished["outcome"], summary=finished["summary"], verification=verification,
@@ -1069,20 +1076,11 @@ class EngineRunMixin:
                         observed["review"] = finished["review"]
                     if role.workspace != "write":
                         state_digest = digest(finished.get("state", "").encode())
-                        signals = {
-                            "tool": context.progress_tool, "code": False,
-                            "state": state_digest != role_cursor.get(
-                                "state_digest", digest(context.snapshot["state"].encode())),
-                            "message": context.progress_message, "input": context.progress_input,
-                        }
                         observed.update(
                             wake_generation_digest=_wake_generation_digest(context.wake_generation),
                             state_digest=state_digest, outcome=finished["outcome"],
-                            progress=_progress_record(
-                                role_cursor, role_name, tuple(role_progress_signals(self.config, role)),
-                                signals, finished["outcome"],
-                                ready_work=None,
-                                ready_work_signature=getattr(context, "ready_work_signature", None)))
+                            progress=finish_progress(
+                                context, role_cursor, finished, state_digest=state_digest))
                     if role.workspace == "write":
                         write_json(project.root / "observed" / f"{role_name}.json", observed)
                 delivery_settlement.begin(context, finished)

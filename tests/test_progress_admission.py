@@ -9,7 +9,8 @@ from mizu.errors import ConfigError, Denied
 from mizu.explain import explain
 from mizu.fs import canonical, digest, now, read_json, write_json
 from mizu.runtime import (Engine, _is_observational_operation, _operator_woke,
-                          _progress_record, _writer_next_task, should_run)
+                          _writer_next_task, should_run)
+from mizu_development.finish import progress_record as _progress_record
 from mizu.snapshot import PROGRESS_SIGNALS, no_progress_recovery_due, progress_disposition, validate_next_step, validate_progress
 
 

@@ -134,6 +134,14 @@ Wait grammar, registration, validation and readiness (transferred):
   Roles without `work_order` skip the order fingerprint and hash. The host
   retains record persistence, revision checks and locked actionability checks.
 
+- `mizu_development.finish` records the pending held-fact count and bounded
+  writer inventory. Only a writer without a seal observation falls back to
+  a one-row probe; an unknown inventory is not retried. Observers keep the
+  opening ready-set signature, while a complete empty writer page resets it.
+  The host validates the handoff between the held-fact and inventory reads,
+  computes generic progress signals and validates stored records (schemas
+  1–9). `Project.status()` uses the policy’s snapshot-only idle diagnostic.
+
 The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not
 replaceable by configuration.

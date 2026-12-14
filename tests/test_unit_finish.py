@@ -8,6 +8,7 @@ from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
 from mizu.snapshot import progress_projection, validate_progress
+from mizu.engine_run import finish_progress
 from support import Fixture, ScriptDriver
 
 HANDOFF_REFUSAL = "Next-step handoff unavailable:"
@@ -53,7 +54,8 @@ class UnitFinishTests(Fixture):
                                          "state": "No qualifying signal",
                                          "next_step": "Inspect the inputs"}), {"sealed": True})
         self.assertEqual(ctx.finish_ready_inventory["items"][0]["id"], item["id"])
-        self.assertFalse(ctx._finish_progress(ctx.snapshot, ctx.finished)["has_progress"])
+        self.assertFalse(finish_progress(
+            ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)["has_progress"])
 
     def test_wait_and_continue_with_ready_work_are_not_refused(self):
         self.ready()
@@ -102,7 +104,7 @@ class UnitFinishTests(Fixture):
         self.assertEqual(ctx._op_finish({"outcome": "continue", "summary": "Checked inputs",
                                          "state": "Inputs checked",
                                          "next_step": "Inspect the inputs"}), {"sealed": True})
-        progress = ctx._finish_progress(ctx.snapshot, ctx.finished)
+        progress = finish_progress(ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)
         self.assertFalse(progress["has_progress"])
 
     def test_refusal_names_missing_parent_snapshot(self):
@@ -212,6 +214,16 @@ class UnitFinishTests(Fixture):
         self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
         self.assertIsNotNone(item["id"])
 
+    def test_writer_without_seal_facts_uses_only_a_presence_probe(self):
+        ctx = self.context()
+        store = self.project.work_items
+        with patch.object(store, "page_ready", return_value={"items": [{}]}) as probe:
+            progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
+                                       captured=ctx.snapshot)
+        probe.assert_called_once_with(limit=1, role_name="worker")
+        self.assertIs(progress["ready_work"], True)
+        self.assertEqual(progress["schema"], 3)
+
     def test_evidence_gap_records_unknown_fact_without_refusing(self):
         self.ready()
         def unavailable(*, limit=25, role_name=None, **kwargs):
@@ -224,7 +236,7 @@ class UnitFinishTests(Fixture):
                              {"sealed": True})
             self.assertIsNone(ctx.finish_ready_work)
             self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
-        progress = ctx._finish_progress(ctx.snapshot, ctx.finished)
+        progress = finish_progress(ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)
         validate_progress(progress)
         self.assertIsNone(progress["ready_work"])
         self.assertEqual(progress["ready_inventory"], {"status": "unknown"})

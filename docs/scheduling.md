@@ -638,6 +638,7 @@ readable: they record existence from a one-row probe, with a validated nonempty
 parking inventory able to establish true if that probe was unreadable. Schema 3
 also records the ready-set event baseline signature, distinct from existence.
 
+The `mizu_development.finish` policy owns the observation and diagnostic.
 The diagnostic exposes only existence, not the inventory's work-item IDs,
 titles, or descriptions. It reads the published snapshot, so later work
 creation, drops, or due transitions never change the recorded observation.

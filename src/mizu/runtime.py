@@ -40,7 +40,7 @@ from .budget import Budget
 from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
                      Config, Role, load,
                      role_cooldown_seconds, role_daemon_spacing_seconds,
-                     role_policy_bytes, role_progress_signals, role_requests_per_run,
+                     role_policy_bytes, role_requests_per_run,
                      role_run_seconds, role_tools_per_run,
                      role_wrap_up_requests,
                      role_wrap_up_tools)
@@ -111,8 +111,7 @@ from .vcs_poll_state import _refresh_ci_cache, refresh_poll_state
 from .vcs_upstream_poll import poll_upstream, refresh_upstream
 # Keep the existing runtime imports available to callers.
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)
-from .unit_finish import (ContextFinishMixin, _READY_WORK_UNSET,
-                          _progress_record, _writer_next_task)
+from .unit_finish import ContextFinishMixin, _writer_next_task
 from .unit_prompts import (_prompt_capture_limit,
                             _prompt_clock, _prompt_research_state, _prompt_run_identity,
                             _prompt_tool_surface,

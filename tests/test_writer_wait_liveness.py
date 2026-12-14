@@ -8,9 +8,9 @@ from support import external_wait, Fixture, ScriptDriver, corrupt_history_record
 from test_ci_waits import CiWaitFixture, SHA
 from mizu.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
+from mizu.engine_run import finish_progress
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
-from support import history_write_json as write_json
 from mizu.runtime import (Engine, _progress_self_admits, prompt_for, should_run)
 from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
 from mizu_development.waits import liveness as _live
@@ -420,7 +420,8 @@ class WriterParkingTests(Fixture):
             ctx = self.context()
             with self.subTest(status=status, outcome="continue"):
                 self.assertTrue(self.finish(ctx, "continue")["sealed"])
-                self.assertFalse(ctx._finish_progress(ctx.snapshot, ctx.finished)["has_progress"])
+                self.assertFalse(finish_progress(
+                    ctx, ctx.snapshot, ctx.finished, captured=ctx.snapshot)["has_progress"])
                 self.assertEqual(ctx.finish_ready_inventory["items"][0]["id"], item["id"])
         self.assertEqual(self.project.work_items.get(item["id"])["status"], "doing")
 
@@ -492,7 +493,7 @@ class WriterParkingTests(Fixture):
                 self.assertEqual(self.project.work_items.get(item["id"])["status"], "open")
 
     def test_repeated_wait_with_ready_work_counts_recovers_and_parks(self):
-        from mizu.project import idle_with_open_work
+        from mizu_development.finish import idle_with_open_work
         from mizu.snapshot import no_progress_recovery_due
         item = self.ready("repeated ready")
         self.quiet_baseline()
@@ -567,7 +568,7 @@ class WriterParkingTests(Fixture):
 
     def test_delayed_queue_message_wakes_parked_writer_once_after_no_progress(self):
         from mizu import daemon_runtime
-        from mizu.project import idle_with_open_work
+        from mizu_development.finish import idle_with_open_work
         from mizu.snapshot import no_progress_recovery_due
 
         store = self.project.work_items
@@ -716,7 +717,7 @@ class WriterParkingTests(Fixture):
         self.assertTrue(self.finish(ctx, "continue")["sealed"])
 
     def test_historical_conversions_validate_but_never_authorize_ready_only_timers(self):
-        from mizu.runtime import _progress_record
+        from mizu_development.finish import progress_record as _progress_record
         from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
         self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
         self.ready("historical ready")

@@ -1784,8 +1784,10 @@ CALLS = {
     'engine_run.py': {
         ('EngineRunMixin._run', 'read_json', 'max_bytes', 0): (
             '1024 * 1024', 'safety', 'runtime / bounded run-state record read'),
-        ('EngineRunMixin._run', 'project.work_items.page_ready', 'limit', 0): (
-            '1', 'mechanism', 'runtime / one-row readiness check during a run'),
+    },
+    '../mizu_development/finish.py': {
+        ('finish_facts', 'context.project.work_items.page_ready', 'limit', 0): (
+            '1', 'mechanism', 'finish / one-row writer presence probe without seal facts'),
     },
     'runtime.py': {
     },

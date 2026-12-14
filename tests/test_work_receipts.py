@@ -15,7 +15,7 @@ from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project
 from mizu.snapshot import PROGRESS_SIGNALS
-from mizu.unit_finish import _progress_record
+from mizu_development.finish import progress_record as _progress_record
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
 from test_work_notices import message_for
 

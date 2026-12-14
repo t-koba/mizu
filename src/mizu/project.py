@@ -13,7 +13,7 @@ from pathlib import Path
 
 from mizu_development import consumers, published_waits, wait_resolutions
 from .budget import Budget
-from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
+from .config import (Config, ProjectImport, _lineage_target, keys, strings,
                      wait_ci_request_roles, wait_writer_roles)
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
@@ -22,7 +22,7 @@ from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
 from .snapshot import (no_progress_recovery_due, open_store,
-                       progress_disposition, progress_projection, validate_progress)
+                       progress_disposition, progress_projection)
 from .ledger import Ledger
 from .work_items import WorkItems
 
@@ -61,65 +61,6 @@ def session_persistence_scope(config: Config, role_name: str | None) -> str:
     if sessions == {"ephemeral"}:
         return "ephemeral"
     return "conditional"
-
-
-def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = None) -> dict:
-    """Project the recorded idle-with-open-work diagnostic from durable facts.
-
-    The published snapshot carries the outcome and progress record. Current
-    writer records (schema 8) derive ``ready_work`` from the bounded full
-    role-scoped finish inventory: True for nonempty, False for empty, and None
-    for unknown. Legacy schemas 2 and 3 also carry the existence observation,
-    historically from a one-row probe or a validated nonempty parking inventory
-    if the probe was unreadable. No live ledger read happens here, so later work
-    creation, drops, or due transitions cannot retroactively mark the old run
-    idle. The diagnostic includes no work-item ids, titles or descriptions.
-
-    Malformed or missing facts fail closed with a naming reason. Schema-1
-    progress is readable but predates the observation. Only the configured
-    ``idle`` effect (built-in fallback ``wait``/``continue``) can mark idle;
-    ``done`` is never positive. This is diagnostic only and cannot affect
-    FIFO ordering, locks, transitions, recovery or publication.
-    """
-    snapshot_id = snapshot.get("id") if isinstance(snapshot, dict) else None
-    outcome = snapshot.get("outcome") if isinstance(snapshot, dict) else None
-    progress = snapshot.get("progress") if isinstance(snapshot, dict) else None
-    if not isinstance(snapshot_id, str):
-        snapshot_id = None
-    if not isinstance(outcome, str):
-        outcome = None
-
-    def result(reason, role=None, has_progress=None, ready_work=None):
-        return {"active": reason == "no_progress_with_ready_work", "reason": reason,
-                "snapshot": snapshot_id, "outcome": outcome,
-                "role": role, "has_progress": has_progress,
-                "ready_work": ready_work}
-
-    if progress is None:
-        return result("legacy_no_progress_record")
-    if not isinstance(progress, dict):
-        return result("invalid_progress_record")
-    try:
-        validate_progress(progress)
-    except Denied:
-        role = progress.get("role")
-        return result("invalid_progress_record", role if isinstance(role, str) else None)
-
-    role, has_progress = progress["role"], progress["has_progress"]
-    if progress["schema"] == 1:
-        return result("legacy_no_progress_record", role, has_progress)
-    ready_work = progress["ready_work"]
-    roles = getattr(config, "roles", None)
-    role_config = roles.get(role_name or role) if isinstance(roles, dict) else None
-    if outcome not in outcome_effects(config, role_config).idle:
-        return result("outcome_not_applicable", role, has_progress, ready_work)
-    if has_progress:
-        return result("has_progress", role, has_progress, ready_work)
-    if ready_work is None:
-        return result("unreadable_work_state", role, has_progress, None)
-    if not ready_work:
-        return result("no_ready_work", role, has_progress, False)
-    return result("no_progress_with_ready_work", role, has_progress, True)
 
 
 class ProjectSettings:
@@ -391,6 +332,7 @@ class Project(ProjectSettings):
         # creation, drops, or due transitions cannot retroactively mark the
         # old run idle. The observation was bound into the progress record
         # when this snapshot was created.
+        from mizu_development.finish import idle_with_open_work
         idle_diagnostic = idle_with_open_work(snapshot, self.config, progress_role)
         try:
             self.work_items.require_native_writer()
