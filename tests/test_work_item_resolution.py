@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from mizu_development import lifecycle
-from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
+from support import (Fixture, ScriptDriver, bind_delivery, corrupt_history_record, forget_ledger,
+                     history_message, history_message_path, history_record, index_items)
 from mizu import queue_facts, work_order
 from mizu_development import wait_resolutions as resolutions
 from mizu.config import load
@@ -379,10 +380,14 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         opened = self.store.get(item['id'])
         from mizu.work_items import history_id
-        from support import history_message
-        self.assertEqual(history_message(self.project, item['id'], opened['rev'])['refs'],
-                         [history_id(item['id'], item['rev'])])
+        message = history_message(self.project, item['id'], opened['rev'])
+        self.assertEqual(message['refs'], [history_id(item['id'], item['rev'])])
         proof = opened['wait_resolution']
+        self.assertEqual(json.loads(message['body']['record']), {'wait_result': {
+            'request_digest': digest(original), 'resolved_at': opened['updated_at'],
+            'kind': 'due', 'evidence': proof['evidence']}})
+        with patch.object(lifecycle, 'now', side_effect=AssertionError('replay consulted clock')):
+            self.assertEqual(history_record(self.project, item['id'], opened['rev']), opened)
         self.assertEqual((opened['status'], opened['holder'], opened['scope']),
                          ('open', 'worker', item['scope']))
         self.assertEqual(proof, {'wait_rev': item['rev'], 'wait_digest': digest(canonical(item['wait'])),
@@ -399,7 +404,9 @@ class WaitResolutionTests(Fixture):
         (self.project.root / 'project.toml').write_text(
             'roles = ["worker"]\n[published_content_change]\n'
             'register = false\nreopen = false\nsole_writer_actionable = false\n')
+        forget_ledger(self.project.root)
         fresh = Project(self.config, 'sample').work_items
+        self.assertEqual(fresh.get(item['id']), opened)
         self.assertEqual(fresh.explain(item['id'])['history'][-1], opened)
         with self.assertRaisesRegex(Denied, 'not subscribed'):
             fresh.transition(item['id'], expected_rev=opened['rev'], status='blocked',
@@ -911,11 +918,40 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id'])['status'], 'dropped')
         self.assertEqual(page['items'], [])
 
+    def test_result_binds_legacy_request_without_derived_blocked_start(self):
+        item = self.block()
+        del item['blocked_since']
+        corrupt_history_record(self.project, item['id'], item['rev'], record=item)
+        self.snapshot()
+        self.reconcile()
+        opened = self.store.get(item['id'])
+        self.assertEqual(opened['status'], 'open')
+        message = history_message(self.project, item['id'], opened['rev'])
+        result = json.loads(message['body']['record'])['wait_result']
+        self.assertEqual(result['request_digest'], digest(canonical(item)))
+        path = history_message_path(self.project, item['id'], opened['rev'])
+        write_json(path, {**message, 'refs': []})
+        with self.assertRaises(Denied):
+            history_record(self.project, item['id'], opened['rev'])
+
     def test_resolution_history_refuses_tampering_and_cannot_be_carried_forward(self):
         item = self.block()
         self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
+        message = history_message(self.project, item['id'], opened['rev'])
+        result = json.loads(message['body']['record'])['wait_result']
+        # Same holder and wait, different request bytes.
+        corrupt_history_record(self.project, item['id'], item['rev'], record={**item, 'reason': 'Changed'})
+        with self.assertRaisesRegex(Denied, 'request binding'):
+            history_record(self.project, item['id'], opened['rev'])
+        corrupt_history_record(self.project, item['id'], item['rev'], record=item)
+        for change in ({'request_digest': '0' * 64}, {'holder': 'worker'}, {'evidence': {}}):
+            corrupt_history_record(self.project, item['id'], opened['rev'],
+                                   record={'wait_result': {**result, **change}})
+            with self.subTest(change=change), self.assertRaises(Denied):
+                Project(self.config, 'sample').work_items.explain(item['id'])
+        # Legacy full revisions still validate their own proof fields.
         for key, bad in [('wait_rev', True), ('wait_digest', 'e' * 64), ('kind', 'terminal'),
                          ('resolved_at', 'not-a-timestamp'),
                          ('resolved_at', '2026-01-01T00:00:00+00:0'),
@@ -926,6 +962,7 @@ class WaitResolutionTests(Fixture):
             with self.subTest(key=key), self.assertRaises(Denied):
                 Project(self.config, 'sample').work_items.explain(item['id'])
         corrupt_history_record(self.project, item['id'], opened['rev'], record=opened)
+        self.assertEqual(Project(self.config, 'sample').work_items.get(item['id']), opened)
         next_event = {**opened, 'rev': opened['rev'] + 1, 'status': 'doing',
                       'transition': {'from': 'open', 'to': 'doing'}}
         with self.assertRaises(Denied):
@@ -1112,6 +1149,9 @@ class WaitResolutionTests(Fixture):
                                 ('snapshot_id', 'code_digest', 'publication_id', 'receipt_digest')}}
         self.assertEqual(len(canonical({'a': 1, 'wait_resolution': maximum})) - len(canonical({'a': 1})),
                          resolutions.MAX_RESOLUTION_BYTES)
+        result = {key: maximum[key] for key in ('kind', 'resolved_at', 'evidence')}
+        result['request_digest'] = maximum['wait_digest']
+        self.assertLessEqual(len(canonical({'wait_result': result})), resolutions.MAX_RESOLUTION_BYTES)
         self.assertEqual(MAX_EVENT_BYTES, PREVIEW_BYTES + resolutions.MAX_RESOLUTION_BYTES)
         # A current pointer is not the only reason this exact proof must survive reclamation.
         self.snapshot('later')

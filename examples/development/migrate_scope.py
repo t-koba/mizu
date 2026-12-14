@@ -77,7 +77,7 @@ class Preview(WorkItems):
                     record["wait_resolution"] = _proof(record, new)
             yield record
 
-    def _history_record(self, item_id, ordinal):
+    def _history_record(self, item_id, ordinal, prior=None):
         record = self.source.read(item_id, ordinal)
         if ordinal == 1:
             if record is None:

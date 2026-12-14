@@ -3,8 +3,8 @@
 Seeds are immutable creation records in the durable ``work_history`` queue
 (ordinal 1): a ``direct`` record created by a role (its ID is bound to the
 actor and idempotency key), or an ``imported`` record written by host
-tooling. Each successful CAS appends one full state to ``work_history``
-under records.lock, never a pointer, after replaying and validating the
+tooling. Each successful CAS appends one message to ``work_history``
+under records.lock, after replaying and validating the
 item's whole chain. Current-state reads come only from the ledger index
 (:mod:`mizu.ledger`), which every write updates in its critical section; no
 read replays history. Full-chain validation runs at write time, when the
@@ -29,7 +29,7 @@ from pathlib import Path
 
 from mizu_development import completion, creation, lifecycle, notices, waits, work_rows
 from mizu_development.open_pages import BlockedSelection, ReadySelection
-from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
+from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_notices
@@ -168,7 +168,11 @@ def _record(store, item_id, ordinal):
 
 
 def history_get(root, queues, item_id: str, ordinal: int):
-    """Read an individual immutable slot, without replay or recovery."""
+    """Read a logical slot, fetching at most one linked input, without recovery."""
+    return _history_get(root, queues, item_id, ordinal, None)
+
+
+def _history_get(root, queues, item_id, ordinal, prior):
     _check_source(root, queues)
     store = QueueStore(root, queues)
     record = _record(store, item_id, ordinal)
@@ -177,6 +181,13 @@ def history_get(root, queues, item_id: str, ordinal: int):
             raise Denied("Pending queue operation")
         for previous in _predecessors(item_id, ordinal):
             store._check_expected_tail(HISTORY_QUEUE, previous)
+    elif ordinal not in (1, HISTORY_RETIREMENT_ORDINAL):
+        def predecessor():
+            return prior if prior is not None else _record(store, item_id, ordinal - 1)
+        expanded = reduce_message(record, predecessor, item_id, ordinal)
+        if expanded is not record and len(canonical(expanded)) > MAX_EVENT_BYTES:
+            raise Denied("Expanded work-item event exceeds byte bound")
+        return expanded
     return record
 
 
@@ -347,8 +358,8 @@ class WorkItems:
             with QueueStore(self.root, self.queues)._locked(migrate=False):
                 pass
 
-    def _history_record(self, item_id: str, ordinal: int):
-        return history_get(self.root, self.queues, item_id, ordinal)
+    def _history_record(self, item_id: str, ordinal: int, prior=None):
+        return _history_get(self.root, self.queues, item_id, ordinal, prior)
 
     def _append_history(self, item_id: str, ordinal: int, record: dict) -> None:
         self.check_source()
@@ -499,7 +510,7 @@ class WorkItems:
         blocked_since = waits.blocked_start(None, current)
         yield current
         for ordinal in sorted(history_revisions or ()):
-            record = self._history_record(item_id, ordinal)
+            record = self._history_record(item_id, ordinal, current)
             if record is None:
                 raise Denied("Gapped work-item history")
             if "smoke_refs" in record:
@@ -1268,11 +1279,11 @@ class WorkItems:
             self._commit_transition(current, record, commit)
             return record
 
-    def _commit_transition(self, previous, record, commit, *, blocked_since=None):
+    def _commit_transition(self, previous, record, commit, *, blocked_since=None, message=None):
         lifecycle.validate_transition(self, previous, record, blocked_since=blocked_since)
         if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
             raise LimitExceeded("Work-item event exceeds byte bound")
-        self._append_transition(previous, record, commit, record["rev"], record)
+        self._append_transition(previous, record, commit, record["rev"], record if message is None else message)
 
     def _append_transition(self, previous, record, commit, ordinal, message):
         notify = notices.eligible(previous) or notices.eligible(record)
@@ -1318,14 +1329,15 @@ class WorkItems:
                     for waiter in superseded_ci:
                         retire_waiter(self, waiter, replay=True)
                     raise Denied("Work item changed; re-read before transitioning")
-                record = build(current)
+                message = build(current, previous)
+                record = reduce_message(message, lambda: previous, item_id, expected_rev + 1)
                 lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
                                                  status=record["status"], reason=record["reason"])
                 if record.get("smoke_refs") is not None:
                     require_pairs(self.root, record["smoke_refs"])
                 if record["wait"] is not None:
                     require_pairs(self.root, record["wait"].get("smoke_refs", []))
-                self._commit_transition(previous, record, commit, blocked_since=blocked)
+                self._commit_transition(previous, record, commit, blocked_since=blocked, message=message)
             retire_waiter(self, current, replay=replay)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)

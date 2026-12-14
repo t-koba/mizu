@@ -35,10 +35,10 @@ def manual_holder(current, status, actor):
             (current["holder"] or actor) if status == "blocked" else None)
 
 
-def successor(current, status, actor, holder, reason):
+def successor(current, status, actor, holder, reason, *, stamp=None):
     """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
     record = {**current, "rev": current["rev"] + 1, "status": status,
-              "updated_at": now(), "actor": actor, "holder": holder, "reason": reason,
+              "updated_at": now() if stamp is None else stamp, "actor": actor, "holder": holder, "reason": reason,
               "transition": {"from": current["status"], "to": status},
               "wait": None, "snapshot_id": None, "verification": None, "delivered_tree": None,
               "scope": current.get("scope"), "delivery_schema": 1,
@@ -65,7 +65,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
         store.completion_evidence, actor, status, snapshot_id, evidence)
     publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
 
-    def build(current):
+    def build(current, _previous):
         _check_holder(current, status, actor, policy)
         registered = None
         if wait is not None:

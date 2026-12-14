@@ -8,7 +8,7 @@ from mizu import object_waits
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
-from mizu.fs import DIGEST, ID, canonical, digest
+from mizu.fs import DIGEST, ID, canonical, digest, now
 from mizu.snapshot import SnapshotNotDescendant
 from . import notices, published_waits, waits
 
@@ -188,11 +188,35 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
     return None
 
 
+def reduce_message(message, predecessor, item_id, ordinal):
+    """Expand only referring results. Full revisions retain their exact digest."""
+    if 'wait_result' not in message:
+        return message
+    from .lifecycle import successor
+    request = predecessor()
+    result = message['wait_result']
+    if (set(message) != {'wait_result'} or not isinstance(result, dict)
+            or set(result) != {'request_digest', 'kind', 'resolved_at', 'evidence'}
+            or not isinstance(result['resolved_at'], str) or len(canonical(message)) > MAX_RESOLUTION_BYTES
+            or not request or request.get('id') != item_id
+            or type(request.get('rev')) is not int or request['rev'] != ordinal - 1
+            or request.get('status') != 'blocked' or not request.get('holder')
+            or not waits.evaluated(request.get('wait'))
+            or result['request_digest'] != digest(canonical(request))):
+        raise Denied('Invalid wait result request binding')
+    holder = request['holder']
+    record = successor(request, 'open', holder, holder, 'Automatically resolved recorded wait',
+                       stamp=result['resolved_at'])
+    record['wait_resolution'] = {
+        'wait_rev': request['rev'], 'wait_digest': digest(canonical(request['wait'])),
+        'kind': result['kind'], 'resolved_at': result['resolved_at'], 'evidence': result['evidence']}
+    return record
+
+
 def resolve_locked(store, item_id, expected_rev, actor):
     """Recheck subscription and local evidence under the host CAS locks."""
-    from .lifecycle import successor
 
-    def build(current):
+    def build(current, previous):
         if current['status'] != 'blocked' or current['holder'] != actor:
             raise Denied('Automatic resolution requires the current held waiter')
         subscribed = automatic_kinds(store.wait_settings(), actor)
@@ -201,13 +225,9 @@ def resolve_locked(store, item_id, expected_rev, actor):
         proof = observe(store, current)
         if proof is None:
             raise Denied('Wait has no exact resolution evidence')
-        record = successor(current, 'open', actor, current['holder'],
-                           'Automatically resolved recorded wait')
-        record['wait_resolution'] = {
-            **proof, 'wait_rev': current['rev'],
-            'wait_digest': digest(canonical(current['wait'])),
-            'resolved_at': record['updated_at']}
-        return record
+        # Bind the stored revision, not a blocked_since projection of legacy history.
+        return {'wait_result': {**proof, 'request_digest': digest(canonical(previous)),
+                                'resolved_at': now()}}
 
     return store._transition_cas(item_id, expected_rev, build, publication=True)
 

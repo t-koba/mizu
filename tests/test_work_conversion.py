@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import (Fixture, bind_delivery, capture_main, corrupt_history_record, forget_ledger,
-                     extend_history, history_fingerprint, history_message_path, history_record,
+                     extend_history, history_fingerprint, history_message, history_message_path, history_record,
                      remove_history_message)
 from mizu import acceptance
 from mizu.cli import main as cli_main
@@ -643,24 +643,20 @@ class WorkConversion(Fixture):
         self.assertEqual(resolution["evidence"], {
             "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
 
-        original_revision = history_record(self.project, item, opened["rev"])
+        original = json.loads(history_message(self.project, item, opened["rev"])["body"]["record"])
         corruptions = (
-            ("wait digest",
-             lambda value: {**value, "wait_resolution": {
-                 **value["wait_resolution"], "wait_digest": "0" * 64}},
+            ("legacy wait digest", {**opened, "wait_resolution": {**resolution, "wait_digest": "0" * 64}},
              "wait resolution binding"),
-            ("resolution kind",
-             lambda value: {**value, "wait_resolution": {
-                 **value["wait_resolution"], "kind": "superseded"}},
+            ("resolution kind", {"wait_result": {**original["wait_result"], "kind": "superseded"}},
              "wait resolution evidence"),
         )
         for label, corrupt, expected in corruptions:
             with self.subTest(corruption=label):
-                corrupt_history_record(self.project, item, opened["rev"], corrupt)
+                corrupt_history_record(self.project, item, opened["rev"], record=corrupt)
                 refused = self.convert_chain_in_process(item, "--dry-run")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(expected, refused.stderr)
-                corrupt_history_record(self.project, item, opened["rev"], record=original_revision)
+                corrupt_history_record(self.project, item, opened["rev"], record=original)
         # Corruption helpers drop the derived index; rebuild it from the
         # restored history before the gate requires a complete audit. The
         # repair call reports the pre-rebuild snapshot, so recheck after it.

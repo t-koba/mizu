@@ -508,13 +508,17 @@ refused. Committed
 retries use a shared storage/chain validator.
 
 Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
-replay of the item's queue chain; each change atomically appends the
-full state to `queues/work_history` at the next ordinal and updates its ledger index row.
+replay of the item's queue chain; each change atomically appends one message
+to `queues/work_history` at the next ordinal and updates its ledger index row.
+Automatic wait results refer to the blocked revision rather than repeating its
+state. The same policy reducer reconstructs the full revision for validation,
+indexing, notice recovery, conversion and revision digest pins.
 The writer takes `queues.lock` exclusively after `records.lock`, before marking
 the index dirty, and keeps it through append and index repair. This prevents
 readers replaying dirty keys under shared locks from starving the append.
 Reconstruction requires consecutive revisions, with at most 256 revisions
-including the seed and 128 KiB per seed/event record. Omitted scope inherits
+including the seed and 128 KiB per seed/event record (plus up to 521 bytes
+for resolution metadata in full revisions). Omitted scope inherits
 its prior value. A scope edit needs no reason and may stand alone, accompany
 a delivery binding or be recorded at closure. The compact page rows
 carry the scope in force as a bounded preview. Unsafe links, unknown IDs,
@@ -770,7 +774,7 @@ seeded `id` to read an item in any current status, including terminal `done` and
 is exclusive and requires `id` (exact integer 0–256, default 0), while `limit`
 is 1–100 (default 25). It returns the live immutable current item plus the
 same current-origin staleness projection described above, and an ascending page
-of the existing full-state records, starting with seed revision 1. Thus each
+of full revisions, starting with seed revision 1. Thus each
 record retains its actual reason, structured wait, or completion snapshot and
 verification evidence; the reader does not synthesize a narrative. `history_total`
 is the current revision, `cursor` echoes `after_rev`, and `next_cursor` is the

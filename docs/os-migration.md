@@ -73,8 +73,9 @@ Wait grammar, registration, validation and readiness (transferred):
   manual veto, holder route and subscribed kinds. It selects candidates,
   checks advisory proof and calls the same host CAS as manual transitions.
   Under the publication and record locks, `wait_resolutions` rechecks the
-  holder, subscription and proof and builds the held-open successor. It also
-  validates recorded resolutions on replay. The host still recognizes the
+  holder, subscription and proof and produces a compact result referring to the
+  existing blocked request. Its reducer derives the held-open successor on
+  write and replay, with the recorded timestamp and unchanged proof checks. The host still recognizes the
   proof field and applies its size bound. It supplies history, snapshots
   and ledger append. `WorkItems` delegates wait
   normalization to development policy. The `work_ready` rehearsal projection
