@@ -1974,9 +1974,9 @@ PARAMETER_DEFAULTS = {
     ('kernel/queues.py', 'QueueStore._retention_json', 'limit'): (
         '512', 'safety',
         'kernel queues / cap reads of internal retention-marker and cursor JSON'),
-    ('protocol.py', 'text', 'maximum'): (
+    ('tool_schema.py', 'text', 'maximum'): (
         '32768', 'safety', 'protocol / default schema string validation ceiling'),
-    ('protocol.py', 'array', 'maximum'): (
+    ('tool_schema.py', 'array', 'maximum'): (
         '30', 'safety', 'protocol / default schema array validation ceiling'),
     ('publication.py', 'Publication.list_receipts', 'limit'): (
         '100', 'policy', 'publication / caller-selected receipt listing size'),

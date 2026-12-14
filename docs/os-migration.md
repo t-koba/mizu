@@ -80,6 +80,11 @@ Wait grammar, registration, validation and readiness (transferred):
   normalization to development policy. The `work_ready` rehearsal projection
   shares low-level validators but not the runtime wait interpreter.
 
+- `protocol.py` composes the shipped `mizu_development.work_protocol`
+  definitions in wire order, including work-order tools, inherited read
+  grants, reopen guidance, CI coverage and finish wait text. Both sides
+  use `mizu.tool_schema` constructors; validation stays in the host.
+
 - The host dispatch table registers the shipped `mizu_development.work_tools`
   handlers for `work_items_read`, `work_items_create`, `work_items_transition`,
   `work_items_reopen` and `ready_work_read` directly. The host checks tool

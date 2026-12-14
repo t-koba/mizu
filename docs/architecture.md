@@ -68,7 +68,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `codex.py`, `claude.py` | Trusted CLI argv, isolated per-run config, event parsing | Research quality, host-tool absence |
 | `mcp_loop.py` | Shared LF-framed JSON-RPC stdio loop for MCP servers | Tool semantics or protocol extensions |
 | `mcp_proxy.py` | stdio MCP-to-bridge proxy with no authority of its own | Tool semantics |
-| `protocol.py` | Tool schemas and strict parameter validation | Tool implementation semantics |
+| `protocol.py`, `tool_schema.py` | Shared schema constructors, ordered tool composition and strict parameter validation; `mizu_development.work_protocol` supplies work schemas, manuals and grant mappings | Tool implementation semantics |
 | `sandbox.py`, `process.py` | Bounded execution, termination, cleanup | Experiment usefulness |
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |

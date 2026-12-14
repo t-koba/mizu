@@ -95,7 +95,7 @@ class ToolDescriptionTests(unittest.TestCase):
                 self.assertTrue(description.strip())
 
     def test_purpose_effect_openers(self):
-        self.assertEqual(DEFINITIONS.keys(), PURPOSE_PREFIXES.keys())
+        self.assertEqual(tuple(DEFINITIONS), tuple(PURPOSE_PREFIXES))
         for tool, (description, _) in DEFINITIONS.items():
             with self.subTest(tool=tool):
                 prefix = PURPOSE_PREFIXES[tool]
