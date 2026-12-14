@@ -34,7 +34,7 @@ from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
 from .report import previous as _previous_report
 from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
-from .snapshot import no_progress_recovery_due, validate_next_step
+from mizu_development.progress import no_progress_recovery_due, validate_next_step
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context

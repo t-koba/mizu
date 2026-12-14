@@ -7,7 +7,7 @@ from mizu.config import load
 from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
-from mizu.snapshot import progress_projection, validate_progress
+from mizu_development.progress import progress_projection, validate_progress
 from mizu.engine_run import finish_progress
 from support import Fixture, ScriptDriver
 
@@ -223,6 +223,18 @@ class UnitFinishTests(Fixture):
         probe.assert_called_once_with(limit=1, role_name="worker")
         self.assertIs(progress["ready_work"], True)
         self.assertEqual(progress["schema"], 3)
+
+    def test_malformed_page_bounds_leave_inventory_unknown(self):
+        store = self.project.work_items
+        page = store.page_ready(role_name="worker")
+        for field, value in (("truncated", 0), ("overflow_count", False), ("overflow_count", 0.0)):
+            with self.subTest(field=field, value=value):
+                ctx = self.context()
+                with patch.object(store, "page_ready", return_value={**page, field: value}):
+                    ctx._op_finish({"outcome": "wait", "summary": "Incomplete inventory",
+                                    "state": "Waiting"})
+                self.assertIsNone(ctx.finish_ready_work)
+                self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
 
     def test_evidence_gap_records_unknown_fact_without_refusing(self):
         self.ready()

@@ -20,7 +20,7 @@ from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
 from .fs import digest, lock
-from .snapshot import progress_disposition, validate_progress
+from mizu_development.progress import progress_disposition, validate_progress
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 

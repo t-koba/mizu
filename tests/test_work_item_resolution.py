@@ -522,7 +522,7 @@ class WaitResolutionTests(Fixture):
 
     def parked(self, signature, *, outcome='done'):
         from mizu.fs import now
-        from mizu.snapshot import PROGRESS_SIGNALS
+        from mizu_development.progress import PROGRESS_SIGNALS
         current = self.project.snapshots.get()
         progress = {"schema": 3, "signals": {name: False for name in PROGRESS_SIGNALS},
                     "selected": list(self.config.limits.progress_signals), "role": "worker",

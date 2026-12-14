@@ -8,7 +8,7 @@ from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
 from .protocol import _writer_continuation_contract
 from .shared_records import ack_handle
-from .snapshot import validate_next_step
+from mizu_development.progress import validate_next_step
 
 
 def _resolve_ack_handles(context, selections, delivered) -> list[str]:

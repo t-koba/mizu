@@ -1,13 +1,11 @@
 """Writer finish observations, progress facts and idle diagnostic.
 
-Owns every work-specific finish observation: the ready-work existence fact,
-the ready-set event signature, the bounded finish inventory and the parked
-held-fact count. The host keeps only generic progress signals
-(``tool``/``code``/``state``/``message``/``input``) and record integrity
-(``validate_progress``); this policy composes through those host primitives
-and supplies the work facts. Wire schemas 1-9 and exact historical replay
-are preserved, including sentinel distinctions, parked facts, and the
-observer opening signature versus the writer finish observation.
+Owns every work-specific finish observation with the progress codec:
+the ready-work existence fact, the ready-set event signature, the bounded
+finish inventory and the parked held-fact count. Wire schemas 1-9 and exact
+historical replay are preserved, including sentinel distinctions, parked
+facts, and the observer opening signature versus the writer finish
+observation.
 """
 from __future__ import annotations
 
@@ -16,13 +14,10 @@ import datetime as dt
 from mizu import held_fact_events
 from mizu.config import outcome_effects
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.fs import DIGEST, canonical, digest
-from mizu.snapshot import (
-    MAX_READY_INVENTORY_BYTES,
-    PROGRESS_SIGNALS,
-    validate_progress,
-)
+from mizu.fs import canonical, digest
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
+
+from .progress import PROGRESS_SIGNALS, validate_progress, validate_ready_inventory
 
 
 #: Sentinel for finish callers that carry no ready-work or finish-fact
@@ -115,8 +110,6 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
               "obligations_digest": obligations_digest,
               "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")}
     if ready_work is not UNSET:
-        if ready_work is not None and type(ready_work) is not bool:
-            raise Denied("Invalid ready-work observation")
         record.update(schema=2, ready_work=ready_work)
     if ready_work_signature is not UNSET:
         record.update(schema=3, ready_work_signature=ready_work_signature)
@@ -166,34 +159,23 @@ def record_ready_inventory(context):
     try:
         page = context.project.work_items.page_ready(
             role_name=context.role.name, limit=MAX_OPEN_PAGE_ROWS)
-        if (not isinstance(page, dict) or type(page.get("total")) is not int
-                or not 0 <= page["total"] <= MAX_OPEN_PAGE_ROWS
-                or page.get("coverage_complete") is not True
-                or type(page.get("truncated")) is not bool or page["truncated"]
-                or type(page.get("overflow_count")) is not int
-                or page["overflow_count"] != 0
-                or not isinstance(page.get("items"), list)
-                or len(page["items"]) != page["total"]
-                or any(not isinstance(row, dict) for row in page["items"])
-                or len(canonical(page["items"])) > MAX_READY_INVENTORY_BYTES
-                or not isinstance(page.get("signature"), str)
-                or DIGEST.fullmatch(page["signature"]) is None
-                or type(page.get("unknown_blocked")) is not int
-                or not 0 <= page["unknown_blocked"] <= MAX_OPEN_PAGE_ROWS):
+        if (not isinstance(page, dict) or page.get("truncated") is not False
+                or type(page.get("overflow_count")) is not int or page["overflow_count"] != 0):
             raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")
+        inventory = validate_ready_inventory({
+            "status": "observed", "total": page.get("total"), "items": page.get("items"),
+            "signature": page.get("signature"),
+            "coverage_complete": page.get("coverage_complete"),
+            "unknown_blocked": page.get("unknown_blocked")})
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
             AttributeError, RecursionError):
         return
-    context.finish_ready_work = bool(page["total"])
-    context.finish_ready_inventory = {
-        "status": "observed", "total": page["total"], "items": page["items"],
-        "signature": page["signature"],
-        "coverage_complete": page["coverage_complete"],
-        "unknown_blocked": page["unknown_blocked"]}
-    if not page["total"]:
+    context.finish_ready_inventory = inventory
+    context.finish_ready_work = bool(inventory["total"])
+    if not context.finish_ready_work:
         # Anchor the next event probe to the validated finish-time empty
         # set, not the opening set whose removals were handled by this run.
-        context.ready_work_signature = page["signature"]
+        context.ready_work_signature = inventory["signature"]
 
 
 def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = None) -> dict:

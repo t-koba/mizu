@@ -11,7 +11,7 @@ from mizu.fs import canonical, digest, now, read_json, write_json
 from mizu.runtime import (Engine, _is_observational_operation, _operator_woke,
                           _writer_next_task, should_run)
 from mizu_development.finish import progress_record as _progress_record
-from mizu.snapshot import PROGRESS_SIGNALS, no_progress_recovery_due, progress_disposition, validate_next_step, validate_progress
+from mizu_development.progress import PROGRESS_SIGNALS, no_progress_recovery_due, progress_disposition, validate_next_step, validate_progress
 
 
 class ProgressConfigTests(Fixture):
@@ -456,6 +456,13 @@ class ProgressAdmissionTests(Fixture):
         status = Project(config, self.project.name).status()
         self.assertEqual(status["progress"]["recovery"]["status"], "conditional")
         self.assertTrue(status["progress"]["recovery"]["threshold_due"])
+
+    def test_audit_progress_without_handoff(self):
+        parked = self._parked_snapshot(outcome="wait")
+        self.assertNotIn("next_step", parked)
+        audited = self.project.snapshots.audit_manifest(
+            parked["id"], metadata_bytes=65536, maximum=65536)
+        self.assertEqual(audited["progress"], parked["progress"])
 
     def test_malformed_progress_fails_validation_and_is_not_qualified(self):
         parked = self._parked_snapshot(count=1)

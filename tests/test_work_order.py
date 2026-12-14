@@ -11,7 +11,7 @@ from mizu import work_order as plan
 from mizu_development import work_review
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, now, write_json
-from mizu.snapshot import PROGRESS_SIGNALS
+from mizu_development.progress import PROGRESS_SIGNALS
 
 
 class WorkOrderTests(Fixture):

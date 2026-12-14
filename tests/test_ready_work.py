@@ -21,7 +21,7 @@ from mizu.publication import Publication
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
 from mizu.runtime import Engine, daemon, prompt_delta_for, prompt_for, should_run
-from mizu.snapshot import PROGRESS_SIGNALS
+from mizu_development.progress import PROGRESS_SIGNALS
 
 
 class ReadyWorkTests(Fixture):
@@ -632,7 +632,7 @@ class ReadySetChangeTests(Fixture):
             self.assertFalse(open_pages._ready_work_observation(self.project, {'progress': bad}, role)[0])
 
     def test_signature_schema_validation_and_projection(self):
-        from mizu.snapshot import progress_projection, validate_progress
+        from mizu_development.progress import progress_projection, validate_progress
         self.engine().run(self.project, 'worker')
         progress = self.project.snapshots.get()['progress']
         self.assertEqual(progress_projection(progress)['ready_work_signature'], self.signature())

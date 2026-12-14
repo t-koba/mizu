@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from mizu import role_admission, runtime
-from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
+from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
 
 OWNED = ('_progress_self_admits', '_on_change_observed',
          '_receipt_wait_due', '_role_events_due')

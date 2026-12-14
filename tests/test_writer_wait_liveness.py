@@ -494,7 +494,7 @@ class WriterParkingTests(Fixture):
 
     def test_repeated_wait_with_ready_work_counts_recovers_and_parks(self):
         from mizu_development.finish import idle_with_open_work
-        from mizu.snapshot import no_progress_recovery_due
+        from mizu_development.progress import no_progress_recovery_due
         item = self.ready("repeated ready")
         self.quiet_baseline()
         signature = self.project.work_items.page_ready(role_name="worker")["signature"]
@@ -569,7 +569,7 @@ class WriterParkingTests(Fixture):
     def test_delayed_queue_message_wakes_parked_writer_once_after_no_progress(self):
         from mizu import daemon_runtime
         from mizu_development.finish import idle_with_open_work
-        from mizu.snapshot import no_progress_recovery_due
+        from mizu_development.progress import no_progress_recovery_due
 
         store = self.project.work_items
         item = store.transition(self.ready("pending dependency")["id"], expected_rev=1,
@@ -718,7 +718,7 @@ class WriterParkingTests(Fixture):
 
     def test_historical_conversions_validate_but_never_authorize_ready_only_timers(self):
         from mizu_development.finish import progress_record as _progress_record
-        from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
+        from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
         self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
         self.ready("historical ready")
         base = self.project.snapshots.get()

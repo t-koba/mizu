@@ -3,7 +3,7 @@ import unittest
 
 from mizu import runtime
 from mizu_development import open_pages as policy
-from mizu.snapshot import PROGRESS_SIGNALS
+from mizu_development.progress import PROGRESS_SIGNALS
 
 
 class FakeRole:

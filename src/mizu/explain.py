@@ -15,7 +15,7 @@ from pathlib import Path
 from .budget import Budget
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import now, safe_read
-from .snapshot import progress_disposition, progress_projection
+from mizu_development.progress import progress_disposition, progress_projection
 
 # These records are small control-plane facts, never histories or logs.
 RECORD_BYTES = 65536

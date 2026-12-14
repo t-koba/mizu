@@ -8,6 +8,7 @@ from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
 from . import ready_index, waits, work_rows
+from .progress import validate_progress
 
 
 class ReadySelection:
@@ -182,8 +183,6 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
     An aggregate ready-set change neither authorizes nor renews the wake.
     """
     try:
-        from mizu.snapshot import validate_progress
-
         previous = record.get("progress")
         if previous is not None:
             validate_progress(previous)

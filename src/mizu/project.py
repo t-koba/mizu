@@ -21,8 +21,9 @@ from .check_job_index import CHECK_JOBS, CheckJobSource
 from .kernel import QueueStore
 from .kernel.queues import allows
 from .process import environment, run, stop_note
-from .snapshot import (no_progress_recovery_due, open_store,
-                       progress_disposition, progress_projection)
+from .snapshot import open_store
+from mizu_development.progress import (no_progress_recovery_due,
+                                         progress_disposition, progress_projection)
 from .ledger import Ledger
 from .work_items import WorkItems
 

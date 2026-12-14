@@ -13,7 +13,7 @@ from mizu.engine_config import effective, session_generation, session_record, sa
 from mizu.fs import canonical, digest, now, read_json
 from mizu.project import Project
 from mizu.runtime import Engine
-from mizu.snapshot import PROGRESS_SIGNALS, validate_progress
+from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
 
 
 class Capture(ScriptDriver):

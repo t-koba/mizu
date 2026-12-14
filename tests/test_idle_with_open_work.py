@@ -9,7 +9,7 @@ from mizu.errors import Denied
 from mizu.fs import now
 from mizu.runtime import Engine
 from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
-from mizu.snapshot import PROGRESS_SIGNALS, progress_projection, validate_progress
+from mizu_development.progress import PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
 

@@ -600,7 +600,7 @@ class EngineTests(Fixture):
     def test_unchanged_wait_streak_rotates_persistent_session_without_admitting(self):
         from mizu.engine_config import effective, session_generation, session_record, save_session
         from mizu.runtime import session_prompt
-        from mizu.snapshot import no_progress_recovery_due
+        from mizu_development.progress import no_progress_recovery_due
         config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, no_progress_recovery_after=2))
         self.config = config

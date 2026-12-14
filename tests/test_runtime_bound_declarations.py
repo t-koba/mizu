@@ -1259,6 +1259,14 @@ DECLARATIONS = {
             'smoke refs / fixed per-item reference count'),
     },
     'snapshot.py': {
+        '_PATH_VALIDATION_CACHE_LIMIT': (
+            '256', 'safety',
+            'snapshot / bounded in-process path-validation cache'),
+        'MAX_MISSING_FINISH_STREAK': (
+            '1073741824', 'format',
+            'snapshot / persisted missing-finish streak counter ceiling'),
+    },
+    '../mizu_development/progress.py': {
         'MAX_WAIT_DELIVERY_TOKENS': (
             '200', 'mechanism',
             'snapshot progress / one token per row across the two public 100-row work-item pages'),
@@ -1271,12 +1279,6 @@ DECLARATIONS = {
         'MAX_PROGRESS_SIGNALS': (
             '16', 'safety',
             'snapshot progress / bounded signal names accepted in a stored progress record'),
-        '_PATH_VALIDATION_CACHE_LIMIT': (
-            '256', 'safety',
-            'snapshot / bounded in-process path-validation cache'),
-        'MAX_MISSING_FINISH_STREAK': (
-            '1073741824', 'format',
-            'snapshot / persisted missing-finish streak counter ceiling'),
     },
     'storage_runs.py': {
         'MAX_ENTRIES': (
@@ -2281,25 +2283,25 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('role_state.py', 'RoleStateStore.read', 1, 0): (
         '1', 'format',
         'role-state envelope / persisted generations are positive exact revision numbers'),
-    ('snapshot.py', '_wait_transition_token', 1, 0): (
+    ('../mizu_development/progress.py', '_wait_transition_token', 1, 0): (
         '256', 'format',
         'snapshot progress / wait-resolution token revisions share the 256-revision work-item chain ceiling'),
-    ('snapshot.py', 'validate_progress', 1, 0): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 0): (
         '2', 'format', 'snapshot progress / wait-conversion diagnostics require a schema-2-or-newer base'),
-    ('snapshot.py', 'validate_progress', 1, 1): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 1): (
         '256', 'format',
         'snapshot progress / delivered wait-resolution token revisions share the 256-revision work-item chain ceiling'),
-    ('snapshot.py', 'validate_progress', 1, 2): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 2): (
         '6', 'format', 'snapshot progress / schema 6 preserves exact held-structured-wait conversions'),
-    ('snapshot.py', 'validate_progress', 1, 3): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 3): (
         '7', 'format', 'snapshot progress / schema 7 adds ready work without a proven held structured wait'),
-    ('snapshot.py', 'validate_progress', 1, 5): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 5): (
         '8', 'format', 'snapshot progress / schema 8 adds bounded ready inventory and pending held-fact observations'),
-    ('snapshot.py', 'validate_progress', 1, 4): (
+    ('../mizu_development/progress.py', 'validate_progress', 1, 4): (
         '64', 'safety', 'snapshot progress / cap persisted timestamp text before parsing'),
-    ('snapshot.py', 'validate_progress', 0, 0): (
+    ('../mizu_development/progress.py', 'validate_progress', 0, 0): (
         '1', 'format', 'snapshot progress / a converted wait records a positive backoff duration'),
-    ('snapshot.py', 'validate_progress', 2, 0): (
+    ('../mizu_development/progress.py', 'validate_progress', 2, 0): (
         '101', 'mechanism',
         'snapshot progress / saturate the no-progress streak one above the maximum configured allowance of 100'),
     ('snapshot.py', 'Snapshots._manifest_identity', 1, 0): (
@@ -2627,10 +2629,10 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('unit_finish.py', 'ContextFinishMixin._op_finish', 1, 1): (
         '64', 'format',
         'finish / acknowledgement-token length follows the public maxLength contract'),
-    ('snapshot.py', 'validate_next_step', 0, 0): (
+    ('../mizu_development/progress.py', 'validate_next_step', 0, 0): (
         '1', 'format',
         'typed writer handoff / next_step is a nonempty finish field'),
-    ('snapshot.py', 'validate_next_step', 2, 0): (
+    ('../mizu_development/progress.py', 'validate_next_step', 2, 0): (
         '4096', 'format',
         'typed writer handoff / next_step follows the documented declaration bound'),
     ('admission.py', '_valid_resource', 1, 0): (
