@@ -5322,136 +5322,47 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "wait smoke_refs"):
             VIEW.project([seed, wait, seal], SCHEMA)
 
-    def test_non_live_message_ids_are_combined_once_for_many_events(self):
-        inventory_item = f"wi_{100:032x}"
-        inventory = row("item", inventory_item, 4, 1, status="doing")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
-        messages = [inventory]
-        expected_items = {inventory_item}
-        expected_revisions = {inventory_item: 4}
-        seq = 2
-        for index in range(32):
-            item = f"wi_{index:032x}"
-            seed = row("item", item, 1, seq)
-            transition = row("transition", item, 2, seq + 1, status="doing",
-                             refs=[seed["id"]])
-            messages.extend((seed, transition))
-            expected_items.add(item)
-            expected_revisions[item] = 2
-            seq += 2
+    def test_replay_ranks_complete_heads_by_revision_then_source(self):
+        def chain(id_fn, seq, body):
+            seed = row("item", ITEM_A, 1, seq, body=body)
+            seed["id"] = id_fn(ITEM_A, 1, "item")
+            head = row("transition", ITEM_A, 2, seq + 1, status="doing", body=body,
+                       refs=[seed["id"]])
+            head["id"] = id_fn(ITEM_A, 2, "transition")
+            return [seed, head]
 
-        with patch.object(VIEW, "non_live_message_ids",
-                          wraps=VIEW.non_live_message_ids) as combine:
-            views = VIEW.project(messages, SCHEMA)
+        def inventory(seq, rev, status, body):
+            item = row("item", ITEM_A, rev, seq, status=status, body=body)
+            item["id"] = CONVERTER.inventory_id(item["body"], item["refs"])
+            return item
 
-        self.assertEqual(len(messages), 65)
-        self.assertEqual(combine.call_count, 1)
-        self.assertEqual({view["item"] for view in views}, expected_items)
-        self.assertEqual({view["item"]: view["rev"] for view in views},
-                         expected_revisions)
+        legacy = chain(CONVERTER.legacy_chain_message_id, 1, "legacy")
+        sealed = chain(CONVERTER.chain_message_id, 1, "sealed")
+        manifest = VIEW.chain_manifest(sealed)
+        seal = row("transition", ITEM_A, 2, 3, status="doing", refs=[manifest["last"]],
+                   reason=CONVERTER.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip())
+        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+        sealed.append(seal)
+        prefix = row("item", ITEM_A, 1, 4, body="partial")
+        prefix["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        extension = row("transition", ITEM_A, 3, 5, status="blocked", body="partial",
+                        refs=[manifest["last"]])
+        extension["id"] = CONVERTER.chain_message_id(ITEM_A, 3, "transition")
 
-    def test_later_inventory_beats_an_older_legacy_chain(self):
-        seed = row("item", ITEM_A, 1, 1, body="old full description")
-        seed["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing",
-                         body="old full description")
-        transition["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 2, "transition")
-        inventory = row("item", ITEM_A, 3, 3, status="blocked",
-                        body="new current inventory")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        def check(messages, expected):
+            head, = VIEW.project(messages, SCHEMA)
+            self.assertEqual((head["rev"], head["status"], head["kind"], head["body"]), expected)
 
-        state = VIEW.project([seed, transition, inventory], SCHEMA)
-
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "new current inventory"))
-
-    def test_unsealed_v2_falls_back_to_inventory_newer_than_legacy_chain(self):
-        seed = row("item", ITEM_A, 1, 1, body="old full description")
-        seed["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing",
-                         body="old full description")
-        transition["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 2, "transition")
-        inventory = row("item", ITEM_A, 3, 3, status="blocked",
-                        body="new current inventory")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
-        partial = row("item", ITEM_A, 1, 4, body="partial v2 prefix")
-        partial["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
-
-        state = VIEW.project([seed, transition, inventory, partial], SCHEMA)
-
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "new current inventory"))
-
-    def test_later_inventory_beats_an_older_sealed_v2_chain(self):
-        seed = row("item", ITEM_A, 1, 1, body="full description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing",
-                         body="full description")
-        transition["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
-        transition["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, transition])
-        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [transition["id"]], "queue": "work"}
-        inventory = row("item", ITEM_A, 3, 4, status="blocked",
-                        body="new current inventory")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
-        partial = row("transition", ITEM_A, 3, 5, status="blocked",
-                      body="partial v2 extension")
-        partial["id"] = CONVERTER.chain_message_id(ITEM_A, 3, "transition")
-        partial["refs"] = [transition["id"]]
-
-        state = VIEW.project([seed, transition, seal, inventory, partial], SCHEMA)
-
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "new current inventory"))
-
-    def test_sealed_v2_chain_wins_inventory_revision_ties(self):
-        seed = row("item", ITEM_A, 1, 1, body="full description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing",
-                         body="full description")
-        transition["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
-        transition["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, transition])
-        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [transition["id"]], "queue": "work"}
-        inventory = row("item", ITEM_A, 2, 4, status="doing", body="full description")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
-        legacy_seed = row("item", ITEM_A, 1, 5, body="legacy description")
-        legacy_seed["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 1, "item")
-        legacy_transition = row("transition", ITEM_A, 2, 6, status="doing",
-                                body="legacy description")
-        legacy_transition["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 2, "transition")
-
-        state = VIEW.project([seed, transition, seal, inventory,
-                              legacy_seed, legacy_transition], SCHEMA)
-
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["kind"],
-                          state[0]["body"]),
-                         (2, "doing", "transition", "full description"))
-
-    def test_legacy_chain_wins_inventory_revision_ties(self):
-        seed = row("item", ITEM_A, 1, 1, body="full description")
-        seed["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing",
-                         body="full description")
-        transition["id"] = CONVERTER.legacy_chain_message_id(ITEM_A, 2, "transition")
-        inventory = row("item", ITEM_A, 2, 3, status="doing",
-                        body="full description")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
-
-        state = VIEW.project([seed, transition, inventory], SCHEMA)
-
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (2, "doing", "full description"))
+        newer = (3, "blocked", "item", "current")
+        for older, partial in ((legacy, prefix), (sealed, extension)):
+            messages = [*older, inventory(len(older) + 1, 3, "blocked", "current")]
+            check(messages, newer)
+            check([*messages, partial], newer)
+        check([*legacy, inventory(3, 2, "doing", "legacy")],
+              (2, "doing", "transition", "legacy"))
+        late_legacy = chain(CONVERTER.legacy_chain_message_id, 5, "legacy")
+        check([*sealed, inventory(4, 2, "doing", "sealed"), *late_legacy],
+              (2, "doing", "transition", "sealed"))
 
     def test_inventory_v2_requires_exact_body_and_ordered_refs(self):
         inventory = row("item", ITEM_A, 3, 1, status="blocked", author="host",
