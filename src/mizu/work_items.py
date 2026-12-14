@@ -28,6 +28,7 @@ import stat
 from pathlib import Path
 
 from mizu_development import waits
+from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
@@ -1196,11 +1197,11 @@ class WorkItems:
         with lock(self.root / "locks" / "records.lock"):
             if writer_roles is None and self.writer_roles_lookup is not None:
                 writer_roles = self.writer_roles_lookup()
+            selection = ReadySelection(
+                self, role_name=role_name, writer_roles=writer_roles,
+                ci_unreachable=ci_unreachable)
             return self._page_open_impl(cursor=None, limit=limit, readonly=False,
-                                        ready_only=True, role_name=role_name,
-                                        writer_roles=writer_roles,
-                                        ci_unreachable=ci_unreachable)
-
+                                        selection=selection)
 
     @staticmethod
     def _open_row(item: dict, view: dict, *, wait_liveness=None) -> tuple:
@@ -1370,91 +1371,35 @@ class WorkItems:
             reason = None
         return {waits.ci_wait_identity(item): reason}
 
-    def _page_open_impl(self, *, cursor, limit, readonly: bool, ready_only: bool = False,
-                        role_name: str | None = None, order_fingerprint: bool = False,
-                        blocked_only: bool = False, include_open_count: bool = False, writer_roles=None,
-                        ci_unreachable=None):
-        """Collect the bounded open page from the index.
+    def _page_open_impl(self, *, cursor, limit, readonly: bool,
+                        selection=None, order_fingerprint: bool = False):
+        """Scan once under the caller's records lock or a read-only view.
 
-        Callers hold records.lock when ``readonly`` is False; the read-only
-        path never locks or writes. Locked ready callers supply pre-gathered
-        ``ci_unreachable`` hints so no adapter runs under that lock. Cursor,
-        limit, ordering, overflow and byte
-        bounds match :meth:`page_open`. The page never transitions items;
-        wait reconciliation runs first through its own holder-indexed scan and
-        this page is captured fresh once afterwards.
+        A selection projects rows before heap admission and finishes the
+        full-scan summary. Only envelopes retaining `cursor` use open rows
+        for pagination.
         """
         cursor_key = _open_cursor_key(cursor)
         validate_open_limit(limit)
         active = self._active_rows(locked=not readonly)
-        held_pending_waits = 0
-
-        current_published = waits.current_snapshot_once(self)
-
         selected = []
-        counts = {state: 0 for state in
-                  ("absent", "pending", "due", "impossible", "receipt_bound", "terminal", "unknown")}
         total = 0
-        open_count = 0
+        project = self._open_row if selection is None else selection.project
         eligible = 0
-        unknown_blocked = 0
-        ready_sum = 0
         order_sum = 0
         for entry in active:
             item, since = self._decode(*entry)
-            state = None
-            wait_state = None
             view = {"item": item, **self._hold_projection(since), **waits.blocked_age(item)}
             if len(canonical(view)) > MAX_PROJECTION_BYTES:
                 raise LimitExceeded("Work-item projection exceeds byte bound")
-            open_count += 1
             if order_fingerprint:
                 leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
                 order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
-            if ready_only and not waits.visible_to_role(item, role_name):
+            projected = project(item, view)
+            if projected is None:
                 continue
-            if (ready_only or blocked_only) and item["status"] == "blocked":
-                wait = item.get("wait")
-                state = waits.liveness(self, wait, current_published, item=item,
-                                       writer_roles=writer_roles, ci_unreachable=ci_unreachable)
-                if ready_only:
-                    if state["state"] == "unknown":
-                        unknown_blocked += 1
-                        continue
-                    # A sole holder can act even while the evidence is pending.
-                    if (state["state"] not in ("due", "impossible", "absent", "terminal")
-                            and not (state["state"] == "pending" and state.get("self_resolvable"))):
-                        continue
-                if blocked_only:
-                    counts[state["state"]] += 1
-            elif (ready_only and role_name is not None and item["status"] == "doing"
-                  and item.get("wait") is not None):
-                wait = item.get("wait")
-                wait_state = waits.liveness(self, wait, current_published, item=item,
-                                            writer_roles=writer_roles,
-                                            ci_unreachable=ci_unreachable)
-                if wait_state["state"] in ("pending", "unknown", "receipt_bound"):
-                    held_pending_waits += 1
-                    continue
-            elif blocked_only or (ready_only and item.get("wait") is not None):
-                continue
-            if ready_only:
-                # Order-independent fingerprint of IDs and terminal bindings,
-                # with no retained ID list. Domain-separated SHA-256 leaves summed
-                # modulo 2**256, then hashed with scope and cardinality.
-                leaf = b"ready-item-v1\0" + item["id"].encode()
-                if item["status"] == "blocked" and state["state"] == "terminal":
-                    leaf += canonical(state["evidence"])
-                if "wait_resolution" in item:
-                    leaf += b"\0wait-resolution-v1\0" + canonical(item["wait_resolution"])
-                ready_sum = (ready_sum + int(digest(leaf), 16)) % (1 << 256)
             total += 1
-            sort_key, row = self._open_row(item, view, wait_liveness=(
-                state if ready_only and item["status"] == "blocked" else wait_state))
-            if blocked_only:
-                sort_key = (state["state"] in ("pending", "receipt_bound"), *sort_key)
-                row = {key: item[key] for key in ("id", "rev", "holder")}
-                row.update(state)
+            sort_key, row = projected
             if cursor_key is not None and sort_key <= cursor_key:
                 continue
             eligible += 1
@@ -1467,23 +1412,11 @@ class WorkItems:
         overflow_count = max(0, eligible - len(rows))
         more = overflow_count > 0
         result = {"items": rows, "total": total, "cursor": cursor,
-                  "next_cursor": _open_cursor_token(rows[-1]) if more and rows and not blocked_only else None,
                   "overflow_count": overflow_count, "truncated": more}
-        if blocked_only:
-            complete = counts["unknown"] == 0
-            result = {"items": rows, "total": total if complete else None,
-                    "counts": counts if complete else None,
-                    "overflow_count": overflow_count, "truncated": more,
-                    "coverage_complete": complete, "diagnostic": None if complete else "incomplete"}
-            if include_open_count:
-                result["open_count"] = open_count
-        if ready_only:
-            complete = unknown_blocked == 0
-            result["unknown_blocked"] = unknown_blocked
-            result["held_pending_waits"] = held_pending_waits
-            result["coverage_complete"] = complete
-            result["signature"] = digest(canonical(
-                ["ready-set-v1", total, f"{ready_sum:064x}"]))
+        if selection is not None:
+            result = selection.finish(result)
+        if "cursor" in result:
+            result["next_cursor"] = _open_cursor_token(rows[-1]) if more and rows else None
         if len(canonical(result)) > MAX_OPEN_PAGE_BYTES:
             raise LimitExceeded("Work-item page exceeds byte bound")
         if order_fingerprint:
@@ -1592,7 +1525,9 @@ class WorkItems:
         """
         validate_open_limit(limit)
         try:
-            return self._page_open_impl(cursor=None, limit=limit, readonly=True, blocked_only=True)
+            selection = BlockedSelection(self)
+            return self._page_open_impl(cursor=None, limit=limit, readonly=True,
+                                        selection=selection)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {"items": [], "total": None, "counts": None, "overflow_count": None,
                     "truncated": None,
@@ -1611,9 +1546,10 @@ class WorkItems:
         """
         validate_open_limit(limit)
         try:
+            selection = BlockedSelection(self, writer_roles=writer_roles,
+                                         include_open_count=True)
             blocked = self._page_open_impl(cursor=None, limit=limit, readonly=True,
-                                           blocked_only=True, include_open_count=True,
-                                           writer_roles=writer_roles)
+                                           selection=selection)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {"open_count": None,
                     "blocked_work": {"items": [], "total": None, "counts": None,

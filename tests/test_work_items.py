@@ -503,18 +503,13 @@ class WorkItemTests(Fixture):
         self.assertEqual(self.ordinals(), [1])
 
     def test_status_shares_one_open_scan_for_open_count_and_blocked_work(self):
-        calls = []
-        original = self.store._page_open_impl
-
-        def scanned(**kwargs):
-            calls.append(kwargs)
-            return original(**kwargs)
-
-        with patch.object(self.store, "_page_open_impl", side_effect=scanned):
+        from mizu_development.open_pages import BlockedSelection
+        with patch.object(self.store, "_page_open_impl", wraps=self.store._page_open_impl) as scan:
             status = self.project.status()
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(calls[0]["blocked_only"])
-        self.assertTrue(calls[0]["include_open_count"])
+        scan.assert_called_once()
+        selection = scan.call_args.kwargs["selection"]
+        self.assertIsInstance(selection, BlockedSelection)
+        self.assertTrue(selection.include_open_count)
         self.assertEqual(status["blocked_work"]["total"], 0)
 
     def test_history_gap_bad_ordinal_malformed_and_oversized_events_fail_closed(self):

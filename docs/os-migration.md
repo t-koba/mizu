@@ -80,10 +80,15 @@ Wait grammar, registration, validation and readiness (transferred):
   normalization to development policy. The `work_ready` rehearsal projection
   shares low-level validators but not the runtime wait interpreter.
 
+- `mizu_development.open_pages` projects ready rows and blocked diagnostics,
+  evaluating each relevant wait once and accumulating full-scan counts and
+  the ready fingerprint. The host gathers CI hints before locking, checks
+  projection, row and page bounds, and retains only O(limit) rows in one
+  scan. Blocked diagnostics do not carry open-page cursors.
+
 The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not
-replaceable by configuration. Next, transfer ready-page selection to the
-same policy as wait interpretation. Lifecycle and completion remain native.
+replaceable by configuration. Lifecycle and completion remain native.
 
 ## Why
 

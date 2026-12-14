@@ -11,10 +11,11 @@ from unittest.mock import patch
 from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
 from mizu_development import waits
+from mizu_development.open_pages import ReadySelection
 from mizu.errors import Denied
 from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
-from mizu.fs import now, read_json
+from mizu.fs import canonical, digest, now, read_json
 from mizu.publication import Publication
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
@@ -65,6 +66,12 @@ class ReadyWorkTests(Fixture):
             self.assertEqual([row['status'] for row in page['items']], ['blocked', 'open'])
             self.assertEqual(page['items'][0]['id'], item['id'])
         self.assertNotIn('wait_liveness', plain['items'][0])
+        self.item('second', 'blocked', {'kind': 'code_change'})
+        diagnostic = store.blocked_liveness_readonly(limit=1)
+        self.assertTrue(diagnostic['truncated'])
+        self.assertNotIn('next_cursor', diagnostic)
+        self.assertEqual(store.page_ready(limit=1, role_name='worker')['next_cursor'],
+                         store.page_open(limit=1)['next_cursor'])
 
     def test_open_and_doing_ready_work_does_not_wake_done_wait_or_no_progress(self):
         for outcome in ("done", "wait", "continue", "bounded"):
@@ -131,9 +138,11 @@ class ReadyWorkTests(Fixture):
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
 
     def test_store_ready_page_bounds_and_coverage(self):
-        for index in range(3):
-            self.item(str(index))
+        ids = [self.item(str(index))["id"] for index in range(3)]
         page = self.project.work_items.page_ready(limit=2)
+        total = sum(int(digest(b"ready-item-v1\0" + key.encode()), 16) for key in ids)
+        self.assertEqual(page["signature"], digest(canonical(
+            ["ready-set-v1", 3, f"{total % (1 << 256):064x}"])))
         self.assertEqual(len(page["items"]), 2)
         self.assertEqual((page["total"], page["overflow_count"], page["truncated"]), (3, 1, True))
         self.assertTrue(page["coverage_complete"])
@@ -726,7 +735,7 @@ class ReadySetChangeTests(Fixture):
             tracemalloc.start()
             try:
                 page = store._page_open_impl(cursor=None, limit=limit, readonly=True,
-                                             ready_only=True, role_name='worker')
+                                             selection=ReadySelection(store, role_name='worker'))
                 peak = tracemalloc.get_traced_memory()[1]
             finally:
                 tracemalloc.stop()
