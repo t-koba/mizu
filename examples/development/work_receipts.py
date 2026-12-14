@@ -191,12 +191,12 @@ def require_wake(project, name, recipient):
 
 def _resolution_routes(project):
     routes = notices.resolution_queues(project.work_items)
-    if project.settings.get("work_item_wait_resolution", "reopen") == "manual":
-        return routes
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}
     for name in project.roles:
         role = project.config.roles[name]
         if not wait_resolutions.writer(role):
+            continue
+        if wait_resolutions.effective_mode(project.settings, name) != "reopen":
             continue
         if name not in by_holder:
             raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")

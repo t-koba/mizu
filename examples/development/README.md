@@ -1224,7 +1224,7 @@ nothing here specially.
 
   `action="resolve"` takes only `item`, `expected_rev` and `expected_event`
   from the current blocked receipt. It requires worker read/write access to
-  `work` and project `work_item_wait_resolution = "reopen"` (default).
+  `work` and effective `reopen` mode for `worker` (default).
   The driver replays the held block under the action and publication locks
   and derives evidence itself: a validated terminal target (`done` or
   `dropped`), a changed published code digest, publisher supersession as
@@ -1627,7 +1627,7 @@ nothing here specially.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
   `--object-wait-liveness`, `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It uses the same bounded, non-consuming exact index
-  reads and returns `project`, `work_item_wait_resolution` (`reopen` or `manual`),
+  reads and returns `project`, the worker’s effective `work_item_wait_resolution`,
   and `object_wait_resolution_plan` only when replay validates the blocked
   object wait and terminal target, the current holder is `role:worker`, and the
   selected tail is appendable. Native worker-authored live tails and directly
@@ -1677,7 +1677,7 @@ nothing here specially.
   item index, then requires the same currently matching single due live
   `host`/`operator` candidate from the wait's named declaration-backed
   `body.outside_fact_digest` index used by `--outside-fact-liveness`. It returns
-  `project`, `work_item_wait_resolution` (`reopen` or `manual`), and
+  `project`, the worker’s effective `work_item_wait_resolution`, and
   `outside_fact_resolution_plan`: the no-write `mizu:wait-resolution-v1` append
   arguments with status `open`, the `role:worker` holder and scope, the wait revision
   and canonical wait digest, evidence `{queue, message_id}`, the proof digest and bundle,
@@ -1698,7 +1698,7 @@ nothing here specially.
   snapshot through the trusted,
   authorized, non-consuming snapshot lookup and requires its
   `code_digest` to differ from the wait baseline. It returns `project`,
-  `work_item_wait_resolution` (`reopen` or `manual`), and `code_change_resolution_plan`:
+  the worker’s effective `work_item_wait_resolution`, and `code_change_resolution_plan`:
   the no-write `mizu:wait-resolution-v1` append arguments with status `open`, the current
   `role:worker` holder and scope, the wait revision and canonical wait digest, evidence
   `{snapshot_id, code_digest}`, the proof digest and bundle, and refs `[current wait-event
@@ -1968,9 +1968,10 @@ roles of the deployment.
 
 Wait resolution is project-scoped, not part of the shared daemon config above.
 Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](work_policy.toml)
-into the project's `project.toml`: `reopen` is the default; choose `manual`
-to leave proven waits blocked for an explicit holder transition. Omit the latter
-to keep the all-true default (registration, reopening and sole-writer actionability
+into `project.toml`. Choose `"reopen"` (default), `"manual"` for explicit holder
+transitions, or a list of unique assigned roles to enable reopening only for
+those holders (`[]` enables none). Omit `published_content_change` to keep
+the all-true default (registration, reopening and sole-writer actionability
 enabled); set any flag to `false` to opt out.
 The remaining settings in that file are userland policy, not `project.toml` settings.
 

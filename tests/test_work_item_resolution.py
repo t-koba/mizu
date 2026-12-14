@@ -8,12 +8,13 @@ from unittest.mock import patch
 from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
 from mizu import queue_facts, work_order
 from mizu_development import wait_resolutions as resolutions
+from mizu.config import load
 from mizu.distribution import public_source_identity
 from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
                          MissingPublicationPrerequisite, MissingPublicationReceipt)
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
-from mizu.project import Project, check_project_settings
+from mizu.project import Project, ProjectSettings, check_project_settings
 from mizu.publication import Publication
 from mizu.unit_prompts import prompt_for
 from mizu.work_items import MAX_EVENT_BYTES
@@ -250,7 +251,6 @@ class WaitResolutionTests(Fixture):
             self.reconcile(limit=0)
 
     def test_default_and_manual_policy_and_refresh_validation(self):
-        check_project_settings({'roles': ['worker']})
         item = self.block()
         self.snapshot()
         path = self.project.root / 'project.toml'
@@ -265,9 +265,53 @@ class WaitResolutionTests(Fixture):
         self.project.refresh_settings()
         self.reconcile()
         self.assertEqual(self.store.get(item['id'])['status'], 'open')
-        for bad in ('unknown', True, [], {}):
+
+    def test_holder_policy_validation_and_failed_refresh(self):
+        path = self.project.root / 'project.toml'
+        original = path.read_text()
+        for bad in ('unknown', True, {}, 0, ['worker', 'worker'], ['unknown'], ['worker', 0], ['']):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 check_project_settings({'roles': ['worker'], 'work_item_wait_resolution': bad})
+        path.write_text(original + 'work_item_wait_resolution = ["unknown"]\n')
+        with self.assertRaises(ConfigError):
+            self.project.refresh_settings()
+        self.assertEqual(self.project.settings, {})
+        self.assertEqual(self.project._queue_preparers, {})
+
+    def test_only_automatic_writable_projects_scan_routes(self):
+        path = self.project.root / 'project.toml'
+        with patch('mizu.work_notices.resolution_queues') as routes:
+            ProjectSettings(self.config, 'sample')
+            Project(self.config, 'sample', read_only=True)
+            path.write_text(path.read_text() + 'work_item_wait_resolution = []\n')
+            self.project.refresh_settings()
+            self.assertEqual(self.project._queue_preparers, {})
+            routes.assert_not_called()
+
+    def test_mixed_holder_subscriptions(self):
+        config = self.file.read_text()
+        route = config[config.index('[queues.worker_resolutions]'):config.index('[queues.resolution_acks]')]
+        writer = config[config.index('[roles.worker]'):config.index('[roles.searcher]')]
+        self.file.write_text(config + '\n' + route.replace('worker', 'builder')
+                             + writer.replace('[roles.worker]', '[roles.builder]'))
+        path = self.project.root / 'project.toml'
+        original = path.read_text().replace('"reviewer"', '"builder"')
+        path.write_text(original + 'work_item_wait_resolution = ["worker"]\n')
+        self.project = Project(load(self.file), 'sample')
+        self.store = self.project.work_items
+        first = self.block('first')
+        second = self.block('second', actor='builder')
+        self.snapshot()
+        self.assertIsNone(self.reconcile(role='builder'))
+        self.assertEqual(self.reconcile(), 1)
+        self.assertEqual(self.store.get(first['id'])['status'], 'open')
+        self.assertEqual(self.store.get(second['id']), second)
+        with self.assertRaisesRegex(Denied, 'not subscribed'):
+            resolutions.resolve_locked(self.store, second['id'], second['rev'], 'builder')
+        path.write_text(original + 'work_item_wait_resolution = ["worker", "builder"]\n')
+        self.project.refresh_settings()
+        self.assertEqual(self.reconcile(role='builder'), 1)
+        self.assertEqual(self.store.get(second['id'])['status'], 'open')
 
     def test_published_content_subscription_reload(self):
         path = self.project.root / 'project.toml'

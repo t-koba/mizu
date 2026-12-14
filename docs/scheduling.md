@@ -482,9 +482,9 @@ work-item-only `object_resolved` wait supports one durable subject:
 Missing targets are impossible only when absence is established; corrupt or
 unavailable targets are unknown. Only work-item subjects are registered now;
 older object subjects stay as inert stored history and never resolve on their
-own. Exact `dependency` revision/action waits keep their existing semantics. Read tools never reopen items. Under project
-`work_item_wait_resolution = "reopen"`, admission reconciliation may reopen
-only the waiting item's holder with immutable proof binding the exact subject,
+own. Exact `dependency` revision/action waits keep their existing semantics. Read tools never reopen items. When the holder’s effective
+`work_item_wait_resolution` mode is `reopen`, admission reconciliation may reopen
+the waiting item for that holder with immutable proof binding the exact subject,
 revision and resolving state. It never mutates or completes the target. Manual
 policy leaves reopening to the holder's explicit CAS transition. See
 [resolution policy and proof](configuration.md#work-item-wait-resolution).

@@ -3520,14 +3520,14 @@ and external acceptance fixtures for critical requirements.
 
 ### Work-item wait resolution
 
-Set the top-level project key `work_item_wait_resolution = "reopen"` (default),
-or `"manual"` to leave all reopening to explicit transitions. For example,
-in **project.toml**, not the shared daemon configuration:
+In **project.toml**, `work_item_wait_resolution` selects `"reopen"` for all
+holders (default), `"manual"` for none, or a list of unique assigned role
+names. Only listed holders opt in; `[]` is equivalent to `"manual"`.
 
 ```toml
 roles = ["worker"]
 verify = ["python -m compileall -q src"]
-work_item_wait_resolution = "reopen" # alternative: "manual"
+work_item_wait_resolution = "reopen" # alternative: "manual" or ["worker"]
 
 [published_content_change]
 register = true
@@ -3545,14 +3545,12 @@ and existing projects. To opt out of any action, supply all three booleans
 and set that flag to `false`. `published_snapshot_identity_change` is a
 second opt-in subscription with the same three booleans but disabled by
 default: omitting it disables new registrations and automatic reopening.
-To opt in, supply all three booleans (for example all `true`). Global
-`manual` overrides every per-tag `reopen`. These flags never change live
-wait truth, historical proofs or manual transitions; replay uses the recorded
-binding, never current flags.
+To opt in, supply all three booleans (for example all `true`). A holder's `manual` mode overrides per-kind `reopen`.
+These settings never change wait truth, recorded proofs or manual transitions.
 
-On settings refresh, writable projects under `reopen` bind the shipped
-`wait_resolutions` producer for each eligible assigned writer. `manual`,
-read-only projects and failed refreshes leave no binding. Admission and
+On settings load or refresh, writable projects bind the shipped
+`wait_resolutions` producer only for eligible writers in `reopen` mode.
+Settings-only and read-only loads skip binding; failed refreshes clear it. Admission and
 dispatch invoke the bound producer before sampling queues. It checks only
 the writer's own held waits. Both project and effective roles need
 `work_order`, `work_items_transition`, `queues`, the queues prompt section, `queue` event
@@ -3562,9 +3560,9 @@ projections never reopen work. Preparation snapshots only blocked rows for
 that exact holder with an enabled wait kind through the host-owned
 `items_ci_wait(status, wait_kind, holder)` index, so unrelated work is never
 decoded; admission builds no open/order page. Work-order rendering captures its own
-fresh page only when requested. A scan attempts at most
-`limits.work_items_prompt` transitions; pending or unknown evidence consumes
-no attempt and never starves a later due wait. Automatic and manual transitions share
+fresh page only when requested. `limits.work_items_prompt` bounds transition
+attempts per preparation, not rows examined. Pending or unknown evidence
+consumes no attempt. Automatic and manual transitions share
 one host revision CAS and `work_history` append. Under the publication and
 record locks, the shipped `wait_resolutions` policy rechecks the holder,
 subscription and exact proof before building a held-open successor. The host

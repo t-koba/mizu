@@ -1204,7 +1204,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         project = ProjectSettings(config, store.root.name)
         if project.root != store.root or actor not in project.roles:
             raise ValueError
-        policy = project.settings.get("work_item_wait_resolution", "reopen")
+        from mizu_development.wait_resolutions import effective_mode
+        policy = effective_mode(project.settings, actor)
         if pulse and policy == "manual":
             return dict(summary, outcome="refused")
         if policy != "reopen":

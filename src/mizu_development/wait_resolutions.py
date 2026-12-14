@@ -8,7 +8,7 @@ from mizu import object_waits, work_notices
 from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
-from mizu.fs import DIGEST, canonical, digest
+from mizu.fs import DIGEST, ID, canonical, digest
 from mizu.snapshot import SnapshotNotDescendant
 from . import published_waits, waits
 
@@ -23,10 +23,28 @@ _UNAVAILABLE = (Busy, ConfigError, Denied, LimitExceeded, OSError, ValueError, T
                 KeyError, AttributeError, OverflowError, RecursionError)
 
 
-def validate(settings):
-    if settings.get('work_item_wait_resolution', 'reopen') not in ('reopen', 'manual'):
-        raise ConfigError('project.work_item_wait_resolution must be reopen or manual')
+def validate(settings, roles):
+    raw = settings.get('work_item_wait_resolution', 'reopen')
+    if isinstance(raw, list):
+        if any(not isinstance(name, str) or not ID.fullmatch(name) for name in raw):
+            raise ConfigError('project.work_item_wait_resolution requires role names')
+        holders = set(raw)
+        if len(holders) != len(raw) or not holders.issubset(roles):
+            raise ConfigError('project.work_item_wait_resolution requires unique assigned roles')
+    elif raw not in ('reopen', 'manual'):
+        raise ConfigError('project.work_item_wait_resolution must be reopen, manual or a list of assigned roles')
     published_waits.validate(settings)
+
+
+def _holders(settings, roles):
+    raw = settings.get('work_item_wait_resolution', 'reopen')
+    if isinstance(raw, list):
+        return raw
+    return roles if raw == 'reopen' else ()
+
+
+def effective_mode(settings, holder):
+    return 'reopen' if holder in _holders(settings, (holder,)) else 'manual'
 
 
 def writer(role):
@@ -39,9 +57,8 @@ def authorized(role):
             and 'queues' in included(role))
 
 
-def automatic_kinds(settings):
-    """Automatically reopenable wait kinds for one project subscription."""
-    if settings.get('work_item_wait_resolution', 'reopen') != 'reopen':
+def automatic_kinds(settings, holder):
+    if effective_mode(settings, holder) != 'reopen':
         return ()
     return ('publication_ci', 'object_resolved', *published_waits.automatic_kinds(settings))
 
@@ -176,7 +193,7 @@ def resolve_locked(store, item_id, expected_rev, actor):
     def build(current):
         if current['status'] != 'blocked' or current['holder'] != actor:
             raise Denied('Automatic resolution requires the current held waiter')
-        subscribed = automatic_kinds(store.wait_settings())
+        subscribed = automatic_kinds(store.wait_settings(), actor)
         if (current.get('wait') or {}).get('kind') not in subscribed:
             raise Denied('Automatic wait reopening is not subscribed')
         proof = observe(store, current)
@@ -193,21 +210,23 @@ def resolve_locked(store, item_id, expected_rev, actor):
     return store._transition_cas(item_id, expected_rev, build, publication=True)
 
 
-def subscriptions(project):
-    """Bind only validated holder routes (including their exact wake and ack)."""
-    if not automatic_kinds(project.settings):
+def compile_policy(settings, roles, writable_config):
+    """Apply published defaults and bind eligible writers on writable projects."""
+    published_waits.apply_defaults(settings)
+    if writable_config is None:
         return {}
-    config = project.config
+    holders = set(_holders(settings, roles))
+    if not holders:
+        return {}
     try:
-        routes = work_notices.resolution_queues(config)
+        routes = work_notices.resolution_queues(writable_config)
     except _UNAVAILABLE:
         return {}
     result = {}
     for route in routes.values():
         holder, = route.fields['holder'].values
-        writer_role = config.roles.get(holder)
-        if holder in project.roles and authorized(writer_role) and writer_role.name == holder:
-            result[holder] = partial(prepare, route, config.queues[route.ack_queue])
+        if holder in holders and authorized(writable_config.roles[holder]):
+            result[holder] = partial(prepare, route, writable_config.queues[route.ack_queue])
     return result
 
 
@@ -226,7 +245,7 @@ def prepare(route, ack, project, role_name, effective, *, role):
         if not authorized(grant) or grant.name != role_name:
             return None
     store = project.work_items
-    kinds = automatic_kinds(store.wait_settings())
+    kinds = automatic_kinds(store.wait_settings(), role_name)
     if not kinds:
         return None
     for queues in (project.config.queues, effective.queues, store.queues):

@@ -257,7 +257,7 @@ item index reads and trusted, authorized, non-consuming snapshot and message
 lookups for prior resolutions, then requires a validated terminal target and a
 current ``role:worker`` holder. The selected tail must also be appendable: a
 native worker-authored tail or a directly sealed converted chain. It
-returns the project's validated ``work_item_wait_resolution`` policy
+returns the effective worker ``work_item_wait_resolution`` mode
 (``reopen`` or ``manual``) with ``project`` and ``object_wait_resolution_plan``. Under ``manual`` it still
 prints the no-write candidate; policy prevents automatic reconciliation, not
 explicit holder action. On refusal, retry from the beginning. The plan does not
@@ -296,8 +296,8 @@ excludes ``--catalog``, ``--status``, ``--deliveries`` (including
 index, then requires the waiter to be held by ``role:worker`` and the same currently
 matching single due live ``host``/``operator`` candidate from the wait's named
 declaration-backed ``body.outside_fact_digest`` index
-used by ``--outside-fact-liveness``. It returns the project's validated
-``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with ``project`` and
+used by ``--outside-fact-liveness``. It returns the effective worker
+``work_item_wait_resolution`` mode (``reopen`` or ``manual``) with ``project`` and
 ``outside_fact_resolution_plan``: the no-write ``mizu:wait-resolution-v1`` append
 arguments with status ``open``, holder ``role:worker`` and scope, wait revision
 and canonical wait digest, evidence ``{queue, message_id}``, the proof digest and
@@ -323,8 +323,8 @@ published snapshot. It replays that one waiter through the exact work-item
 index and requires the waiter to be held by ``role:worker`` with an appendable
 tail, then binds the snapshot through the trusted, authorized, non-consuming
 snapshot lookup and requires its
-``code_digest`` to differ from the wait baseline. It returns the project's
-validated ``work_item_wait_resolution`` policy (``reopen`` or ``manual``) with
+``code_digest`` to differ from the wait baseline. It returns the effective worker
+``work_item_wait_resolution`` mode (``reopen`` or ``manual``) with
 ``project`` and ``code_change_resolution_plan``: the no-write
 ``mizu:wait-resolution-v1`` append arguments with status ``open``, holder
 ``role:worker`` and scope, wait revision and canonical wait digest, evidence
@@ -564,6 +564,7 @@ else:
         HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, CompletionEvidenceError,
         recorded_policy, validate_attestation,
     )
+from mizu_development.wait_resolutions import effective_mode
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
 from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
@@ -4195,8 +4196,7 @@ def main(argv: list[str] | None = None) -> int:
             from work_wait_resolutions import build_object_wait_resolution
 
             output = {"project": args.project,
-                      "work_item_wait_resolution":
-                      fact_project().settings.get("work_item_wait_resolution", "reopen"),
+                      "work_item_wait_resolution": effective_mode(fact_project().settings, "worker"),
                       "object_wait_resolution_plan":
                       build_object_wait_resolution(
                           queue_query, args.item, schema,
@@ -4206,8 +4206,7 @@ def main(argv: list[str] | None = None) -> int:
             from work_outside_fact_resolutions import build_outside_fact_resolution
 
             output = {"project": args.project,
-                      "work_item_wait_resolution":
-                      fact_project().settings.get("work_item_wait_resolution", "reopen"),
+                      "work_item_wait_resolution": effective_mode(fact_project().settings, "worker"),
                       "outside_fact_resolution_plan":
                       build_outside_fact_resolution(
                           queue_query, args.item, schema, fact_project().config.queues,
@@ -4221,8 +4220,7 @@ def main(argv: list[str] | None = None) -> int:
                     or current_snapshot.get("id") != args.current_snapshot):
                 raise ConversionError("--current-snapshot is not the current published snapshot")
             output = {"project": args.project,
-                      "work_item_wait_resolution":
-                      fact_project().settings.get("work_item_wait_resolution", "reopen"),
+                      "work_item_wait_resolution": effective_mode(fact_project().settings, "worker"),
                       "code_change_resolution_plan":
                       build_code_change_resolution(
                           queue_query, args.item, schema, args.current_snapshot,

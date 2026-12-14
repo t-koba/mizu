@@ -80,10 +80,10 @@ Wait grammar, registration, validation and readiness (transferred):
   normalization to development policy. The `work_ready` rehearsal projection
   shares low-level validators but not the runtime wait interpreter.
 
-Next transfer: make the shipped policy an independently configured queue
-consumer. Keep restart catch-up, the locked request and publication recheck,
-and one writer for the referring successor. Lifecycle and completion remain
-native.
+The deployment can subscribe holders independently without removing their
+receipt routes. The consumer implementation is still release-linked, not
+replaceable by configuration. Next, transfer ready-page selection to the
+same policy as wait interpretation. Lifecycle and completion remain native.
 
 ## Why
 
@@ -241,7 +241,9 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
   is not success. Preserve role history access and separate reopen grants.
 - `work_item_wait_resolution`: for the same eligible holder and proven wait,
   `reopen` (default) records evidence and preserves holder and scope; `manual`
-  leaves the item blocked for holder action. Reads, wakes, delivery and
+  leaves the item blocked for holder action. A TOML list of unique assigned
+  roles selects `reopen` holders independently (`[]` is all `manual`); others
+  stay `manual` without losing their receipt routes. Reads, wakes, delivery and
   acknowledgement alone never transition work. The project’s
   `published_content_change` subscription (omitted defaults to all true) and
   the opt-in `published_snapshot_identity_change` subscription (omitted

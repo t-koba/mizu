@@ -553,8 +553,7 @@ planned transition must be appendable and replayable by the worker.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside
-`project` and the validated `work_item_wait_resolution` project setting (default
-`reopen`). `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
+`project` and the worker’s effective `work_item_wait_resolution` mode. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
 `--pages`, `--object-wait-liveness`, `--outside-fact-liveness`,
 `--outside-fact-resolution-plan`, and `--code-change-resolution-plan` (with
 `--current-snapshot`) cannot be combined with this mode. Under
@@ -587,8 +586,7 @@ external truth nor proof until appended and queue-replayed.
 
 The operator-only `work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan`
 command displays those arguments under `outside_fact_resolution_plan` alongside
-`project` and the validated `work_item_wait_resolution` project setting (default
-`reopen`). `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
+`project` and the worker’s effective `work_item_wait_resolution` mode. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
 `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
 `--outside-fact-liveness`, and `--code-change-resolution-plan` (with
 `--current-snapshot`) cannot be combined with this mode. Under `manual`,
@@ -620,8 +618,8 @@ queue-replayed.
 
 The operator-only `work_view.py PROJECT --item WI_ID --code-change-resolution-plan
 --current-snapshot SNAPSHOT_ID` command displays those arguments under
-`code_change_resolution_plan` alongside `project` and the validated
-`work_item_wait_resolution` project setting (default `reopen`). `WI_ID` selects the
+`code_change_resolution_plan` alongside `project` and the worker’s effective
+`work_item_wait_resolution` mode. `WI_ID` selects the
 waiter and `--current-snapshot` explicitly selects the current snapshot; `--catalog`,
 `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
 `--object-wait-resolution-plan`, `--outside-fact-liveness`,
@@ -637,7 +635,8 @@ authorized writer.
 ### Wait-resolution policy
 
 The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
-selects `reopen` (the default) or `manual`. Under `reopen`, writable projects
+selects `reopen` (default), `manual`, or a list of unique assigned roles
+(`reopen` for those holders, `manual` for all others). In `reopen` mode, writable projects
 bind `wait_resolutions.prepare` on refresh for eligible writers with a holder
 route. It checks subscribed waits before queue sampling. The host
 rechecks proof under lock and recovers interrupted notices on restart.

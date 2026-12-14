@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import published_waits, wait_resolutions
+from mizu_development import wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -152,6 +152,7 @@ class ProjectSettings:
         targets. A failed refresh clears those settings before raising so stale
         authority cannot be used after a caller handles the error.
         """
+        self._queue_preparers = {}
         try:
             if self._settings_read_only:
                 raw_settings = safe_read(self.root, "project.toml", 65536)
@@ -167,10 +168,11 @@ class ProjectSettings:
             roles, verify, recorded_batches, lineage_target = check_project_settings(settings)
             if not roles or any(role not in self.config.roles for role in roles):
                 raise ConfigError("Project roles must refer to configured roles")
+            self._queue_preparers = wait_resolutions.compile_policy(
+                settings, roles, None if self._settings_read_only else self.config)
         except ConfigError:
             self._clear_settings()
             raise
-        published_waits.apply_defaults(settings)
         self.settings = settings
         self.roles = roles
         self.verify = verify
@@ -208,12 +210,6 @@ class Project(ProjectSettings):
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
-
-    def refresh_settings(self) -> None:
-        self._queue_preparers = {}
-        super().refresh_settings()
-        if not self._settings_read_only:
-            self._queue_preparers = wait_resolutions.subscriptions(self)
 
     def prepare_queues(self, role_name, config=None, *, role=None):
         prepare = self._queue_preparers.get(role_name)
@@ -516,10 +512,10 @@ def check_project_settings(
     """Validate the complete operator-owned project.toml schema in one place."""
     keys(settings, {"roles", "verify", "attributes", "recorded_batches", "vcs",
                     "ci_acceptance", "acceptance", *wait_resolutions.PROJECT_KEYS}, "project")
-    wait_resolutions.validate(settings)
     from .selection import attributes
     attributes(settings.get("attributes", {}))
     roles = strings(settings.get("roles", []), "project.roles")
+    wait_resolutions.validate(settings, roles)
     verify = check_verify(settings.get("verify", []))
     acceptance = settings.get("acceptance", {})
     keys(acceptance, {"allow_nonempty_cache"}, "project.acceptance")
