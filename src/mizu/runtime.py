@@ -57,7 +57,7 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
-from .context_work_tools import ContextWorkToolsMixin
+from mizu_development import work_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .context_vcs_read_tools import ContextVcsReadToolsMixin
 from .context_vcs_publish_tools import ContextVcsPublishMixin
@@ -233,7 +233,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                 ContextEvidenceMixin, ContextWebToolsMixin,
                 ContextCheckToolsMixin, ContextReadToolsMixin,
                 ContextRoleToolsMixin, ContextJoinToolsMixin,
-                ContextWorkToolsMixin, ContextGrantReadToolsMixin,
+                ContextGrantReadToolsMixin,
                 ContextVcsReadToolsMixin, ContextVcsPublishMixin,
                 ContextVcsRetireMixin, ContextVcsDisposeMixin,
                 ContextVcsRequestToolsMixin, ContextHostToolsMixin):
@@ -646,13 +646,13 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "verify": ContextCheckToolsMixin._op_verify, "check_job": ContextCheckToolsMixin._op_check_job,
         "fetch": ContextWebToolsMixin._op_fetch, "probe": ContextWebToolsMixin._op_probe, "search": ContextWebToolsMixin._op_search, "feed_updates": ContextWebToolsMixin._op_feed_updates,
         "snapshot_note_read": ContextGrantReadToolsMixin._op_snapshot_note_read,
-        "ready_work_read": ContextGrantReadToolsMixin._op_ready_work_read,
+        "ready_work_read": work_tools.ready,
         "work_order_read": ContextGrantReadToolsMixin._op_work_order_read,
         "report_read": ContextGrantReadToolsMixin._op_report_read,
-        "work_items_read": ContextWorkToolsMixin._op_work_items_read,
-        "work_items_create": ContextWorkToolsMixin._op_work_items_create,
-        "work_items_transition": ContextWorkToolsMixin._op_work_items_transition,
-        "work_items_reopen": ContextWorkToolsMixin._op_work_items_reopen,
+        "work_items_read": work_tools.read,
+        "work_items_create": work_tools.create,
+        "work_items_transition": work_tools.transition,
+        "work_items_reopen": work_tools.reopen,
         "work_order": ContextRoleToolsMixin._op_work_order,
         "queue_write": ContextKernelToolsMixin._op_queue_write,
         "queue_read": ContextKernelToolsMixin._op_queue_read,

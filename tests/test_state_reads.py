@@ -57,6 +57,15 @@ class StateReadTests(Fixture):
         self.assertFalse(operation_allowed("queues", caps))
         self.assertNotIn("mizu_queues", [tool["name"] for tool in tool_definitions(caps)])
 
+    def test_ready_dispatch_checks_grant_and_uses_authenticated_role(self):
+        store = self.project.work_items
+        with patch.object(store, "page_ready", wraps=store.page_ready) as page:
+            with self.assertRaisesRegex(Denied, "requires a work capability"):
+                self.reader(capabilities=()).dispatch("ready_work_read", {})
+            page.assert_not_called()
+            self.reader(capabilities=("work_items_read",)).dispatch("ready_work_read", {})
+            page.assert_called_once_with(limit=25, role_name="worker")
+
     def test_excluded_full_and_delta_still_allow_bounded_ready_read(self):
         ids = [self.create(str(n)) for n in range(3)]
         ctx = self.reader()

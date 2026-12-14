@@ -3288,19 +3288,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def _without_state(self, record):
         return {k: v for k, v in record.items() if k != "ci_request_state"}
 
-    def _transition_via_ops(self, seed_id, expected_rev, **kwargs):
-        from unittest.mock import Mock
-        from mizu import work_item_operations as _ops
-        ctx = Mock()
-        ctx.project = self.project
-        ctx.config = self.config
-        ctx.role.name = kwargs.pop("actor", "worker")
-        args = {"id": seed_id, "expected_rev": expected_rev, "status": kwargs.get("status", "blocked"),
-                **{k: v for k, v in kwargs.items() if k in {"status", "reason", "wait", "evidence", "snapshot_id", "scope", "smoke_refs"}}}
-        # Default to the fixture CI wait when blocking without an explicit wait.
-        if args["status"] == "blocked" and "wait" not in args:
-            args["wait"] = self.wait
-        return _ops.transition(ctx, args)
+    def _block(self, seed_id, *, wait=None, config=None):
+        ctx = self.context()
+        if config is not None:
+            ctx.config = config
+        return ctx.dispatch("work_items_transition", {
+            "id": seed_id, "expected_rev": 1, "status": "blocked",
+            "wait": self.wait if wait is None else wait})
 
     def test_missing_policy_fails_closed(self):
         self.assertEqual(ci_waits.wait_ci_request_state(self.store, self.wait),
@@ -3308,7 +3302,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_transition_no_request_reports_not_requested_without_persisting(self):
         seed = self.store.create(actor="worker", idempotency_key="t-noreq", title="T")["record"]["work_item"]
-        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"],
                          {"state": "not_requested", "request_ids": [], "truncated": False})
         stored = self.store.get(item["id"])
@@ -3322,7 +3316,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def test_transition_matching_unresolved_reports_bounded_identity(self):
         identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
         seed = self.store.create(actor="worker", idempotency_key="t-unres", title="T")["record"]["work_item"]
-        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"],
                          {"state": "unresolved", "request_ids": [identity], "truncated": False})
         stored = self.store.get(item["id"])
@@ -3337,7 +3331,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         path.write_text(json.dumps(bad))
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="t-bad", title="T")["record"]["work_item"]
-            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         stored = self.store.get(item["id"])
         self.assertEqual(stored, self._without_state(item))
@@ -3349,7 +3343,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="t-miss", title="T")["record"]["work_item"]
-            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         self.assertFalse(seek.exists())
         stored = self.store.get(item["id"])
@@ -3357,8 +3351,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_transition_non_ci_has_no_request_state(self):
         seed = self.store.create(actor="worker", idempotency_key="plain", title="Plain")["record"]["work_item"]
-        record = self._transition_via_ops(seed["id"], 1, status="blocked",
-                                          wait={"kind": "code_change"})
+        record = self._block(seed["id"], wait={"kind": "code_change"})
         self.assertNotIn("ci_request_state", record)
         self.assertEqual(self.store.get(seed["id"]), record)
         # Direct store transitions also carry no derived fact.
@@ -3500,7 +3493,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="r-pend", title="R")["record"]["work_item"]
-            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            item = self._block(seed["id"])
             self.assertEqual(item["ci_request_state"]["state"], "unknown")
             reserve_path = (self.project.root / "evidence" / "ci-requests" / "seek"
                             / f"{self.publication.id}.reserve.json")
@@ -3531,7 +3524,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         reserve_path.write_text("corrupt")
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="r-inv", title="R")["record"]["work_item"]
-            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
 
     def test_mixed_resolved_unresolved_transition_reports_unresolved(self):
@@ -3549,7 +3542,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         seed = self.store.create(actor="worker", idempotency_key="r-mix", title="R")["record"]["work_item"]
-        item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+        item = self._block(seed["id"])
         # Unresolved is never hidden by a sibling resolved entry.
         self.assertEqual(item["ci_request_state"]["state"], "unresolved")
         self.assertIn(first, item["ci_request_state"]["request_ids"])
@@ -3575,7 +3568,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         path.write_text(json.dumps(bad))
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="r-corr", title="R")["record"]["work_item"]
-            item = self._transition_via_ops(seed["id"], 1, status="blocked", wait=self.wait)
+            item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         self.assertIn(first, item["ci_request_state"]["request_ids"])
 
@@ -3602,14 +3595,9 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(tight_state["state"], "unknown")
         tight_config = dataclasses.replace(self.config, ci_requests=tight_policy)
         # Transition with tight config.
-        ctx = Mock()
-        ctx.project = self.project
-        ctx.config = tight_config
-        ctx.role.name = "worker"
-        from mizu import work_item_operations as _ops
         seed = self.store.create(actor="worker", idempotency_key="r-lim", title="R")["record"]["work_item"]
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
-            item = _ops.transition(ctx, {"id": seed["id"], "expected_rev": 1, "status": "blocked", "wait": self.wait})
+            item = self._block(seed["id"], config=tight_config)
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         # Opening with tight config.
         ctx2 = Mock()

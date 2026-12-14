@@ -5,7 +5,6 @@ Uses disposable fixtures; no deployment or live ledger is touched.
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery
-from mizu import work_item_operations
 from mizu_development import lifecycle
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -20,6 +19,7 @@ class ClosedPagingTests(Fixture):
     def setUp(self):
         super().setUp()
         self.store = self.project.work_items
+        self.reader = self.context()
 
     def make_open(self, title):
         origin = f"{abs(hash(title)) % (1 << 128):032x}"
@@ -46,8 +46,7 @@ class ClosedPagingTests(Fixture):
                                   reason=f"Finish {item_id}", snapshot_id=snapshot["id"])
 
     def read(self, **args):
-        # Minimal context: only a project is needed, no grant or mutation.
-        return work_item_operations.read(type("Ctx", (), {"project": self.project})(), args)
+        return self.reader.dispatch("work_items_read", args)
 
     def test_cursor_reaches_every_closed_item_and_matches_ledger_count(self):
         for index in range(6):

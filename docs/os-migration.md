@@ -80,6 +80,14 @@ Wait grammar, registration, validation and readiness (transferred):
   normalization to development policy. The `work_ready` rehearsal projection
   shares low-level validators but not the runtime wait interpreter.
 
+- The host dispatch table registers the shipped `mizu_development.work_tools`
+  handlers for `work_items_read`, `work_items_create`, `work_items_transition`,
+  `work_items_reopen` and `ready_work_read` directly. The host checks tool
+  grants and supplies the authenticated role. Reopening also checks the role's
+  capability and allowlist; ready reads check work authority and leave the
+  opening signature untouched. CI request diagnostics decorate transition
+  responses only. No handler is loaded from a project workspace.
+
 - `mizu_development.open_pages` projects ready rows and blocked diagnostics,
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. The host gathers CI hints before locking, checks

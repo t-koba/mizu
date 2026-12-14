@@ -1,6 +1,6 @@
 """Grant-checked Context read dispatch is owned by an extracted mixin.
 
-The three handlers keep their grants, defaults, dispatch keys and patch seams
+The handlers keep their grants, defaults, dispatch keys and patch seams
 while reaching their owning modules with the trusted Context.
 """
 import unittest
@@ -12,7 +12,6 @@ from mizu.runtime import Context
 
 OWNER = "mizu.context_grant_read_tools"
 HANDLERS = (
-    ("ready_work_read", "_op_ready_work_read", "Ready-work read requires a work capability"),
     ("work_order_read", "_op_work_order_read", "Work-order read requires the work_order grant"),
     ("report_read", "_op_report_read", "Report read requires the report grant"),
 )
@@ -49,32 +48,13 @@ class ContextGrantReadToolsTests(unittest.TestCase):
             with self.subTest(op=key):
                 context = _context()
                 with patch(f"{OWNER}.operation_allowed", return_value=False) as allowed, \
-                        patch(f"{OWNER}._ready_work_projection") as projection, \
                         patch(f"{OWNER}._previous_report") as previous, \
                         patch("mizu.work_order.projection_for") as order:
                     with self.assertRaisesRegex(Denied, message):
                         Context._DISPATCH[key](context, {})
                 allowed.assert_called_once_with(key, context.role.capabilities)
-                context.project.work_items.page_ready.assert_not_called()
-                projection.assert_not_called()
                 order.assert_not_called()
                 previous.assert_not_called()
-
-    def test_ready_work_read_uses_its_page_default_and_trusted_context(self):
-        for args, limit in (({}, 25), ({"limit": 7}, 7)):
-            with self.subTest(args=args):
-                context = _context()
-                page = {"items": []}
-                context.project.work_items.page_ready.return_value = page
-                with patch(f"{OWNER}.operation_allowed", return_value=True) as allowed, \
-                        patch(f"{OWNER}._ready_work_projection",
-                              return_value={"projected": True}) as projection:
-                    result = Context._DISPATCH["ready_work_read"](context, args)
-                allowed.assert_called_once_with("ready_work_read", context.role.capabilities)
-                context.project.work_items.page_ready.assert_called_once_with(
-                    limit=limit, role_name="worker")
-                projection.assert_called_once_with(page)
-                self.assertEqual(result, {"projected": True})
 
     def test_work_order_read_reaches_its_owner_with_trusted_context(self):
         context = _context()

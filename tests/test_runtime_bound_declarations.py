@@ -1756,11 +1756,6 @@ CALLS = {
             'min(0.01, max(0, deadline - time.monotonic()))', 'mechanism',
             'bounded RPC send / 10-ms cancellation poll clipped to the caller deadline'),
     },
-    'context_grant_read_tools.py': {
-        ('ContextGrantReadToolsMixin._op_ready_work_read', 'self.project.work_items.page_ready', 'limit', 0): (
-            "args.get('limit', 25)", 'mechanism',
-            'runtime / ready-work tool defaults to its compact bounded page'),
-    },
     'context_vcs_read_tools.py': {
         ('ContextVcsReadToolsMixin._op_vcs_read_publications',
          'Publication.list_receipts', 'limit', 0): (
@@ -1897,7 +1892,10 @@ CALLS = {
             'PREVIEW_BYTES * 2', 'safety',
             'web operations / bounded result page for two preview-sized bodies'),
     },
-    'work_item_operations.py': {
+    '../mizu_development/work_tools.py': {
+        ('ready', 'context.project.work_items.page_ready', 'limit', 0): (
+            "args.get('limit', 25)", 'mechanism',
+            'runtime / ready-work tool defaults to its compact bounded page'),
         ('read', 'context.project.work_items.explain', 'limit', 0): (
             "args.get('limit', 25)", 'policy',
             'work items / by-ID history page default; caller may select limit'),
