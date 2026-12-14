@@ -152,6 +152,9 @@ class MigrateScope(support.Fixture):
             self.cli("--apply", fails=True)
         intent = root / "queues/intent.json"
         pending = intent.read_bytes()
+        body = json.loads(pending)["message"]["body"]
+        self.assertEqual(body["status"], "doing")
+        self.assertNotIn("status", json.loads(body["record"]))
         self.cli(fails=True)
         self.assertEqual(intent.read_bytes(), pending)
         with patch.object(mig.Destination, "_append_history", side_effect=Denied("stop before next append")):

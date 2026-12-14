@@ -172,6 +172,8 @@ remove = []
 item = {type = "string", max = 35, required = true}
 ordinal = {type = "integer", min = 1, max = 257, required = true}
 record = {type = "string", max = 131593, required = true}
+# Optional top-level event field, stored outside record. See docs/configuration.md.
+status = {type = "string", max = 7, values = ["open", "doing", "blocked", "done", "dropped"]}
 
 [work_tools] # Shipped contracts; see configuration.md for optional per-tool narrowing.
 source = "work_history"

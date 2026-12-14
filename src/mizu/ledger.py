@@ -5,7 +5,7 @@ append-only history; this SQLite database (``ledger.sqlite3`` in the project
 root, WAL journal) is derived from them and is the only source of
 current-state reads. It is split into *domains* (work items, check jobs),
 each with its own tables,
-schema number and build state. Every write runs inside :meth:`Ledger.write`
+schema identity and build state. Every write runs inside :meth:`Ledger.write`
 while the caller holds the project record lock:
 
 1. an intent row naming each affected key is committed (``synchronous=FULL``,
@@ -58,6 +58,10 @@ class Domain:
     def __init__(self, name: str, schema: int, tables: str):
         self.name, self.schema, self.tables = name, schema, tables
         self.table_names = re.findall(r"CREATE TABLE (\w+)", tables)
+
+    def schema_for(self, source):
+        """Bind the derived index to any source-specific replay requirements."""
+        return self.schema
 
     def check_source(self, source) -> None:
         """Check source compatibility even on clean index hits."""
@@ -142,7 +146,7 @@ class Ledger:
         return row[0] if row else None
 
     def _usable(self, db, domain: Domain) -> bool:
-        return (self._state(db, domain) == (domain.schema, 1)
+        return (self._state(db, domain) == (domain.schema_for(self.domains[domain.name][1]), 1)
                 and self._generation(db, domain.name) is not None)
 
     def _pending(self, db, names):
@@ -171,7 +175,8 @@ class Ledger:
         domain, source = self.domains[name]
         state = self._state(db, domain)
         generation = self._generation(db, name)
-        if state == (domain.schema, 1) and generation is not None:
+        schema = domain.schema_for(source)
+        if state == (schema, 1) and generation is not None:
             return
         db.execute("BEGIN IMMEDIATE")
         if "domain" not in [row[1] for row in db.execute("PRAGMA table_info(intents)")] and \
@@ -184,7 +189,7 @@ class Ledger:
                 "SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
             for statement in filter(str.strip, _BASE.split(";")):
                 db.execute(statement)
-        if state is None or state[0] != domain.schema:
+        if state is None or state[0] != schema:
             for table in domain.table_names:
                 db.execute(f'DROP TABLE IF EXISTS "{table}"')
             for statement in filter(str.strip, domain.tables.split(";")):
@@ -193,7 +198,7 @@ class Ledger:
             # The generation changes in the same transaction as the tables: a
             # position captured against the old rows cannot resume here.
             db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?), (?, 0), (?, ?)",
-                       (f"{name}.schema", domain.schema, f"{name}.complete",
+                       (f"{name}.schema", schema, f"{name}.complete",
                         f"{name}.generation", secrets.token_hex(16)))
         elif generation is None:
             # An already complete index from before generations still gets a
@@ -240,12 +245,12 @@ class Ledger:
 
     def snapshot(self, name: str):
         """Raw index contents for an audit: None, or (state label, contents)."""
-        domain, _ = self.domains[name]
+        domain, source = self.domains[name]
         with self._connect(create=False) as db:
             if db is None:
                 return None
             state = self._state(db, domain)
-            if state is None or state[0] != domain.schema:
+            if state is None or state[0] != domain.schema_for(source):
                 return "outdated", domain.snapshot(None)
             contents = domain.snapshot(db)
             pending = self._pending(db, [name])

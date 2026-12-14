@@ -571,7 +571,8 @@ class WorkItemTests(Fixture):
             with self.assertRaises(OSError):
                 self.change()
         pending = json.loads(intent.read_bytes())["message"]
-        self.assertEqual(self.store.get(self.item_id), json.loads(pending["body"]["record"]))
+        from mizu.work_items import _decode_history
+        self.assertEqual(self.store.get(self.item_id), _decode_history(pending["body"]))
         self.assertFalse(intent.exists())
         self.assertEqual(self.ordinals(), [1, 2])
 

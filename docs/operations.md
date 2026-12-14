@@ -489,8 +489,8 @@ with storage-backup safety; Stage 3 (`work` queue cutover) is not complete, so
    stopped until verification finishes.
 2. Install the exact `[queues.work_history]` declaration from
    `config/config.example.toml` and remove any `limits.history_temporaries`
-   setting. Any deviation is refused as `Queue work_history requires immutable
-   host-only history and the exact history schema`.
+   setting. Only the [optional event fields](configuration.md) may vary;
+   keep any already in use.
 3. For legacy deadline waits, [migrate reminders](../examples/development/README.md)
    now, before the queue becomes authoritative. Do not run the reminder tool
    once history conversion has started. `migrate_history.py` refuses preview

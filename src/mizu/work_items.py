@@ -19,6 +19,7 @@ reopening may follow a terminal event.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import heapq
@@ -28,7 +29,7 @@ import sqlite3
 import stat
 from pathlib import Path
 
-from mizu_development import completion, creation, lifecycle, notices, ready_index, waits, work_rows
+from mizu_development import completion, creation, history_fields, lifecycle, notices, ready_index, waits, work_rows
 from mizu_development.open_pages import BlockedSelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -61,6 +62,8 @@ _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replac
     "item": QueueField("item", "string", required=True, max=35),
     "ordinal": QueueField("ordinal", "integer", required=True, min=1, max=HISTORY_RETIREMENT_ORDINAL),
     "record": QueueField("record", "string", required=True, max=MAX_EVENT_BYTES)})
+_HISTORY_MAX_DECL = dataclasses.replace(
+    _HISTORY_DECL, fields={**_HISTORY_DECL.fields, **history_fields.SUPPORTED})
 
 
 def validate_open_limit(limit):
@@ -82,7 +85,10 @@ def _history_decl(queues):
     decl = queues.get(HISTORY_QUEUE)
     if decl is None:
         raise Denied("Work history queue is not declared")
-    if decl != _HISTORY_DECL:
+    fields = dict(_HISTORY_DECL.fields)
+    if isinstance(decl, Queue):
+        fields.update((k, v) for k, v in history_fields.SUPPORTED.items() if k in decl.fields)
+    if decl != dataclasses.replace(_HISTORY_DECL, fields=fields):
         raise Denied("Queue work_history requires immutable host-only history and the exact history schema")
     return decl
 
@@ -139,13 +145,13 @@ def _pointer(store, hid):
     return pointer["seq"]
 
 
-def _link(message, hid, seq):
-    body = message["body"]
+def _link(store, message, hid, seq):
+    body = store._body(store.queues[HISTORY_QUEUE], message["body"])
     item, ordinal = body.get("item"), body.get("ordinal")
     if (history_id(item, ordinal) != hid or message["id"] != hid or message["seq"] != seq
             or message["author"] != "host" or message.get("replaces") or message.get("deliver_at")
             or message["refs"] != _predecessors(item, ordinal)
-            or set(body) != {"item", "ordinal", "record"} or not isinstance(body["record"], str)):
+            or any(value is None for value in body.values())):
         raise Denied("Broken work-item history link")
     return body
 
@@ -155,21 +161,30 @@ def _record(store, item_id, ordinal):
     seq = _pointer(store, hid)
     if seq is None:
         return None
-    body = _link(store._retained_row(HISTORY_QUEUE, seq), hid, seq)
+    body = _link(store, store._retained_row(HISTORY_QUEUE, seq), hid, seq)
+    if body["item"] != item_id or body["ordinal"] != ordinal:
+        raise Denied("Invalid work-item history record")
+    return _decode_history(body)
+
+
+def _decode_history(body):
     raw = body["record"]
     try:
-        value = json.loads(raw, parse_constant=_reject_json_constant)
-        encoded = canonical(value)
+        stripped = json.loads(raw, parse_constant=_reject_json_constant)
+        encoded = canonical(stripped)
     except (ValueError, RecursionError) as exc:
         raise Denied("Malformed work-item history record") from exc
-    if (body["item"] != item_id or body["ordinal"] != ordinal or not isinstance(value, dict)
-            or len(encoded) > MAX_EVENT_BYTES or encoded.decode() != raw):
+    if not isinstance(stripped, dict) or len(encoded) > MAX_EVENT_BYTES or encoded.decode() != raw:
         raise Denied("Invalid or noncanonical work-item history record")
-    return value
+    record = history_fields.join(stripped, body)
+    size = len(encoded) if record is stripped else len(canonical(record))
+    if size > _event_bound(record):
+        raise Denied("Work-item event exceeds byte bound")
+    return record
 
 
 def _event_bound(record):
-    return MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES
+    return MAX_EVENT_BYTES if "wait_resolution" in record else min(PREVIEW_BYTES, MAX_EVENT_BYTES)
 
 
 def history_get(root, queues, item_id: str, ordinal: int):
@@ -215,7 +230,7 @@ def _queue_inventory(store, *, name_limit=None):
     count = 0
     for message in store._retained_rows(HISTORY_QUEUE, head, prefix, names=names):
         hid = message["id"]
-        body = _link(message, hid, _pointer(store, hid))
+        body = _link(store, message, hid, _pointer(store, hid))
         found.setdefault(body["item"], {})[body["ordinal"]] = message["seq"]
         count += 1
     if count != head:
@@ -352,6 +367,10 @@ class WorkItems:
     def check_source(self):
         _check_source(self.root, self.queues)
 
+    def history_fields(self):
+        decl = self.queues.get(HISTORY_QUEUE, _HISTORY_DECL)
+        return sorted(decl.fields.keys() - _HISTORY_DECL.fields.keys())
+
     def _recover_history(self) -> None:
         self.check_source()
         if _present(self.root / "queues/intent.json"):
@@ -363,12 +382,15 @@ class WorkItems:
 
     def _append_history(self, item_id: str, ordinal: int, record: dict) -> None:
         self.check_source()
-        _history_decl(self.queues)
+        decl = _history_decl(self.queues)
         hid = history_id(item_id, ordinal)
         encoded = canonical(record)
-        if len(encoded) > MAX_EVENT_BYTES:
+        if len(encoded) > _event_bound(record):
             raise LimitExceeded("Work-item event exceeds byte bound")
-        body = {"item": item_id, "ordinal": ordinal, "record": encoded.decode()}
+        stripped, values = history_fields.split(record, decl.fields)
+        # Removing members can only shrink canonical JSON.
+        raw = canonical(stripped) if values else encoded
+        body = {"item": item_id, "ordinal": ordinal, "record": raw.decode(), **values}
         store = QueueStore(self.root, self.queues)
         refs = _predecessors(item_id, ordinal)
         guard = {}
@@ -377,7 +399,7 @@ class WorkItems:
             if seq is None:
                 raise Denied("Missing work-item history predecessor")
             prev = store._retained_row(HISTORY_QUEUE, seq)
-            _link(prev, refs[0], seq)
+            _link(store, prev, refs[0], seq)
             guard = {"_expected_ref": (HISTORY_QUEUE, digest(canonical(prev["body"])),
                                        digest(canonical(prev["refs"]))),
                      "_expected_tail": (HISTORY_QUEUE, refs[0])}

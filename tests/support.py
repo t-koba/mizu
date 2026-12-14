@@ -159,10 +159,17 @@ def corrupt_history_body(project, item_id, ordinal, mutate):
 
 
 def corrupt_history_record(project, item_id, ordinal, mutate=None, *, raw=None, record=None):
-    """Replace a slot with a transformed record, canonical value or raw JSON string."""
+    """Mutate the stored event (before wait expansion), or substitute raw JSON."""
+    from mizu.work_items import HISTORY_QUEUE, _decode_history
+    from mizu_development import history_fields
+
     def replace(body):
-        value = mutate(json.loads(body["record"])) if mutate else record
-        return {**body, "record": raw if raw is not None else canonical(value).decode()}
+        if raw is not None:
+            return {**body, "record": raw}
+        value = mutate(_decode_history(body)) if mutate is not None else record
+        fields = project.work_items.queues[HISTORY_QUEUE].fields
+        stripped, values = history_fields.split(value, fields) if isinstance(value, dict) else (value, {})
+        return {"item": body["item"], "ordinal": body["ordinal"], "record": canonical(stripped).decode(), **values}
     return corrupt_history_body(project, item_id, ordinal, replace)
 
 

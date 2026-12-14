@@ -39,6 +39,11 @@ class _Items(Domain):
     """Entries are item rows."""
     resumable = True
 
+    def schema_for(self, source):
+        # A warm or partially built index must not bypass a narrower decoder.
+        fields = source.history_fields()
+        return f"{self.schema}:{','.join(fields)}" if fields else self.schema
+
     def check_source(self, source):
         source.check_source()
 

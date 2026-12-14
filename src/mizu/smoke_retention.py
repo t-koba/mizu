@@ -598,10 +598,10 @@ def _preflight(metadata, root, names, *, require_clean=False):
             # fails closed; the durable work_history queue is the only source.
             if (root / "work-items").exists():
                 raise Denied("Legacy work-items/ directory requires stopped migration")
-            from .work_items import HISTORY_QUEUE, _HISTORY_DECL, history_inventory
+            from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
             if require_clean and (root / "queues" / "intent.json").exists():
                 raise Denied("Unrecovered queue operation")
-            inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_DECL},
+            inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_MAX_DECL},
                                           name_limit=metadata.budgets.entries)
             metadata.entries += sum(len(ordinals) for ordinals in inventory.values())
             if inventory:
@@ -656,9 +656,9 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)
-    from .work_items import HISTORY_QUEUE, _HISTORY_DECL
+    from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
     store = ReferenceItems(root, snapshots, Ledger(root),
-                           queues={HISTORY_QUEUE: _HISTORY_DECL})
+                           queues={HISTORY_QUEUE: _HISTORY_MAX_DECL})
     for item_id, _, revisions in store._iter_items(recover=False):
         item = None
         retirement = {}

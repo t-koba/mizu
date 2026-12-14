@@ -453,6 +453,8 @@ class SmokeRetentionTests(unittest.TestCase):
     def test_work_item_transition_inherits_or_explicitly_releases_refs(self):
         self.pair()
         _, store = self.owner()
+        from mizu.work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
+        store.queues = {HISTORY_QUEUE: _HISTORY_MAX_DECL}
         created = store.create(idempotency_key='refs', title='Pinned', actor='worker',
                                smoke_refs=[self.a])
         item_id = created['record']['work_item']['id']

@@ -49,7 +49,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(history.remove, ())
         self.assertFalse(history.until_ack)
         self.assertIsNone(history.ack_queue)
-        self.assertEqual(set(history.fields), {"item", "ordinal", "record"})
+        self.assertEqual(set(history.fields), {"item", "ordinal", "record", "status"})
+        self.assertEqual(history.query_indexes, ())
         self.assertEqual(history.fields["item"].type, "string")
         self.assertTrue(history.fields["item"].required)
         self.assertEqual(history.fields["item"].max, 35)
@@ -60,6 +61,11 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(history.fields["record"].type, "string")
         self.assertTrue(history.fields["record"].required)
         self.assertEqual(history.fields["record"].max, 131593)
+        self.assertEqual(history.fields["status"].type, "string")
+        self.assertFalse(history.fields["status"].required)
+        self.assertEqual(history.fields["status"].max, 7)
+        self.assertEqual(history.fields["status"].values,
+                         ("open", "doing", "blocked", "done", "dropped"))
         self.assertEqual(shipped["resolution_acks"], example["resolution_acks"])
         # The development example adds continued only to userland work policy.
         self.assertEqual(shipped["work"].fields["status"].values,

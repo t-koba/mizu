@@ -154,7 +154,8 @@ nothing here specially.
    The live work-item authority is the durable `queues/work_history` queue
    (exact `[queues.work_history]` declaration in `config/config.example.toml`
    and `queues.toml`: host-only, `retain_days = 0`, no replacement; schema
-   `item`/`ordinal`/`record`). A leftover `work-items/` directory is refused;
+   `item`/`ordinal`/`record` plus optional [typed event fields](../../docs/configuration.md),
+   here `status`). A leftover `work-items/` directory is refused;
    migrate it stopped with `migrate_history.py` (see `docs/operations.md`):
    pause, back up with the previous release, stop writers, install the exact
    queue declaration, remove `history_temporaries`, migrate legacy reminders, then preview and `--apply`

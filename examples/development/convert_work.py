@@ -173,7 +173,7 @@ if str(SOURCE) not in sys.path:
     sys.path.insert(0, str(SOURCE))
 from mizu import platform as _platform  # noqa: E402
 from mizu.config import load as _load_config  # noqa: E402
-from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _HISTORY_DECL,  # noqa: E402
+from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _HISTORY_MAX_DECL,  # noqa: E402
                              _queue_read_stable, history_get, history_inventory)
 from mizu.errors import MizuError  # noqa: E402
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue  # noqa: E402
@@ -1202,7 +1202,7 @@ def chain_plan(root: Path, item: str, schema: dict, *, history=None) -> tuple[st
     if not IDENTIFIER.fullmatch(project):
         raise ConversionError("--project-root name is not a project name")
     if history is None:
-        with history_reader(root, {HISTORY_QUEUE: _HISTORY_DECL}) as source:
+        with history_reader(root, {HISTORY_QUEUE: _HISTORY_MAX_DECL}) as source:
             chain, retirement, creator = load_chain(source, item)
     else:
         chain, retirement, creator = load_chain(history, item)

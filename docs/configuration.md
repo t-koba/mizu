@@ -41,10 +41,28 @@ targets and the requested page. See
 [kernel.md](kernel.md) for queue mechanics and the commented
 `config/config.example.toml` for the shipped declarations.
 
-Work-item writes require the exact host-only `[queues.work_history]`
-declaration from `config/config.example.toml`. It retains the immutable log
-without expiry, removal or replacement. Before upgrading an existing project,
-follow the [stopped conversion](operations.md#work-history-queue-upgrade).
+`[queues.work_history]` is an immutable host-only log. Use the declaration in
+`config/config.example.toml` without changing access, retention, indexes or
+the required `item`, `ordinal` and `record` fields. The only optional schema
+fields are these exact declarations (the example enables `status`):
+
+```toml
+status = {type = "string", max = 7, values = ["open", "doing", "blocked", "done", "dropped"]}
+actor = {type = "string", max = 63}
+completion_policy = {type = "string", max = 21, values = ["verified_snapshot_v1", "holder_attestation_v1"]}
+```
+
+A declared non-null top-level field moves from the canonical `record` string
+into the queue body. Replay restores it before expanding waits or checking
+proofs. Nested fields (including `wait_request` and `wait_result` contents)
+are unchanged. Duplicate, null or undeclared body fields fail replay. Neither
+the stored record nor the reconstructed event gains any extra byte allowance.
+
+Adding fields does not rewrite old records. Keep declarations for every field
+already stored in a body; removing one makes that history unreadable. Changing
+the field set invalidates the derived items index and its change cursors; the
+next locked use rebuilds it. Config-free retention accepts all three fields.
+For legacy `work-items/`, follow the [stopped conversion](operations.md#work-history-queue-upgrade).
 
 ## Smoke ownership commands
 
