@@ -2015,7 +2015,9 @@ Plan reads reuse current storage validation and the unit's frozen opening
 generation, **not** a newly reviewed generation on every read. New arrivals do
 not silently refresh that review. Stored records are bounded to 8192 bytes,
 100 IDs and a 1024-character rationale. Corrupt/unsafe storage or unavailable
-generation returns `unavailable`, never `absent` or `current`. Report reads reuse
+generation returns `unavailable`, never `absent` or `current`. Like the opening,
+plan reads remain available without a `work_history` queue. Recording a plan
+requires history to evaluate actionability. Report reads reuse
 `report.previous`: at most 262144 document bytes read and an 8192 UTF-8-byte body
 prefix returned; absent, corrupt, unsafe or unreadable state returns null.
 
@@ -2473,8 +2475,10 @@ fields to retain (default all), `required` promotes retained ungated fields,
 and `enums` selects nonempty subsets of retained top-level enums. Lists must
 be distinct. Unknown keys, widening and invalid source bindings fail load.
 Listings and calls share the narrowed schema. Calls reject source or contract
-mismatches before accessing work. Grants, handler semantics, retries and
-evidence requirements do not change.
+mismatches before accessing work; `work_order_read` skips the history-queue
+check only when no history is declared anywhere, otherwise a declared source
+must still match exactly, and `work_order` writes always require it. Grants,
+handler semantics, retries and evidence requirements do not change.
 
 ## VCS (upstream sync, M1 step 5: grant-gated `sync` refresh plus daemon periodic fetch)
 

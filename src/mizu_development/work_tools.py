@@ -5,19 +5,22 @@ from mizu import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
-from mizu.work_items import _history_decl
+from mizu.work_items import HISTORY_QUEUE, _history_decl
 
 from . import open_pages, queue_reply_waits, work_review, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 
-def check_request(context, operation, args):
+def check_request(context, operation, args, *, require_history=True):
     config, project = context.config, context.project
     if config.work_tools != project.config.work_tools:
         raise Denied("Work tool contracts changed")
-    for source in (config, project.config, project.work_items):
-        _history_decl(source.queues)
+    # File-backed order reads need no history; reject partial bindings.
+    sources = (config, project.config, project.work_items)
+    if require_history or any(HISTORY_QUEUE in source.queues for source in sources):
+        for source in sources:
+            _history_decl(source.queues)
     _, schema = grant_aware_definition(operation, context.role.capabilities, config)
     validate(args, schema)
 
@@ -101,7 +104,7 @@ def order_read(context, args: dict) -> dict:
     """Inspect the stored work order against the unit opening generation."""
     if not operation_allowed("work_order_read", context.role.capabilities):
         raise Denied("Work-order read requires the work_order grant")
-    check_request(context, "work_order_read", args)
+    check_request(context, "work_order_read", args, require_history=False)
     return work_order.projection_for(context)
 
 

@@ -75,3 +75,36 @@ enums.status = ["done"]
                     ctx.dispatch(op, {})
                 with patch.object(self.project.work_items, 'queues', {}), self.assertRaisesRegex(Denied, 'history'):
                     ctx.dispatch(op, {})
+
+    def test_work_order_read_without_history(self):
+        from mizu import work_order
+        history_decl = self.config.queues['work_history']
+        text = self.file.read_text()
+        for start, end in (('[queues.work_history]', '[queues.worker_resolutions]'),
+                           ('[queue_consumers.worker_resolutions]', '[queues.resolution_acks]')):
+            text = text[:text.index(start)] + text[text.index(end):]
+        self.file.write_text(text)
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+        self.assertEqual(self.config.work_tools, ())
+        self.assertNotIn('work_history', self.config.queues)
+        ctx = self.context()
+        expected = work_order.projection_for(ctx)
+        self.assertEqual(expected['status'], 'absent')
+        self.assertEqual(expected['rev'], 0)
+        for call in (ctx.handle, ctx.dispatch):
+            self.assertEqual(call('work_order_read', {}), expected)
+        with patch.object(ctx, 'role', replace(ctx.role, capabilities=())):
+            with self.assertRaisesRegex(Denied, 'work_order'):
+                ctx.dispatch('work_order_read', {})
+        with self.assertRaisesRegex(Denied, 'Invalid fields'):
+            ctx.dispatch('work_order_read', {'extra': True})
+        with self.assertRaisesRegex(Denied, 'history'):
+            ctx.dispatch('work_order', {'items': ['wi_' + '0' * 32], 'rationale': 'r',
+                                        'expected_rev': 0, 'expected_generation': '0' * 64})
+        with self.assertRaisesRegex(Denied, 'history'):
+            ctx.dispatch('ready_work_read', {})
+        with patch.object(self.project.work_items, 'queues',
+                           {**self.config.queues, 'work_history': history_decl}):
+            with self.assertRaisesRegex(Denied, 'history'):
+                ctx.dispatch('work_order_read', {})
