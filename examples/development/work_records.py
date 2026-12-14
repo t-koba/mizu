@@ -28,9 +28,6 @@ else:
 QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
 INVENTORY_TAG = "work-item-conversion-v2"
-CHAIN_TAG = "work-item-chain-conversion-v2"
-RESOLVED_CHAIN_TAG = "work-item-chain-conversion-v3"
-SMOKE_CHAIN_TAG = "work-item-chain-conversion-v4"
 CREATED_CHAIN_TAG = "work-item-chain-conversion-v5"
 CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
 CHAIN_SEAL_REASON = "chain-seal-v1"
@@ -217,35 +214,29 @@ def is_inventory(body: dict, identifier: str, refs: object) -> bool:
     return identifier == inventory_id(body, refs)
 
 
-def chain_message_id(item: str, rev: int, kind: str) -> str:
-    return _identity(CHAIN_TAG, item, rev, kind)
-
-
-def chain_message_id_v3(item: str, rev: int, kind: str) -> str:
-    """Use fresh identities when proof-bearing resolution bodies are added."""
-    return _identity(RESOLVED_CHAIN_TAG, item, rev, kind)
-
-
-def chain_message_id_v4(item: str, rev: int, kind: str) -> str:
-    """Use fresh identities when smoke-reference bodies are added."""
-    return _identity(SMOKE_CHAIN_TAG, item, rev, kind)
-
-
 def chain_message_id_v5(item: str, rev: int, kind: str) -> str:
-    """Use a fresh generation for chains carrying the source creation time."""
+    """Deterministic id for converted chains carrying the source creation time."""
     return _identity(CREATED_CHAIN_TAG, item, rev, kind)
 
 
-def chain_event_version(item: str, rev: int, kind: str, identifier: str) -> int:
-    """Classify deterministic chain events independently of their author."""
-    if kind in CHAIN_EVENT_KINDS:
-        if identifier == _identity("work-item-chain-conversion-v1", item, rev, kind):
-            raise ConversionError("retired work-item-chain-conversion-v1 chain id")
-        for version, identify in ((5, chain_message_id_v5), (4, chain_message_id_v4),
-                                  (3, chain_message_id_v3), (2, chain_message_id)):
-            if identifier == identify(item, rev, kind):
-                return version
-    return 0
+_RETIRED_CHAIN_TAGS = (
+    "work-item-chain-conversion-v1",
+    "work-item-chain-conversion-v2",
+    "work-item-chain-conversion-v3",
+    "work-item-chain-conversion-v4",
+)
+
+
+def is_chain_event(item: str, rev: int, kind: str, identifier: str) -> bool:
+    """Classify deterministic converted chain events independently of their author."""
+    if kind not in CHAIN_EVENT_KINDS:
+        return False
+    if identifier == chain_message_id_v5(item, rev, kind):
+        return True
+    for tag in _RETIRED_CHAIN_TAGS:
+        if identifier == _identity(tag, item, rev, kind):
+            raise ConversionError(f"retired {tag} chain id")
+    return False
 
 
 def chain_manifest(messages: list[dict], reopens: list[list] | None = None,

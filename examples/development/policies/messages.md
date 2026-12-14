@@ -243,7 +243,7 @@ open transition releases the holder. Replay verifies only these live proofs:
   an outside fact.
 - `publication_ci` publisher supersession: exact evidence `{snapshot_id,
   code_digest, publication_id, receipt_digest, source_digest}` (64-hex identities).
-  The sole ref is the inline blocked event or the adopted v5 split wait
+  The sole ref is the inline blocked event or the adopted split wait
   (not its blocked transition or seal). `snapshot` and `publication_id`
   repeat the replacement and receipt pins for retention. Replay reads the
   authenticated publisher outcome for the exact wait and compares its record
@@ -279,7 +279,7 @@ open transition releases the holder. Replay verifies only these live proofs:
   that sequence in `work` order, including any required chain seal. A prior
   terminal later reopened before the resolution does not prove it; an immutable
   terminal proof stays valid when the target reopens only after the resolution.
-  A valid terminal v2 inventory projection also proves a resolution, as it
+  A valid terminal inventory projection also proves a resolution, as it
   is host-validated. Active, incomplete, unsealed or missing targets do not
   prove a resolution. This is a historical proof, not a check for registration
   cycles: sequential non-overlapping waits are allowed. Validation uses
@@ -289,11 +289,10 @@ open transition releases the holder. Replay verifies only these live proofs:
 Replay refuses a live resolution if its kind is unsupported, a required source
 is absent or unavailable, or the source does not establish the exact proof.
 Host-authored archived wait-resolution bundles are checked for binding, not
-independently re-evaluated against their original evidence sources. Histories
-with these proof-bearing transitions use v3 event ids throughout the chain, so
-append-only queues never reuse old ids for changed bodies; earlier v2 chains
-remain archival candidates. A completion reopen cannot retain a holder or
-snapshot claim; the prior proof remains on its earlier completion event. A live
+independently re-evaluated against their original evidence sources. Converted
+chains use v5 event ids throughout and require the source `created_at` on the
+seed alone. A completion reopen cannot retain a holder or snapshot claim;
+the prior proof remains on its earlier completion event. A live
 challenge is attributed to the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
@@ -301,9 +300,10 @@ does not infer allowlist membership. The seal caller id is derived from the
 item, count and digest using the `work-item-chain-seal-v1` identity tag.
 Version 1's digest is SHA-256 over canonical JSON bytes for the ordered array
 of converted `{id, body, refs}` event records. Version 2 hashes the canonical
-object containing that `events` array and its `reopens` tuples. Both use the
-canonical trailing LF and treat an absent event `refs` as `[]`. A v2 chain or
-proof-bearing v3 chain is complete only when its deterministic seal follows
+object containing that `events` array and its `reopens` tuples. Version 3
+hashes an object with `events`, `native_digest` and any `reopens`. All use the
+canonical trailing LF and treat an absent event `refs` as `[]`. A converted
+chain is complete only when its deterministic seal follows
 the last event and its count, digest, final id and predecessor links all
 validate. Do not apply a visible converted prefix without that boundary; retain
 an earlier complete view or fail closed if none exists.
@@ -315,13 +315,13 @@ the final converted event for the first live message, then the preceding live
 event for each later message. The only additional ref is the fact ref for a
 live outside-fact resolution. Never link a live event to the seal. This forms a
 single linear descendant chain; a fork, unlinked same-item event, duplicate seed
-or event interleaved with a conversion generation makes replay fail closed.
-Retired v1 inventory and chain ids fail replay even with a complete fallback.
-A v2 inventory row is a complete current-state projection, not a lifecycle
+or event interleaved with an unsealed chain makes replay fail closed.
+Retired inventory and chain ids fail replay even with a complete fallback.
+An inventory row is a complete current-state projection, not a lifecycle
 seed, so its `rev` may exceed one. Replay the full lifecycle before ranking:
 invalid sealed/live history refuses even against newer inventory. Choose the
 highest revision among inventory and the latest sealed chain including live
-extensions; the chain wins ties. An incomplete generation alone cannot win.
+extensions; the chain wins ties. An incomplete chain alone cannot win.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
@@ -367,9 +367,9 @@ scheduled messages. A same-item future row has `removed: false` and
 `message: null`; replay refuses it until it is due in a fresh view. Scheduled
 messages for other items do not enter the proof, before or after delivery.
 An indexed tombstone for this item makes replay unknown unless a later live
-v2 inventory projection explicitly references it and supersedes that archived
-candidate. A v2 inventory projection references the exact ids of older
-host-authored v2 inventory projections and v2–v5 archival chain events or
+inventory projection explicitly references it and supersedes that archived
+candidate. An inventory projection references the exact ids of older
+host-authored inventory projections and converted archival chain events or
 seals that replay could select. Its removal tombstone stays visible while any
 referenced candidate identity survives, so an older complete chain cannot
 reappear after the bridge ages out. If the refs bound cannot cover every
@@ -722,7 +722,7 @@ or `object_resolved` reopen retaining `role:worker` admits a write: `doing` at u
 under capacity. Pin `expected_event` to that reopen even on retry. Claim and
 replay verify its proof against the preceding blocked wait. Code changes need
 the retained snapshot ID and changed code digest. Objects require the exact
-directly sealed v5 terminal target with matching revision, state and native
+directly sealed terminal target with matching revision, state and native
 record digest in a version-3 host seal, plus trusted completion verification
 for `done` as below. A rerun legacy seal may sit under that v3 on the same tail
 with shared validation and no conflicting seals. Older seals alone and missing
@@ -754,7 +754,7 @@ proof above, including the replacement receipt. No CI result is inferred.
 Code changes
 require a published snapshot with a different code digest. For objects the
 planner replays the terminal target; the writer checks evidence shape and
-subject. Only this direct target may include a sealed v5 prefix, or its rerun
+subject. Only this direct target may include a sealed prefix, or its rerun
 legacy-plus-v3 pair on the same tail. A nonterminal
 seal must lead to a terminal result through the same authenticated transitions
 as adopted work. A terminal seal admits no live suffix and must prove `dropped`

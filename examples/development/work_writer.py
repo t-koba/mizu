@@ -49,8 +49,8 @@ from work_records import (
     canonical,
     queue_scope_digest,
     chain_body,
-    chain_event_version,
     chain_message_id_v5,
+    is_chain_event,
     text_field,
     timestamp,
     validate_seed,
@@ -122,7 +122,7 @@ def _item_id(actor: str, idempotency_key: str) -> str:
 def _message_id(item: str, rev: int = 1, kind: str = "item") -> str:
     digest = hashlib.sha256(canonical(["live-work-item", item, rev, kind])).hexdigest()
     identifier = digest[:32]
-    if chain_event_version(item, rev, kind, identifier):
+    if is_chain_event(item, rev, kind, identifier):
         raise ConversionError("live work-item event identity collides with an archive identity")
     return identifier
 

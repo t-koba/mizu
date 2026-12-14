@@ -7,7 +7,7 @@ import json
 
 from work_records import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
-    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_event_version,
+    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, is_chain_event,
     is_inventory,
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
@@ -203,7 +203,7 @@ def _activation_writes(event, schema, *, seed_event=None):
         raise ConversionError("catalog work request exceeds the activation size bound")
     if is_inventory(body, event["id"], event["refs"]):
         raise ConversionError("conversion inventory cannot seed live work")
-    if chain_event_version(body["item"], rev, body["kind"], event["id"]):
+    if is_chain_event(body["item"], rev, body["kind"], event["id"]):
         raise ConversionError("archival event id cannot activate live work")
     encoded = base64.b64encode(raw).decode("ascii")
     total = (len(encoded) + CHUNK_CHARS - 1) // CHUNK_CHARS if encoded else 1

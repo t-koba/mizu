@@ -1176,7 +1176,7 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
     def _sealed_thread_and_candidate(self, item):
         state = dict(item=item["id"], title=item["title"])
         messages = archive_rows([
-            dict(state, kind="item", rev=1, status="open"),
+            dict(state, kind="item", rev=1, status="open", created_at=item["created_at"]),
             dict(state, kind="transition", rev=2, status="blocked", holder=WORKER),
             dict(state, kind="wait", rev=2, status="blocked", body=canonical(item["wait"]).decode()),
         ])

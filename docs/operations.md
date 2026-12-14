@@ -612,29 +612,39 @@ hash**. `item` is the `wi_<32hex>` string and `rev` the integer revision.
 | Live worker event | `["live-work-item", item, rev, kind]` | canonical | current |
 | Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact | retired, rejected |
 | Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact | retired, rejected |
+| Retired chain event | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | retired, rejected |
+| Retired chain event | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | retired, rejected |
+| Retired chain event | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | retired, rejected |
 | Inventory projection | `["work-item-conversion-v2", body, refs]` | canonical | readable fallback only |
-| Chain event, generation 2 | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | readable |
-| Chain event, generation 3 | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | readable |
-| Chain event, generation 4 | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | readable |
-| Archive generation 5 | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | current |
+| Converted chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | current |
 | Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact | current marker |
 
-In v5 archives the seed alone carries the source
-`created_at`. Generations v2-v4 stay readable and are never rewritten. A
-seal is a `transition` referencing the last event, with
+In converted archives the seed must carry the source `created_at` (a
+timezone-aware ISO timestamp); no other event may carry it. A seal is a `transition` referencing the last event, with
 `reason="chain-seal-v1"` and the manifest as canonical JSON text **without**
 its final LF in `body`. Manifest versions are independent of id tags:
 version 1 hashes the ordered array of `{id, body, refs}` events; version 2
 adds audited completion-reopen markers under `reopens`; version 3
 additionally binds the terminal record digest under `native_digest`. The
 manifest carries `version`, `count`, `last` (final event id), `digest` and
-any `reopens` or `native_digest`. The reader selects the newest complete
-sealed v2-v5 chain per item and keeps older projections archival without
+any `reopens` or `native_digest`. The reader selects the complete
+sealed chain per item and keeps older projections archival without
 deleting them. An unsealed prefix leaves the previous complete view in use,
-or fails closed when no prior view exists. Replay rejects retired v1 ids as
+or fails closed when no prior view exists. Replay rejects retired ids as
 `retired work-item-conversion-v1 inventory id` or
-`retired work-item-chain-conversion-v1 chain id`. Do not hand-write queue
+`retired work-item-chain-conversion-vN chain id` (N=1-4). Do not hand-write queue
 messages.
+
+Before replay, rewrite v2–v4 chains externally in a fresh archive, not by
+appending to the old queue. Recover the seed timestamp from verified source
+history, never from conversion time; stop if it cannot be established.
+Recompute every event id with v5 and rebuild `refs` in order (empty on the
+seed, then the preceding event id). Remap reopen markers and dependent
+references, including the first live successor pointing to the converted
+tail, not the seal. For each sealed prefix rebuild the manifest with
+`work_records.chain_manifest`, preserving verified reopen and native evidence;
+update the seal body, tail ref and `chain_seal_id` from the new manifest.
+Verify full replay and catalog coverage before using the rewritten archive.
 
 Run `python3 examples/development/work_retained.py --project-root DIR` with
 `--catalog-coverage` to compare indexed discovery against retained queue replay

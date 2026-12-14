@@ -103,8 +103,10 @@ def sealed_archive(events):
     refs = []
     for event in events:
         body = event["body"]
+        if body.get("kind") == "item" and "created_at" not in body:
+            body["created_at"] = event_time(1)
         event.update(author="host", refs=refs,
-                     id=work_records.chain_message_id(body["item"], body["rev"], body["kind"]))
+                     id=work_records.chain_message_id_v5(body["item"], body["rev"], body["kind"]))
         event.pop("at", None)
         refs = [event["id"]]
     return [*events, archive_seal(events)]
@@ -3164,13 +3166,13 @@ outside_fact_digest = {type = "digest"}
         checks = ["check-a", "check-b"]
         wait = {"kind": "outside_fact", "source": "release", "queue": "notices",
                 "fact": "Release installed"}
-        events = [row("item", ITEM_A, 1, 2),
+        events = [row("item", ITEM_A, 1, 2, created_at=event_time(1)),
                   row("transition", ITEM_A, 2, 3, status="doing", checks=checks),
                   row("wait", ITEM_A, 2, 4, status="doing", body=json.dumps(wait))]
         previous = []
         for event in events:
             body = event["body"]
-            event["id"] = work_records.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["id"] = work_records.chain_message_id_v5(ITEM_A, body["rev"], body["kind"])
             event["refs"] = previous
             previous = [event["id"]]
         manifest = VIEW.chain_manifest(events)
@@ -3194,7 +3196,7 @@ outside_fact_digest = {type = "digest"}
             for event in reversed(chain)
         ])
         self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA),
-                         [{**events[1]["body"], "wait": wait}])
+                         [{**events[1]["body"], "wait": wait, "created_at": event_time(1)}])
         self.assertEqual(set(delivery.rglob("*.json")), before)
 
     def test_worker_query_includes_pending_messages_and_fails_closed_until_due(self):
@@ -3411,25 +3413,16 @@ outside_fact_digest = {type = "digest"}
         created = "2035-01-01T00:00:00+00:00"
         removed = "2035-01-01T00:00:01+00:00"
         aged = "2035-01-03T00:00:00+00:00"
-        v2_retirement = "2035-01-05T00:00:00+00:00"
+        chain_retirement = "2035-01-05T00:00:00+00:00"
         final = "2035-01-08T00:00:00+00:00"
 
-        seed_body = {"kind": "item", "item": ITEM_A, "rev": 1,
-                     "title": "Archival chain", "status": "open"}
-        seed_id = work_records.chain_message_id_v3(ITEM_A, 1, "item")
-        queue.append("work", seed_body, "host", id=seed_id, refs=[], now=created)
-        transition_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
-                           "title": "Archival chain", "status": "doing"}
-        transition_id = work_records.chain_message_id_v3(ITEM_A, 2, "transition")
-        queue.append("work", transition_body, "host", id=transition_id,
-                     refs=[seed_id], now=created)
-
         sealed_seed = {"kind": "item", "item": ITEM_A, "rev": 1,
-                       "title": "Sealed chain", "status": "open"}
-        sealed_seed_id = work_records.chain_message_id(ITEM_A, 1, "item")
+                       "title": "Sealed chain", "status": "open",
+                       "created_at": created}
+        sealed_seed_id = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         sealed_transition = {"kind": "transition", "item": ITEM_A, "rev": 2,
                              "title": "Sealed chain", "status": "doing"}
-        sealed_transition_id = work_records.chain_message_id(ITEM_A, 2, "transition")
+        sealed_transition_id = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
         sealed_events = [
             {"id": sealed_seed_id, "body": sealed_seed, "refs": []},
             {"id": sealed_transition_id, "body": sealed_transition,
@@ -3461,7 +3454,7 @@ outside_fact_digest = {type = "digest"}
         current = {"kind": "item", "item": ITEM_A, "rev": 3,
                    "title": "Current projection", "status": "open"}
         refs = [entry["id"] for entry in reversed(stale)] + [
-            seal_id, sealed_transition_id, sealed_seed_id, transition_id, seed_id]
+            seal_id, sealed_transition_id, sealed_seed_id]
         bridge = queue.append("work", current, "host", id=work_records.inventory_id(current, refs),
                               refs=refs, now=created)
         args = item_query(ITEM_A, limit=1)
@@ -3487,14 +3480,13 @@ outside_fact_digest = {type = "digest"}
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
                              [other])
 
-        for identifier in (seal_id, sealed_transition_id, sealed_seed_id,
-                           transition_id, seed_id):
+        for identifier in (seal_id, sealed_transition_id, sealed_seed_id):
             queue.remove(identifier, "operator", now=aged)
         original_batch = QueueStore._batch
         stale_restarts = []
         with patch.object(QueueStore, "_batch", new=staticmethod(
                 lambda directory, budget: list(reversed(original_batch(directory, budget))))):
-            with patch("mizu.kernel.queue_query.now", return_value=v2_retirement):
+            with patch("mizu.kernel.queue_query.now", return_value=chain_retirement):
                 for _ in range(4):
                     pages = query_pages_after_retention(ctx, args, restarts=stale_restarts)
             self.assertTrue(stale_restarts)
@@ -3506,7 +3498,7 @@ outside_fact_digest = {type = "digest"}
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
                              [other])
 
-        queue.remove(stale[1]["id"], "operator", now=v2_retirement)
+        queue.remove(stale[1]["id"], "operator", now=chain_retirement)
         with patch("mizu.kernel.queue_query.now", return_value=final):
             for _ in range(8):
                 pages = query_pages_after_retention(ctx, args)
@@ -3516,8 +3508,7 @@ outside_fact_digest = {type = "digest"}
             self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
                              [other])
-        retired_ids = {bridge["id"], seed_id, transition_id, sealed_seed_id,
-                       sealed_transition_id, seal_id, *(entry["id"] for entry in stale)}
+        retired_ids = {bridge["id"], *refs}
         self.assertTrue(all(queue._id_pointer(identifier) is None for identifier in retired_ids))
 
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
@@ -3597,7 +3588,7 @@ outside_fact_digest = {type = "digest"}
 
     def test_sealed_reopen_requires_and_preserves_challenge_manifest(self):
         reason = "Challenge 日本語"
-        seed = row("item", ITEM_A, 1, 1, author="host", title="Title", status="open")
+        seed = row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1), title="Title", status="open")
         done = row("transition", ITEM_A, 2, 2, author="host", title="Title",
                    status="done", reason="Completed")
         completion = row("completion", ITEM_A, 2, 3, author="host", title="Title",
@@ -3608,7 +3599,7 @@ outside_fact_digest = {type = "digest"}
         previous = None
         for event in events:
             body = event["body"]
-            event["id"] = work_records.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["id"] = work_records.chain_message_id_v5(ITEM_A, body["rev"], body["kind"])
             event["refs"] = [] if previous is None else [previous]
             previous = event["id"]
         marker = {"challenged_rev": 2, "challenger": "reviewer",
@@ -4001,13 +3992,13 @@ outside_fact_digest = {type = "digest"}
                 VIEW.ConversionError, "rev is outside its declared integer bound"):
             VIEW.project([seed, beyond_limit], SCHEMA)
 
-    def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
+    def test_projection_prefers_sealed_chain_and_checks_direct_predecessor_refs(self):
         stale = row("item", ITEM_A, 1, 1, body="old projection")
         stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
-        seed = row("item", ITEM_A, 1, 2, body="full description")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 2, body="full description", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
-        transition["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
+        transition["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
         transition["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, transition])
         seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
@@ -4027,11 +4018,11 @@ outside_fact_digest = {type = "digest"}
         with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
             VIEW.project([stale, seed, transition, seal], SCHEMA)
 
-    def test_linked_live_transition_and_wait_extend_a_sealed_v2_chain(self):
-        seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+    def test_linked_live_transition_and_wait_extend_a_sealed_chain(self):
+        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
+        converted["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
         converted["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, converted])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4054,10 +4045,10 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(state[0]["wait"], wait)
 
     def test_live_forks_and_bad_predecessors_fail_closed(self):
-        seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
+        converted["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
         converted["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, converted])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4088,11 +4079,11 @@ outside_fact_digest = {type = "digest"}
         with self.assertRaisesRegex(VIEW.ConversionError, "precedes the sealed boundary"):
             VIEW.project([seed, converted, first, seal_before], SCHEMA)
 
-    def test_incomplete_later_generation_keeps_the_last_sealed_v2_view(self):
-        seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+    def test_incomplete_later_chain_keeps_the_last_sealed_view(self):
+        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        transition["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
+        transition["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
         transition["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, transition])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4102,15 +4093,15 @@ outside_fact_digest = {type = "digest"}
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [transition["id"]], "queue": "work"}
         partial = row("transition", ITEM_A, 3, 4, status="blocked", body="description")
-        partial["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
+        partial["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
         partial["refs"] = [transition["id"]]
 
         state = VIEW.project([seed, transition, seal, partial], SCHEMA)
         self.assertEqual((state[0]["rev"], state[0]["status"]), (2, "doing"))
 
-    def test_unsealed_v2_prefix_without_older_view_fails_closed(self):
-        seed = row("item", ITEM_A, 1, 1, body="partial")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+    def test_unsealed_prefix_without_older_view_fails_closed(self):
+        seed = row("item", ITEM_A, 1, 1, body="partial", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         with self.assertRaisesRegex(VIEW.ConversionError, "no complete seal"):
             VIEW.project([seed], SCHEMA)
 
@@ -4167,11 +4158,15 @@ class ReplayRules(unittest.TestCase):
                            "body": {**transition["body"], "created_at": event_time(2)}}
                 VIEW.project([timed, changed], SCHEMA)
 
-    def test_retired_v1_ids_raise_named_error_and_are_never_ranked(self):
+    def test_retired_ids_raise_named_error_and_are_never_ranked(self):
         current = row("item", ITEM_A, 2, 2, author="host", status="doing")
         current["id"] = work_records.inventory_id(current["body"], [])
-        for tag, field in (("work-item-chain-conversion-v1", "item"),
-                           ("work-item-conversion-v1", "open")):
+        tags = [("work-item-chain-conversion-v1", "item"),
+                ("work-item-chain-conversion-v2", "item"),
+                ("work-item-chain-conversion-v3", "item"),
+                ("work-item-chain-conversion-v4", "item"),
+                ("work-item-conversion-v1", "open")]
+        for tag, field in tags:
             raw = json.dumps([tag, ITEM_A, 1, field], separators=(",", ":")).encode()
             for author in ("host", "role:worker"):
                 retired = row("item", ITEM_A, 1, 1, author=author)
@@ -4180,29 +4175,24 @@ class ReplayRules(unittest.TestCase):
                         VIEW.ConversionError, f"retired {tag}"):
                     VIEW.project([retired, current], SCHEMA)
 
-    def test_seal_binds_the_v5_creation_timestamp_and_older_chains_still_replay(self):
-        for version, identifier in ((2, work_records.chain_message_id),
-                                    (3, work_records.chain_message_id_v3),
-                                    (4, work_records.chain_message_id_v4),
-                                    (5, work_records.chain_message_id_v5)):
-            with self.subTest(version=version):
-                seed = row("item", ITEM_A, 1, 1, author="host")
-                seed.update(id=identifier(ITEM_A, 1, "item"), at=event_time(3))
-                if version == 5:
-                    seed["body"]["created_at"] = event_time(1)
-                manifest = work_records.chain_manifest([seed])
-                seal = row("transition", ITEM_A, 1, 2, author="host", refs=[seed["id"]],
-                           reason=work_records.CHAIN_SEAL_REASON,
-                           body=canonical(manifest).decode().rstrip("\n"))
-                seal["id"] = work_records.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-                events = [seed, seal]
-                self.assertEqual(VIEW.project(events, SCHEMA), [seed["body"]])
-                if version == 5:
-                    for bad, error in ((None, "created_at.*timestamp"),
-                                       (event_time(2), "chain-seal digest")):
-                        with self.subTest(value=bad), self.assertRaisesRegex(VIEW.ConversionError, error):
-                            tampered = {**seed, "body": {**seed["body"], "created_at": bad}}
-                            VIEW.project([tampered, seal], SCHEMA)
+    def test_seal_binds_the_v5_creation_timestamp(self):
+        seed = row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1))
+        seed.update(id=work_records.chain_message_id_v5(ITEM_A, 1, "item"), at=event_time(3))
+        manifest = work_records.chain_manifest([seed])
+        seal = row("transition", ITEM_A, 1, 2, author="host", refs=[seed["id"]],
+                   reason=work_records.CHAIN_SEAL_REASON,
+                   body=canonical(manifest).decode().rstrip("\n"))
+        seal["id"] = work_records.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+        events = [seed, seal]
+        self.assertEqual(VIEW.project(events, SCHEMA), [seed["body"]])
+        for bad, error in ((None, "created_at.*timestamp"),
+                           (event_time(2), "chain-seal digest")):
+            with self.subTest(value=bad), self.assertRaisesRegex(VIEW.ConversionError, error):
+                tampered = {**seed, "body": {**seed["body"], "created_at": bad}}
+                VIEW.project([tampered, seal], SCHEMA)
+        del seed["body"]["created_at"]
+        with self.assertRaisesRegex(VIEW.ConversionError, "created_at"):
+            VIEW.project([seed, archive_seal([seed])], SCHEMA)
 
     def test_live_holder_projection_matches_authenticated_source_actor(self):
         for status, holder in (("open", "role:worker"),
@@ -4574,7 +4564,7 @@ class ReplayRules(unittest.TestCase):
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": ITEM_B}}
         proof = {"event": ITEM_B, "rev": 2, "state": "done",
-                 "digest": hashlib.sha256(canonical(projection)).hexdigest()}
+                 "digest": VIEW.terminal_digest_of(projection)}
         waiter = resolution_thread(wait, proof, seq=6)
         views = VIEW.project(target + waiter, SCHEMA)
         resolved = next(view for view in views if view["item"] == ITEM_A)
@@ -4777,7 +4767,7 @@ class ReplayRules(unittest.TestCase):
     def test_live_worker_cannot_take_another_roles_held_open_item(self):
         def history(holder):
             events = [
-                row("item", ITEM_A, 1, 1, author="host", status="open"),
+                row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1), status="open"),
                 row("transition", ITEM_A, 2, 2, author="host", status="blocked",
                     holder=holder),
                 row("wait", ITEM_A, 2, 3, author="host", status="blocked",
@@ -4787,7 +4777,7 @@ class ReplayRules(unittest.TestCase):
             ]
             previous = None
             for event in events:
-                event["id"] = work_records.chain_message_id(
+                event["id"] = work_records.chain_message_id_v5(
                     ITEM_A, event["body"]["rev"], event["body"]["kind"])
                 event["refs"] = [] if previous is None else [previous]
                 previous = event["id"]
@@ -4897,11 +4887,11 @@ class ReplayRules(unittest.TestCase):
         self.assertIn(fork["id"], str(error.exception))
 
     def test_invalid_sealed_lifecycle_is_not_masked_by_inventory(self):
-        seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         gap = row("transition", ITEM_A, 3, 2, status="blocked", body="gap",
                   refs=[seed["id"]])
-        gap["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
+        gap["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
         manifest = VIEW.chain_manifest([seed, gap])
         seal = {"seq": 3,
                 "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
@@ -4917,26 +4907,26 @@ class ReplayRules(unittest.TestCase):
 
     def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
         for refs in (["g" * 32], ["a" * 32, "a" * 32]):
-            seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="host")
-            seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+            seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="host", created_at=event_time(1))
+            seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
             with self.subTest(refs=refs), self.assertRaisesRegex(
                     VIEW.ConversionError, "smoke_refs"):
                 VIEW.project([seed], SCHEMA)
 
         misplaced = row("completion", ITEM_B, 1, 1, status="dropped",
                         smoke_refs=["b" * 32], author="host")
-        misplaced["id"] = work_records.chain_message_id(ITEM_B, 1, "completion")
+        misplaced["id"] = work_records.chain_message_id_v5(ITEM_B, 1, "completion")
         with self.assertRaisesRegex(VIEW.ConversionError, "only valid on item or transition"):
             VIEW.project([misplaced], SCHEMA)
 
-        seed = row("item", ITEM_A, 1, 1, status="blocked", author="host")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 1, status="blocked", author="host", created_at=event_time(1))
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
         wait_payload = json.dumps(
             {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
              "smoke_refs": ["g" * 32]}, sort_keys=True, separators=(",", ":"))
         wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_payload,
                    refs=[seed["id"]], author="host")
-        wait["id"] = work_records.chain_message_id(ITEM_A, 1, "wait")
+        wait["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "wait")
         manifest = work_records.chain_manifest([seed, wait])
         last = wait["body"]
         seal_body = {"kind": "transition", "item": ITEM_A, "rev": 1,
@@ -4959,7 +4949,7 @@ class ReplayRules(unittest.TestCase):
                                  row("transition", ITEM_A, 2, 2, status="doing", body="sealed")])
         extension = row("transition", ITEM_A, 3, 5, status="blocked", body="partial",
                         refs=[sealed[-2]["id"]])
-        extension["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
+        extension["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
 
         def check(messages, expected):
             head, = VIEW.project(messages, SCHEMA)
@@ -5067,11 +5057,11 @@ class ReplayRules(unittest.TestCase):
         inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["status"], "done")
 
-    def test_noninitial_inventory_survives_an_unsealed_v2_seed(self):
+    def test_noninitial_inventory_survives_an_unsealed_seed(self):
         inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
         inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        seed = row("item", ITEM_A, 1, 2, body="partial conversion")
-        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 2, body="partial conversion", created_at=event_time(1), author="host")
+        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
 
         state = VIEW.project([inventory, seed], SCHEMA)
 
@@ -5503,8 +5493,8 @@ class ContinuationRules(unittest.TestCase):
         events = self.source()
         inventory = row("item", ITEM_B, 1, 4, author="host")
         inventory["id"] = work_records.inventory_id(inventory["body"], [])
-        converted = row("item", ITEM_B, 1, 5, author="host")
-        converted["id"] = work_records.chain_message_id(ITEM_B, 1, "item")
+        converted = row("item", ITEM_B, 1, 5, author="host", created_at=event_time(1))
+        converted["id"] = work_records.chain_message_id_v5(ITEM_B, 1, "item")
         material = [{k: converted[k] for k in ("id", "body", "refs")}]
         manifest = work_records.chain_manifest(material)
         seal = row("transition", ITEM_B, 1, 6, author="host", refs=[converted["id"]],
@@ -5799,13 +5789,13 @@ class ContinuationRules(unittest.TestCase):
 class LifecycleCompanionRecovery(unittest.TestCase):
     def test_lifecycle_companions_recover_after_partial_publication(self):
         seed_id, blocked_id, wait_id, transition_id, completion_id = (
-            work_records.chain_message_id(ITEM_A, 1, "item"),
-            work_records.chain_message_id(ITEM_A, 2, "transition"),
-            work_records.chain_message_id(ITEM_A, 2, "wait"),
-            work_records.chain_message_id(ITEM_A, 3, "transition"),
-            work_records.chain_message_id(ITEM_A, 3, "completion"))
+            work_records.chain_message_id_v5(ITEM_A, 1, "item"),
+            work_records.chain_message_id_v5(ITEM_A, 2, "transition"),
+            work_records.chain_message_id_v5(ITEM_A, 2, "wait"),
+            work_records.chain_message_id_v5(ITEM_A, 3, "transition"),
+            work_records.chain_message_id_v5(ITEM_A, 3, "completion"))
         seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
-                "status": "open", "body": "Description", "scope": "Accepted scope"}
+                "created_at": event_time(1), "status": "open", "body": "Description", "scope": "Accepted scope"}
         blocked = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
                    "status": "blocked", "holder": "role:worker", "body": "Description",
                    "scope": "Accepted scope"}
@@ -5821,7 +5811,7 @@ class LifecycleCompanionRecovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             store = QueueStore(Path(root), parse_queues(QUEUES))
 
-            # A converted archival chain uses deterministic v2 ids and host authorship;
+            # A converted archival chain uses deterministic chain ids and host authorship;
             # unlike a live worker drop, its transition and completion are separate.
             def append(identifier, body, refs):
                 return store.append("work", body, "host", id=identifier, refs=refs)

@@ -15,7 +15,7 @@ from pathlib import Path
 from work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
     CHAIN_SEAL_REASON, SCHEMA_FILE, check_work_policy, declaration,
-    chain_event_version, timestamp,
+    is_chain_event, timestamp,
 )
 from work_object_liveness import target_verdict
 from work_object_waits import object_wait_target
@@ -117,8 +117,6 @@ def retained_work(store, schema, pages, snapshot_lookup):
     views = project(rows, schema, snapshot_lookup=snapshot_lookup,
                     message_lookup=message_reader(store),
                     queue_query=lambda args: query_page(store, args, inspect_retained=True))
-    # Ordinary replay can skip unsupported inventories or select an older
-    # complete generation despite a partial successor.
     known = {view["item"] for view in views}
     tails = {}
     sealed = set()
@@ -128,13 +126,12 @@ def retained_work(store, schema, pages, snapshot_lookup):
         if item not in known:
             raise ConversionError("unprojected retained work item " + item)
         if row["author"] == "host":
-            version = chain_event_version(item, body["rev"], body["kind"], row["id"])
-            if version:
-                tails[item, version] = row["id"]
+            if is_chain_event(item, body["rev"], body["kind"], row["id"]):
+                tails[item] = row["id"]
             elif body.get("reason") == CHAIN_SEAL_REASON:
                 sealed.update(row["refs"])
     if not sealed.issuperset(tails.values()):
-        raise ConversionError("unsealed retained work generation")
+        raise ConversionError("unsealed retained work chain")
     return views
 
 

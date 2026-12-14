@@ -293,7 +293,6 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("keep the exact same query and pass each returned `next`", work)
         self.assertIn("require the same `view_at` throughout", work)
         self.assertIn("`next` is null and `pending` and `more` are both false", work)
-        self.assertIn("the pure `work_view.project_query_pages` replay helper", work)
         self.assertIn("an exhausted query with no view for the item is still unknown", work)
         self.assertIn("a missing query grant, a failed or incomplete cursor chain", work)
         self.assertIn("a removed row or null `message`, an inconsistent page", work)

@@ -126,9 +126,9 @@ class ScopeRevisionTest(unittest.TestCase):
         seed_body = {
             "kind": "item", "item": ITEM, "rev": 1, "status": "open",
             "title": "Example", "body": "Description", "scope": "Accepted scope",
-            "origin": ORIGIN,
+            "origin": ORIGIN, "created_at": "2035-01-01T00:00:00+00:00",
         }
-        seed_id = work_records.chain_message_id(ITEM, 1, "item")
+        seed_id = work_records.chain_message_id_v5(ITEM, 1, "item")
         events = [{"id": seed_id, "body": seed_body, "refs": []}]
         manifest = work_view.chain_manifest(events)
         seal_body = {

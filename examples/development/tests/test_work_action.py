@@ -2408,13 +2408,15 @@ print((root / 'response').read_text())
                                        verification=snapshot["verification"], delivered_tree=snapshot["code_digest"]))
                 completion.update(snapshot=snapshot["id"], scope="review", proof=digest(proof), proof_bundle=proof.decode())
             bodies.append(completion)
-        plan = archive_rows(bodies, identity=work_records.chain_message_id_v5,
+        plan = archive_rows(bodies,
                             native_digest=digest(canonical(native.get(item))) if terminal else None)
         if plan_only:
             return item, key, plan
         if leftover:
-            store.append("work", plan[0]["body"], "host",
-                         id=work_records.chain_message_id_v4(item, 1, "item"))
+            extra = dict(item=item, title="Import", kind="transition", rev=3, status="doing",
+                         holder="role:worker")
+            store.append("work", extra, "host",
+                         id=work_records.chain_message_id_v5(item, 3, "transition"), refs=[])
         for row in (plan if complete else plan[:-1]):
             store.append("work", actor="host", **row)
         return item, key, plan
@@ -2482,7 +2484,7 @@ print((root / 'response').read_text())
     def test_incomplete_blocked_import(self):
         self.imported_work("blocked", complete=False)
 
-    def test_unsealed_generation_beside_blocked_import(self):
+    def test_unsealed_chain_beside_blocked_import(self):
         self.imported_work("blocked", leftover=True)
 
     def test_installed_blocked_handoff(self):
@@ -2501,7 +2503,7 @@ print((root / 'response').read_text())
     def test_incomplete_open_import(self):
         self.imported_work(complete=False)
 
-    def test_unsealed_generation_beside_open_import(self):
+    def test_unsealed_chain_beside_open_import(self):
         self.imported_work(leftover=True)
 
     def test_open_claim_requires_only_the_seal_as_referrer(self):

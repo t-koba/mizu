@@ -585,7 +585,7 @@ nothing here specially.
   of the same status, ordered by item ID; `ordering_fallback_count`,
   `ordering_complete`, and each row's `ordering_fallback` expose that fallback.
   The catalog exposes `created_at` through its replayed `view` when known: host
-  v5 archives supply the source time, while a native worker seed uses
+  converted archives supply the source time, while a native worker seed uses
   authenticated kernel `at` metadata, not a worker body claim. Replay requires
   timezone-aware ISO timestamps and never takes a new timestamp from a
   transition. The projection reports
@@ -693,8 +693,8 @@ nothing here specially.
 
   In isolated handoff rehearsals only, a manually written valid ownership
   marker naming a configured provider permits `read` on unheld open
-  and worker-held blocked or doing imports. The selected thread must start with exactly one host v5
-  archive generation and its matching seal, without other archival rows.
+  and worker-held blocked or doing imports. The selected thread must start with exactly one host
+  converted chain and its matching seal, without other archival rows.
   The first write requires one verified active candidate matching the same
   view and tail in the scoped catalog. A verified `open_request` can reopen
   a blocked import. Unheld open and worker-held doing imports without waits
@@ -724,7 +724,7 @@ nothing here specially.
   wait to the same-revision blocked transition carrying delivery and require
   the same publisher supersession and replacement receipt as live blocks.
   No CI result is inferred. For objects, only the direct dependency
-  may include a sealed v5 prefix. Only a direct terminal dependency may have
+  may include a sealed prefix. Only a direct terminal dependency may have
   two seals: one legacy seal immediately followed in its thread by a version-3
   seal from a rerun. Both must validate against the same events and agree on
   tail, count and reopen metadata. A nonterminal prefix requires an authenticated
@@ -738,7 +738,7 @@ nothing here specially.
   unchanged scope with a free slot. Pin `expected_event` to the reopen
   transition, including on retry. The action checks the exact blocked wait and
   source proof on claim and replay: the retained changed snapshot for code,
-  or the exact directly sealed v5 target for objects. Its version-3 manifest
+  or the exact directly sealed target for objects. Its version-3 manifest
   must match the original native proof by item, revision, status and digest;
   `done` also requires the same trusted passing completion as live resolution.
   Only the version-3 seal proves the native record. Legacy seals alone remain
@@ -1713,7 +1713,7 @@ nothing here specially.
   into deterministic JSON sorted by item id. It never calls `queue read`,
   so it records no delivery facts and changes no work state.
   It accepts host-authored deterministic archive rows and worker-authored
-  live rows; scoped role queries must select `author`. Only a v2 inventory id
+  live rows; scoped role queries must select `author`. Only an inventory id
   matching its body and refs can provide an inventory view. This proof reader
   still does not replace the store-backed paged inventory, complete source-wide
   event-delivery/acknowledgement summaries, or the audit/repair interface.
@@ -1790,7 +1790,7 @@ nothing here specially.
   `python3 examples/development/work_retained.py --project-root DIR --catalog-coverage [--pages N] [--history-pages H]`
   compares indexed candidates with complete retained queue replay under lock,
   **not** with the native inventory. It requires operator read access. Missing,
-  extra, stale or incomplete candidates, gaps, unsealed generations, exceeded
+  extra, stale or incomplete candidates, gaps, unsealed chains, exceeded
   budgets and busy locks refuse the check (exit 1); correct the cause and retry
   from scratch. Success prints JSON with `project`, `checked` (active items)
   and `catalog_coverage: true`. Coverage and status neither record deliveries

@@ -573,14 +573,15 @@ class RetainedWork(DevelopmentWorkFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("stale catalog candidate", result.stderr)
 
-    def test_coverage_refuses_unsealed_generation_beside_live_inventory(self):
+    def test_coverage_refuses_unsealed_chain_beside_live_inventory(self):
         import work_records
 
         queue = self.project.kernel_queues
         seed = dict(kind="item", title="Incomplete", item=ITEM_B, rev=1, status="open")
         queue.append("work", seed, "host", id=work_records.inventory_id(seed, []))
-        queue.append("work", seed, "host", id=work_records.chain_message_id(ITEM_B, 1, "item"))
-        with self.assertRaisesRegex(work_records.ConversionError, "unsealed retained work generation"):
+        chained = dict(seed, created_at="2035-01-01T00:00:00+00:00")
+        queue.append("work", chained, "host", id=work_records.chain_message_id_v5(ITEM_B, 1, "item"))
+        with self.assertRaisesRegex(work_records.ConversionError, "unsealed retained work chain"):
             work_retained.retained_work(queue, SCHEMA, 1, None)
 
     def test_native_status_respects_smoke_freeze(self):

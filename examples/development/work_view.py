@@ -391,7 +391,7 @@ integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolution
 also require an authenticated fact ref and trusted timestamps. A worker
 transition applying an operator open request requires the exact live request
 ref. Every body is checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
-keys. Converted v2–v5 events require a valid post-chain ``chain-seal``
+keys. Converted events require a valid post-chain ``chain-seal``
 manifest; an unsealed prefix leaves the previous complete
 view in use, or fails closed when no prior view exists. A seal verifies the
 converted manifest and links, not lifecycle completeness: replay the full
@@ -399,7 +399,7 @@ sealed/live chain before ranking it against archival views, and refuse invalid
 live history even when inventory is newer. Native ordinary-id threads must
 form a linear chain from the seed; after conversion, live descendants continue
 from the final converted event. Forks, disconnected rows, malformed refs and
-interleaving with an incomplete generation fail closed.
+interleaving with an unsealed chain fail closed.
 
 ``project_query_pages(pages, item, schema)`` replays role-authorized
 ``queue_query`` results for one item without CLI or configuration access. Pass
@@ -410,9 +410,9 @@ native seed creation times; it is required for live outside-fact resolutions.
 The reader ignores
 visible rows for other items and fails closed on removed rows or null messages
 with unavailable attribution, except for an older inventory or archival-chain
-candidate explicitly superseded by a later live host v2 projection for the same
+candidate explicitly superseded by a later live host inventory projection for the same
 item. That projection must authenticate as host, bind its body and refs in its
-id, and list the exact tombstone id in its refs. A removed newest v2
+id, and list the exact tombstone id in its refs. A removed newest inventory
 projection, malformed row or unrelated tombstone still fails closed. An
 exhausted query with no rows yields no view, not evidence of an absent wait.
 Use ``project_by_id`` when lineage evidence is needed; it reads indexed work
@@ -422,8 +422,8 @@ the CLI's ``--item`` mode exposes this proof without scanning global history.
 
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
-and replaces the declared field set. A host v2 inventory projection whose id
-binds its body and refs is a separate fallback. Retired v1 inventory and
+and replaces the declared field set. A host inventory projection whose id
+binds its body and refs is a separate fallback. Retired inventory and
 chain ids fail replay even when another complete candidate exists.
 An archival ``wait`` companion is valid only for ``blocked``
 or ``doing`` state and appears at most once per revision. Archival blocked seeds
@@ -454,9 +454,9 @@ Archival transitions omit completion proof fields except for an evidenced
 Dropped work can
 only be corrected to done. A seed's ``origin`` and ``created_at`` are immutable.
 Only host-authored item projections can carry an explicit ``created_at``;
-converted chains put it on the seed only. For a native ``role:worker`` seed,
+converted chains require it on the seed only. For a native ``role:worker`` seed,
 replay uses authenticated row ``at`` when available, not a value from its body.
-Both sources must be timezone-aware ISO timestamps. Old conversions and native
+Both sources must be timezone-aware ISO timestamps. Inventory and native
 rows lacking that metadata keep the field absent. Host-authored
 archival history preserves title and optional description exactly; an
 authenticated live ``role:worker`` transition may revise them only when both
@@ -507,7 +507,7 @@ trusted snapshot/message lookup (publisher supersession requires an authenticate
 for the exact current wait event) or the exact terminal projection that is the
 target's last validated state before the resolution sequence: the selected
 ``rev``/``state``/``digest`` of a fully replayed target history proven complete
-before the resolution, including a valid terminal v2 inventory
+before the resolution, including a valid terminal inventory
 projection. A prior terminal later reopened before the resolution does not
 prove it; an immutable terminal proof stays valid when the target reopens only
 after the resolution. Claims against incomplete, unsealed, active or missing
@@ -518,10 +518,10 @@ overlays cannot change the
 holder, and completion metadata cannot claim one.
 Host-authored archival rows remain projections and keep their recorded holder.
 Duplicate message ids, unknown kinds, duplicate seeds, gaps, conflicts and
-malformed or unbounded values fail closed. A v2–v5 chain is selected only after
+malformed or unbounded values fail closed. A converted chain is selected only after
 a matching post-chain seal
-validates; an unsealed prefix leaves the prior complete view selected. Version-2 and version-3 seals
-restore audited reopen markers for archival done-to-open transitions. Live
+validates; an unsealed prefix leaves the prior complete view selected. Seals carrying
+reopen markers restore audited reopen markers for archival done-to-open transitions. Live
 challenges require a proof-bearing prior completion, authenticated worker
 author and bounded reason. Explicitly linked live descendants extend a sealed
 chain; forks and unlinked events fail closed.
@@ -547,7 +547,7 @@ from pathlib import Path
 from work_records import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
-    MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,
+    MESSAGE_ID, bounded, canonical, chain_manifest, chain_message_id_v5, is_chain_event,
     chain_seal_id, checked_completion_policy, declaration, declared, delivery_field,
     queue_scope_digest, integer, is_inventory,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
@@ -1153,7 +1153,7 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or event_rev <= previous_rev or challenged_rev != event_rev - 1
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
                     or not IDENTIFIER.fullmatch(challenger) or not is_digest(reason_digest)
-                    or not chain_event_version(body["item"], event_rev, "transition", identifier)
+                    or not is_chain_event(body["item"], event_rev, "transition", identifier)
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
             previous_rev = event_rev
@@ -1178,26 +1178,25 @@ def reopen_map(manifest: dict) -> dict[str, dict]:
 
 def validate_sealed_events(
         seal: tuple[dict, dict, dict], events: list[tuple[dict, dict]]) -> dict[str, dict]:
-    """Check a seal against every earlier event in its converted generation."""
+    """Check a seal against the sequence-ordered prefix of its converted chain."""
     row, body, manifest = seal
-    ordered = sorted(events, key=lambda entry: entry[0]["seq"])
-    if not ordered or len(ordered) != manifest["count"]:
+    if not events or len(events) != manifest["count"]:
         raise ConversionError("chain-seal event count does not match")
     previous = None
-    for event_row, event_body in ordered:
+    for event_row, event_body in events:
         expected = [] if previous is None else [previous]
         if event_row.get("refs", []) != expected:
             raise ConversionError("converted work chain refs do not follow the previous event")
         if previous is None and (event_body["kind"] != "item" or event_body["rev"] != 1):
             raise ConversionError("converted work chain does not begin at its seed")
         previous = event_row["id"]
-    last_row, last_body = ordered[-1]
+    last_row, last_body = events[-1]
     if (row["seq"] <= last_row["seq"] or manifest["last"] != last_row["id"]
             or body["rev"] != last_body["rev"] or body["status"] != last_body["status"]
             or body["title"] != last_body["title"]):
         raise ConversionError("chain-seal does not match the final event")
     material = [{"id": event_row["id"], "body": event_body,
-                 "refs": event_row.get("refs", [])} for event_row, event_body in ordered]
+                 "refs": event_row.get("refs", [])} for event_row, event_body in events]
     expected_manifest = chain_manifest(material, manifest.get("reopens"), manifest.get("native_digest"))
     if expected_manifest != manifest:
         raise ConversionError("chain-seal digest does not match its events")
@@ -1901,12 +1900,6 @@ def prior_complete_view(inventories: list[tuple[dict, dict]],
     return None
 
 
-def non_live_message_ids(sealed_versions: dict[str, int], other_archives: set[str],
-                         inventory_ids: set[str]) -> set[str]:
-    """Combine archive ids once before native-row filtering."""
-    return other_archives.union(sealed_versions, inventory_ids)
-
-
 def index_state_events(index: StateEvents, events: Iterable[tuple[dict, dict]]) -> None:
     """Index exact states from fully replayed candidates, not waits or seals."""
     index.update((row["id"], (row, body)) for row, body in events if body["kind"] != "wait")
@@ -1931,7 +1924,7 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
     complete before that sequence by a fully replayed target history. A prior
     terminal later reopened before the resolution does not prove it; an
     immutable terminal proof stays valid when the target reopens only after
-    the resolution. A valid terminal v2 inventory projection also proves
+    the resolution. A valid terminal inventory projection also proves
     a resolution. Incomplete, unsealed, active or missing targets do not.
     Validation uses bounded per-item summaries (terminal revisions plus a
     state timeline) and never rescans history per claim. Continued transitions
@@ -1991,13 +1984,11 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             include_selected_events: bool = False) -> tuple[list[dict], StateEvents, dict, dict[str, str]]:
     """Validate the lifecycle first, then let the reader prove continuation edges."""
     seen: set[str] = set()
-    sealed_events: dict[str, dict[int, list[tuple[dict, dict]]]] = {}
+    sealed_events: dict[str, list[tuple[dict, dict]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
-    sealed_versions: dict[str, int] = {}
-    other_archives: set[str] = set()
     inventory_ids: set[str] = set()
-    all_items: dict[str, list[tuple[dict, dict]]] = {}
+    live_events: dict[str, list[tuple[dict, dict]]] = {}
     for index, raw in enumerate(messages):
         row = check_row(raw, index)
         message_id = row["id"]
@@ -2006,32 +1997,24 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         seen.add(message_id)
         body = checked_body(row, schema)
         item, rev, kind = body["item"], body["rev"], body["kind"]
-        all_items.setdefault(item, []).append((row, body))
-        version = chain_event_version(item, rev, kind, message_id)
-        if version:
-            sealed_events.setdefault(item, {}).setdefault(version, []).append((row, body))
-            sealed_versions[message_id] = version
+        expected_author = "host"
+        if is_chain_event(item, rev, kind, message_id):
+            sealed_events.setdefault(item, []).append((row, body))
+            if kind == "item" and "created_at" not in body:
+                raise ConversionError("converted work seed requires source created_at")
         elif (kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON
               and not work_open_requests.is_request_transition(row, body)):
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
-            other_archives.add(message_id)
         elif is_inventory(body, message_id, row.get("refs")):
             inventory_ids.add(message_id)
             inventories.setdefault(item, []).append((row, body))
-
-    non_live_ids = non_live_message_ids(sealed_versions, other_archives, inventory_ids)
-
-    for item_rows in all_items.values():
-        for row, _body in item_rows:
-            author = row.get("author")
-            if author is None:
-                # Pure replay callers may supply already-validated bodies;
-                # both queue-backed readers require this fact before replay.
-                continue
-            expected_author = "host" if row["id"] in non_live_ids else "role:worker"
-            if author != expected_author:
-                raise ConversionError(
-                    "work message author does not match its archival/live writer policy")
+        else:
+            expected_author = "role:worker"
+            if kind in EVENT_KINDS:
+                live_events.setdefault(item, []).append((row, body))
+        # Only pure replay callers may omit the authenticated author.
+        if row.get("author") not in (None, expected_author):
+            raise ConversionError("work message author does not match its archival/live writer policy")
     # Bounded per-item terminal summaries. Each object claim records its
     # resolution sequence and terminal reference for validation below.
     object_claims: list[tuple[int, dict]] = []
@@ -2091,35 +2074,24 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     # rescanning history per claim.
     terminal_index: dict[str, dict[tuple, int]] = {}
     timeline_index: dict[str, list] = {}
-    items = set(all_items) | set(seals)
-    for item in sorted(items):
-        versions = sealed_events.get(item, {})
-        complete = []
-        for seal in seals.get(item, []):
-            last_id = seal[2]["last"]
-            version = sealed_versions.get(last_id, 0)
-            events = versions.get(version, [])
-            before = [(row, body) for row, body in events if row["seq"] < seal[0]["seq"]]
-            markers = validate_sealed_events(seal, before)
-            complete.append((seal, markers, events, version))
-        item_rows = all_items.get(item, [])
-        live_rows = [(row, body) for row, body in item_rows
-                     if body["kind"] in EVENT_KINDS
-                     and row["id"] not in non_live_ids]
+    for item in sorted(live_events.keys() | inventories.keys() | sealed_events.keys() | seals.keys()):
+        events = sealed_events.get(item, [])
+        live_rows = live_events.get(item, [])
         inventory = inventories.get(item, [])
-        if complete:
-            latest, markers, events, version = max(
-                complete, key=lambda value: value[0][0]["seq"])
-            seal_row = latest[0]
-            chain = [(row, body) for row, body in events if row["seq"] < seal_row["seq"]]
-            unsealed = [row for row, _ in events if row["seq"] > seal_row["seq"]]
-            if live_rows and unsealed:
-                raise ConversionError(
-                    f"live work events intersect an incomplete v{version} generation")
+        if item in seals:
+            # Check every prefix; only the last seal defines the live boundary.
+            events.sort(key=lambda event: event[0]["seq"])
+            for latest in sorted(seals[item], key=lambda seal: seal[0]["seq"]):
+                seal_row = latest[0]
+                chain = [event for event in events if event[0]["seq"] < seal_row["seq"]]
+                markers = validate_sealed_events(latest, chain)
+            if live_rows and len(chain) != len(events):
+                raise ConversionError("live work events intersect an unsealed chain")
             if any(row["seq"] <= seal_row["seq"] for row, _ in live_rows):
                 raise ConversionError("live work event precedes the sealed boundary")
             tail = chain[-1][0]["id"]
-            for live_row, live_body in sorted(live_rows, key=lambda value: value[0]["seq"]):
+            live_rows.sort(key=lambda event: event[0]["seq"])
+            for live_row, live_body in live_rows:
                 if live_body["kind"] == "item":
                     raise ConversionError("live work event cannot reseed a sealed converted item")
                 if not follows_live_predecessor(live_row, live_body, tail):
@@ -2127,12 +2099,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                         "live work event refs do not extend the sealed converted chain "
                         f"(id {live_row['id']} at seq {live_row['seq']})")
                 tail = live_row["id"]
-            candidate_ids = {row["id"] for row, _ in chain}
-            candidate_ids.update(row["id"] for row, _ in live_rows)
-            candidate = [(row, body) for row, body in item_rows
-                         if row["id"] in candidate_ids]
             selected = prior_complete_view(inventory, schema, inventory_ids,
-                                           candidate, markers, sealed_at=seal_row["seq"],
+                                           chain + live_rows, markers, sealed_at=seal_row["seq"],
                                            verify_resolution=verify_resolution,
                                            message_lookup=message_lookup,
                                            snapshot_lookup=snapshot_lookup, state_events=state_events)
@@ -2141,7 +2109,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if (not live_rows and selected[3]
                     and selected[3][-1][0]["id"] == latest[2]["last"]):
                 selected_seals[item] = seal_row["id"]
-        elif versions or inventory:
+        elif events or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed converted chain")
             selected = prior_complete_view(inventory, schema, inventory_ids,
@@ -2173,7 +2141,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     # target's last validated state before the resolution sequence. A prior
     # terminal later reopened before the resolution does not prove it; an
     # immutable terminal proof stays valid when the target reopens only after
-    # the resolution. Valid terminal v2 inventory projections also prove a
+    # the resolution. Valid terminal inventory projections also prove a
     # resolution; incomplete, unsealed, active or missing targets do not. The
     # bounded per-item summaries above make each claim one terminal lookup
     # plus one timeline predecessor lookup. Sequential non-overlapping waits
