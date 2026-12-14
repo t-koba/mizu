@@ -524,7 +524,11 @@ rebuilt automatically).
 
 The history conversion above also removes `delivery.scope_digest`, updates
 object-resolution proofs and retirement hashes and preserves scope text,
-snapshots and acceptance receipts. Require `verified: true` before proceeding.
+snapshots and acceptance receipts. For `done` records missing both
+`completion_policy` and `completion_evidence`, it writes `verified_snapshot_v1`
+and `null` and validates the snapshot evidence. A partial pair fails validation.
+This conversion applies to `work-items/`, not already queued history.
+Require `verified: true` before proceeding.
 On failure keep the project stopped and resolve the inconsistency or restore
 with the previous release. Keep the archive separately until the upgrade and
 a new backup are verified; it is not a live source or part of the new backup.

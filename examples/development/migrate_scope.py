@@ -1,4 +1,4 @@
-"""Project legacy scope bindings and proof hashes during stopped history migration."""
+"""Project legacy completions, scope bindings and proofs during stopped history migration."""
 if __name__ == "__main__":
     from migrate_history import main
     raise SystemExit(main())
@@ -6,7 +6,7 @@ if __name__ == "__main__":
 import hashlib
 
 from mizu_development import lifecycle
-from mizu_development.completion import snapshot_completion
+from mizu_development.completion import VERIFIED_SNAPSHOT, snapshot_completion
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL as RETIRE, WorkItems
@@ -18,6 +18,13 @@ def _scope(record):
 
 
 def _project(record):
+    if (record.get("status") == "done" and "completion_policy" not in record
+            and "completion_evidence" not in record):
+        record = {**record, "completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}
+    return _without_scope(record)
+
+
+def _without_scope(record):
     delivery = record.get("delivery")
     if isinstance(delivery, dict) and "scope_digest" in delivery:
         return {**record, "delivery": {k: v for k, v in delivery.items() if k != "scope_digest"}}
@@ -44,17 +51,17 @@ class Preview(WorkItems):
         self.bound = self.digests = None
 
     def _target(self, record, child):
-        # object_waits.validate selects an immutable revision via history(),
-        # or the projected retirement via _get(). Offer the legacy variant
-        # only on an exact digest match; runtime replay checks everything else.
-        if record["status"] in ("done", "dropped") and record.get("delivery"):
-            old = _legacy(record, child.bound)
-            proof = self.raw["wait_resolution"]["evidence"]
-            if record["rev"] == proof["rev"]:
-                self.digests = digest(canonical(old)), digest(canonical(record))
-                if proof["digest"] == self.digests[0]:
-                    return old
-        return record
+        if record["status"] not in ("done", "dropped"):
+            return record
+        proof = self.raw["wait_resolution"]["evidence"]
+        if record["rev"] != proof["rev"]:
+            return record
+        # Only scope removal could have been interrupted in place. Never
+        # invent a completion contract for the source of an old proof.
+        source = child.raw if record["status"] == "done" else record
+        old = _legacy(source, child.bound) if source.get("delivery") else source
+        self.digests = digest(canonical(old)), digest(canonical(record))
+        return old if proof["digest"] == self.digests[0] else _without_scope(source)
 
     def history(self, item_id):
         child = Preview(self, self.source)
@@ -72,9 +79,7 @@ class Preview(WorkItems):
         # Substitute only after replay checks the old proof, before chain hashing.
         for record in super()._validated_revisions(*args):
             if self.digests:
-                old, new = self.digests
-                if record["wait_resolution"]["evidence"]["digest"] == old:
-                    record["wait_resolution"] = _proof(record, new)
+                record["wait_resolution"] = _proof(record, self.digests[1])
             yield record
 
     def _history_record(self, item_id, ordinal, prior=None):
@@ -87,11 +92,12 @@ class Preview(WorkItems):
         if ordinal == RETIRE:
             if record is None:
                 return None
-            if (self.original.digest() != self.projected.digest()
-                    and record.get("chain_sha256") == self.original.hexdigest()):
+            chain = record.get("chain_sha256")
+            if (chain != self.projected.hexdigest()
+                    and chain in (self.raw_chain.hexdigest(), self.original.hexdigest())):
                 # Validate the old request and event bound before substituting
                 # the projected hash for retirement replay.
-                lifecycle.replay_retirement(self.raw, record, self.original.hexdigest())
+                lifecycle.replay_retirement(self.raw, record, chain)
                 self.rehashed = True
                 return {**record, "chain_sha256": self.projected.hexdigest()}
             return record  # Runtime replay requires the projected hash.
@@ -102,6 +108,9 @@ class Preview(WorkItems):
     def _iter_chain(self, item_id, **kwargs):
         retired = RETIRE in self.source.slots.get(item_id, ())
         if retired:
+            # A waiter can retire after scope removal but before completion
+            # projection. Its exact chain differs from both other formats.
+            self.raw_chain = hashlib.sha256()
             self.original = hashlib.sha256()
             self.projected = hashlib.sha256()
         previous = None
@@ -125,7 +134,10 @@ class Preview(WorkItems):
                                 and self.bound != _scope(record))):
                         raise Denied(f"Old delivery scope binding mismatch at rev {record['rev']}")
             if retired:
-                original = _legacy(record, self.bound) if delivery else record
+                original = self.raw if previous is not None else record
+                self.raw_chain.update(canonical(original) + b"\n")
+                if delivery:
+                    original = _legacy(original, self.bound)
                 if self.digests:
                     original = {**original, "wait_resolution": _proof(record, self.digests[0])}
                 self.original.update(canonical(original) + b"\n")

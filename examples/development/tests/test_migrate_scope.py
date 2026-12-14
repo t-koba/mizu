@@ -191,7 +191,7 @@ class MigrateScope(support.Fixture):
 
     def test_resolution_rehash_and_retry_in_either_order(self):
         waiter, _ = self.bound(SCOPE_B)
-        target, snapshot = self.bound()
+        target, snapshot = self.bound(None)
         self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
                         "subject": {"type": "work_item", "id": target}})
         self.transition(target, 3, "done", snapshot_id=snapshot["id"])
@@ -336,6 +336,67 @@ class MigrateScope(support.Fixture):
         self.assertEqual(self.cli("--apply")["planned"], [{"item": item, "revisions": 0, "retirement": True}])
         self.assertEqual(self.files(item), expected)
 
+    def test_implicit_done_proofs_use_exact_terminal(self):
+        pairs = {}
+        for shape in ("legacy", "missing_key", "no_delivery"):
+            target, snapshot = self.bound(None)
+            waiter, _ = self.bound()
+            self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
+                            "subject": {"type": "work_item", "id": target}})
+            self.transition(target, 3, "done", snapshot_id=snapshot["id"])
+            self.project.prepare_queues("worker")
+            pairs[shape] = target, waiter
+        self.export()
+        expected = {}
+        for shape, (target, waiter) in pairs.items():
+            directory = self.directory(target)
+            if shape == "no_delivery":
+                for rev in range(2, 5):
+                    path = directory / f"{rev}.json"
+                    record = json.loads(path.read_bytes())
+                    for key in ("delivery_schema", "delivery", "delivered_tree", "verification_scope"):
+                        del record[key]
+                    if rev >= 3:  # Scope change instead of a delivery binding.
+                        record["scope"] = SCOPE_B
+                    real_write_json(path, record)
+            terminal = directory / "4.json"
+            expected[target] = terminal.read_bytes()
+            if shape == "legacy":
+                self.legacy(target)
+            done = json.loads(terminal.read_bytes())
+            path = self.directory(waiter) / "5.json"
+            resolution = json.loads(path.read_bytes())
+            proof = resolution["wait_resolution"]["evidence"]
+            proof["digest"] = digest(canonical(done))
+            del done["completion_policy"], done["completion_evidence"]
+            real_write_json(terminal, done)
+            if shape != "no_delivery":
+                # Neither form of the delivered target had an explicit policy.
+                real_write_json(path, resolution)
+                self.cli("--apply", fails=True)
+                self.assertFalse((self.store.root / "queues").exists())
+            proof["digest"] = digest(terminal.read_bytes())
+            real_write_json(path, resolution)
+        self.assertTrue(self.cli("--apply")["verified"])
+        for target, waiter in pairs.values():
+            self.assertEqual(self.files(target)["4.json"], expected[target])
+            proof = json.loads(self.files(waiter)["5.json"])["wait_resolution"]["evidence"]
+            self.assertEqual(proof["digest"], digest(expected[target]))
+        target, _ = pairs["no_delivery"]
+        self.assertNotIn("delivery", json.loads(self.files(target)["4.json"]))
+
+    def test_explicit_holder_preserved(self):
+        item, snapshot = self.bound()
+        holder = self.transition(item, 3, "done", snapshot_id=snapshot["id"])
+        self.export()
+        holder.update(snapshot_id=None, verification=None, delivered_tree=None,
+                      completion_policy="holder_attestation_v1",
+                      completion_evidence={"statement": "holder confirms"})
+        real_write_json(self.directory(item) / "4.json", holder)
+        expected = self.legacy(item)
+        self.assertTrue(self.cli("--apply")["verified"])
+        self.assertEqual(self.files(item), expected)
+
     def complete_retained(self, item, rev, snapshot):
         from mizu import acceptance
         bound = {"commands": ["check"], "execution": "1" * 64,
@@ -357,10 +418,14 @@ class MigrateScope(support.Fixture):
         self.complete_retained(item, 3, snapshot)
         expected = self.legacy(item)
         path = self.directory(item) / "4.json"
-        original = path.read_bytes()
-        real_write_json(path, {**json.loads(original), "verification_scope": "e" * 64})
+        done = json.loads(path.read_bytes())
+        for key in ("completion_policy", "completion_evidence"):
+            real_write_json(path, {k: v for k, v in done.items() if k != key})
+            self.cli("--apply", fails=True)
+        del done["completion_policy"], done["completion_evidence"]
+        real_write_json(path, {**done, "verification_scope": "e" * 64})
         self.cli("--apply", fails=True)
-        path.write_bytes(original)
+        real_write_json(path, done)
         self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual(self.files(item), expected)
 
