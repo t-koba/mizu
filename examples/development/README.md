@@ -170,14 +170,13 @@ nothing here specially.
   text fields are previews, and `created_at` is copied from the source row only
   when present (the closed CLI inventory omits it). Inventory uses a non-consuming,
   indexed host `queue_query` (at most 64 pages per item) to find every older host-authored
-  v1/v2 inventory projection and v1–v5 archival chain event or seal that replay
+  v2 inventory projection and v2–v5 archival chain event or seal that replay
   could select. The v2 id binds the body and exact ordered `refs` list. Those
   refs keep a removed projection's tombstone visible while any older candidate
   identity survives. Incomplete coverage or more candidates than the
   queue can reference fails closed before appending. An unchanged projection
-  that already links all other candidates is reused. **Re-run inventory
-  conversion once on existing projects with v1-only inventory:** those rows
-  stay archival and do not provide a replay view on their own. Before removing
+  that already links all other candidates is reused. Retired v1 inventory and chain
+  ids require an external rewrite before install (see `docs/operations.md`). Before removing
   a preexisting v2 projection, inspect the `--dry-run` plan and run conversion
   normally while the old row is still live; the plan must have a new id and refs
   containing that row and every older replayable candidate. The new bridge keeps
@@ -194,7 +193,7 @@ nothing here specially.
   writing queue messages, it requires DIR to resolve to the project selected
   by `MIZU_CONFIG` (or the platform default), preventing same-name config
   mismatches. All new chains use v5 identities and carry the source `created_at`
-  only on the seed. Prior v1–v4 chains remain replayable and are not rewritten;
+  only on the seed. Prior v2–v4 chains remain replayable and are not rewritten;
   timestamps missing from them stay absent. Events link to their predecessor.
   Smoke refs stay on item/transition events or in canonical wait payloads and
   must be unique exact 32-hex IDs, with at most 64 per field.
@@ -658,8 +657,8 @@ nothing here specially.
   host converter emits version 3, binding `native_digest` (SHA-256 of the
   complete canonical native terminal record, including the final newline)
   alongside the events. Retirement sidecars lack this binding. The
-  reader validates that manifest before preferring the newest complete converted
-  chain over older chain, inventory or v1 projections. An unsealed prefix leaves
+  reader ranks the latest validated chain against inventory by revision,
+  preferring the chain on ties. An unsealed prefix leaves
   the previous complete view in use (or fails closed if no earlier view exists).
   The seal uses the existing `kind=transition` and `reason="chain-seal-v1"`
   fields, so seal metadata needs no schema field. After a sealed chain,

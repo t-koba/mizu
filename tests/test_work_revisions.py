@@ -97,21 +97,13 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertNotIn(
             "smoke_refs", work_transitions.transition_body(without_pins, status="open"))
 
-    def test_unsealed_host_archive_refuses_scope_append_before_replay_breaks(self):
+    def test_inventory_projection_refuses_scope_append(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
         self.lookup = partial(self.store.message, actor="host")
-        seed_id = convert_work.legacy_chain_message_id(ITEM, 1, "item")
-        self.store.append("work", {
-            "kind": "item", "item": ITEM, "rev": 1, "status": "open",
-            "title": "Example", "body": "Description", "scope": "Accepted scope",
-            "origin": ORIGIN,
-        }, "host", refs=[], id=seed_id)
-        transition_id = convert_work.legacy_chain_message_id(ITEM, 2, "transition")
-        self.store.append("work", {
-            "kind": "transition", "item": ITEM, "rev": 2, "status": "open",
-            "title": "Example", "body": "Description", "scope": "Accepted scope",
-            "smoke_refs": ["a" * 32],
-        }, "host", refs=[seed_id], id=transition_id)
+        body = {"kind": "item", "item": ITEM, "rev": 2, "status": "open",
+                "title": "Example", "body": "Description", "scope": "Accepted scope",
+                "origin": ORIGIN}
+        self.store.append("work", body, "host", refs=[], id=convert_work.inventory_id(body, []))
         before = self.thread()
         self.assertIsNone(before["seal_event"])
         self.assertEqual(before["item"]["rev"], 2)
@@ -126,7 +118,7 @@ class ScopeRevisionTest(unittest.TestCase):
         after = self.thread()
         self.assertEqual(after["item"]["rev"], 2)
         self.assertEqual(after["item"]["scope"], "Accepted scope")
-        self.assertEqual(len(after["events"]), 2)
+        self.assertEqual(len(after["events"]), 1)
 
     def test_directly_sealed_host_archive_accepts_scope_append(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))

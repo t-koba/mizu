@@ -6,8 +6,8 @@ import work_view
 from mizu.fs import canonical
 
 
-def append_sealed_waiter(store, item, wait, *, holder):
-    """Append one host-authored, directly sealed blocked waiter chain."""
+def append_archival_waiter(store, item, wait, *, holder, sealed=True):
+    """Append one host-authored, blocked waiter chain, optionally stopping before its seal."""
     bodies = [
         {"kind": "item", "item": item, "rev": 1, "status": "open", "title": "Example"},
         {"kind": "transition", "item": item, "rev": 2, "status": "blocked",
@@ -22,6 +22,8 @@ def append_sealed_waiter(store, item, wait, *, holder):
         store.append("work", body, "host", refs=refs, id=event_id)
         events.append({"id": event_id, "body": body, "refs": refs})
 
+    if not sealed:
+        return events[-1]["id"]
     manifest = work_view.chain_manifest(events)
     seal_id = work_view.chain_seal_id(item, manifest["count"], manifest["digest"])
     seal = {"kind": "transition", "item": item, "rev": 2, "title": "Example",

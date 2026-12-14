@@ -7,8 +7,8 @@ import json
 
 from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
-    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_message_id, chain_message_id_v3,
-    inventory_version, legacy_chain_message_id,
+    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_event_version,
+    is_inventory,
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
@@ -201,10 +201,9 @@ def _activation_writes(event, schema, *, seed_event=None):
         raise ConversionError("catalog work request is not canonical JSON") from exc
     if len(raw) > MAX_REQUEST_BYTES:
         raise ConversionError("catalog work request exceeds the activation size bound")
-    if inventory_version(body, event["id"], event["refs"]):
+    if is_inventory(body, event["id"], event["refs"]):
         raise ConversionError("conversion inventory cannot seed live work")
-    if any(event["id"] == archived_id(body["item"], body["rev"], body["kind"])
-           for archived_id in (chain_message_id, chain_message_id_v3, legacy_chain_message_id)):
+    if chain_event_version(body["item"], rev, body["kind"], event["id"]):
         raise ConversionError("archival event id cannot activate live work")
     encoded = base64.b64encode(raw).decode("ascii")
     total = (len(encoded) + CHUNK_CHARS - 1) // CHUNK_CHARS if encoded else 1
@@ -240,7 +239,7 @@ def _activation_generations(events):
     """Derive the seed and generation boundaries from a validated replay."""
     seed_row, seed_body = events[0]
     seed = seed_row["id"]
-    if inventory_version(seed_body, seed, seed_row["refs"]):
+    if is_inventory(seed_body, seed, seed_row["refs"]):
         raise ConversionError("conversion inventory cannot seed a catalog candidate")
     if (seed_body["kind"], seed_body["rev"]) != ("item", 1):
         raise ConversionError("catalog requires a revision-1 work seed")

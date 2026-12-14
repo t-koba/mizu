@@ -623,9 +623,47 @@ record is omitted, never guessed. Store bookkeeping without a declared field
 (timestamps and actor) is not renamed or dropped from the store; a completion
 carries a canonical `proof` digest of its verified completion-evidence subset,
 not the proof objects themselves. Every body is validated against the declaration before the
-first append. Message ids are the first 32 hex characters of SHA-256 over
-compact JSON `[tag, item id, revision, kind]` with a tag distinct from
-inventory mode, so a retry with unchanged records is idempotent.
+first append.
+
+**Conversion identities.** Use the first 32 lowercase hex digits of SHA-256
+of the indicated JSON array. Compact JSON uses UTF-8, no ASCII escaping of
+non-ASCII characters, separators `,` and `:` without spaces, and **no trailing
+newline**. Canonical JSON uses the same encoding with sorted object keys,
+finite numbers only and **one final LF byte included in the hash**.
+`item` is the `wi_<32hex>` string, `rev` the integer revision, `status` the
+inventory status string and `kind` one of `item`, `transition`, `wait` or
+`completion`.
+
+| Message | Hash input | Encoding |
+| --- | --- | --- |
+| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact |
+| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact |
+| Current inventory | `["work-item-conversion-v2", body, refs]` | canonical |
+| New chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact |
+| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact |
+
+Before install, rewrite retired data externally from authoritative source
+records. A v1 inventory row lacked candidate bindings; use the full declared
+`item` body and the superseded candidate ids in descending queue sequence as
+`refs`. A v1 chain lacked a seal; emit predecessor-linked events with source
+`created_at` on the seed only and a matching `chain-seal-v1` manifest. The seal tag
+is not retired: `count` and `digest` are the manifest’s integer event count
+and SHA-256 hex digest of the canonical payload. Manifest versions are
+independent of id tags. Version 1 hashes the ordered array of `{id, body,
+refs}` events. With reopen markers, version 2 hashes an object with that
+`events` array and `reopens`. For a terminal record without a retirement
+sidecar, version 3 hashes an object with `events`, `reopens` if nonempty,
+and `native_digest` (SHA-256 hex of the complete canonical terminal record).
+The manifest carries `version`, `count`, `last` (final event id), `digest`
+and any `reopens` or `native_digest`. The seal is a `transition`
+referencing the last event, with `reason="chain-seal-v1"` and the manifest
+as canonical JSON text **without** its final LF in `body`. Earlier sealed
+generations use the same event preimage with the `v2`, `v3` or `v4`
+tag suffix. Recompute dependent references and seals, not just ids. Do not
+edit ledger JSON or hand-write queue messages. Replay rejects retired ids as
+`retired work-item-conversion-v1 inventory id` or
+`retired work-item-chain-conversion-v1 chain id`, never as live or fallback
+history. There is no in-product v1 migration.
 
 Chain mode reads only pinned regular files under a fixed bound (128 KiB for the
 creation and retirement files, 128 KiB plus the resolution allowance for

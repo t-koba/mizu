@@ -397,8 +397,7 @@ manifest; an unsealed prefix leaves the previous complete
 view in use, or fails closed when no prior view exists. A seal verifies the
 converted manifest and links, not lifecycle completeness: replay the full
 sealed/live chain before ranking it against archival views, and refuse invalid
-live history even when inventory is newer. Invalid v1 archival chains are excluded; use another valid complete
-candidate or refuse if none remains. Native ordinary-id threads must
+live history even when inventory is newer. Native ordinary-id threads must
 form a linear chain from the seed; after conversion, live descendants continue
 from the final converted event. Forks, disconnected rows, malformed refs and
 interleaving with an incomplete generation fail closed.
@@ -425,9 +424,9 @@ the CLI's ``--item`` mode exposes this proof without scanning global history.
 ``project(messages)`` replays kernel rows in queue order. In lifecycle chains,
 ``item`` seeds revision 1 and a ``transition`` advances exactly one revision
 and replaces the declared field set. A host v2 inventory projection whose id
-binds its body and refs is a separate fallback. Legacy v1 inventory rows are
-archival only; re-run inventory conversion once to make those items replayable
-as inventory. An archival ``wait`` companion is valid only for ``blocked``
+binds its body and refs is a separate fallback. Retired v1 inventory and
+chain ids fail replay even when another complete candidate exists.
+An archival ``wait`` companion is valid only for ``blocked``
 or ``doing`` state and appears at most once per revision. Archival blocked seeds
 and transitions require a same-revision wait companion before any later event
 or end of thread; a doing wait is optional. Live blocked transitions carry the
@@ -485,10 +484,10 @@ against a trusted retained snapshot lookup for that exact snapshot id and
 matching code digest; malformed or noncanonical objects, wrong digests or
 revisions, missing or mismatched lookups, and out-of-rule bindings fail closed.
 A completion bundle that carries delivery data must agree with the binding
-represented by its transition; legacy completions whose transitions have no new
+represented by its transition; archival completions whose transitions have no new
 fields stay replayable. A same-status ``doing`` transition with a represented
 binding change is effective, while a represented identical binding with no other
-state change is refused; legacy doing-to-doing histories remain replayable
+state change is refused; archival doing-to-doing histories remain replayable
 because their bindings are unrepresented, and doing wait updates stay separate
 overlay events. The seed's ``origin``
 is carried forward, and declared
@@ -550,7 +549,7 @@ from convert_work import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,
-    chain_seal_id, declaration, declared, delivery_field, queue_scope_digest, integer, inventory_version,
+    chain_seal_id, declaration, declared, delivery_field, queue_scope_digest, integer, is_inventory,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
@@ -1171,7 +1170,7 @@ def checked_seal(row: dict, body: dict) -> dict:
                     or event_rev <= previous_rev or challenged_rev != event_rev - 1
                     or type(challenged_rev) is not int or not isinstance(challenger, str)
                     or not IDENTIFIER.fullmatch(challenger) or not is_digest(reason_digest)
-                    or chain_event_version(body["item"], event_rev, "transition", identifier) < 2
+                    or not chain_event_version(body["item"], event_rev, "transition", identifier)
                     or identifier in seen):
                 raise ConversionError("malformed chain-seal reopen values")
             previous_rev = event_rev
@@ -1857,8 +1856,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     return current
 
 
-def prior_complete_view(legacy: list[tuple[dict, dict]],
-                        inventories: list[tuple[dict, dict]],
+def prior_complete_view(inventories: list[tuple[dict, dict]],
                         schema: dict, inventory_ids: set[str],
                         sealed: list[tuple[dict, dict]] | None = None,
                         reopen_markers: dict[str, dict] | None = None, *,
@@ -1875,7 +1873,6 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
     target's exact state without rescanning history per claim.
     """
     candidates = []
-    archival_error = None
     terminal_union: dict[tuple, int] = {}
     timeline_events: list = []
 
@@ -1886,26 +1883,6 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
             previous = terminal_union.get(key)
             terminal_union[key] = proven if previous is None else min(previous, proven)
 
-    def merge_timeline(timeline: list, source: str, rank: int,
-                       effective: str | None = None) -> None:
-        for rev, state, digest, seq in timeline:
-            proven = max(seq, sealed_at) if effective == "sealed" else seq
-            timeline_events.append((proven, seq, source, rank, rev, state, digest))
-
-    chain = legacy if any(body["kind"] == "item" for _, body in legacy) else []
-    if chain:
-        proofs: list = []
-        timeline: list = []
-        try:
-            view = replay_item(chain, schema, inventory_ids, terminal_proofs=proofs,
-                               state_timeline=timeline, snapshot_lookup=snapshot_lookup)
-        except ConversionError as exc:
-            archival_error = exc
-        else:
-            index_state_events(state_events, chain)
-            merge(proofs)
-            merge_timeline(timeline, "legacy", 1)
-            candidates.append((view["rev"], 1, chain[-1][0]["seq"], view, chain))
     # Each already-validated inventory row is an immutable rank-0 candidate.
     index_state_events(state_events, inventories)
     for inv_row, inv_body in inventories:
@@ -1913,7 +1890,7 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
         digest = terminal_digest_of(inv_body) if state in TERMINAL else None
         if digest is not None:
             merge([(inv_body["rev"], state, digest, inv_row["seq"])])
-        timeline_events.append((inv_row["seq"], inv_row["seq"], inv_row["id"], 0,
+        timeline_events.append((inv_row["seq"], inv_row["seq"], 0,
                                 inv_body["rev"], state, digest))
     snapshot = max(inventories,
                    key=lambda value: (value[1]["rev"], value[0]["seq"]),
@@ -1930,13 +1907,14 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
                            terminal_proofs=proofs, state_timeline=sealed_timeline)
         index_state_events(state_events, sealed)
         merge(proofs, "sealed")
-        merge_timeline(sealed_timeline, "sealed", 2, "sealed")
-        candidates.append((view["rev"], 2, sealed[-1][0]["seq"], view, sealed))
+        for rev, state, digest, seq in sealed_timeline:
+            timeline_events.append((max(seq, sealed_at), seq, 1, rev, state, digest))
+        candidates.append((view["rev"], 1, sealed[-1][0]["seq"], view, sealed))
     if candidates:
         _, _, _, view, events = max(candidates, key=lambda candidate: candidate[:3])
         winner = None
         winning_timeline = []
-        for proven, seq, source, rank, rev, state, digest in sorted(
+        for proven, seq, rank, rev, state, digest in sorted(
                 timeline_events, key=lambda value: (value[0], value[1])):
             # A terminal transition is provisional until its immediate
             # completion receipt; it cannot become the selected state yet.
@@ -1951,8 +1929,6 @@ def prior_complete_view(legacy: list[tuple[dict, dict]],
             if not winning_timeline or winning_timeline[-1][2:] != selected_state:
                 winning_timeline.append((proven, seq, *selected_state))
         return view, dict(terminal_union), winning_timeline, events
-    if archival_error is not None:
-        raise archival_error
     return None
 
 
@@ -2048,7 +2024,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
     seen: set[str] = set()
     sealed_events: dict[str, dict[int, list[tuple[dict, dict]]]] = {}
     seals: dict[str, list[tuple[dict, dict, dict]]] = {}
-    legacy_events: dict[str, list[tuple[dict, dict]]] = {}
     inventories: dict[str, list[tuple[dict, dict]]] = {}
     sealed_versions: dict[str, int] = {}
     other_archives: set[str] = set()
@@ -2064,25 +2039,16 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         item, rev, kind = body["item"], body["rev"], body["kind"]
         all_items.setdefault(item, []).append((row, body))
         version = chain_event_version(item, rev, kind, message_id)
-        if version >= 2:
+        if version:
             sealed_events.setdefault(item, {}).setdefault(version, []).append((row, body))
             sealed_versions[message_id] = version
-        elif version == 1:
-            legacy_events.setdefault(item, []).append((row, body))
-            other_archives.add(message_id)
         elif (kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON
               and not work_open_requests.is_request_transition(row, body)):
             seals.setdefault(item, []).append((row, body, checked_seal(row, body)))
             other_archives.add(message_id)
-        else:
-            version = inventory_version(body, message_id, row.get("refs"))
-            if not version:
-                continue
+        elif is_inventory(body, message_id, row.get("refs")):
             inventory_ids.add(message_id)
-            # A removed standalone v1 successor could expire while an
-            # older v1 projection survives, so v1 is never a fallback.
-            if version == 2:
-                inventories.setdefault(item, []).append((row, body))
+            inventories.setdefault(item, []).append((row, body))
 
     non_live_ids = non_live_message_ids(sealed_versions, other_archives, inventory_ids)
 
@@ -2171,7 +2137,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         live_rows = [(row, body) for row, body in item_rows
                      if body["kind"] in EVENT_KINDS
                      and row["id"] not in non_live_ids]
-        legacy = legacy_events.get(item, [])
         inventory = inventories.get(item, [])
         if complete:
             latest, markers, events, version = max(
@@ -2197,7 +2162,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             candidate_ids.update(row["id"] for row, _ in live_rows)
             candidate = [(row, body) for row, body in item_rows
                          if row["id"] in candidate_ids]
-            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+            selected = prior_complete_view(inventory, schema, inventory_ids,
                                            candidate, markers, sealed_at=seal_row["seq"],
                                            verify_resolution=verify_resolution,
                                            message_lookup=message_lookup,
@@ -2207,25 +2172,15 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             if (not live_rows and selected[3]
                     and selected[3][-1][0]["id"] == latest[2]["last"]):
                 selected_seals[item] = seal_row["id"]
-        elif versions:
-            if live_rows:
-                raise ConversionError("live work events require a complete sealed converted chain")
-            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
-                                           snapshot_lookup=snapshot_lookup,
-                                           state_events=state_events)
-            if selected is None:
-                raise ConversionError("converted work chain has no complete seal or legacy view")
-        elif legacy or inventory:
+        elif versions or inventory:
             if live_rows:
                 raise ConversionError("live work events require a sealed converted chain")
-            selected = prior_complete_view(legacy, inventory, schema, inventory_ids,
+            selected = prior_complete_view(inventory, schema, inventory_ids,
                                            snapshot_lookup=snapshot_lookup,
                                            state_events=state_events)
             if selected is None:
-                raise ConversionError("work history has no complete v1 or inventory view")
+                raise ConversionError("converted work chain has no complete seal or inventory view")
         elif live_rows:
-            if any(row["id"] in inventory_ids for row, _ in item_rows):
-                raise ConversionError("live work events require a sealed converted chain")
             validate_native_events(live_rows)
             proofs: list = []
             timeline: list = []
@@ -2383,7 +2338,7 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
             refs = live.get("refs")
             if not isinstance(refs, list) or tomb_id not in refs:
                 continue
-            if inventory_version(live["body"], live["id"], refs) == 2:
+            if is_inventory(live["body"], live["id"], refs):
                 superseded = True
                 break
         if not superseded:

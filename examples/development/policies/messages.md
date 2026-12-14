@@ -198,7 +198,7 @@ evidenced `mizu:wait-resolution-v1` transition reopens a blocked item without
 releasing its holder. A worker cannot transition an open item held by another
 principal. Live wait overlays cannot change the holder, and completion metadata
 cannot claim one. These checks apply to authenticated live worker rows;
-host-authored deterministic inventory/v1/v2 messages and chain seals remain
+host-authored inventory projections, converted events and chain seals remain
 archival conversion evidence, never live descendants, with their recorded
 holder kept as data.
 The deterministic conversion seal is a userland metadata message encoded with
@@ -317,16 +317,12 @@ event for each later message. The only additional ref is the fact ref for a
 live outside-fact resolution. Never link a live event to the seal. This forms a
 single linear descendant chain; a fork, unlinked same-item event, duplicate seed
 or event interleaved with a conversion generation makes replay fail closed.
-Deterministic inventory/v1 rows remain archival, not live descendants.
-An inventory row is already a complete current-state projection, so its `rev`
-may be greater than one. Replay loads it as a fallback view rather than a
-lifecycle seed at `rev = 1`. When an incomplete v2 generation needs a prior view,
-replay chooses the complete candidate with the greatest `rev` among the sealed v2
-chain, valid v1 chain and inventory; complete chains win ties over inventory,
-and v2 wins ties over v1 to preserve linked history. Replay the full lifecycle
-before ranking: invalid sealed/live history refuses even against newer
-inventory, while an invalid archival v1 chain is excluded; use another valid
-complete candidate or refuse if none remains.
+Retired v1 inventory and chain ids fail replay even with a complete fallback.
+A v2 inventory row is a complete current-state projection, not a lifecycle
+seed, so its `rev` may exceed one. Replay the full lifecycle before ranking:
+invalid sealed/live history refuses even against newer inventory. Choose the
+highest revision among inventory and the latest sealed chain including live
+extensions; the chain wins ties. An incomplete generation alone cannot win.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
@@ -377,14 +373,12 @@ messages for other items do not enter the proof, before or after delivery.
 An indexed tombstone for this item makes replay unknown unless a later live
 v2 inventory projection explicitly references it and supersedes that archived
 candidate. A v2 inventory projection references the exact ids of older
-host-authored v1/v2 inventory projections and v1/v2 archival chain events or
+host-authored v2 inventory projections and v2–v5 archival chain events or
 seals that replay could select. Its removal tombstone stays visible while any
 referenced candidate identity survives, so an older complete chain cannot
-reappear after the bridge
-ages out. If the refs bound cannot cover every candidate, conversion refuses
-before appending. Standalone v1 inventory records are archival only; re-run
-inventory conversion once on existing projects that rely on them. If a
-retained historical removal has no recoverable item key, the query refuses
+reappear after the bridge ages out. If the refs bound cannot cover every
+candidate, conversion refuses before appending. If a retained historical
+removal has no recoverable item key, the query refuses
 rather than claiming a complete thread. The `message` projection gives the complete `body`
 and `refs` of a visible message, including list-valued fields, and creates no
 delivery fact.

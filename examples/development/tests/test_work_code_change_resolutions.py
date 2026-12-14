@@ -14,7 +14,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_code_change_resolutions import build_code_change_resolution
-    from work_resolution_fixtures import append_sealed_waiter
+    from work_resolution_fixtures import append_archival_waiter
     from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -315,7 +315,7 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
             self.build(snapshot_lookup=lookup)
 
     def test_directly_sealed_non_worker_holder_refuses_before_snapshot_lookup(self):
-        append_sealed_waiter(self.store, WAITER, code_change_wait(DIGEST_OLD),
+        append_archival_waiter(self.store, WAITER, code_change_wait(DIGEST_OLD),
                              holder="role:auditor")
         calls = []
 
@@ -334,25 +334,6 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
         self.waiting(WAITER, {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
         lookup = self.snapshot_lookup({CURRENT_ID: self.binding()})
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):
-            self.build(snapshot_lookup=lookup)
-
-    def test_unsealed_archival_waiter_refuses(self):
-        import convert_work
-        bodies = [
-            {"kind": "item", "item": WAITER, "rev": 1, "status": "open", "title": "Example"},
-            {"kind": "transition", "item": WAITER, "rev": 2, "status": "blocked",
-             "title": "Example", "holder": WORKER, "reason": "Wait"},
-            {"kind": "wait", "item": WAITER, "rev": 2, "status": "blocked",
-             "title": "Example", "body": json.dumps(code_change_wait(DIGEST_OLD))},
-        ]
-        events = []
-        for body in bodies:
-            links = [] if not events else [events[-1]["id"]]
-            event_id = convert_work.legacy_chain_message_id(body["item"], body["rev"], body["kind"])
-            self.store.append("work", body, "host", refs=links, id=event_id)
-            events.append({"id": event_id})
-        lookup = self.snapshot_lookup({CURRENT_ID: self.binding()})
-        with self.assertRaisesRegex(ConversionError, "unsealed archival work view"):
             self.build(snapshot_lookup=lookup)
 
 

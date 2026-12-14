@@ -26,9 +26,8 @@ and archival chain events/seals that replay could select. The new projection
 references these candidates in descending queue sequence, within the queue's
 intrinsic refs bound. Its v2 id is the first 32 hex characters of SHA-256 over
 canonical JSON ``[tag, body, refs]``. An existing current projection that
-already covers all other candidates is reused. Re-run
-inventory conversion once for projects with only v1 inventory projections;
-those rows alone no longer provide a replay view.
+already covers all other candidates is reused. Retired v1 inventory and chain
+identities are rejected; see docs/operations.md for the external rewrite.
 
 Only keys declared in ``queues.toml`` ``[queues.work.schema]`` are emitted. The
 inventory exposes bounded ``description_preview``, ``scope_preview`` and
@@ -67,7 +66,7 @@ and canonical source records. Ids
 are SHA-256 over compact JSON ``[chain tag, item id, revision, kind]`` (first
 32 hex characters). All new chains use the v5 tag because the seed alone
 carries the source ``created_at``. This preserves the retry fingerprints of
-v1–v4 events. The declared ``smoke_refs`` list on item and
+v2–v4 events. The declared ``smoke_refs`` list on item and
 transition events and inside canonical wait payloads preserves live retention
 pins. Each event after the seed directly references its predecessor, making
 transitions, waits and completions discoverable with ``message_refs``. The
@@ -389,28 +388,23 @@ def _identity(tag: str, item: str, rev: object, kind: object) -> str:
     return hashlib.sha256(seed).hexdigest()[:32]
 
 
-def legacy_inventory_id(item: str, rev: int, status: str) -> str:
-    return _identity("work-item-conversion-v1", item, rev, status)
-
-
 def inventory_id(body: dict, refs: list[str]) -> str:
     return hashlib.sha256(canonical([INVENTORY_TAG, body, refs])).hexdigest()[:32]
 
 
-def inventory_version(body: dict, identifier: str, refs: object) -> int:
+def is_inventory(body: dict, identifier: str, refs: object) -> bool:
     """Identify an inventory envelope independently of its author."""
     item, rev, status = body.get("item"), body.get("rev"), body.get("status")
     if (body.get("kind") != "item" or not isinstance(item, str) or not ITEM_ID.fullmatch(item)
             or type(rev) is not int or not 1 <= rev <= MAX_REVISIONS
-            or not isinstance(status, str) or status not in STATUSES
-            or not isinstance(body.get("title"), str) or not isinstance(refs, list) or len(refs) > MAX_REFS
+            or not isinstance(status, str) or status not in STATUSES):
+        return False
+    if identifier == _identity("work-item-conversion-v1", item, rev, status):
+        raise ConversionError("retired work-item-conversion-v1 inventory id")
+    if (not isinstance(body.get("title"), str) or not isinstance(refs, list) or len(refs) > MAX_REFS
             or any(not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
-        return 0
-    if identifier == inventory_id(body, refs):
-        return 2
-    if not refs and identifier == legacy_inventory_id(item, rev, status):
-        return 1
-    return 0
+        return False
+    return identifier == inventory_id(body, refs)
 
 
 def chain_message_id(item: str, rev: int, kind: str) -> str:
@@ -432,17 +426,14 @@ def chain_message_id_v5(item: str, rev: int, kind: str) -> str:
     return _identity(CREATED_CHAIN_TAG, item, rev, kind)
 
 
-def legacy_chain_message_id(item: str, rev: int, kind: str) -> str:
-    return _identity("work-item-chain-conversion-v1", item, rev, kind)
-
-
 def chain_event_version(item: str, rev: int, kind: str, identifier: str) -> int:
     """Classify deterministic chain events independently of their author."""
     if kind in CHAIN_EVENT_KINDS:
-        versions = (legacy_chain_message_id, chain_message_id, chain_message_id_v3,
-                    chain_message_id_v4, chain_message_id_v5)
-        for version in range(len(versions), 0, -1):
-            if identifier == versions[version - 1](item, rev, kind):
+        if identifier == _identity("work-item-chain-conversion-v1", item, rev, kind):
+            raise ConversionError("retired work-item-chain-conversion-v1 chain id")
+        for version, identify in ((5, chain_message_id_v5), (4, chain_message_id_v4),
+                                  (3, chain_message_id_v3), (2, chain_message_id)):
+            if identifier == identify(item, rev, kind):
                 return version
     return 0
 
@@ -519,10 +510,9 @@ def _archival_chain_candidate(body: dict, identifier: str) -> bool:
     item, rev, kind = body.get("item"), body.get("rev"), body.get("kind")
     if not isinstance(item, str) or ITEM_ID.fullmatch(item) is None:
         return False
-    if kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON:
-        return True
-    return (isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
-            and chain_event_version(item, rev, kind, identifier) > 0)
+    return ((isinstance(kind, str) and type(rev) is int and 1 <= rev <= MAX_REVISIONS
+             and chain_event_version(item, rev, kind, identifier) > 0)
+            or (kind == "transition" and body.get("reason") == CHAIN_SEAL_REASON))
 
 
 def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
@@ -557,7 +547,7 @@ def inventory_candidates(store: QueueStore, item: str) -> dict[str, dict]:
                 raise ConversionError("invalid inventory query body")
             last_seq = seq
             seen.add(identifier)
-            if (inventory_version(body, identifier, refs)
+            if (is_inventory(body, identifier, refs)
                     or _archival_chain_candidate(body, identifier)):
                 candidates[identifier] = envelope
                 # One current projection can cover MAX_REFS other rows.

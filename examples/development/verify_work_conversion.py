@@ -287,9 +287,9 @@ def retained_work(store, schema, pages, snapshot_lookup):
             raise ConversionError("unprojected retained work item " + item)
         if row["author"] == "host":
             version = chain_event_version(item, body["rev"], body["kind"], row["id"])
-            if version >= 2:
+            if version:
                 tails[item, version] = row["id"]
-            elif not version and body.get("reason") == CHAIN_SEAL_REASON:
+            elif body.get("reason") == CHAIN_SEAL_REASON:
                 sealed.update(row["refs"])
     if not sealed.issuperset(tails.values()):
         raise ConversionError("unsealed retained work generation")

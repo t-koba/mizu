@@ -61,18 +61,6 @@ def chain_id(item, rev, kind):
     return hashlib.sha256(seed).hexdigest()[:32]
 
 
-def legacy_chain_id(item, rev, kind):
-    seed = json.dumps(["work-item-chain-conversion-v1", item, rev, kind],
-                      separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return hashlib.sha256(seed).hexdigest()[:32]
-
-
-def legacy_inventory_id(item, rev, status):
-    seed = json.dumps(["work-item-conversion-v1", item, rev, status],
-                      separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return hashlib.sha256(seed).hexdigest()[:32]
-
-
 def expected_id(body, refs):
     return hashlib.sha256(canonical(["work-item-conversion-v2", body, refs])).hexdigest()[:32]
 
@@ -185,8 +173,8 @@ class WorkConversion(Fixture):
         queue = self.project.kernel_queues
         body = {"kind": "item", "item": item, "rev": 1,
                 "title": "Open item", "status": "open", "body": "Open description"}
-        legacy = legacy_inventory_id(item, 1, "open")
-        queue.append("work", body, "host", id=legacy)
+        prior = expected_id(body, [])
+        queue.append("work", body, "host", id=prior)
         first = self.convert_in_process()
         self.assertEqual(first.returncode, 0, first.stderr)
         before = self.messages_in_process()
@@ -195,9 +183,9 @@ class WorkConversion(Fixture):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.messages_in_process(), before)
         self.assertEqual([(r["id"], r["refs"]) for r in before],
-                         [(legacy, []), (expected_id(
-                             {**body, "created_at": self.store.get(item)["created_at"]}, [legacy]),
-                             [legacy])])
+                         [(prior, []), (expected_id(
+                             {**body, "created_at": self.store.get(item)["created_at"]}, [prior]),
+                             [prior])])
 
         # A later source revision creates a new projection which links the
         # older snapshots; the exact evidence is stable on retry.
@@ -208,7 +196,7 @@ class WorkConversion(Fixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(delivery.rglob("*.json")), delivered)
         planned = json.loads(result.stdout)
-        refs = [before[-1]["id"], legacy]
+        refs = [before[-1]["id"], prior]
         self.assertEqual(planned["refs"], refs)
         self.assertEqual(planned["body"]["status"], "doing")
         self.assertEqual(planned["body"]["rev"], 2)
@@ -966,10 +954,6 @@ class WorkConversion(Fixture):
             self.assertEqual(len({row["id"] for row in rows}), len(rows))
             if body.get("reason") != "chain-seal-v1":
                 self.assertEqual(row["id"], chain_id(body["item"], body["rev"], body["kind"]))
-                self.assertNotEqual(row["id"], legacy_chain_id(body["item"], body["rev"],
-                                                               body["kind"]))
-            self.assertNotEqual(row["id"], legacy_inventory_id(body["item"], body["rev"],
-                                                       body["status"]))
         for index, row in enumerate(rows):
             expected_refs = [] if index == 0 else [rows[index - 1]["id"]]
             self.assertEqual(row.get("refs", []), expected_refs)
@@ -980,26 +964,16 @@ class WorkConversion(Fixture):
         self.assertEqual(self.messages_in_process(), rows)
         self.assertEqual(history_fingerprint(self.project), before_files)
 
-    def test_v5_chain_is_selected_over_immutable_inventory_and_v1_projections(self):
+    def test_v5_chain_is_selected_over_immutable_inventory(self):
         item = self.make_item("migration", "Migration", "Full description")
         inventory = self.convert_in_process()
         self.assertEqual(inventory.returncode, 0, inventory.stderr)
-        planned = load_script().chain_plan(self.project.root, item, SCHEMA)[1]
-        seed_body = {key: value for key, value in planned[0]["body"].items()
-                     if key != "created_at"}
-        legacy_id = legacy_chain_id(item, 1, "item")
-        legacy = self.cli_json("queue", "sample", "write", "work", "--body",
-                               json.dumps(seed_body, ensure_ascii=False), "--id", legacy_id,
-                               "--host")
-        self.assertEqual(legacy["id"], legacy_id)
-
+        before = self.messages_in_process()
         converted = self.convert_chain_in_process(item)
         self.assertEqual(converted.returncode, 0, converted.stderr)
         rows = self.messages_in_process()
-        self.assertEqual(len(rows), 4)  # inventory, prior v1 chain seed, v5 seed and seal
-        retained = next(row for row in rows if row["id"] == legacy_id)
-        self.assertEqual(retained["body"], seed_body)
-        self.assertEqual(retained.get("refs", []), [])
+        self.assertEqual(len(rows), 3)  # inventory, v5 seed and seal
+        self.assertEqual(rows[:1], before)
 
         viewed = self.view_in_process()
         self.assertEqual(viewed.returncode, 0, viewed.stderr)

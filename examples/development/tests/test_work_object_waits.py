@@ -16,12 +16,11 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT),
                                 str(Path(__file__).resolve().parent),
                                 *sys.path]):
-    import convert_work
     from work_completion_evidence import VERIFIED_SNAPSHOT
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
-    from work_resolution_fixtures import append_sealed_waiter
+    from work_resolution_fixtures import append_archival_waiter
     import work_lineage
     import work_view
 
@@ -99,25 +98,6 @@ class _WorkQueueCase(unittest.TestCase):
                                     id=work_lineage.edge_id(item, source_event, target))
             self.lineage_appended.append(row)
         return source_event, target_event
-
-    def archived_waiting(self, item, wait, *, sealed=False, holder=WORKER):
-        if sealed:
-            return append_sealed_waiter(self.store, item, wait, holder=holder)
-        bodies = [
-            {"kind": "item", "item": item, "rev": 1, "status": "open", "title": "Example"},
-            {"kind": "transition", "item": item, "rev": 2, "status": "blocked",
-             "title": "Example", "holder": holder, "reason": "Wait"},
-            {"kind": "wait", "item": item, "rev": 2, "status": "blocked",
-             "title": "Example", "body": json.dumps(wait)},
-        ]
-        events = []
-        for body in bodies:
-            links = [] if not events else [events[-1]["id"]]
-            event_id = convert_work.legacy_chain_message_id(item, body["rev"], body["kind"])
-            self.store.append("work", body, "host", refs=links, id=event_id)
-            events.append({"id": event_id})
-        return events[-1]["id"]
-
 
 
 class ObjectWaitRegistrationTests(_WorkQueueCase):
@@ -395,24 +375,8 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         self.close(A, "dropped")
         self.assert_resolution_replays(state="dropped")
 
-    def test_unsealed_archival_waiter_refuses_plan_and_stays_replayable(self):
-        wait_id = self.archived_waiting(WAITER, object_wait(A))
-        self.close(A, "dropped")
-        before = work_view.project_thread(self.query, WAITER, SCHEMA)
-        self.assertIsNone(before["seal_event"])
-        self.assertEqual(before["events"][-1][0]["id"], wait_id)
-        self.reads.clear()
-
-        with self.assertRaisesRegex(ConversionError, "unsealed archival work view"):
-            self.build()
-        self.assert_reads(WAITER)
-        after = work_view.project_thread(self.query, WAITER, SCHEMA)
-        self.assertEqual((after["item"]["status"], after["item"]["rev"]), ("blocked", 2))
-        self.assertEqual(after["events"][-1][0]["id"], wait_id)
-        self.assertEqual(len(after["events"]), 3)
-
     def test_directly_sealed_archival_waiter_resolution_replays(self):
-        self.archived_waiting(WAITER, object_wait(A), sealed=True)
+        append_archival_waiter(self.store, WAITER, object_wait(A), holder=WORKER)
         self.close(A, "dropped")
         before = work_view.project_thread(self.query, WAITER, SCHEMA)
         self.assertIsNotNone(before["seal_event"])
@@ -420,7 +384,7 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         self.assert_resolution_replays(state="dropped")
 
     def test_directly_sealed_non_worker_archival_waiter_refuses_plan(self):
-        self.archived_waiting(WAITER, object_wait(A), sealed=True, holder="role:auditor")
+        append_archival_waiter(self.store, WAITER, object_wait(A), holder="role:auditor")
         self.close(A, "dropped")
         before = work_view.project_thread(self.query, WAITER, SCHEMA)
         self.assertIsNotNone(before["seal_event"])
