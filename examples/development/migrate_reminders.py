@@ -30,7 +30,7 @@ from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import PREVIEW_BYTES, canonical, digest, lock, safe_read, write_json  # noqa: E402
 from mizu.kernel.queues import QueueField, _instant  # noqa: E402
-from work_receipts import require_wake  # noqa: E402
+from mizu_development.notices import require_wake  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.smoke_refs import validate_refs  # noqa: E402
 from mizu.work_items import _directory  # noqa: E402
