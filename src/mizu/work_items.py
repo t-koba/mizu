@@ -87,7 +87,7 @@ def _history_decl(queues):
 
 
 @contextlib.contextmanager
-def _queue_read_stable(root: Path):
+def _queue_read_stable(root: Path, *, blocking=True):
     """Hold the queue lock shared across one read-only history view.
 
     Writers hold the same file exclusively for the whole append/recover
@@ -102,7 +102,7 @@ def _queue_read_stable(root: Path):
     path = root / "locks" / "queues.lock"
     # Replaying an object proof may follow another chain inside the writer.
     if not can_reuse_lock(path) and _present(path):
-        with shared_lock(path, create=False):
+        with shared_lock(path, create=False, blocking=blocking):
             yield
     else:
         yield
@@ -324,7 +324,7 @@ class WorkItems:
                  record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  wait_settings=dict,
-                 ci_wait_settings=None, ci_request_roles=None,
+                 ci_wait_settings=None, ci_request_roles=None, roles=None,
                  publication_evidence: PublicationEvidence | None = None,
                  completion_evidence: completion.CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
@@ -334,6 +334,7 @@ class WorkItems:
         self.ci_request_roles = ci_request_roles
         self.vcs = vcs or {}
         self.queues = queues or {}
+        self.roles = roles if roles is not None else {}
         #: Declared publisher record kinds (publication results of CI waits).
         self.record_kinds = record_kinds or {}
         self.publication_evidence = (publication_evidence if publication_evidence is not None

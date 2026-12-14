@@ -4,7 +4,7 @@ from __future__ import annotations
 from mizu.errors import Denied
 from mizu.protocol import operation_allowed
 
-from . import open_pages, work_rows
+from . import open_pages, queue_reply_waits, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -53,9 +53,16 @@ def create(context, args: dict) -> dict:
 
 def transition(context, args: dict) -> dict:
     store = context.project.work_items
+    wait = args.get("wait")
+    if isinstance(wait, dict) and wait.get("kind") == queue_reply_waits.KIND:
+        # A unit can have narrower grants than the configured project role.
+        queue_reply_waits.require_receiver(context.role)
+        name = wait.get("queue")
+        if not isinstance(name, str) or context.config.queues.get(name) != store.queues.get(name):
+            raise Denied("Queue-reply declaration changed")
     completed = store.transition(
         args["id"], expected_rev=args["expected_rev"], status=args["status"],
-        actor=context.role.name, reason=args.get("reason"), wait=args.get("wait"),
+        actor=context.role.name, reason=args.get("reason"), wait=wait,
         evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
         scope=args.get("scope"), smoke_refs=args.get("smoke_refs"))
     return work_rows.with_request_state(completed, store, getattr(context, "config", None))

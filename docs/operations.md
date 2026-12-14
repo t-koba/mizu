@@ -772,7 +772,12 @@ item's status or holder.
 ### Reopen a blocked item whose wait kind was retired
 
 The product evaluates only `code_change`, `snapshot_identity`, `ci`,
-`publication_ci`, `object_resolved`, and `proposal_merged` waits on work items.
+`publication_ci`, `object_resolved`, `proposal_merged`, and blocked-only
+`queue_reply` waits on work items. A stored `queue_reply` without a host binding
+stays inert. Bound requests replay without consulting today's queue settings;
+restore lost grants to observe replies or reopen manually. A reply never
+transitions the item automatically.
+
 A blocked item whose stored wait names a removed kind (`insight_decided`,
 `dependency`, `record_closed`, or `object_resolved` on an insight or record)
 stays inert: the product never resolves it on its own. Such an item

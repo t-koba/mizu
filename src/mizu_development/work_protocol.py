@@ -14,6 +14,8 @@ NOTE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
                  "pattern": "[\\s\\S]*\\S[\\s\\S]*"}
 
 #: Work-item wait arguments; store-side normalization validates each kind.
+#: Holder-facing queue_reply takes only queue, message_id and responder; the host
+#: binds reply_target_v1 at registration and stored validation checks them.
 WORK_ITEM_WAIT_SCHEMA = obj({
     "kind": {"type": "string", "enum": list(waits.KINDS)},
     "smoke_refs": SMOKE_REFS_SCHEMA,
@@ -22,6 +24,10 @@ WORK_ITEM_WAIT_SCHEMA = obj({
     "publication_id": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
     "snapshot_id": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
     "proposal_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "queue": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$", "maxLength": 63},
+    "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+    "responder": {"type": "string", "maxLength": 68,
+                  "pattern": "^(role:[a-z][a-z0-9_-]{0,62}|operator|host)$"},
     "checks": dict(array({"type": "string", "minLength": 1, "maxLength": 256}, 64),
                    minItems=1, uniqueItems=True)}, ("kind",))
 
@@ -159,7 +165,7 @@ ITEM_TOOLS = {
                               "select the policy, and closing an item does not satisfy writer "
                               "finish verification.\n\n"
                               "Blocking can omit wait, use a subscribed snapshot change "
-                              f"({waits.TOOL_HELP}), or use a work-item or CI wait below. "
+                              f"({waits.TOOL_HELP}), or use a work-item, queue or CI wait below. "
                               "For a terminal or impossible wait, move to "
                               "open with a reason before renewing it or moving through doing to "
                               "register another; terminal completion or drop still requires its own "
@@ -190,7 +196,13 @@ ITEM_TOOLS = {
                               "with automatic VCS proposal polling and a complete host-recorded "
                               "observation matching the publication head. The wait pins both repo/ref/SHA "
                               "endpoints and wakes the holder only for an exact merge seen in a complete "
-                              "enumeration."
+                              "enumeration.\n\n"
+                              "Blocked only: {kind:queue_reply, queue, message_id, responder}. Name your "
+                              "own live due message on a role:* readable queue and another reader/writer "
+                              "(operator, host or role:name). You must be the holder with queues capability, "
+                              "prompt and wake. Only a live due direct reply there from that responder "
+                              "makes work due. Replies wake you normally; this wait neither delivers "
+                              "messages nor changes status. Reopen with a reason if the target is gone."
                               + TRANSITION_REOPEN_TEXT,
                                obj({"id": text(64), "expected_rev": {"type": "integer", "minimum": 1},
                                     "status": {"type": "string", "enum": list(lifecycle.STATUSES)},

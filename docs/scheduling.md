@@ -428,6 +428,10 @@ open work; a held blocked item is routed only to its holder. Dependency
 `recipient` keeps its existing condition semantics, not task assignment.
 Its prompt row includes the normalized `wait`, `wait_liveness` (`state`,
 `reason`, `wait_kind`), and `wait_satisfied: true` only for a due condition.
+A `queue_reply` wait is instead registered by its holder on a blocked
+transition. A live due same-queue direct reply from the named responder
+returns the item to that holder's ready work without transitioning it,
+recording delivery or disclosing bodies. Normal queue wake rules apply.
 Blocks without a wait and confidently impossible object
 targets (missing or currently withdrawn) also re-enter for writer replanning,
 with `wait_satisfied: false`. A superseded decision is pending: the stable

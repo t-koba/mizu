@@ -830,8 +830,17 @@ acceptance proof. The live workspace may have advanced independently.
 `dropped` requires a reason. A `blocked` transition may omit the wait.
 Supported waits include code-change or exact dependency-result waits, an
 object wait (`{kind:"object_resolved", subject}` with `{type:"work_item",id}`),
-or a work-item-only CI wait (`{kind:"ci", publication_id, checks}` or
-`{kind:"publication_ci", snapshot_id, checks}`). Historical blocked
+a work-item-only CI wait (`{kind:"ci", publication_id, checks}` or
+`{kind:"publication_ci", snapshot_id, checks}`), or a blocked-only
+queue-reply wait (`{kind:"queue_reply", queue, message_id, responder}`).
+A queue-reply wait needs holder equal to actor with queues capability, queues
+prompt and queue wake, a declared queue readable by `role:*` and the holder,
+another concrete responder allowed to read and write it, and an exact live due
+holder-authored target whose sequence and canonical digest are bound against ID
+reuse. It is due only on a live due same-queue direct referrer by the exact
+responder; delayed or removed replies stay pending, a retired target is
+impossible (`target_gone`), corrupt state is unknown. Replies already wake the
+author; the wait never transitions status, records delivery, or discloses bodies. Historical blocked
 records without waits, and retired object subjects in stored history,
 remain readable and are not rewritten. New object waits require validated
 `done`/`dropped` target history. They reject self/cyclic work-item edges and

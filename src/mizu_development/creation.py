@@ -69,7 +69,7 @@ def validate_seed(seed, *, imported=False) -> dict:
     if fields != SEED_FIELDS:
         raise Denied("Invalid work-item seed fields")
     if blocked:
-        waits.stored(None, seed["wait"])
+        waits.stored(None, seed["wait"], item=seed)
     if "description" in seed:
         validate_text(seed["description"], "Work-item description")
     if "scope" in seed:

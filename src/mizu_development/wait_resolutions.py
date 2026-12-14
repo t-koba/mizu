@@ -8,12 +8,12 @@ from types import MappingProxyType
 
 from mizu import object_waits
 from mizu.kernel.queues import Queue
-from mizu.prompt_sections import included
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
 from mizu.fs import DIGEST, ID, PREVIEW_BYTES, canonical, digest, now
 from mizu.snapshot import SnapshotNotDescendant
 from . import notices, published_waits, waits
+from .queue_reply_waits import receives_queues
 
 
 # Intrinsic canonical member growth, including its leading comma. The exact
@@ -56,8 +56,7 @@ def writer(role):
 
 
 def authorized(role):
-    return (writer(role) and 'queue' in role.event_wakes and 'queues' in role.capabilities
-            and 'queues' in included(role))
+    return writer(role) and receives_queues(role)
 
 
 def _digest(value):

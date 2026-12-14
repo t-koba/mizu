@@ -14,11 +14,11 @@ from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
                          MissingPublicationPrerequisite, MissingPublicationReceipt)
 from mizu.fs import canonical, digest, now
 from mizu.smoke_refs import validate_refs
-from . import published_waits
+from . import published_waits, queue_reply_waits
 
 #: All evaluated wait kinds, in tool-schema order.
 KINDS = (*published_waits.TABLE, "object_resolved", "ci",
-         "publication_ci", "proposal_merged")
+         "publication_ci", "proposal_merged", queue_reply_waits.KIND)
 TOOL_HELP = published_waits.TOOL_HELP
 
 
@@ -38,6 +38,8 @@ def evaluated(wait) -> bool:
     """Whether the product evaluates this stored wait's kind (and subject)."""
     if not isinstance(wait, dict) or wait.get("kind") not in KINDS:
         return False
+    if wait["kind"] == queue_reply_waits.KIND:
+        return queue_reply_waits.bound(wait)
     if wait["kind"] == "object_resolved":
         subject = wait.get("subject")
         return isinstance(subject, dict) and subject.get("type") == "work_item"
@@ -68,7 +70,7 @@ def split_wait(wait):
 MAX_INERT_WAIT_BYTES = 4096
 
 
-def stored(store, value) -> dict:
+def stored(store, value, *, item=None) -> dict:
     """Validate a normalized stored wait, with smoke pins reattached.
 
     ``store`` is the owning WorkItems (or None for storeless seed checks).
@@ -87,15 +89,21 @@ def stored(store, value) -> dict:
         except (TypeError, ValueError, RecursionError) as exc:
             raise Denied("Invalid stored work-item wait") from exc
         return value
-    return _normalize(store, value, stored=True, item_id=None)
+    wait = _normalize(store, value, stored=True, item_id=None)
+    if item is not None and wait["kind"] == queue_reply_waits.KIND:
+        holder = item.get("holder")
+        if (item.get("status") != "blocked" or not holder or item.get("actor") != holder
+                or wait["responder"] == f"role:{holder}"):
+            raise Denied("Invalid blocked queue-reply holder")
+    return wait
 
 
-def register(store, wait, *, item_id: str) -> dict:
+def register(store, wait, *, item_id: str, actor=None, holder=None, status=None) -> dict:
     """Register a fresh wait under the caller's locks."""
-    return _normalize(store, wait, stored=False, item_id=item_id)
+    return _normalize(store, wait, stored=False, item_id=item_id, actor=actor, holder=holder, status=status)
 
 
-def _normalize(store, wait, *, stored, item_id):
+def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=None):
     raw, pins = split_wait(wait)
     kind = raw.get("kind")
     if kind not in KINDS:
@@ -108,6 +116,11 @@ def _normalize(store, wait, *, stored, item_id):
         result = object_waits.normalize(raw)
         if not stored:
             object_waits.require_acyclic(store, item_id, result["subject"])
+    elif kind == queue_reply_waits.KIND:
+        if stored:
+            result = queue_reply_waits.stored(raw)
+        else:
+            result = queue_reply_waits.register(store, raw, actor=actor, holder=holder, status=status)
     elif store is None:
         raise Denied("Invalid stored work-item wait")
     elif kind == "proposal_merged":
@@ -198,7 +211,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if observed is not None:
                 return terminal_result(observed)
             return result("impossible", "pinned_snapshot_not_retained")
-        wait = stored(store, wait)
+        wait = stored(store, wait, item=item)
         kind = wait["kind"]
         if kind in ("ci", "publication_ci"):
             if item is None:
@@ -233,6 +246,11 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
         if kind == "object_resolved":
             from mizu.object_waits import work_item_state
             state, reason = work_item_state(store, wait["subject"])
+            return result(state, reason)
+        if kind == queue_reply_waits.KIND:
+            if not holder:
+                return result("unknown", "invalid_holder")
+            state, reason = queue_reply_waits.witness(store, wait, holder=holder)
             return result(state, reason)
         if kind not in published_waits.TABLE:
             return result("unknown", "unsupported_wait")

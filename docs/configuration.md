@@ -3638,6 +3638,24 @@ change the target object. Exact-result `dependency` waits and CI waits retain th
 route. A stale CAS is not retried. Exhausted revision chains are not retired
 automatically. The manual policy does not rewrite earlier resolutions.
 
+`queue_reply` is **manual only**. On a blocked transition supply
+`{kind:"queue_reply", queue, message_id, responder}`. The actor must be the
+holder with `queues` capability, prompt section and a `queue` event wake.
+Use a declared queue readable by `role:*` (work readers can see readiness)
+where the holder can receive replies. Name another concrete reader and writer
+(`operator`, `host`, or `role:name`, never a wildcard). The 32-lowercase-hex
+ID must identify the holder's own live, due message there. The host adds
+`reply_target_v1:{seq,digest}` (positive queue sequence and SHA-256 of the
+canonical message) to distinguish ID reuse. Do not supply this binding.
+
+The bounded incoming-reference index (at most 512 entries) is read without
+recording delivery or exposing bodies. Only a live, due, same-queue direct
+reply by that responder makes the wait due. A delayed, replaced or removed
+reply does not count. A gone or changed target is `impossible` (`target_gone`);
+reopen with a reason before retrying. Contention, lost grants or corrupt
+evidence yield `unknown`; retry observation later. Ordinary replies already
+wake the author. The holder decides how to transition or cancel the wait.
+
 The shipped `worker_resolutions` queue in `config/config.example.toml` and
 `examples/development/queues.toml` is the worker's route. Declare one per
 holder, changing both the `holder` value and role principal. Its required

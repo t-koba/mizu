@@ -89,12 +89,12 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
 
     def build(current, _previous):
         _check_holder(current, status, actor, policy)
+        holder = manual_holder(current, status, actor)
         registered = None
         if wait is not None:
             if status not in ("blocked", "doing"):
                 raise Denied("Only blocked or doing work items carry waits")
-            registered = waits.register(store, wait, item_id=item_id)
-        holder = manual_holder(current, status, actor)
+            registered = waits.register(store, wait, item_id=item_id, actor=actor, holder=holder, status=status)
         record = successor(current, status, actor, holder, reason)
         record["wait"] = registered
         completion.attach(store, current, record, policy, snapshot_id, evidence, binding_request)
@@ -246,7 +246,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
         raise Denied("Dropping a work item requires a reason")
     if status in ("blocked", "doing") and record["wait"] is not None:
         try:
-            waits.stored(store, record["wait"])
+            waits.stored(store, record["wait"], item=record)
         except MissingPublicationReceipt:
             if not allow_missing_proof:
                 raise
