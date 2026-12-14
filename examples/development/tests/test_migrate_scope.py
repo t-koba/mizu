@@ -89,8 +89,7 @@ class MigrateScope(support.Fixture):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = mig.main([*self.args, *args])
         self.assertEqual(code, int(fails), err.getvalue())
-        if not fails:
-            return json.loads(out.getvalue())
+        return err.getvalue() if fails else json.loads(out.getvalue())
 
     def test_active_code_change_migrates_with_omitted_table_default(self):
         item, _ = self.bound()
@@ -428,6 +427,45 @@ class MigrateScope(support.Fixture):
         real_write_json(path, done)
         self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual(self.files(item), expected)
+
+    def test_audit_queued_counts_implicit_and_rejects_invalid_without_writes(self):
+        target, snapshot = self.bound(None)
+        waiter, _ = self.bound()
+        self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
+                        "subject": {"type": "work_item", "id": target}})
+        self.transition(target, 3, "done", snapshot_id=snapshot["id"])
+        other, second = self.bound()
+        self.transition(other, 3, "done", snapshot_id=second["id"])
+        support.corrupt_history_record(
+            self.project, target, 4,
+            mutate=lambda rec: {k: v for k, v in rec.items()
+                                if k not in ("completion_policy", "completion_evidence")})
+        self.project.prepare_queues("worker")
+        self.assertTrue(self.store.audit()["consistent"])
+
+        def files():
+            return {p: digest(p.read_bytes()) for p in self.store.root.rglob("*") if p.is_file()}
+
+        before = files()
+        result = self.cli("--audit-queued")
+        self.assertEqual(result["implicit_done"], 1)
+        self.assertEqual(result["affected_resolutions"], 1)
+        self.assertEqual(result["notice_heads"], 2)  # Excludes the explicit done head.
+        outer_reads = result["records"] + result["items"]  # Includes retirement probes.
+        error = self.cli("--audit-queued", "--max-records", str(outer_reads), fails=True)
+        self.assertIn("read budget exceeded", error)
+        self.assertEqual(files(), before)
+
+        # Change only the object digest, leaving the valid ledger warm.
+        path = support.history_message_path(self.project, waiter, 5)
+        message = json.loads(path.read_bytes())
+        record = json.loads(message["body"]["record"])
+        record["wait_result"]["evidence"]["digest"] = "f" * 64
+        message["body"]["record"] = canonical(record).decode()
+        path.write_bytes(canonical(message))
+        before = files()
+        self.assertIn("Object resolution digest mismatch", self.cli("--audit-queued", fails=True))
+        self.assertEqual(files(), before)
 
     def test_requires_stopped_paused_native_project(self):
         item, _ = self.bound()

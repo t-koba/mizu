@@ -529,6 +529,21 @@ snapshots and acceptance receipts. For `done` records missing both
 and `null` and validates the snapshot evidence. A partial pair fails validation.
 This conversion applies to `work-items/`, not already queued history.
 Require `verified: true` before proceeding.
+
+Queued history from an earlier import may contain implicit completions.
+Inspect it stopped with the read-only preflight
+`migrate_history.py --audit-queued`, which shares the paused/native guard,
+refuses `work-items/` and pending queue or work-notice intents, and replays
+queued history without using the ledger. `--max-records` (default 100000)
+bounds inventory entries and separately limits replay to that many
+logical record reads, including retirement probes and repeated or nested
+object proofs. On budget exhaustion raise the limit and retry while stopped.
+The report counts items, records, implicit completions (`implicit_done`),
+object resolutions citing those exact revisions (`affected_resolutions`),
+retirements covering either (`affected_retirements`) and current heads that
+are themselves such completions or resolutions (`notice_heads`). Invalid
+completion or object evidence fails replay. The audit writes nothing.
+
 On failure keep the project stopped and resolve the inconsistency or restore
 with the previous release. Keep the archive separately until the upgrade and
 a new backup are verified; it is not a live source or part of the new backup.

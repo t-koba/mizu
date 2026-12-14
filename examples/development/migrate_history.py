@@ -4,6 +4,9 @@ Preview with --config FILE --project-root DIR; repeat with --apply while all
 writers remain stopped. --max-records bounds the scan (default 100000).
 Retry unchanged after interruption, including after rename to work-items.archive.
 Run migrate_reminders.py first for current deadlines.
+
+--audit-queued instead counts implicit completions and affected proofs,
+retirements and notice heads in queued history without writing.
 """
 import argparse
 import json
@@ -16,15 +19,18 @@ from tempfile import TemporaryDirectory
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "src"), str(Path(__file__).resolve().parent)]
 
 from mizu.config import load  # noqa: E402
-from mizu.errors import Denied, MizuError  # noqa: E402
+from mizu.errors import Denied, LimitExceeded, MizuError  # noqa: E402
 from mizu.fs import PREVIEW_BYTES, canonical, lock, reuse_owned_locks, safe_read, sync_dir  # noqa: E402
 from mizu.kernel import QueueStore  # noqa: E402
 from mizu.kernel.queues import MAX_MESSAGE_BYTES  # noqa: E402
+from mizu.object_waits import subject_of  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.work_items import (  # noqa: E402
     HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL as RETIRE, MAX_EVENT_BYTES, MAX_REVISIONS, WorkItems,
     _directory, _history_decl, _pointer, _present, _queue_inventory, _record, _reject_json_constant, history_id,
+    history_inventory,
 )
+from mizu.work_notices import INTENT_NAME as NOTICES_INTENT  # noqa: E402
 from migrate_scope import Preview  # noqa: E402
 
 
@@ -41,8 +47,6 @@ def _unique(pairs):
 
 class Legacy:
     def __init__(self, path, limit):
-        if limit < 1:
-            raise Denied("--max-records must be positive")
         self.path = path
         self.slots = {}
         ordinals = {name: i for i, name in NAMES.items()}
@@ -129,7 +133,55 @@ class Destination(WorkItems):
         _history_decl(self.queues)
 
 
-def migrate(items, apply, limit):
+class QueuedReplay(WorkItems):
+    """Share one source inventory and read budget across recursive object proofs."""
+
+    def __init__(self, items, limit):
+        self.__dict__.update(vars(items))
+        self.slots = history_inventory(self.root, self.queues, name_limit=limit)
+        self.remaining = limit
+
+    def _history_revisions(self, item_id):
+        # Do not open the ledger (even its witness uses a read-write connection).
+        if item_id not in self.slots:
+            raise Denied("Missing queued proof target")
+        return set(self.slots[item_id]) - {1, RETIRE}
+
+    def _history_record(self, item_id, ordinal, prior=None):
+        if not self.remaining:
+            raise LimitExceeded("Queued replay read budget exceeded; increase --max-records")
+        self.remaining -= 1
+        return super()._history_record(item_id, ordinal, prior)
+
+
+def audit_queued(items, limit):
+    if _present(items.root / "queues/intent.json") or _present(items.root / NOTICES_INTENT):
+        raise Denied("Pending queue or work-notice operation")
+    replay = QueuedReplay(items, limit)
+    implicit = set()
+    proofs = {}
+    for item in replay.slots:
+        wait = {}
+        for record in replay.history(item):
+            key = item, record["rev"]
+            if record["status"] == "done" and "completion_policy" not in record:
+                implicit.add(key)
+            elif "wait_resolution" in record and subject_of(wait):
+                # Replay already validated the exact revision, state and digest.
+                proof = record["wait_resolution"]["evidence"]
+                proofs[key] = proof["event"], proof["rev"]
+            wait = record.get("wait") or {}
+    resolutions = {key for key, target in proofs.items() if target in implicit}
+    changed = implicit | resolutions
+    return {"items": len(replay.slots), "records": sum(map(len, replay.slots.values())),
+            "implicit_done": len(implicit), "affected_resolutions": len(resolutions),
+            "affected_retirements": len({item for item, _ in changed if replay.slots[item][-1] == RETIRE}),
+            "notice_heads": sum(replay.slots[item][-1] == rev for item, rev in changed)}
+
+
+def migrate(items, apply, limit, *, audit=False):
+    if limit < 1:
+        raise Denied("--max-records must be positive")
     root = items.root
     records = root / "locks/records.lock"
     with lock(records, blocking=False, create=False), reuse_owned_locks((records,)):
@@ -142,6 +194,8 @@ def migrate(items, apply, limit):
                 pass
         items.require_native_writer()
         _history_decl(items.queues)
+        if audit:
+            return audit_queued(items, limit)
         active, archive = root / "work-items", root / "work-items.archive"
         pending = _directory(active)
         if pending == _directory(archive):
@@ -190,7 +244,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.splitlines()[0])
     parser.add_argument("--project-root", required=True, type=Path)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--apply", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--apply", action="store_true")
+    group.add_argument("--audit-queued", action="store_true",
+                       help="Read-only queued implicit-done preflight (no writes)")
     parser.add_argument("--max-records", type=int, default=100000)
     args = parser.parse_args(argv)
     try:
@@ -200,7 +257,8 @@ def main(argv=None):
         project = Project(load(args.config), root.name, read_only=True)
         if project.root.resolve(strict=True) != root.resolve(strict=True):
             raise Denied("Project root does not match configuration")
-        print(json.dumps({"project": project.name, **migrate(project.work_items, args.apply, args.max_records)}))
+        result = migrate(project.work_items, args.apply, args.max_records, audit=args.audit_queued)
+        print(json.dumps({"project": project.name, **result}))
         return 0
     except (MizuError, OSError, ValueError, RecursionError) as exc:
         print(f"migrate_history: {str(exc)[:600]}", file=sys.stderr)
