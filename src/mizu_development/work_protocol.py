@@ -199,7 +199,7 @@ ITEM_TOOLS = {
                               "enumeration.\n\n"
                               "Blocked only: {kind:queue_reply, queue, message_id, responder}. Name your "
                               "own live due message on a role:* readable queue and another reader/writer "
-                              "(operator, host or role:name). You must be the holder with queues capability, "
+                              "(operator, host or role:name). Registration requires the holder’s queues capability, "
                               "prompt and wake. Only a live due direct reply there from that responder "
                               "makes work due. Replies wake you normally; this wait neither delivers "
                               "messages nor changes status. Reopen with a reason if the target is gone."
