@@ -31,23 +31,37 @@ class ReadySelection:
                 return None
             state = waits.liveness(self.store, wait, self.snapshot, item=item,
                                    writer_roles=self.writer_roles, ci_unreachable=self.ci_unreachable)
-            kind = state["state"]
-            if blocked:
-                if kind == "unknown":
-                    self.unknown_blocked += 1
-                if kind not in ("due", "impossible", "absent", "terminal") and not (
-                        kind == "pending" and state.get("self_resolvable")):
-                    return None
-            elif kind in ("pending", "unknown", "receipt_bound"):
-                self.held_pending_waits += 1
+            if not self._eligible(blocked, state["state"], state.get("self_resolvable"), 1):
                 return None
 
         self.ready_sum = (self.ready_sum + ready_index.leaf(item, state)) % ready_index.MOD
         return True if view is None else work_rows.open_row(item, view, wait_liveness=state)
 
+    def _eligible(self, blocked, kind, self_resolvable, count):
+        if blocked:
+            if kind == "unknown":
+                self.unknown_blocked += count
+            return kind in ("due", "impossible", "absent", "terminal") or (
+                kind == "pending" and self_resolvable)
+        if kind in ("pending", "unknown", "receipt_bound"):
+            self.held_pending_waits += count
+            return False
+        return True
+
+    def _aggregates(self, db):
+        yield from ready_index.static(db, self.role)
+        for status, holder, kind, baseline, count, amount in ready_index.published(
+                db, self.role, self.snapshot):
+            state, sole = "unknown", None
+            if kind != "invalid":
+                state, _, sole = waits.published_witness(
+                    self.store, kind, baseline, self.snapshot(), holder, self.writer_roles)
+            if self._eligible(status == "blocked", state, sole, count):
+                yield count, amount
+
     def admission(self, db):
         total = 0
-        for count, amount in ready_index.static(db, self.role):
+        for count, amount in self._aggregates(db):
             total += count
             self.ready_sum = (self.ready_sum + amount) % ready_index.MOD
         for row in ready_index.dynamic(db, self.role):

@@ -120,4 +120,4 @@ class _Items(Domain):
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-ITEMS = _Items("items", 10, _TABLES + ready_index.TABLES)
+ITEMS = _Items("items", 11, _TABLES + ready_index.TABLES)

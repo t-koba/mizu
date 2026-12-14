@@ -76,8 +76,12 @@ def register(wait, *, settings, snapshots):
 
 def proof(wait, snapshot):
     """Exact evidence for a validated wait, or None while pending."""
-    spec = TABLE[wait["kind"]]
-    if wait[spec.baseline] == snapshot_field(snapshot, spec.field):
+    kind = wait["kind"]
+    return _proof(kind, wait[TABLE[kind].baseline], snapshot)
+
+
+def _proof(kind, baseline, snapshot):
+    if baseline == snapshot_field(snapshot, TABLE[kind].field):
         return None
     return {"kind": "due", "evidence": {"snapshot_id": snapshot_field(snapshot, "id"),
                                        "code_digest": snapshot_field(snapshot, "code_digest")}}
@@ -88,12 +92,13 @@ def replay(wait, snapshot, outcome, evidence):
         raise Denied(f"Wait resolution does not prove {wait['kind'].replace('_', ' ')}")
 
 
-def witness(wait, snapshot, *, holder, writer_roles, settings):
+def witness(kind, baseline, snapshot, *, holder, writer_roles, settings):
+    """None represents all nonmatching baselines for aggregate admission."""
     try:
-        if proof(wait, snapshot):
+        if _proof(kind, baseline, snapshot):
             return "due", "condition_met", None
     except ValueError:
         return "unknown", "snapshot_unavailable", None
     sole = (holder is not None and writer_roles == {holder}
-            and subscribed(settings, wait["kind"], "sole_writer_actionable"))
-    return "pending", "condition_pending", f"sole_writer_{wait['kind']}" if sole else None
+            and subscribed(settings, kind, "sole_writer_actionable"))
+    return "pending", "condition_pending", f"sole_writer_{kind}" if sole else None

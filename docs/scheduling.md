@@ -129,15 +129,16 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 
-On a current index, `ready_admission(role_name=...)` reads two `ready_static`
-buckets: unheld open work and the role's held open/doing work, all without
-waits. Items schema 10 updates each count and modular sum in the same
-transaction as the row; audit compares them with replay and repair rebuilds
-them. Admission streams visible blocked rows and the holder's doing waits
-through the same eligibility and fingerprint rules as `page_ready`. The
-unnamed diagnostic folds all buckets (including unheld doing work) and
-checks blocked rows only. Each poll still costs one evaluation per selected
-dynamic row. CI reachability separately stages visible CI wait identities
+On a current index, `ready_admission(role_name=...)` seeks counts and modular
+sums for unheld open and held open/doing work without waits. For published
+waits it splits visible totals by status, holder and kind with one matching
+baseline lookup per group, sampling the head only for valid groups. As on
+`page_ready`, a matching field suffices for pending; due requires both fields.
+Malformed waits (including invalid smoke pins) are unknown. The unnamed view
+includes all no-wait buckets and only blocked waits. Partial indexes leave
+only other waits for per-row evaluation. Items schema 11 maintains aggregates
+with each row, removing empty buckets; audit checks replay and repair rebuilds
+them. CI reachability separately stages visible CI wait identities
 and requests outside the record lock, retaining hints for the locked read.
 
 Tool, prompt and finish pages still use the full `page_ready` scan.

@@ -171,6 +171,18 @@ def ci_wait_identity(item) -> str:
         return ""
 
 
+_UNREADABLE = (Busy, ConfigError, Denied, OSError, ValueError, TypeError, AttributeError,
+               KeyError, LimitExceeded, RecursionError)
+
+
+def published_witness(store, kind, baseline, snapshot, holder, writer_roles):
+    try:
+        return published_waits.witness(kind, baseline, snapshot, holder=holder,
+                                       writer_roles=writer_roles, settings=store.wait_settings())
+    except _UNREADABLE:
+        return "unknown", "unreadable", None
+
+
 def liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None):
     observed = _liveness(store, wait, snapshot, item=item, writer_roles=writer_roles,
                          ci_unreachable=ci_unreachable)
@@ -258,13 +270,12 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             snapshot = store.snapshots.get()
         elif callable(snapshot):
             snapshot = snapshot()
-        settings = store.wait_settings()
-        state, reason, self_resolvable = published_waits.witness(
-            wait, snapshot, holder=holder, writer_roles=writer_roles, settings=settings)
+        state, reason, self_resolvable = published_witness(
+            store, kind, wait[published_waits.TABLE[kind].baseline], snapshot, holder, writer_roles)
         return result(state, reason)
     except MissingPublicationPrerequisite:
         return result("unknown", "publication_prerequisite_missing")
     except MissingPublicationReceipt:
         return result("unknown", "publication_receipt_missing")
-    except (Busy, ConfigError, Denied, OSError, ValueError, TypeError, AttributeError, KeyError, LimitExceeded, RecursionError):
+    except _UNREADABLE:
         return result("unknown", "unreadable")
