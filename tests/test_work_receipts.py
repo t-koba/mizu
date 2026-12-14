@@ -247,6 +247,27 @@ class ReceiptTests(Fixture):
             detail = self.cli("--resolutions", "--report", "--item", token.split(":")[0])
             self.assertEqual(detail["acknowledgements"], {"worker": {"worker_resolutions": token != pending}})
 
+    def test_resolution_routes_are_project_specific(self):
+        from mizu.project import initialize
+        self.resolutions(1)
+        config = self.file.read_text()
+        route = config[config.index("[queues.worker_resolutions]"):config.index("[queues.resolution_acks]")]
+        writer = config[config.index("[roles.worker]"):config.index("[roles.searcher]")]
+        self.file.write_text(config + "\n" + route.replace("worker", "builder")
+                             + writer.replace("[roles.worker]", "[roles.builder]"))
+        shared = load(self.file)
+        initialize(shared, "other", self.root / "source", self.goal, ["builder"], [])
+        other = Project(shared, "other")
+        other.set_control(paused=True)
+        sample = Project(shared, self.project.name)
+        for project in (other, sample):
+            result = work_receipts.run(project, resolutions=True, apply=True)
+            self.assertTrue(result["verified"])
+            self.assertEqual(result["migrated"]["messages"], int(project is sample))
+        sample.roles = other.roles
+        with self.assertRaisesRegex(Denied, "Cannot wake worker"):
+            work_receipts.run(sample, resolutions=True)
+
     def test_resolution_route_preflight(self):
         worker = self.config.roles["worker"]
         for role in (replace(worker, event_wakes=()),

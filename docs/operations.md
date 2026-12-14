@@ -540,9 +540,10 @@ and `resolution_acks` declarations from `config/config.example.toml`. Adapt
 [the grants and route](configuration.md#work-item-wait-resolution) for each
 assigned work-order writer. Preview checks the `reopen` requirements even
 without current proofs. `manual` skips automation but existing held proofs
-still need a destination. In both modes every declared resolution queue must wake
-an assigned holder with the `queues` grant and prompt section and `queue`
-event wakes, as for terminal notices and reminders.
+still need a destination. In either mode the holder of each such proof must
+be assigned to this project with the `queues` grant and prompt section,
+`queue` event wakes and a matching resolution queue. Queues for writers
+assigned only to other projects do not require local subscriptions.
 
 ```sh
 python3 examples/development/work_receipts.py --config config.toml --project-root DATA/projects/NAME --resolutions

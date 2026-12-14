@@ -11,7 +11,9 @@ again. Repeat the backfill when adding queues; new lanes start unacknowledged.
 --resolutions leaves terminal receipts alone. It migrates held open resolution
 heads using the current published snapshot's exact delivery tokens and any
 still-valid covered prefix. Under reopen, configure a waking resolution queue
-for each assigned work-order writer before migrating.
+for each assigned work-order writer before migrating. Only this project's
+assigned writers and retained holders are checked, so one shared daemon
+configuration may declare disjoint queues for other projects.
 
 --report needs no pause. It checks native identities only, never consumes or
 repairs, and refuses pending recovery. Counts are per role and routed queue
@@ -99,7 +101,7 @@ def _exists(queues, queue, mid, body, refs):
     return True
 
 
-def _scan(items, queues, routes, heads, selected, apply, marker):
+def _scan(items, queues, routes, heads, selected, apply, marker, *, project=None):
     # History refuses pending queue mutations. Only recover an append that
     # this stopped migration already preflighted, never an unrelated intent.
     intent = queues._retention_json("queues/intent.json", "Invalid queue intent", MAX_MESSAGE_BYTES)
@@ -122,11 +124,15 @@ def _scan(items, queues, routes, heads, selected, apply, marker):
     result = {"roles": roles}
     if selected:
         result.update(item=selected, acknowledgements={})
+    checked = set()
     for head, received in heads:
         if notices._has_resolution(head):
             routed = notices._resolution_messages(queues, routes, head)
             if not routed:
                 raise Denied(f"Configure a work-resolution queue for holder {head['holder']!r}")
+            if project is not None and head["holder"] not in checked:
+                require_wake(project, next(iter(routed)), head["holder"])
+                checked.add(head["holder"])
         else:
             creator = notices._creator(items, head)
             if creator is None:
@@ -233,7 +239,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
     routes = _resolution_routes(project) if resolutions else notices.notice_queues(items)
     if not resolutions and not routes:
         raise Denied("Configure work-notice queues first")
-    if not report:
+    if not report and not resolutions:
         for name, decl in routes.items():
             for actor in decl.wake:
                 require_wake(project, name, actor.removeprefix("role:"))
@@ -268,7 +274,8 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
             # SnapshotStore.get validates the manifest and progress before use.
             heads = _delivery(heads, items.snapshots.get().get("progress", {}))
         marker = root / "work-receipt-append.json"
-        result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply, marker)
+        result, plan, messages, acks = _scan(items, queues, routes, heads, item, apply, marker,
+                                             project=None if report else project)
         # A fresh project may not have used either store yet. Never create a
         # lock for diagnostics; refuse a concurrent first writer instead.
         for path in absent:
