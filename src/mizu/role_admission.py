@@ -20,7 +20,7 @@ from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
 from .fs import digest, lock
-from mizu_development.progress import progress_disposition, validate_progress
+from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
 from .wake_evidence import _operator_woke, _role_cursor
 
@@ -35,11 +35,7 @@ def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
     if record.get("outcome") not in outcome_effects(config, role_config).continuation:
         return False
     progress = record.get("progress")
-    try:
-        validate_progress(progress)
-    except Denied:
-        return False
-    if progress["role"] != role_name:
+    if not isinstance(progress, dict) or progress.get("role") != role_name:
         return False
     # Only an explicit self-admission is progress. A reevaluate disposition
     # is an evidence gap and must never admit a run.

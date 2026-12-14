@@ -6,11 +6,10 @@ from unittest.mock import Mock, patch
 from support import Fixture, ScriptDriver
 from mizu.config import outcome_effects
 from mizu.errors import Denied
-from mizu.fs import now
 from mizu.runtime import Engine
 from mizu_development import open_pages
-from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
-from mizu_development.progress import PROGRESS_SIGNALS, progress_projection, validate_progress
+from mizu_development.finish import finish_facts, idle_with_open_work, progress_record as _progress_record
+from mizu_development.progress import ObsoleteProgressRecord, PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
 
@@ -23,25 +22,13 @@ class IdleWithOpenWorkTests(Fixture):
                                                status=status, wait=wait)
         return item
 
-    def park(self, outcome="continue", has_progress=False, ready_work="legacy"):
-        """Directly persist a snapshot; ready_work True/False/None -> schema 2, 'legacy' -> schema 1."""
+    def park(self, outcome="continue", has_progress=False, ready_work=True):
         current = self.project.snapshots.get()
-        selected = list(self.config.limits.progress_signals)
-        if has_progress:
-            signals = {name: False for name in PROGRESS_SIGNALS}
-            signals[selected[0]] = True
-        else:
-            signals = {name: False for name in PROGRESS_SIGNALS}
-        if ready_work != "legacy":
-            # Build schema-2 record via _progress_record for validity.
-            tmp = _progress_record(current, "worker", tuple(selected), signals, outcome, ready_work=ready_work)
-            progress = tmp
-        else:
-            progress = {"schema": 1, "signals": signals,
-                        "selected": selected, "role": "worker",
-                        "has_progress": bool(has_progress),
-                        "no_progress_count": 0 if has_progress else 1,
-                        "obligations_digest": "0" * 64, "recorded_at": now()}
+        selected = self.config.limits.progress_signals
+        signals = {selected[0]: has_progress}
+        progress = _progress_record(current, "worker", tuple(selected), signals, outcome,
+                                    ready_work=ready_work, ready_work_signature="c" * 64,
+                                    ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Parked", run=None, outcome=outcome,
@@ -61,10 +48,9 @@ class IdleWithOpenWorkTests(Fixture):
             return snapshot
         selected = list(self.config.limits.progress_signals)
         signals = {name: False for name in PROGRESS_SIGNALS}
-        progress = {"schema": 1, "signals": signals,
-                    "selected": selected, "role": "worker",
-                    "has_progress": False, "no_progress_count": 1,
-                    "obligations_digest": "0" * 64, "recorded_at": now()}
+        progress = _progress_record(snapshot, "worker", tuple(selected), signals, "continue",
+                                    ready_work=False, ready_work_signature="c" * 64,
+                                    ready_inventory={"status": "unknown"})
         created = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state=state, run=None, outcome="continue",
@@ -157,112 +143,93 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertEqual(idle["reason"], "unreadable_work_state")
         self.assertIsNone(idle["ready_work"])
 
-    def test_legacy_schema1_and_missing_progress_stay_inactive(self):
-        snap = self.park("continue", has_progress=False, ready_work="legacy")
-        self.assertEqual(snap["progress"]["schema"], 1)
-        self.assertNotIn("ready_work", snap["progress"])
-        idle = idle_with_open_work(snap)
-        self.assertFalse(idle["active"])
-        self.assertEqual(idle["reason"], "legacy_no_progress_record")
+    def test_missing_and_obsolete_progress_stay_inactive(self):
+        snap = self.park("continue", has_progress=False, ready_work=True)
+        self.assertEqual(snap["progress"]["schema"], 8)
         legacy = {k: v for k, v in snap.items() if k != "progress"}
         idle = idle_with_open_work(legacy)
         self.assertFalse(idle["active"])
-        self.assertEqual(idle["reason"], "legacy_no_progress_record")
+        self.assertEqual(idle["reason"], "missing_progress_record")
         malformed = dict(snap)
-        malformed["progress"] = {"schema": 1}
+        malformed["progress"] = {**snap["progress"], "unexpected": 1}
         idle = idle_with_open_work(malformed)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "invalid_progress_record")
-        # Invalid ready_work type is rejected at validation.
+        # Retired schemas are refused with a named error and stay inactive.
+        for schema in (1, 2, 4, 5, 6, 7, 9):
+            retired = dict(snap["progress"])
+            retired["schema"] = schema
+            with self.assertRaises(ObsoleteProgressRecord):
+                validate_progress(retired)
+            idle = idle_with_open_work({**snap, "progress": retired})
+            self.assertFalse(idle["active"])
+            self.assertEqual(idle["reason"], "obsolete_progress_record")
+        # Invalid current shapes are still rejected.
         bad = dict(snap["progress"])
         bad["ready_work"] = "yes"
-        bad["schema"] = 2
         with self.assertRaises(Denied):
             validate_progress(bad)
-        bad2 = dict(snap["progress"])
-        bad2["schema"] = 2
+        bad2 = {k: v for k, v in snap["progress"].items() if k != "ready_work"}
         with self.assertRaises(Denied):
-            validate_progress(bad2)  # schema 2 without the field
-        bad3 = dict(snap["progress"])
-        bad3["schema"] = 3
-        with self.assertRaises(Denied):
-            validate_progress(bad3)
+            validate_progress(bad2)
+        bad3 = {k: v for k, v in snap["progress"].items() if k != "ready_work_signature"}
+        with self.assertRaises(ObsoleteProgressRecord):
+            validate_progress(bad3)  # retired schema-2 shape
 
     def test_projection_preserves_schema_and_ready_work(self):
         snap_true = self.park("wait", has_progress=False, ready_work=True)
         projected = progress_projection(snap_true["progress"])
-        self.assertEqual(projected["schema"], 2)
+        self.assertEqual(projected["schema"], 8)
         self.assertIs(projected["ready_work"], True)
-        snap_legacy = self.park("wait", has_progress=False, ready_work="legacy")
-        projected_legacy = progress_projection(snap_legacy["progress"])
-        self.assertEqual(projected_legacy["schema"], 1)
-        self.assertNotIn("ready_work", projected_legacy)
+        self.assertEqual(projected["ready_work_signature"], "c" * 64)
         # Status projection carries the same.
         record = self.project.status()["progress"]["record"]
-        self.assertEqual(record["schema"], 1)  # last published is legacy
+        self.assertEqual(record["schema"], 8)  # last published is current
+        self.assertIs(record["ready_work"], True)
         self.park("wait", has_progress=False, ready_work=False)
         record2 = self.project.status()["progress"]["record"]
-        self.assertEqual(record2["schema"], 2)
+        self.assertEqual(record2["schema"], 8)
         self.assertIs(record2["ready_work"], False)
+        self.assertIsNone(progress_projection(None))
+        self.assertNotIn("obligations_digest", projected)
+        self.assertIsNone(projected["parked_with_undelivered_facts"])
 
-    # --- recorded at finish: Engine capture ---
+    def test_unsealed_writer_probe_does_not_invent_a_held_fact_count(self):
+        context = self.context("worker")
+        facts = finish_facts(context)
+        self.assertIs(facts["ready_work"], False)
+        self.assertEqual(facts["ready_inventory"], {"status": "unknown"})
+        self.assertIsNone(facts["parked_with_undelivered_facts"])
 
-    def test_resolution_prefix_schema_is_bounded_and_legacy_schemas_remain_readable(self):
-        token = 'wi_' + 'a' * 32 + ':256'
-        boundary = {'signature': 'b' * 64, 'token': token}
-        args = {}
-        fields = ({}, {'ready_work': True}, {'ready_work_signature': 'c' * 64},
-                  {'wait_resolution_tokens': [token]},
-                  {'wait_resolution_high_water': boundary})
-        for schema, extra in enumerate(fields, start=1):
-            if schema <= 3:
-                args.update(extra)
-                progress = _progress_record({}, 'worker', (),
-                    {name: False for name in PROGRESS_SIGNALS}, 'wait', **args)
-            else:
-                progress = {**progress, 'schema': schema, **extra}  # historical receipt
-            self.assertEqual(progress['schema'], schema)
-            validate_progress(progress)
-            progress_projection(progress)
-        projected = progress_projection(progress)
-        self.assertEqual(projected['wait_resolution_high_water'], boundary)
-        self.assertIsNot(projected['wait_resolution_high_water'], boundary)
-        validate_progress({**progress, 'wait_resolution_high_water': {**boundary, 'token': None}})
-        for bad in (None, [], {}, {**boundary, 'extra': 1},
-                    {**boundary, 'signature': 'B' * 64}, {**boundary, 'signature': 1},
-                    {**boundary, 'token': 'wi_' + 'a' * 32 + ':257'},
-                    {**boundary, 'token': 'wi_' + 'a' * 32 + ':0'},
-                    {**boundary, 'token': token * 201}, {**boundary, 'token': True}):
-            with self.subTest(boundary=bad), self.assertRaises(Denied):
-                validate_progress({**progress, 'wait_resolution_high_water': bad})
-        with self.assertRaises(Denied):
-            validate_progress({key: value for key, value in progress.items()
-                               if key != 'wait_resolution_high_water'})
-        with self.assertRaises(Denied):
-            validate_progress({key: value for key, value in progress.items()
-                               if key != 'wait_resolution_tokens'})
+    def test_retired_delivery_fields_are_refused(self):
+        current = self.park("wait", has_progress=False, ready_work=True)["progress"]
+        for field in ("wait_resolution_tokens", "wait_resolution_high_water",
+                      "wait_conversion", "deadline_wait_delivery"):
+            with self.subTest(field=field), self.assertRaises(ObsoleteProgressRecord):
+                progress_projection({**current, field: None})
 
     def test_finish_fact_fields_validate_and_project(self):
         base = _progress_record({}, "worker", (),
                                 {name: False for name in PROGRESS_SIGNALS}, "wait",
-                                ready_work=True,
+                                ready_work=True, ready_work_signature="c" * 64,
                                 ready_inventory={"status": "observed", "total": 2,
                                                  "items": [{"id": "a"}, {"id": "b"}],
                                                  "signature": "c" * 64,
                                                  "coverage_complete": True,
                                                  "unknown_blocked": 1},
                                 parked_with_undelivered_facts=3)
-        validate_progress(base)
+        self.assertEqual(base["schema"], 8)
+        with self.assertRaises(Denied):
+            validate_progress(dict(base, ready_work=False))
         projected = progress_projection(base)
         self.assertEqual(projected["ready_inventory"], base["ready_inventory"])
         self.assertIsNot(projected["ready_inventory"], base["ready_inventory"])
         self.assertEqual(projected["parked_with_undelivered_facts"], 3)
-        historical = dict(base, schema=9, ready_work_signature=None,
-                          deadline_wait_delivery={"tokens": [], "high_water": {
-                              "signature": "a" * 64, "token": None}})
-        validate_progress(historical)
-        self.assertEqual(progress_projection(historical), dict(projected, ready_work_signature=None))
-        self.assertEqual(historical["schema"], 9)
+        self.assertEqual(projected["ready_work_signature"], "c" * 64)
+        with self.assertRaises(ObsoleteProgressRecord):
+            validate_progress(dict(base, schema=9, ready_work_signature=None,
+                                   deadline_wait_delivery={"tokens": [], "high_water": {
+                                       "signature": "a" * 64, "token": None}}))
         for bad in ({"status": "observed"}, {"status": "unknown", "total": 0},
                     {**base["ready_inventory"], "total": 101},
                     {**base["ready_inventory"], "signature": "bad"},
@@ -273,11 +240,10 @@ class IdleWithOpenWorkTests(Fixture):
             with self.subTest(count=bad), self.assertRaises(Denied):
                 validate_progress({**base, "parked_with_undelivered_facts": bad})
         with self.assertRaises(Denied):
-            validate_progress({**{k: v for k, v in base.items() if k != "ready_inventory"},
-                               "schema": 1})
+            validate_progress({k: v for k, v in base.items() if k != "ready_inventory"})
 
     def test_progress_counter_signal_and_timestamp_boundaries(self):
-        progress = self.park("continue", has_progress=False, ready_work="legacy")["progress"]
+        progress = self.park("continue", has_progress=False, ready_work=False)["progress"]
 
         selected = list(PROGRESS_SIGNALS)
         self.assertEqual(validate_progress({**progress, "selected": selected})["selected"], selected)

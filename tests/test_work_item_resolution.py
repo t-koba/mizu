@@ -550,14 +550,11 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(second['id'])['status'], 'blocked')
 
     def parked(self, signature, *, outcome='done'):
-        from mizu.fs import now
-        from mizu_development.progress import PROGRESS_SIGNALS
+        from mizu_development.finish import progress_record
         current = self.project.snapshots.get()
-        progress = {"schema": 3, "signals": {name: False for name in PROGRESS_SIGNALS},
-                    "selected": list(self.config.limits.progress_signals), "role": "worker",
-                    "has_progress": False, "no_progress_count": 0,
-                    "obligations_digest": "0" * 64, "recorded_at": now(),
-                    "ready_work": True, "ready_work_signature": signature}
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, outcome,
+                                   ready_work=True, ready_work_signature=signature,
+                                   ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Now: Parked", run=None, outcome=outcome,

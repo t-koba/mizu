@@ -73,7 +73,17 @@ class ProgressConfigTests(Fixture):
         self.assertEqual(load(self.file).limits.progress_signals, ("state",))
 
 
-class ProgressAdmissionTests(Fixture):
+class ProgressFixture(Fixture):
+    def _record(self, *, role="worker", selected=None, count=1, signals=None, stamp=None):
+        writer = self.config.roles[role].workspace == "write"
+        record = _progress_record(
+            {}, role, self.config.limits.progress_signals if selected is None else selected,
+            signals or {}, "continue", ready_work=None, ready_work_signature=None,
+            ready_inventory={"status": "unknown"} if writer else None)
+        return validate_progress(dict(record, no_progress_count=count, recorded_at=stamp or now()))
+
+
+class ProgressAdmissionTests(ProgressFixture):
     def _baseline(self):
         current = self.project.snapshots.get()
         base = self.project.snapshots.create(
@@ -85,17 +95,6 @@ class ProgressAdmissionTests(Fixture):
             parent=current["id"])
         self.project.snapshots.publish(base)
         return base
-
-    def _record(self, *, role="worker", selected=None, count=1, signals=None, stamp=None):
-        selected = list(self.config.limits.progress_signals if selected is None else selected)
-        signals = {name: False for name in PROGRESS_SIGNALS} if signals is None else dict(signals)
-        has_progress = any(signals[name] for name in selected)
-        return validate_progress({
-            "schema": 1, "signals": signals, "selected": selected, "role": role,
-            "has_progress": has_progress, "no_progress_count": count,
-            "obligations_digest": digest(canonical([])),
-            "recorded_at": stamp or now(),
-        })
 
     def _parked_snapshot(self, *, role="worker", selected=None, count=1,
                          outcome="continue", stamp=None, wake_at=None):
@@ -307,7 +306,10 @@ class ProgressAdmissionTests(Fixture):
         for count in (2, 3):
             record = _progress_record(
                 {"progress": record}, "worker", tuple(config.limits.progress_signals),
-                record["signals"], "continue")
+                record["signals"], "continue",
+                ready_work=record["ready_work"],
+                ready_work_signature=record["ready_work_signature"],
+                ready_inventory=record["ready_inventory"])
             self.assertEqual(record["no_progress_count"], count)
         self.assertTrue(no_progress_recovery_due(record, "continue", config))
 
@@ -333,25 +335,26 @@ class ProgressAdmissionTests(Fixture):
 
     def test_streak_increments_and_resets_on_selected_progress_role_or_policy_change(self):
         selected = ("code",)
+        facts = dict(ready_work=None, ready_work_signature=None, ready_inventory={"status": "unknown"})
         no_progress = {name: False for name in PROGRESS_SIGNALS}
         previous = {"progress": self._record(role="worker", selected=selected, count=5)}
-        first = _progress_record(previous, "worker", selected, no_progress, "continue")
-        second = _progress_record({"progress": first}, "worker", selected, no_progress, "bounded")
+        first = _progress_record(previous, "worker", selected, no_progress, "continue", **facts)
+        second = _progress_record({"progress": first}, "worker", selected, no_progress, "bounded", **facts)
         self.assertEqual((first["no_progress_count"], second["no_progress_count"]), (6, 7))
         with_code = {**no_progress, "code": True}
-        reset = _progress_record({"progress": second}, "worker", selected, with_code, "continue")
+        reset = _progress_record({"progress": second}, "worker", selected, with_code, "continue", **facts)
         self.assertEqual(reset["no_progress_count"], 0)
-        role_reset = _progress_record({"progress": second}, "searcher", selected, no_progress, "continue")
-        policy_reset = _progress_record({"progress": second}, "worker", ("state",), no_progress, "continue")
+        role_reset = _progress_record({"progress": second}, "searcher", selected, no_progress, "continue", **facts)
+        policy_reset = _progress_record({"progress": second}, "worker", ("state",), no_progress, "continue", **facts)
         self.assertEqual(role_reset["no_progress_count"], 1)
         self.assertEqual(policy_reset["no_progress_count"], 1)
         empty_policy = _progress_record({"progress": second}, "worker", (),
-                                        {**no_progress, "tool": True}, "continue")
+                                        {**no_progress, "tool": True}, "continue", **facts)
         self.assertFalse(empty_policy["has_progress"])
         self.assertEqual(empty_policy["no_progress_count"], 1)
-        carried = _progress_record({"progress": second}, "worker", selected, no_progress, "wait")
+        carried = _progress_record({"progress": second}, "worker", selected, no_progress, "wait", **facts)
         self.assertEqual(carried["no_progress_count"], 8)
-        blocked = _progress_record({"progress": carried}, "worker", selected, no_progress, "blocked")
+        blocked = _progress_record({"progress": carried}, "worker", selected, no_progress, "blocked", **facts)
         self.assertEqual(blocked["no_progress_count"], 9)
 
     def test_allowance_backoff_policy_reassessment_and_role_scope(self):
@@ -466,15 +469,21 @@ class ProgressAdmissionTests(Fixture):
 
     def test_malformed_progress_fails_validation_and_is_not_qualified(self):
         parked = self._parked_snapshot(count=1)
-        invalid = {**parked, "progress": {**parked["progress"], "has_progress": True}}
-        self.assertEqual(progress_disposition(invalid["progress"], "continue", self.config, "worker"),
-                         "reevaluate")
-        body = {key: value for key, value in invalid.items() if key != "id"}
-        invalid_id = digest(canonical(body))
-        invalid["id"] = invalid_id
-        write_json(self.project.root / "snapshots" / f"{invalid_id}.json", invalid, exclusive=True)
-        with self.assertRaises(Denied):
-            self.project.snapshots.get(invalid_id)
+        cursor = _progress_record({}, "worker", self.config.limits.progress_signals, {}, "continue",
+                                  ready_work=None, ready_work_signature=None, ready_inventory=None)
+        for progress in (dict(parked["progress"], has_progress=True), cursor,
+                         dict(parked["progress"], wait_resolution_tokens=[])):
+            self.assertEqual(progress_disposition(progress, "continue", self.config, "worker"),
+                             "reevaluate")
+            body = {key: value for key, value in parked.items() if key != "id"}
+            body["progress"] = progress
+            invalid_id = digest(canonical(body))
+            write_json(self.project.root / "snapshots" / f"{invalid_id}.json",
+                       dict(body, id=invalid_id), exclusive=True)
+            with self.assertRaises(Denied):
+                self.project.snapshots.get(invalid_id)
+            with self.assertRaises(Denied):
+                self.project.snapshots.audit_manifest(invalid_id, metadata_bytes=65536, maximum=65536)
 
     def test_per_role_backoff_default_inherits_project_limit(self):
         self.assertEqual(self.config.limits.no_progress_backoff_seconds, 0)
@@ -529,7 +538,7 @@ class ProgressAdmissionTests(Fixture):
                                     role_name="worker", config=config))
 
 
-class PerRoleProgressSignalsTests(Fixture):
+class PerRoleProgressSignalsTests(ProgressFixture):
     def _baseline(self):
         current = self.project.snapshots.get()
         base = self.project.snapshots.create(
@@ -541,17 +550,6 @@ class PerRoleProgressSignalsTests(Fixture):
             parent=current["id"])
         self.project.snapshots.publish(base)
         return base
-
-    def _record(self, *, role="worker", selected=None, count=1, signals=None, stamp=None):
-        selected = list(self.config.limits.progress_signals if selected is None else selected)
-        signals = {name: False for name in PROGRESS_SIGNALS} if signals is None else dict(signals)
-        has_progress = any(signals[name] for name in selected)
-        return validate_progress({
-            "schema": 1, "signals": signals, "selected": selected, "role": role,
-            "has_progress": has_progress, "no_progress_count": count,
-            "obligations_digest": digest(canonical([])),
-            "recorded_at": stamp or now(),
-        })
 
     def _recorded_run(self, callback=None, *, custom_config=None, base=None):
         base = base or self._baseline()
@@ -646,8 +644,7 @@ class PerRoleProgressSignalsTests(Fixture):
         self.assertFalse(no_progress_recovery_due(mismatched, "continue", config))
         matched = self._record(role="worker", selected=("state",), count=2)
         self.assertTrue(no_progress_recovery_due(matched, "continue", config))
-        legacy = self._record(role="worker", selected=list(DEFAULT_PROGRESS_SIGNALS), count=2)
-        self.assertTrue(no_progress_recovery_due(legacy, "continue", self.config))
+        self.assertTrue(no_progress_recovery_due(mismatched, "continue", self.config))
 
 
 if __name__ == "__main__":
@@ -718,10 +715,18 @@ class ReadOnlyProgressTests(Fixture):
 
     def test_invalid_observer_progress_cannot_self_admit(self):
         self.run_observer(outcome="wait")
-        cursor = {**self.cursor(), "outcome": "continue", "progress": {}}
-        write_json(self.project.root / "observed" / "reviewer.json", cursor)
-        self.assertEqual(self.run_observer()["skipped"], "unchanged")
-        self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
+        cursor = self.cursor()
+        current = cursor["progress"]
+        self.assertEqual(current["schema"], 3)
+        self.assertIsNone(current["ready_work"])
+        seal = dict(current, schema=8, ready_inventory={"status": "unknown"},
+                    parked_with_undelivered_facts=None)
+        validate_progress(seal, writer=True)
+        for progress in ({}, seal, dict(current, ready_work=True), dict(current, schema=2)):
+            write_json(self.project.root / "observed" / "reviewer.json",
+                       dict(cursor, outcome="continue", progress=progress))
+            self.assertEqual(self.run_observer()["skipped"], "unchanged")
+            self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
 
     def test_wake_during_run_remains_pending_and_failures_do_not_acknowledge(self):
         self.run_observer(outcome="wait")

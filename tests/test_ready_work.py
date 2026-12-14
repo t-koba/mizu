@@ -16,12 +16,12 @@ from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
-from mizu.fs import canonical, digest, now, read_json
+from mizu.fs import canonical, digest, read_json
 from mizu.publication import Publication
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
 from mizu.runtime import Engine, daemon, prompt_delta_for, prompt_for, should_run
-from mizu_development.progress import PROGRESS_SIGNALS
+from mizu_development.finish import progress_record
 
 
 class ReadyWorkTests(Fixture):
@@ -35,10 +35,9 @@ class ReadyWorkTests(Fixture):
 
     def parked(self, outcome="continue"):
         current = self.project.snapshots.get()
-        progress = {"schema": 1, "signals": {name: False for name in PROGRESS_SIGNALS},
-                    "selected": list(self.config.limits.progress_signals), "role": "worker",
-                    "has_progress": False, "no_progress_count": 1,
-                    "obligations_digest": "0" * 64, "recorded_at": now()}
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, outcome,
+                                   ready_work=None, ready_work_signature=None,
+                                   ready_inventory={"status": "unknown"})
         snapshot = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Parked", run=None, outcome=outcome,
@@ -462,13 +461,10 @@ class ReadySetChangeTests(Fixture):
         return open_pages.page_ready(self.project.work_items, limit=limit, role_name=role)['signature']
 
     def delivered_ready_base(self):
-        """A historical parked snapshot: new writers cannot park with ready work."""
         current = self.project.snapshots.get()
-        progress = {"schema": 3, "signals": {name: False for name in PROGRESS_SIGNALS},
-                    "selected": list(self.config.limits.progress_signals), "role": "worker",
-                    "has_progress": False, "no_progress_count": 0,
-                    "obligations_digest": "0" * 64, "recorded_at": now(),
-                    "ready_work": True, "ready_work_signature": self.signature()}
+        progress = progress_record(current, "worker", self.config.limits.progress_signals, {}, "wait",
+                                   ready_work=True, ready_work_signature=self.signature(),
+                                   ready_inventory={"status": "unknown"})
         base = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Now: Ready work delivered\nNext: Reassess the task",
@@ -611,46 +607,50 @@ class ReadySetChangeTests(Fixture):
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get()))
 
-    def test_legacy_migration_empty_and_nonempty(self):
+    def test_current_observation_empty_and_nonempty(self):
+        from mizu_development.progress import ObsoleteProgressRecord, validate_progress
         role = self.config.roles['worker']
         base = self.parked('wait')
-        v1 = base['progress']
-        v2 = {**v1, 'schema': 2, 'ready_work': False}
-        for progress in (None, v1, v2):
+        current = base['progress']
+        self.assertEqual(current['schema'], 8)
+        for progress in (None, current):
             record = {**base, 'progress': progress}
             self.assertFalse(open_pages._ready_work_observation(self.project, record, role)[0])
-        self.item('new-to-legacy')
-        for progress in (None, v1, v2):
+        # Retired schemas fail closed and never admit.
+        retired = dict(current, schema=1)
+        with self.assertRaises(ObsoleteProgressRecord):
+            validate_progress(retired)
+        self.assertFalse(open_pages._ready_work_observation(self.project, {**base, 'progress': retired}, role)[0])
+        self.item('new-to-current')
+        for progress in (None, current):
             self.assertTrue(open_pages._ready_work_observation(self.project, {**base, 'progress': progress}, role)[0])
+        self.assertFalse(open_pages._ready_work_observation(self.project, {**base, 'progress': retired}, role)[0])
         self.engine()
         snapshot = self.delivered_ready_base()
-        self.assertEqual(snapshot['progress']['schema'], 3)
+        self.assertEqual(snapshot['progress']['schema'], 8)
         self.assertFalse(open_pages._ready_work_observation(self.project, snapshot, role)[0])
         # Invalid evidence closes, never reinterpreted as permissive legacy.
         for bad in ({}, {**snapshot['progress'], 'ready_work_signature': 'bad'}):
             self.assertFalse(open_pages._ready_work_observation(self.project, {'progress': bad}, role)[0])
 
     def test_signature_schema_validation_and_projection(self):
-        from mizu_development.progress import progress_projection, validate_progress
+        from mizu_development.progress import ObsoleteProgressRecord, progress_projection, validate_progress
         self.engine().run(self.project, 'worker')
         progress = self.project.snapshots.get()['progress']
         self.assertEqual(progress_projection(progress)['ready_work_signature'], self.signature())
         self.assertNotIn('wait_resolution_tokens', progress_projection(progress))
-        progress = {**progress, 'wait_resolution_tokens': []}  # historical writer record
-        validate_progress(progress)
-        for tokens in (['bad'], ['wi_' + 'a' * 32 + ':0'],
-                       ['wi_' + 'a' * 32 + ':257'], ['wi_' + 'a' * 32 + ':1'] * 2,
-                       [f'wi_{index:032x}:1' for index in range(201)]):
-            with self.subTest(tokens=len(tokens)), self.assertRaises(Denied):
-                validate_progress({**progress, 'wait_resolution_tokens': tokens})
+        with self.assertRaises(ObsoleteProgressRecord):
+            validate_progress({**progress, 'wait_resolution_tokens': []})  # retired field
+        with self.assertRaises(ObsoleteProgressRecord):
+            progress_projection({**progress, 'wait_resolution_tokens': []})
         for bad in ('', 'a' * 65, 'A' * 64, 1, [], {}):
             with self.subTest(bad=bad), self.assertRaises(Denied):
                 validate_progress({**progress, 'ready_work_signature': bad})
         validate_progress({**progress, 'ready_work_signature': None})
-        with self.assertRaises(Denied):
-            validate_progress({k: v for k, v in progress.items() if k != 'ready_work_signature'})
+        with self.assertRaises(ObsoleteProgressRecord):
+            validate_progress({k: v for k, v in progress.items() if k != 'ready_work_signature'})  # retired schema-2 shape
 
-    def test_historical_no_progress_continuations_never_self_admit_for_ready_work(self):
+    def test_current_no_progress_continuations_never_self_admit_for_ready_work(self):
         self.item('persistent-ready-work')
         self.engine()
         snapshot = self.delivered_ready_base()

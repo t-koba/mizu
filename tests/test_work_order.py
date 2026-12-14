@@ -10,17 +10,16 @@ from support import Fixture, ROOT, without_blocked_age
 from mizu import work_order as plan
 from mizu_development import open_pages, work_review
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, now, write_json
-from mizu_development.progress import PROGRESS_SIGNALS
+from mizu.fs import canonical, digest, write_json
+from mizu_development.finish import progress_record
 
 
 class WorkOrderTests(Fixture):
     def parked(self):
         cur = self.project.snapshots.get()
-        progress = {"schema": 1, "signals": {n: False for n in PROGRESS_SIGNALS},
-                    "selected": list(self.config.limits.progress_signals), "role": "worker",
-                    "has_progress": False, "no_progress_count": 1,
-                    "obligations_digest": "0" * 64, "recorded_at": now()}
+        progress = progress_record(cur, "worker", self.config.limits.progress_signals, {}, "done",
+                                   ready_work=None, ready_work_signature=None,
+                                   ready_inventory={"status": "unknown"})
         snap = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Parked", run=None, outcome="done",

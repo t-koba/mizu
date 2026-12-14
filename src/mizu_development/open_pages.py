@@ -216,7 +216,7 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
     try:
         previous = record.get("progress")
         if previous is not None:
-            validate_progress(previous)
+            validate_progress(previous, writer=None if role is None else role.workspace == "write")
         page = _ready_page(project, role, work_items, admission=True)
         if page is None:
             return False, False

@@ -10,10 +10,10 @@ from unittest.mock import patch
 from support import Fixture, ScriptDriver
 from mizu.errors import ConfigError, Denied
 from mizu.engine_config import effective, session_generation, session_record, save_session
-from mizu.fs import canonical, digest, now, read_json
+from mizu.fs import read_json
 from mizu.project import Project
 from mizu.runtime import Engine
-from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
+from mizu_development.finish import progress_record
 
 
 class Capture(ScriptDriver):
@@ -390,20 +390,16 @@ class SessionDeltaTests(Fixture):
         ctx = self.context("worker")
         ctx.config = config
         path = save_worker_session(self, {"tokens": 0})
-        signals = {name: False for name in PROGRESS_SIGNALS}
-        progress = validate_progress({
-            "schema": 1, "signals": signals,
-            "selected": list(config.limits.progress_signals), "role": "worker",
-            "has_progress": False, "no_progress_count": 1,
-            "obligations_digest": digest(canonical([])), "recorded_at": now(),
-        })
+        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {}, "continue",
+                                   ready_work=None, ready_work_signature=None,
+                                   ready_inventory={"status": "unknown"})
         ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress}
         _, mode, _, rotation, _ = session_prompt(ctx, ctx.role, ctx.run_dir)
         self.assertEqual(mode, "delta")
         self.assertIsNone(rotation)
         self.assertTrue(path.is_file())
         progress["no_progress_count"] = 2
-        ctx.snapshot = {**ctx.snapshot, "progress": validate_progress(progress)}
+        ctx.snapshot = {**ctx.snapshot, "progress": progress}
         prompt, mode, _, rotation, _ = session_prompt(ctx, ctx.role, ctx.run_dir)
         self.assertEqual(mode, "full")
         self.assertNotIn("goal", json.loads(prompt))
@@ -420,13 +416,10 @@ class SessionDeltaTests(Fixture):
         path, saved = session_record(ctx, ctx.role.profile, settings)
         self.assertIsNone(saved)
         self.assertFalse(path.exists())
-        signals = {name: False for name in PROGRESS_SIGNALS}
-        progress = validate_progress({
-            "schema": 1, "signals": signals,
-            "selected": list(ctx.config.limits.progress_signals), "role": "worker",
-            "has_progress": False, "no_progress_count": 2,
-            "obligations_digest": digest(canonical([])), "recorded_at": now(),
-        })
+        progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {}, "continue",
+                                   ready_work=None, ready_work_signature=None,
+                                   ready_inventory={"status": "unknown"})
+        progress["no_progress_count"] = 2
         ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress}
         _, mode, _, rotation, _ = session_prompt(ctx, ctx.role, ctx.run_dir)
         self.assertEqual(mode, "full")

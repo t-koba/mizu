@@ -31,7 +31,7 @@ def _validate_record_fields(record: dict) -> None:
     if "next_step" in record:
         validate_next_step(record["next_step"])
     if "progress" in record:
-        validate_progress(record["progress"])
+        validate_progress(record["progress"], writer=True)
 
 
 class SnapshotNotDescendant(Denied):
@@ -410,7 +410,7 @@ class Snapshots:
         else:
             ancestry = {"depth": 0, "up": []}
         if progress is not None:
-            validate_progress(progress)
+            validate_progress(progress, writer=True)
         if author is not None and (not isinstance(author, str) or ID.fullmatch(author) is None):
             raise Denied("Invalid snapshot author")
         record = {**captured, "created_at": now(), "goal": goal,

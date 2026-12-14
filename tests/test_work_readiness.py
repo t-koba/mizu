@@ -6,7 +6,7 @@ from unittest.mock import patch
 from mizu import runtime
 from mizu.work_items import WorkItems
 from mizu_development import open_pages as policy
-from mizu_development.progress import PROGRESS_SIGNALS
+from mizu_development.finish import progress_record
 
 
 class FakeRole:
@@ -16,17 +16,6 @@ class FakeRole:
         self.capabilities = frozenset(capabilities)
         self.context_include = ()
         self.context_exclude = ()
-
-
-def _progress(role, **extra):
-    record = {
-        'schema': 1, 'signals': {name: False for name in PROGRESS_SIGNALS},
-        'selected': [], 'role': role, 'has_progress': False,
-        'no_progress_count': 1, 'obligations_digest': '0' * 64,
-        'recorded_at': '2026-01-01T00:00:00+00:00',
-    }
-    record.update(extra)
-    return record
 
 
 class WorkReadinessOwnerTests(unittest.TestCase):
@@ -63,15 +52,17 @@ class WorkReadinessProbeTests(unittest.TestCase):
         self.admission.assert_called_once_with(self.project.work_items, role_name='worker')
 
     def test_observation_fails_closed_on_malformed_progress(self):
-        self.assertEqual(policy._ready_work_observation(
-            self.project, {'progress': {'schema': 3}}, FakeRole()), (False, False))
+        seal = progress_record({}, 'worker', (), {}, 'wait', ready_work=None,
+                               ready_work_signature=None, ready_inventory={'status': 'unknown'})
+        for progress in ({'schema': 3}, seal):
+            self.assertEqual(policy._ready_work_observation(
+                self.project, {'progress': progress}, FakeRole()), (False, False))
         self.admission.assert_not_called()
         self.page.assert_not_called()
 
     def test_observation_scopes_prior_receipts_to_the_current_role(self):
-        progress = _progress(
-            'reporter', schema=4, ready_work=False, ready_work_signature='1' * 64,
-            wait_resolution_tokens=['wi_' + 'a' * 32 + ':1'])
+        progress = progress_record({}, 'reporter', (), {}, 'wait', ready_work=None,
+                                   ready_work_signature='1' * 64, ready_inventory=None)
         store = object()
         self.admission.return_value = {'signature': 'b' * 64, 'total': 1}
         self.assertEqual(policy._ready_work_observation(

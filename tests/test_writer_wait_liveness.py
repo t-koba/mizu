@@ -720,35 +720,18 @@ class WriterParkingTests(Fixture):
         (ctx.workspace / "new.py").write_text("VALUE = 2\n")
         self.assertTrue(self.finish(ctx, "continue")["sealed"])
 
-    def test_historical_conversions_validate_but_never_authorize_ready_only_timers(self):
-        from mizu_development.finish import progress_record as _progress_record
-        from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
-        self.config.roles["worker"] = dataclasses.replace(self.config.roles["worker"], on_change=True)
-        self.ready("historical ready")
-        base = self.project.snapshots.get()
-        signature = open_pages.page_ready(self.project.work_items, role_name="worker")["signature"]
+    def test_retired_conversions_cannot_be_sealed(self):
+        from mizu_development.finish import progress_record
+        from mizu_development.progress import ObsoleteProgressRecord
+        current = progress_record({}, "worker", self.config.limits.progress_signals, {}, "wait",
+                                  ready_work=None, ready_work_signature=None, ready_inventory=None)
         for schema, kind, reason in (
                 (6, "ci", "ready_work_with_pending_structured_wait"),
                 (7, None, "ready_work_without_proven_structured_wait")):
             conversion = {"status": "converted", "reason": reason, "wait_kind": kind,
                           "backoff_seconds": 300}
-            progress = _progress_record(
-                base, "worker", self.config.limits.progress_signals,
-                {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=True,
-                ready_work_signature=signature)
-            progress.update(schema=schema, wait_resolution_tokens=[], wait_conversion=conversion)
-            self.assertEqual(validate_progress(progress)["schema"], schema)
-            with self.assertRaises(Denied):
-                validate_progress({**progress, "wait_conversion": {**conversion, "backoff_seconds": 0}})
-            snapshot = self.project.snapshots.create(
-                self.project.snapshots.capture_files(self.project.workspace), goal=self.project.goal,
-                state="Historical parked wait", run=None, outcome="wait", summary="Old snapshot",
-                wake_at=4102444800, 
-                wake_generation=self.project.control()["wake_generation"], progress=progress)
-            self.project.snapshots.publish(snapshot)
-            due = dt.datetime.fromisoformat(progress["recorded_at"]).timestamp() + 301
-            self.assertFalse(should_run(self.project, snapshot, role_name="worker", current_time=due))
-            for live in (True, False, None):
-                with patch("mizu_development.open_pages._writer_wait_liveness", return_value=live):
-                    self.assertFalse(_progress_self_admits(snapshot, self.config, "worker", due))
-                    self.assertFalse(should_run(self.project, snapshot, role_name="worker", current_time=due))
+            retired = dict(current, schema=schema, ready_work=True, wait_conversion=conversion)
+            with self.assertRaises(ObsoleteProgressRecord):
+                self.project.snapshots.create(
+                    self.project.snapshots.capture_files(self.project.workspace), goal=self.project.goal,
+                    state="Parked", run=None, outcome="wait", summary="Old snapshot", progress=retired)

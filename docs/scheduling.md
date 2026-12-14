@@ -144,9 +144,8 @@ and requests outside the record lock, retaining hints for the locked read.
 
 Tool, prompt and finish pages still use the full `open_pages.page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
-projection is built. Writer finish records store it in progress schema 8,
-retaining the schema-3 signature; schema-4/5 resolution-delivery receipts remain readable history but new records carry no delivery fields; observer
-completion cursors store schema 3's `ready_work_signature` (64 lowercase hex,
+projection is built. Writer snapshots (schema 8) and observer completion
+cursors (schema 3) store `ready_work_signature` (64 lowercase hex,
 or null for no delivered input). Every writer finish reads the bounded role-scoped
 ready page and stores its complete raw rows, total, signature and coverage in
 progress, or an explicit unknown inventory when evidence is incomplete. Ready
@@ -167,9 +166,8 @@ The queue wake does not require the `ready_work` section, resolve the item or
 establish wait liveness. Offline migration clears the deadline wait; a blocked
 item without a wait remains visible even before the reminder arrives.
 
-Legacy progress schemas remain readable. Schema 9 validates retired
-`deadline_wait_delivery` receipts but projects schema 8 without them. Resolution receipts remain in
-immutable snapshot progress, not the model prompt or a separate store. Busy
+Retired progress records require [offline migration](operations.md#progress-history-migration).
+Busy
 admission and failed opening delivery leave unseen causes discoverable.
 
 An unchanged set remains scheduling evidence after finish: the configured
@@ -184,9 +182,9 @@ project status. Additions, removals (including the last item), replacements
 with equal totals, and blocked-wait satisfaction change membership and wake
 once after delivery. Claiming the same ID or rewriting its other metadata does
 not. A new terminal evidence binding for the same ID is new input; acknowledging
-its notification is not. Legacy schema 1/2 or absent signatures admit nonempty
-current sets for reassessment, but empty sets create no event. Malformed
-progress or unreadable current ledgers fail closed for this signal;
+its notification is not. Missing progress or a null signature admits nonempty
+current sets for reassessment, but empty sets create no event. Retired or
+malformed progress or unreadable current ledgers fail closed for this signal;
 control/goal/operator short-circuit behavior and other wake sources are
 unchanged. No mutable index, ordering policy or new configuration is added.
 Next, an eligible owned check-result wake or unacknowledged receipt-pinned CI
@@ -252,10 +250,7 @@ does not apply to daemon readiness or scheduled dispatch. A
 drain-to-undrained control edge is also one operator wake, consumed by the next
 snapshot's wake-generation cursor. Independent CI, decision, code, work-item and
 wait events keep their existing routing and acknowledgement rules. Explicit
-run-level wait expiry and scheduled dispatch remain independent. Historical
-`wait_conversion` markers remain valid snapshot evidence and status fields, but
-are no longer emitted or timer authority. No FIFO, affinity, CI-red or
-check-job policy changes here.
+run-level wait expiry and scheduled dispatch remain independent.
 
 A held `code_change` or `snapshot_identity` wait is holder-only when
 `sole_writer_actionable` is enabled for that kind and its holder is the only
@@ -408,7 +403,7 @@ acknowledge it. An operator wake therefore admits each observer once, even
 via `--event`, without requiring publication or spinning on a stale global
 snapshot generation.
 
-The progress field uses the existing validated bounded progress schema and
+The progress field uses schema 3 (`ready_work` is null) and the
 `role_progress_signals` / `progress_disposition` policy. Supported tool,
 state, message, input and delivered role-input signals are recorded; code
 progress is always false. State comparison uses a digest of the role's last
@@ -630,13 +625,10 @@ is true. `done` never qualifies. Visible open work counts as ready regardless of
 other holds; held doing and blocked items count when their releaser is due,
 absent, or confidently impossible.
 
-Current sealed writer progress (schema 8; retired schema-9 deadline receipts read as 8)
-records `ready_work` from the bounded full role-scoped finish inventory above:
-true when nonempty, false when empty, and null when unknown. An unknown inventory
-is not retried and does not prevent sealing. Legacy schemas 2 and 3 remain
-readable: they record existence from a one-row probe, with a validated nonempty
-parking inventory able to establish true if that probe was unreadable. Schema 3
-also records the ready-set event baseline signature, distinct from existence.
+A writer seal records `ready_work` from the bounded role-scoped inventory:
+true when nonempty, false when empty, null when unknown. An unknown inventory
+is not retried and does not prevent sealing. Only a writer without a seal
+observation probes one row for existence; its inventory remains unknown.
 
 The `mizu_development.finish` policy owns the observation and diagnostic.
 The diagnostic exposes only existence, not the inventory's work-item IDs,
@@ -644,9 +636,8 @@ titles, or descriptions. It reads the published snapshot, so later work
 creation, drops, or due transitions never change the recorded observation.
 Read-only runs create no snapshot and never move it. A recorded unknown is
 inactive (`unreadable_work_state` for an idle-eligible outcome with no progress),
-as are missing progress and schema-1 progress without the observation
-(`legacy_no_progress_record`). Malformed progress cannot produce an active
-diagnostic.
+as is absent progress (`missing_progress_record`). Invalid or retired progress
+prevents snapshot loading; it cannot produce an active diagnostic.
 
 ### Exact-SHA work-item CI waits
 

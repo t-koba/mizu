@@ -14,7 +14,6 @@ from mizu.fs import canonical, digest, lock, write_json
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project
-from mizu_development.progress import PROGRESS_SIGNALS
 from mizu_development.finish import progress_record
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
 from test_work_notices import message_for
@@ -250,14 +249,11 @@ class ReceiptTests(Fixture):
             self.project.prepare_queues("worker")
         return sorted(f"{key}:{self.store.get(key)['wait_resolution']['wait_rev']}" for key in ids)
 
-    def test_resolution_build_ignores_snapshot_delivery_evidence(self):
+    def test_resolution_build_requires_current_snapshot_and_plans_all_notices(self):
         tokens = self.resolutions(2)
         progress = progress_record(self.project.snapshots.get(), "worker", self.config.limits.progress_signals,
-            {name: False for name in PROGRESS_SIGNALS}, "wait", ready_work=True, ready_work_signature="c" * 64)
-        total = sum(int(digest(f"wait-resolution-token-v1\0{t}".encode()), 16) for t in tokens)
-        signature = digest(canonical(["wait-resolution-set-v1", "worker", 2, f"{total % (1 << 256):064x}"]))
-        progress.update(schema=5, wait_resolution_tokens=tokens[1:],
-                        wait_resolution_high_water=dict(signature=signature, token=tokens[0]))
+                                   {}, "wait", ready_work=True, ready_work_signature=None,
+                                   ready_inventory={"status": "unknown"})
         self.publish(progress)
         self.assertEqual(self.project.snapshots.get()["progress"], progress)
         before = self.tree()

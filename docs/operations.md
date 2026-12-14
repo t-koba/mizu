@@ -623,8 +623,8 @@ For external reconciliation, paths are relative to `DATA/projects/NAME/`:
   modulo 2²⁵⁶. The signature was `H(["wait-resolution-set-v1",role,count,sumHex])`
   with 64-digit lowercase zero-padded `sumHex`. Only a matching signature and
   still-present boundary covered the lexicographic prefix through that token.
-  Snapshot readers still validate these fields in applicable progress schemas;
-  the builder does not consult them for delivery.
+  These fields are [retired](#progress-history-migration); the builder does
+  not consult them for delivery.
 
 `H(x)` is lowercase SHA-256 hex over canonical JSON (sorted keys, compact
 UTF-8, literal non-ASCII, trailing LF). Current host notices have `refs=[]`
@@ -640,7 +640,38 @@ acknowledging role with `refs=[id]`, id `token[:32]` and body fields
 `token=H(["queue-message-ack-v1",role,queue,id,H(body),H([])])` uses the bare
 role and source notice body. These are live queue operations, not receipt files.
 
+### Progress-history migration
+
+Stop the project and back it up before upgrading. Mizu does not translate
+progress. Reconcile old delivery receipts as above, then rebuild affected
+records **offline** from verified evidence. Never edit immutable snapshots in
+place: changing progress changes the snapshot ID. Rebuild dependent identities,
+references and proofs before switching trees. If the evidence or bindings
+cannot be established, keep the project stopped.
+
+Previously, schemas 1 and 2 lacked a ready signature; 3 added it, 4 and 5
+added resolution tokens and high water, and 6 and 7 recorded `wait_conversion`.
+Schema 8 added finish facts to a schema 2–5 base; 9 added `deadline_wait_delivery`.
+Only the following `progress` shapes remain valid:
+
+- `observed/<role>.json` (read-only completion): schema 3, with exactly
+  `schema`, `role`, `signals`, `selected`, `has_progress`, `no_progress_count`,
+  `obligations_digest`, `recorded_at`, `ready_work` (null) and
+  `ready_work_signature` (opening baseline or null).
+- `snapshots/<id>.json` (writer): schema 8 with the same fields plus
+  `ready_inventory` and `parked_with_undelivered_facts`. `ready_work` is a
+  boolean observation or null. Preserve the opening signature unless a complete empty
+  finish page reset it. Never substitute today’s ledger. A complete inventory has
+  `status: observed`, `total`, `items`, `signature`, `coverage_complete: true`
+  and `unknown_blocked`; otherwise use `{"status":"unknown"}`. An unknown
+  pending count is null, not zero.
+
+Keep only verified signals, selection, aggregate, streak and timestamp. Current
+writers use `H([])` for `obligations_digest`. Do not copy receipt or conversion
+fields or infer missing observations from a later run.
+
 ### Wait-resolution delivery upgrade
+
 
 With writers paused, stopped and backed up, install the `work_history`,
 `worker_resolutions` and `resolution_acks` queues from `config/config.example.toml`.

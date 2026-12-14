@@ -368,7 +368,7 @@ class Project(ProjectSettings):
                 "effective_verification_diagnostic": {"status": "unassessed",
                                                      "reason": "read_only_status"},
                 "state": snapshot["state"],
-                "progress": {"status": "current" if progress is not None else "legacy",
+                "progress": {"status": "current" if progress is not None else "missing",
                              "record": progress_projection(progress),
                              "disposition": progress_disposition_value,
                              "recovery": {"status": recovery_status,

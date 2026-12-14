@@ -3,23 +3,15 @@ import unittest
 from unittest.mock import patch
 
 from mizu import role_admission, runtime
-from mizu_development.progress import PROGRESS_SIGNALS, validate_progress
+from mizu_development.finish import progress_record
 
 OWNED = ('_progress_self_admits', '_on_change_observed',
          '_receipt_wait_due', '_role_events_due')
 
 
 def _progress(role):
-    return validate_progress({
-        'schema': 1,
-        'signals': {name: False for name in PROGRESS_SIGNALS},
-        'selected': [],
-        'role': role,
-        'has_progress': False,
-        'no_progress_count': 0,
-        'obligations_digest': '0' * 64,
-        'recorded_at': '2026-01-01T00:00:00+00:00',
-    })
+    return progress_record({}, role, (), {}, "continue", ready_work=None,
+                           ready_work_signature=None, ready_inventory=None)
 
 
 class RoleAdmissionOwnerTests(unittest.TestCase):
@@ -34,7 +26,7 @@ class RoleAdmissionOwnerTests(unittest.TestCase):
                           side_effect=AssertionError('no disposition read')):
             self.assertFalse(role_admission._progress_self_admits(foreign, None, 'writer'))
         done = {'outcome': 'done', 'progress': _progress('writer')}
-        with patch.object(role_admission, 'validate_progress',
+        with patch.object(role_admission, 'progress_disposition',
                           side_effect=AssertionError('no progress read')):
             self.assertFalse(role_admission._progress_self_admits(done, None, 'writer'))
 

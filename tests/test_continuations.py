@@ -659,7 +659,8 @@ class EngineContinuationTests(ContinuationFixture):
         from mizu_development.finish import progress_record as _progress_record
         current = self.store.get()
         progress = _progress_record(current, "worker", self.config.limits.progress_signals,
-                                    {key: False for key in ("tool", "code", "state", "decision", "insight", "input")}, outcome)
+                                    {}, outcome, ready_work=None, ready_work_signature=None,
+                                    ready_inventory={"status": "unknown"})
         snapshot = self.store.create(self.store.capture_files(self.project.workspace),
             goal=self.project.goal, state=current["state"], run=source, outcome=outcome,
             summary="No ordinary wake", parent=current["id"], progress=progress,
