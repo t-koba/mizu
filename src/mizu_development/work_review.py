@@ -16,10 +16,10 @@ def plan_eligible(store, role, item_id, snapshot) -> bool:
     wait = item.get("wait")
     if status != "blocked":
         return wait is None
-    if not isinstance(wait, dict) or not wait or wait.get("kind") in ("ci", "publication_ci"):
+    if not isinstance(wait, dict) or not wait or wait.get("kind") in ("ci", "publication_ci", "proposal_merged"):
         return False
     try:
-        return waits.liveness(store, wait, snapshot)["state"] == "due"
+        return waits.liveness(store, wait, snapshot, item=item)["state"] == "due"
     except Exception as exc:
         raise Denied("Work-order wait is unavailable") from exc
 

@@ -4,13 +4,13 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import queue_facts
+from mizu import queue_facts, work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock, now
 from mizu.kernel.queues import INTEGER_LIMIT, MAX_REFS
 from mizu.project import Project
 from mizu.protocol import validate
-from mizu_development import open_pages, wait_resolutions, waits
+from mizu_development import open_pages, wait_resolutions, waits, work_review
 from mizu_development.work_protocol import WORK_ITEM_WAIT_SCHEMA
 
 
@@ -93,6 +93,16 @@ class QueueReplyTests(Fixture):
         with patch.object(ctx, "config", replace(ctx.config, queues=queues)), self.assertRaisesRegex(Denied, "declaration"):
             ctx.handle("work_items_transition", args)
         self.item = ctx.handle("work_items_transition", args)
+
+        def plan():
+            generation = work_review.fresh_generation(self.project, ctx.role)
+            return work_order.write_plan(self.project, actor="worker", run=ctx.run_dir.name,
+                                         items=[self.item["id"]], rationale="Review reply",
+                                         expected_rev=0, expected_generation=generation,
+                                         opening_generation=generation)
+
+        with self.assertRaisesRegex(Denied, "not actionable"):
+            plan()
         self.assertFalse(queue_facts.due(self.project, "worker"))
         reply = self.reply("role:searcher")
         self.assertTrue(queue_facts.due(self.project, "worker"))
@@ -102,6 +112,7 @@ class QueueReplyTests(Fixture):
         page = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(page["items"][0]["wait_liveness"]["state"], "due")
         self.assertNotIn(b"reply text", canonical(page))
+        self.assertEqual(plan()["items"], [self.item["id"]])
         base = self.project.root / "queues"
 
         def files():
