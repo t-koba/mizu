@@ -800,7 +800,7 @@ the generic host seam. The join runs in that driver; its single
 external-untrusted observation carries the report as JSON detail, and an
 unconfigured driver fails closed. Typed workflow-run/job/attempt/
 repository identity is required for attribution; terminal `not_dispatched`
-attempts trigger no status read and contribute no run timing. Unresolved attempts (including legacy timeout-unknown)
+attempts trigger no status read and contribute no run timing. Unresolved attempts (dispatch-only markers)
 have no known run IDs, so their possible spend is not converted to zero or
 attributed without matching identity. Legacy identityless checks, unresolved
 attempts, missing/unavailable status, missing durations and running checks

@@ -3164,7 +3164,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         ledger.mark_dispatch(identity, marker)
         return identity, {k: v for k, v in marker.items() if k != "dispatched_at"} | {"requested_at": stamp}
 
-    def test_dispatch_race_unresolved_timeout_and_resolution_invalidate_absence(self):
+    def test_dispatch_race_unresolved_attempt_and_resolution_invalidate_absence(self):
         items = self.block_both()
         self.observe()
         self.assert_readiness(items, True)
@@ -3173,15 +3173,11 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         self.assert_readiness(items, False)
         self.observe()
         self.assert_readiness(items, False)
-        ledger.record_outcome(first, {**outcome, "outcome": "unknown", "runs": [],
-                                      "reason_code": ci_requests.UNKNOWN_REASON,
-                                      "requested_at": "2024-01-01T00:01:00+00:00",
-                                      "dispatch_digest": digest(canonical(ledger.dispatched(first))),
-                                      "unknown_after_seconds": 60})
+        # Unresolved means dispatch only: no request record is stored.
         self.assertIsNone(ledger.outcome(first))
         self.observe()
         self.assert_readiness(items, False)
-        ledger.resolve(first, {**outcome, "outcome": "not_dispatched", "runs": [],
+        ledger.record_outcome(first, {**outcome, "outcome": "not_dispatched", "runs": [],
                                "reason_code": "provider_rejected"})
         self.assert_readiness(items, False)  # Must repoll, not reuse the pre-dispatch observation.
         self.observe()

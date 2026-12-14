@@ -3342,16 +3342,16 @@ operator must enable `[vcs].request_grant`. The adapter receives:
 ```
 
 The SHA comes from the publication receipt, never a branch head. Each
-`request_id` binds the publication, exact SHA, workflow name and attempt; it is
-unchanged if that workflow is sent alone or in a batch. An unresolved legacy
-multi-workflow batch is the exception: its exact replay repeats the original
-batch `request_id` once per original workflow, so outcomes stay keyed by
-`(request_id, workflow, attempt)` to keep the repeated id unambiguous. Mizu
-writes a create-only marker for each workflow before invoking the adapter
-(except for that legacy observation, which sees only the old batch id and
-materializes digest-bound singleton markers only afterwards). `reconcile_runs` uses the
-same request shape for already-marked unresolved workflows and must only
-observe, never dispatch. Both operations return `{"publication_id":…, "sha":…,
+singleton `request_id` binds the publication, exact SHA, one workflow name
+and attempt; it is unchanged if that workflow is sent alone or with siblings.
+The aggregate batch id binds the sorted workflow set for the same receipt,
+SHA and attempt. Mizu writes a create-only singleton marker for each workflow
+before invoking the adapter; a multi-workflow request is that set of markers
+sharing the batch id, and the batch id itself never has a dispatch record.
+`reconcile_runs` uses the same singleton request shape for already-marked
+unresolved workflows and must only observe, never dispatch. Outcomes stay
+keyed by `(request_id, workflow, attempt)` so siblings reconcile
+independently. Both operations return `{"publication_id":…, "sha":…,
 "outcomes":[…]}` with exact publication and SHA echoes. Each outcome row echoes
 `workflow`, `request_id` and integer `attempt` and adds one of:
 
@@ -3369,7 +3369,7 @@ failed, oversized or timed-out calls leave markers unresolved. Adapter bounds
 and cancellation still apply. A call with any requested workflow lacking every
 earlier exact attempt's durable `not_dispatched` proof cannot start a new
 numbered attempt. Request just the eligible subset; other workflows are not
-resent. Replay never sends a dispatch and does not combine recorded and new
+resent. Replay after commit never sends a dispatch and does not combine recorded and new
 workflows. A complete per-publication reservation stays present while markers,
 index entries and run activity are written; another batch is refused until the
 exact intent is recovered or committed. A crash or write failure before commit
@@ -3377,7 +3377,20 @@ leaves that intent for exact replay to complete. Removing it after all evidence
 is ready is the durable point of no return immediately before the provider call;
 complete markers without an intent therefore replay by reconciliation only.
 See [CI dispatch uncertainty](ci-acceptance.md#ci-dispatch-uncertainty-independent-of-acceptance)
-for ledger, legacy and risk handling.
+for ledger and risk handling.
+
+Under `evidence/ci-requests/`, `<request_id>.dispatch.json` stores
+`request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`
+(default 1), `dispatched_at`, `covered` (default `[]`), and, for a grouped
+request, `batch_id`. Preserve any historical `possibly_duplicate_spend`
+flag (default false). The pre-call journal is `seek/<publication_id>.reserve.json`.
+An unresolved attempt has no terminal record. `<request_id>.request.json`
+repeats the marker fields with `requested_at` instead of `dispatched_at` and
+either `runs` containing one validated run (writer omits `outcome`; explicit
+`dispatched` also denotes a run), or `runs: []`, `outcome: not_dispatched`,
+`reason_code` and optional `diagnostic`. The adapter's `unknown` is never a
+stored outcome. For old formats and exact ID mapping see
+[CI evidence migration](operations.md#ci-evidence-migration).
 
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,
 and a deterministic aggregate `request_id` for the submitted set. `covered`

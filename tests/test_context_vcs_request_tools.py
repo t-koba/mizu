@@ -150,8 +150,8 @@ class RetryGateTests(unittest.TestCase):
                     "durable no-dispatch outcome")
             return None
         store.require_all_prior_not_dispatched.side_effect = require
-        store.dispatched.return_value = None
-        store._reserve_read.return_value = (None, False)
+        store.attempt_records.return_value = (None, None)
+        store.pending_batch.return_value = None
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.CiRequests", return_value=store) as requests_cls, \
                 patch(f"{OWNER}._vcs.request_runs_via") as dispatch:
@@ -164,7 +164,7 @@ class RetryGateTests(unittest.TestCase):
             requests_cls.assert_called_once()
             dispatch.assert_not_called()
             store.mark_workflows.assert_not_called()
-            store.resolve.assert_not_called()
+            store.record_outcome.assert_not_called()
 
     def test_retry_without_a_preceding_attempt_is_refused(self):
         self._retry(Mock())
@@ -181,8 +181,8 @@ class RetryGateTests(unittest.TestCase):
                 context = Mock()
                 context._covered_waits.return_value = []
                 store = Mock()
-                store.dispatched.return_value = None
-                store._reserve_read.return_value = (None, False)
+                store.attempt_records.return_value = (None, None)
+                store.pending_batch.return_value = None
                 def require(publication_id, sha, workflow, attempt):
                     assert (publication_id, sha, workflow, attempt) == (PUB, SHA, "ci", 3)
                     raise Denied(
@@ -202,7 +202,7 @@ class RetryGateTests(unittest.TestCase):
                     dispatch.assert_not_called()
                     reconcile.assert_not_called()
                     store.mark_workflows.assert_not_called()
-                    store.resolve.assert_not_called()
+                    store.record_outcome.assert_not_called()
 
 
 if __name__ == "__main__":

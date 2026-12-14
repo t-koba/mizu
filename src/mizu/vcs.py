@@ -1959,11 +1959,10 @@ def request_runs_via(settings: dict, publication_id: str, sha: str, requests: li
 
 def reconcile_runs_via(settings: dict, publication_id: str, sha: str, requests: list[dict], *,
                        cancel=lambda: False) -> list[dict]:
-    """Observe exact workflow attempts without dispatching.
+    """Observe exact singleton workflow attempts without dispatching.
 
-    Outcomes stay keyed by ``(request_id, workflow, attempt)`` so an
-    unresolved legacy batch replay may repeat its original batch
-    ``request_id`` once per original workflow without ambiguity.
+    Singleton request IDs are distinct; every response must also echo
+    its exact workflow and attempt.
     """
     return _ci_runs_via(settings, "reconcile_runs", publication_id, sha, requests, cancel=cancel)
 
@@ -1998,8 +1997,7 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
                    or not re.fullmatch(r"[0-9a-f]{64}", row["request_id"])
                    or type(row["attempt"]) is not int or not 1 <= row["attempt"] <= MAX_CI_REQUEST_ATTEMPT
                    for row in requests)
-            or len({(row["request_id"], row["workflow"], row["attempt"])
-                    for row in requests}) != len(requests)):
+            or len({row["request_id"] for row in requests}) != len(requests)):
         raise Denied("Invalid CI workflow attempt identity")
     validate_ci_request(sha, [row["workflow"] for row in requests])
     data = invoke(settings, {"op": op, "publication_id": publication_id,
@@ -2010,13 +2008,12 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
             or data["publication_id"] != publication_id or data["sha"] != sha
             or not isinstance(outcomes, list) or len(outcomes) > len(requests)):
         raise Denied("Invalid CI workflow response")
-    pending = {(row["request_id"], row["workflow"], row["attempt"]): row
-               for row in requests}
+    pending = {row["request_id"]: row for row in requests}
     results = {}
     for row in outcomes:
         if not isinstance(row, dict) or not isinstance(row.get("request_id"), str):
             raise Denied("Invalid CI workflow outcome")
-        key = (row.get("request_id"), row.get("workflow"), row.get("attempt"))
+        key = row["request_id"]
         expected = pending.pop(key, None)
         if (expected is None or type(row.get("attempt")) is not int
                 or any(row.get(field) != expected[field] for field in fields)):
@@ -2028,6 +2025,7 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
             result["run"], = validate_ci_runs([row["run"]], sha, [expected["workflow"]])
         elif (kind == "not_dispatched" and common | {"reason_code"} <= set(row)
               and set(row) <= common | {"reason_code", "diagnostic"}
+              and isinstance(row["reason_code"], str)
               and row["reason_code"] in CI_NO_DISPATCH_REASONS):
             result["reason_code"] = row["reason_code"]
         elif not (kind == "unknown" and set(row) <= common | {"diagnostic"}):
@@ -2038,10 +2036,7 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
         results[key] = result
     # A short but otherwise valid response retains its known outcomes. Missing
     # rows have exactly the same spend semantics as an explicit unknown.
-    # Outcomes stay keyed by (request_id, workflow, attempt) so a repeated
-    # legacy batch request_id remains unambiguous per workflow.
-    return [results.get((row["request_id"], row["workflow"], row["attempt"]),
-                        {**row, "outcome": "unknown"}) for row in requests]
+    return [results.get(row["request_id"], {**row, "outcome": "unknown"}) for row in requests]
 
 
 def _validate_ci_utf8(*values: str) -> None:

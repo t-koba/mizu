@@ -296,18 +296,21 @@ class CostReadTests(Fixture):
 
     def dispatch(self, workflows=("ci",), publication=None, resolved=True):
         pub = publication or self.receipt["publication_id"]
-        identity = request_id(pub, SHA, list(workflows))
-        base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": list(workflows)}
-        self.store.mark_dispatch(identity, {**base, "dispatched_at": "2026-07-21T08:59:00+09:00"})
-        if resolved:
-            self.store.record_outcome(identity, {**base, "requested_at": "2026-07-21T00:05:00Z",
-                                                "runs": [{"workflow": w, "run_id": RUN, "head_sha": SHA}
-                                                         for w in workflows]})
-        return identity
+        batch = request_id(pub, SHA, list(workflows))
+        for workflow in workflows:
+            identity = request_id(pub, SHA, [workflow])
+            base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": [workflow]}
+            if len(workflows) > 1:
+                base["batch_id"] = batch
+            self.store.mark_dispatch(identity, {**base, "dispatched_at": "2026-07-21T08:59:00+09:00"})
+            if resolved:
+                self.store.record_outcome(identity, {**base, "requested_at": "2026-07-21T00:05:00Z",
+                                                     "runs": [{"workflow": workflow, "run_id": RUN, "head_sha": SHA}]})
+        return batch
 
     def test_real_receipt_path_status_evidence_and_dispatch_utc_day(self):
         self.dispatch()
-        self.dispatch(("ci", "lint"))
+        self.dispatch(("lint", "docs"))  # two singleton markers sharing one batch id
         with patch("mizu.vcs.invoke", return_value={"checks": [check()]}) as provider:
             out = self.ctx.handle("vcs_read", {"op": "ci_costs"})
         self.assertEqual(provider.call_count, 1)
@@ -315,7 +318,7 @@ class CostReadTests(Fixture):
         self.assertEqual((params["branch"], params["sha"]), ("published", SHA))
         self.assertEqual(out["observed_wall_seconds"], 60)
         self.assertEqual(out["days"][0]["date"], DAY)
-        self.assertEqual(out["total"], 2)
+        self.assertEqual(out["total"], 3)
         # The report is external-untrusted data; the kernel owns the envelope.
         self.assertEqual(out["op"], "ci_costs")
         self.assertEqual(out["trust"], "external-untrusted")

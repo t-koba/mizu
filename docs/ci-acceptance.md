@@ -14,10 +14,10 @@ ledger records one immutable `*.dispatch.json` marker per workflow before the
 adapter starts and one create-only `*.request.json` for each validated terminal
 outcome. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
 that no run could have been created and retains its bounded reason. A marker
-without validated terminal evidence means `unknown`, not no-spend. A partial
+without validated terminal evidence is `unresolved`, not no-spend. A partial
 response retains the known outcomes independently of omitted or unknown siblings.
 
-Repeating the same attempt observes only its unresolved workflows via
+Repeating a committed attempt observes only its unresolved workflows via
 `reconcile_runs`; it cannot dispatch. Both operations use the [same adapter
 schema](configuration.md#vcs-ci-requests-exact-publication). An informational
 `diagnostic` is labelled `external-untrusted`; a no-dispatch diagnostic is
@@ -31,16 +31,16 @@ local request state for one exact receipt without polling, dispatching, or
 writing: `{"state", "request_ids", "truncated"}` with `not_requested`
 (a validated seek index establishes no exact publication/SHA request),
 `not_dispatched` (validated no-spend), `unresolved` (a dispatched request
-that may still produce evidence, including a validated timeout-unknown),
+that may still produce evidence),
 `resolved` (validated runs), or `unknown` (invalid, incomplete, pending
 reservation, or not safely establishable; never `not_requested`).
 `request_ids` holds at most eight validated matching identities, newest
 first. `truncated` marks identities omitted by the display count or a row-size
 bound; `unknown` signals incomplete evidence. The lookup reads bounded
 reservation and seek-retirement journals, one validated seek index, and bounded
-dispatch/outcome/binding records per indexed entry (at most the configured
+dispatch/outcome records per indexed entry (at most the configured
 `CiRequestEvidence.record_limit` entries) using the configured policy. A
-missing index, invalid entry, unreadable binding, stale index date, pending
+missing index, invalid entry, unreadable record, stale index date, pending
 or invalid reservation journal, invalid retirement journal, or retirement
 naming this receipt reports `unknown` instead of inferring absence or remote
 inactivity. A pending or invalid reservation journal, invalid retirement
@@ -58,9 +58,7 @@ An explicit attempt N+1 requires every earlier exact attempt's durable
 or over-budget history refuses spend. Under the ledger lock Mizu checks for
 existing markers and same-attempt overlaps using the bounded publication index
 or a conservative scan; if that check cannot establish safety, no adapter
-dispatch occurs. A later numbered attempt is therefore governed by that retry
-gate, not by the presence of an old multi-workflow marker. The multi-workflow
-reservation first writes one complete per-publication journal
+dispatch occurs. Each reservation first writes one complete per-publication journal
 (`seek/<publication>.reserve.json`) naming the exact batch and all workflows.
 While it exists, another batch for that publication cannot reserve an
 overlapping or unrelated workflow set. Per-workflow markers, index entries and
@@ -74,26 +72,11 @@ replay with complete markers and no journal only reconciles, never
 redispatches. A corrupt, over-bound or ambiguous journal never authorizes
 spend.
 
-A resolved old multi-workflow record remains readable as a batch. Its exact
-unresolved replay observes each original workflow through the original batch
-`request_id` (repeated once per workflow, keyed by `(request_id, workflow,
-attempt)`) via observation-only `reconcile_runs`; the adapter sees only the
-old batch id and no dispatch occurs. Only after validating each answer against
-that exact legacy marker does the writer materialize per-workflow singleton
-proofs, each bound to the SHA-256 of the immutable legacy dispatch bytes (plus
-any legacy outcome/resolution digests that existed when cut). The old marker is
-never rewritten and the batch stays unresolved as an aggregate. Singleton reads
-validate the binding on every access; a changed or deleted source refuses the
-proof and any retry it would allow. Missing, unknown or corrupt results stay
-unresolved. Only a workflow whose singleton proof is `not_dispatched` may be
-retried, alone, at the next attempt; run, unknown, missing or corrupt siblings
-are never resent.
-
-A legacy singleton timeout-unknown remains unresolved. An exact provider answer
-may settle it without rewriting history: a create-only `*.resolution.json`
-sidecar carries `dispatch_digest`, `legacy_outcome_digest` (SHA-256 of the
-canonical JSON records) and the validated `outcome`. Readers validate both
-digests and the effective outcome against the original marker.
+Retired evidence is different from a provider's `unknown` answer. Encountering
+an aggregate dispatch marker, digest-bound singleton, stored timeout outcome
+or resolution sidecar raises `ObsoleteCiRecord` naming the old form. It cannot
+authorize dispatch or reconciliation. Reads remain scoped to the requested
+records, not an upgrade inventory. See the [external migration procedure](operations.md#ci-evidence-migration).
 
 `possibly_duplicate_spend` records risk at dispatch time, not permission to
 retry. Only validated no-spend outcomes for every earlier exact attempt clear

@@ -472,6 +472,49 @@ There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records and
 legacy resolution sidecars externally before installation.
 
+### CI evidence migration
+
+Before installation stop all writers, back up the project, and inventory
+**all** of `evidence/ci-requests/` externally. Indexed reads are not a
+migration check. Mizu refuses encountered retired records with
+`ObsoleteCiRecord` naming the form; it does not convert them, interpret
+sidecars, or contact a provider to settle them.
+
+For each receipt and exact SHA, let `H` be lowercase SHA-256 of canonical
+JSON (UTF-8, sorted keys, compact separators, non-ASCII unescaped, one final
+LF). The attempt-one ID is `H({"publication_id":P,"sha":S,"workflows":W})`
+for sorted workflow names `W`; attempt `N > 1` uses
+`H({"attempt":N,"request_id":attempt_one_id})`. The old batch key uses the
+whole set; each current key uses `[workflow]`.
+
+* Split each multi-workflow `<batch>.dispatch.json` into one
+  `<singleton>.dispatch.json` per workflow, retaining the batch key as
+  `batch_id`, replacing `request_id` and `workflows`, and preserving the
+  receipt, SHA, attempt, dispatch timestamp, coverage and spend risk. Merge
+  any existing singleton evidence only after verifying its old
+  `batch_dispatch_digest` and any `batch_outcome_digest` or
+  `batch_resolution_digest` against the corresponding canonical batch
+  records. Remove those bindings from markers and outcomes.
+* Old `<id>.request.json` with `outcome: unknown`, empty `runs`,
+  `reason_code: dispatch_outcome_timeout`, `dispatch_digest` and positive
+  `unknown_after_seconds` is not a terminal result. A `<id>.resolution.json`
+  sidecar carried a nested `outcome` and `dispatch_digest` and
+  `legacy_outcome_digest` binding it to the marker and timeout record.
+  Verify these externally before retaining a terminal result. Map only
+  proven exact runs or positive no-dispatch evidence to the corresponding
+  [singleton terminal records](configuration.md#vcs-ci-requests-exact-publication),
+  splitting batch results by workflow. Preserve unresolved siblings as
+  markers only; neither elapsed time nor missing results prove no spend.
+* Remove superseded batch records, timeout records and sidecars from the
+  live tree. Rebuild affected `seek/<publication_id>.json` indexes from all
+  singleton markers (version 1, `publication_id`, `entries` of `request_id`
+  and UTC dispatch `date`, ordered by date then ID), or remove those derived
+  indexes for bounded re-establishment. Invalidate cached quiet observations
+  by refreshing `evidence/ci-request-activity.json` with a fresh 32-character
+  lowercase hex token. Never fabricate or delete a pending reservation to
+  clear a block. If identities, bindings, reservations or outcomes conflict
+  or cannot be verified, keep the project stopped and resolve externally.
+
 ### Work-history queue (current-only)
 
 `queues/work_history` is authoritative, not the `work` queue projection.
@@ -991,8 +1034,7 @@ The same receipt-bound diagnostic also carries `ci_request_state` for that exact
 `publication_id` and `published_sha`: `{"state", "request_ids", "truncated"}`
 where `state` is `not_requested` (a validated seek index establishes no exact
 publication/SHA request), `not_dispatched` (validated no-spend), `unresolved`
-(a dispatched request that may still produce evidence, including a validated
-timeout-unknown), `resolved` (validated runs), or `unknown` (invalid,
+(a dispatched request that may still produce evidence), `resolved` (validated runs), or `unknown` (invalid,
 incomplete, pending reservation, or not safely establishable; never
 `not_requested`). `request_ids` holds at most eight validated matching request
 identities, newest first. `truncated` marks identities omitted by the display
@@ -1000,7 +1042,7 @@ count or row-size bound; `unknown` signals incomplete evidence. The fact is
 derived on each response from validated local `CiRequests` records only using
 the configured `CiRequestEvidence` policy: bounded reservation and
 seek-retirement journal reads, one seek-index read, and bounded
-dispatch/outcome/binding record reads per indexed entry (at most
+dispatch/outcome record reads per indexed entry (at most
 `record_limit` entries); missing policy also reports `unknown`. It performs
 no `daily()` scan, adapter or network call,
 dispatch, lock, index creation or retirement, or inference of remote
