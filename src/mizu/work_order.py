@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, now, safe_read, write_json
-from .work_item_seed import ITEM_ID
+from mizu_development.creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
 MAX_WORK_ORDER_ITEMS = 100

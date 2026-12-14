@@ -27,7 +27,7 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import completion, lifecycle, waits
+from mizu_development import completion, creation, lifecycle, waits
 from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -42,8 +42,6 @@ from .kernel.queues import MAX_MESSAGE_BYTES
 from .ledger import rows as _rows
 from . import check_job_index
 from .work_item_index import ITEMS
-from .work_item_seed import (DESCRIPTION_UNSET, ITEM_ID, SCOPE_UNSET, make_seed,
-                             validate_origin, validate_seed)
 
 MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
@@ -73,7 +71,7 @@ def validate_open_limit(limit):
 
 def history_id(item_id: str, ordinal: int) -> str:
     """Deterministic domain-separated queue id for one item and ordinal."""
-    if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+    if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-item ID")
     if type(ordinal) is not int or not 1 <= ordinal <= HISTORY_RETIREMENT_ORDINAL:
         raise Denied("Invalid work-item history ordinal")
@@ -261,7 +259,7 @@ def _open_cursor_key(cursor: str | None):
         raise Denied("Invalid work-item cursor")
     parts = cursor.split("|")
     if (len(parts) != 4 or parts[0] != "wi1" or parts[1] not in lifecycle.OPEN_STATUS_ORDER
-            or _OPEN_CURSOR_TIME.fullmatch(parts[2]) is None or ITEM_ID.fullmatch(parts[3]) is None):
+            or _OPEN_CURSOR_TIME.fullmatch(parts[2]) is None or creation.ITEM_ID.fullmatch(parts[3]) is None):
         raise Denied("Invalid work-item cursor")
     return (lifecycle.OPEN_STATUS_ORDER[parts[1]], int(parts[2]), int(parts[3][3:], 16))
 
@@ -281,7 +279,7 @@ def _closed_cursor_key(cursor: str | None):
     parts = cursor.split("|")
     if (len(parts) != 4 or parts[0] != "wc2" or parts[1] not in lifecycle.TERMINALS
             or _CLOSED_CURSOR_TIME.fullmatch(parts[2]) is None
-            or ITEM_ID.fullmatch(parts[3]) is None):
+            or creation.ITEM_ID.fullmatch(parts[3]) is None):
         raise Denied("Invalid closed work-item cursor")
     return (parts[1], int(parts[2]), parts[3])
 
@@ -406,47 +404,13 @@ class WorkItems:
         """Count seeded open/doing/blocked work without taking the lock or writing."""
         return self._count_open(locked=False)
 
-    @staticmethod
-    def _create_id(actor: str, key: str) -> str:
-        identifier(actor)
-        if not isinstance(key, str) or not 1 <= len(key) <= 128:
-            raise Denied("Work-item idempotency key must be 1-128 characters")
-        return "wi_" + hashlib.sha256(canonical(["direct-work-item", actor, key])).hexdigest()[:32]
-
     def _creation_record(self, item_id: str) -> dict | None:
         record = self._history_record(item_id, 1)
         if record is None:
             if self._history_revisions(item_id) is not None:
                 raise Denied("Missing work-item history seed")
             return None
-        if record.get("kind") == "imported":
-            if set(record) != {"kind", "work_item"}:
-                raise Denied("Invalid imported work-item creation record")
-            seed = validate_seed(record["work_item"], imported=True)
-            if seed["id"] != item_id:
-                raise Denied("Invalid imported work-item binding")
-            return record
-        if set(record) - {"requested_smoke_refs"} != {"kind", "actor", "idempotency_key", "work_item"} or record["kind"] != "direct":
-            raise Denied("Invalid direct work-item creation record")
-        seed = validate_seed(record["work_item"])
-        if "requested_smoke_refs" in record:
-            if record["requested_smoke_refs"] is not None:
-                validate_refs(record["requested_smoke_refs"])
-            if "smoke_refs" not in seed or not set(record["requested_smoke_refs"] or []).issubset(seed["smoke_refs"]):
-                raise Denied("Invalid inherited smoke reference request")
-        if self._create_id(record["actor"], record["idempotency_key"]) != item_id or seed["id"] != item_id:
-            raise Denied("Invalid direct work-item binding")
-        return record
-
-    def _create_seed(self, item_id: str, title: str, origin, stamp: str, *,
-                     description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None) -> dict:
-        if smoke_refs is not None:
-            validate_refs(smoke_refs)
-        seed = make_seed(item_id, title, origin, stamp, description=description, scope=scope,
-                         smoke_refs=smoke_refs)
-        if smoke_refs is not None:
-            require_pairs(self.root, smoke_refs)
-        return seed
+        return creation.validate_record(item_id, record)
 
     def _validate_seed_replay(self, seed: dict) -> None:
         item_id = seed["id"]
@@ -455,27 +419,20 @@ class WorkItems:
                 raise Denied("Conflicting work-item seed replay")
 
     def create(self, *, idempotency_key, title, actor, origin=None,
-               description=DESCRIPTION_UNSET, scope=SCOPE_UNSET, smoke_refs=None) -> dict:
-        item_id = self._create_id(actor, idempotency_key)
-        validate_origin(origin)
+               description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET, smoke_refs=None) -> dict:
+        item_id = creation.create_id(actor, idempotency_key)
+        creation.validate_origin(origin)
         with lock_diagnostics.operation("write"), record_lock(self.root):
             commit = self.committing([item_id])
             existing = self._creation_record(item_id)
-            if existing is not None:
-                if existing.get("kind") != "direct":
-                    raise Denied("Conflicting work-item creation retry")
-                seed = make_seed(item_id, title, origin, existing["work_item"]["created_at"],
-                                 description=description, scope=scope, smoke_refs=smoke_refs)
-                record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
-                          "work_item": seed}
-                if {key: value for key, value in existing.items() if key != "requested_smoke_refs"} != record:
-                    raise Denied("Conflicting work-item creation retry")
-                self._validate_seed_replay(existing["work_item"])
-                return {"record": existing, "created": False}
-            seed = self._create_seed(item_id, title, origin, now(), description=description,
+            record = creation.direct(item_id, existing, actor=actor, idempotency_key=idempotency_key,
+                                     title=title, origin=origin, description=description,
                                      scope=scope, smoke_refs=smoke_refs)
-            record = {"kind": "direct", "actor": actor, "idempotency_key": idempotency_key,
-                      "work_item": seed}
+            if existing is not None:
+                self._validate_seed_replay(record["work_item"])
+                return {"record": record, "created": False}
+            if smoke_refs is not None:
+                require_pairs(self.root, smoke_refs)
             with commit:
                 self._append_history(item_id, 1, record)
             return {"record": record, "created": True}
@@ -491,7 +448,7 @@ class WorkItems:
             yield item_id, creation, set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
 
     def _seed(self, item_id: str) -> dict:
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         record = self._creation_record(item_id)
         if record is None:
@@ -682,7 +639,7 @@ class WorkItems:
 
     def _indexed(self, item_id: str, *, locked: bool):
         """Return (item, doing start) with any derived blocked start, or raise."""
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         with self._ledger.read("items", locked=locked) as db:
             found = _rows(db, "SELECT item, doing_since, blocked_since FROM items WHERE id=?",
@@ -696,7 +653,7 @@ class WorkItems:
         return self._plain(item_id)
 
     def _plain(self, item_id: str, *, locked: bool = False, durable: bool = False) -> dict:
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         with self._ledger.read("items", locked=locked, durable=durable) as db:
             found = _rows(db, "SELECT item FROM items WHERE id=?", (item_id,))
@@ -806,7 +763,7 @@ class WorkItems:
         manifests are checked only for current returned evidence and selected
         history rows.
         """
-        if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
+        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         if type(after_rev) is not int or not 0 <= after_rev <= MAX_REVISIONS:
             raise Denied(f"Work-item history cursor must be an integer in [0, {MAX_REVISIONS}]")

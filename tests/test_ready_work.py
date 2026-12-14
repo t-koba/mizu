@@ -232,7 +232,7 @@ class ReadyWorkTests(Fixture):
     def test_prompt_ready_page_is_independent_bounded_and_shared(self):
         for index in range(3):
             self.item(f"blocked-{index}", "blocked", wait=external_wait(self.project))
-        with patch("mizu.work_items.now", return_value="2026-01-01T01:00:00+01:00"):
+        with patch("mizu_development.creation.now", return_value="2026-01-01T01:00:00+01:00"):
             ready = [self.item(f"ready-{index}") for index in range(3)]
         ctx = self.context()
         ctx.config = dataclasses.replace(self.config, limits=dataclasses.replace(

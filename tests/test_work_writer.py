@@ -13,6 +13,7 @@ from mizu.config import load
 from mizu.errors import Denied
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
+from mizu_development.creation import create_id
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = tomllib.loads(
@@ -3040,7 +3041,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
     def test_digit_led_actor_matches_store_identity(self):
         self.assertEqual(
             work_writer._item_id("0abc", "key"),
-            self.project.work_items._create_id("0abc", "key"),
+            create_id("0abc", "key"),
         )
 
     def test_conflicting_retry_fails_closed(self):

@@ -9,7 +9,7 @@ from mizu.errors import ConfigError, Denied
 from mizu.work_items import MAX_EVENT_BYTES
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
-from mizu.work_item_seed import MAX_ORIGIN_CHARS
+from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
 from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, WRAP_UP_OPS,
                           check_consult_role, check_delegate_role, prompt_for, prompt_delta_for)
 from mizu.storage import audit, backup, restore
@@ -42,7 +42,7 @@ class DirectWorkItemTests(Fixture):
                 self.create(key, title)
         self.assertEqual(self.store.page_open()["total"], 0)
         # A parent id is now just an opaque string reference, not a lookup.
-        parent = self.store._create_id("worker", "parent-key")
+        parent = create_id("worker", "parent-key")
         item = self.create("child-key", origin=parent)["record"]["work_item"]
         self.assertEqual(item["origin"], parent)
 
@@ -129,6 +129,18 @@ class DirectWorkItemTests(Fixture):
         self.assertEqual(self.store.page_open_readonly()["total"], 0)
         self.assertEqual(self.store.page_open()["total"], 0)
         self.assertTrue(self.create()["created"])
+
+    def test_retry_preserves_validated_legacy_smoke_request(self):
+        args = dict(actor="worker", idempotency_key="legacy", title="Work", smoke_refs=[])
+        record = self.store.create(**args)["record"]
+        item_id = record["work_item"]["id"]
+        record["requested_smoke_refs"] = None
+        corrupt_history_record(self.project, item_id, 1, record=record)
+        self.assertEqual(self.store.create(**args), {"created": False, "record": record})
+        record["requested_smoke_refs"] = ["a" * 32]
+        corrupt_history_record(self.project, item_id, 1, record=record)
+        with self.assertRaisesRegex(Denied, "Invalid inherited smoke"):
+            self.store.create(**args)
 
     def test_malformed_creation_and_history_records_fail_closed(self):
         record = self.create()["record"]

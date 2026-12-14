@@ -10,7 +10,7 @@ from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
 from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
-from .work_item_seed import MAX_ORIGIN_CHARS
+from mizu_development.creation import MAX_ORIGIN_CHARS
 from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS
 from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX

@@ -10,7 +10,7 @@ from mizu.fs import canonical
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
-from mizu.work_item_seed import MAX_ORIGIN_CHARS, validate_origin as validate_stored_origin
+from mizu_development.creation import MAX_ORIGIN_CHARS, validate_origin as validate_stored_origin
 from test_work_view import ITEM_A, QUEUES, SCHEMA, row
 
 ROOT = Path(__file__).resolve().parents[1]

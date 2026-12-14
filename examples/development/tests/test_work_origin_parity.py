@@ -1,9 +1,9 @@
-"""Bounded parity between userland origin checks and the kernel seed validator.
+"""Bounded parity between userland origin checks and the policy seed validator.
 
 Test-only migration evidence: compares ``convert_work.origin_field`` and
-``work_ready._origin`` against ``mizu.work_item_seed.validate_origin`` with
+``work_ready._origin`` against ``mizu_development.creation.validate_origin`` with
 ``stored=True`` on fixed accept/refuse fixtures. Product code does not depend
-on the kernel; only this test imports it.
+on the policy; only this test imports it.
 """
 import sys
 import unittest
@@ -20,15 +20,15 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     )
     from work_ready import _origin
 
-from mizu.work_item_seed import (
-    MAX_ORIGIN_CHARS as KERNEL_MAX_ORIGIN_CHARS,
+from mizu_development.creation import (
+    MAX_ORIGIN_CHARS as POLICY_MAX_ORIGIN_CHARS,
 )
-from mizu.work_item_seed import validate_origin as kernel_validate_origin
+from mizu_development.creation import validate_origin as policy_validate_origin
 
 
-def kernel_accepts(value):
+def policy_accepts(value):
     try:
-        kernel_validate_origin(value, stored=True)
+        policy_validate_origin(value, stored=True)
     except Exception:
         return False
     return True
@@ -83,9 +83,9 @@ REFUSED = [
 
 
 class OriginBoundTests(unittest.TestCase):
-    def test_bound_matches_kernel(self):
+    def test_bound_matches_policy(self):
         self.assertEqual(MAX_ORIGIN_CHARS, 512)
-        self.assertEqual(MAX_ORIGIN_CHARS, KERNEL_MAX_ORIGIN_CHARS)
+        self.assertEqual(MAX_ORIGIN_CHARS, POLICY_MAX_ORIGIN_CHARS)
         self.assertLessEqual(len(canonical(SMALL_DICT)), MAX_ORIGIN_CHARS)
         self.assertEqual(len(canonical(EXACT_BOUND_DICT)), MAX_ORIGIN_CHARS)
         self.assertGreater(len(canonical(OVER_BOUND_DICT)), MAX_ORIGIN_CHARS)
@@ -93,24 +93,24 @@ class OriginBoundTests(unittest.TestCase):
         self.assertEqual(len("a" * MAX_ORIGIN_CHARS), 512)
         self.assertEqual(len(("é" * MAX_ORIGIN_CHARS).encode("utf-8")), 1024)
 
-    def test_kernel_import_is_test_only(self):
+    def test_policy_import_is_test_only(self):
         for name in ("convert_work.py", "work_ready.py"):
             text = (DEVELOPMENT / name).read_text(encoding="utf-8")
-            self.assertNotIn("mizu.work_item_seed", text)
+            self.assertNotIn("mizu_development.creation", text)
 
 
 class OriginParityTests(unittest.TestCase):
     def test_accepted_fixtures_agree(self):
         for value in ACCEPTED:
             with self.subTest(value=repr(value)[:80]):
-                self.assertTrue(kernel_accepts(value))
+                self.assertTrue(policy_accepts(value))
                 self.assertTrue(convert_accepts(value))
                 self.assertTrue(ready_accepts(value))
 
     def test_refused_fixtures_agree(self):
         for value in REFUSED:
             with self.subTest(value=repr(value)[:80]):
-                self.assertFalse(kernel_accepts(value))
+                self.assertFalse(policy_accepts(value))
                 self.assertFalse(convert_accepts(value))
                 self.assertFalse(ready_accepts(value))
 

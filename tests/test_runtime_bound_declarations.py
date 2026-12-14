@@ -212,7 +212,7 @@ occurrence. Most slices use magnitude 3 in `check_jobs.py`, `codex.py`,
 `ci_wake.py`, `selection.py`, `usage.py`,
 `config.py`, `runtime.py`, `project.py`, `services.py`, `persistent_exec.py`,
 `cli.py`, `vcs.py`, `pi_durable.py`, `platform.py`,
-`work_item_seed.py`, `work_item_retirement.py`, `../mizu_development/waits.py`; numeric-only arithmetic
+`work_item_retirement.py`, `../mizu_development/waits.py`; numeric-only arithmetic
 operands, including bounded integer powers, are evaluated without source
 execution. The `services.py` entries pin Windows Task Scheduler's one-minute
 minimum and 31-day maximum repetition interval. Lower-threshold slices are
@@ -220,6 +220,7 @@ explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 `pi_durable.py` uses magnitude 1 for attempt identity; selected work-item
 slices use magnitude 1 for positive revisions, schema versions, nonempty
 fields and positive page sizes, including history ordinals in `work_items.py`,
+seed fields in `mizu_development/creation.py`,
 the reopen reason in `mizu_development/lifecycle.py`,
 delivery and receipt schemas in `mizu_development/completion.py`
 and the timestamp check in `mizu_development/wait_resolutions.py`;
@@ -1311,7 +1312,7 @@ DECLARATIONS = {
             '4096', 'safety',
             'work-item waits / bounded canonical size of a stored wait the product no longer evaluates'),
     },
-    'work_item_seed.py': {
+    '../mizu_development/creation.py': {
         'MAX_ORIGIN_CHARS': (
             '512', 'format',
             'work-item seed / opaque origin reference character bound in the protocol schema'),
@@ -2481,28 +2482,18 @@ COMPARISON_BOUND_ARGUMENTS = {
     ('platform.py', 'cancel_pipe_io', 1, 0): (
         '1168', 'mechanism',
         'Windows synchronous-I/O cancellation / preserve the existing benign no-pending-work error'),
-    ('work_item_seed.py', 'validate_origin', 1, 0): (
-        '1', 'format', 'work-item origin / referenced insight revision is positive'),
-    ('work_item_seed.py', 'validate_text', 0, 0): (
-        '1', 'format', 'work-item description / nonblank public text has at least one character'),
-    ('work_item_seed.py', 'validate_text', 2, 0): (
-        '4000', 'format', 'work-item description / follows the 1-4000-character creation schema'),
-    ('work_item_seed.py', 'validate_scope', 0, 0): (
-        '1', 'format', 'accepted work scope / nonblank public text has at least one character'),
-    ('work_item_seed.py', 'validate_scope', 2, 0): (
-        '4000', 'format', 'accepted work scope / follows the 1-4000-character decision schema'),
-    ('work_item_seed.py', 'validate_seed', 0, 0): (
+    ('../mizu_development/creation.py', 'validate_origin', 0, 0): (
+        '1', 'format', 'work-item origin / opaque origin string is nonempty'),
+    ('../mizu_development/creation.py', 'validate_text', 0, 0): (
+        '1', 'format', 'work-item description and scope / nonblank public text has at least one character'),
+    ('../mizu_development/creation.py', 'validate_text', 2, 0): (
+        '4000', 'format', 'work-item description and scope / follows the 1-4000-character creation schema'),
+    ('../mizu_development/creation.py', 'validate_seed', 0, 0): (
         '1', 'format', 'work-item seed title / public title is nonempty'),
-    ('work_item_seed.py', 'validate_seed', 2, 0): (
+    ('../mizu_development/creation.py', 'validate_seed', 2, 0): (
         '200', 'format', 'work-item seed title / follows the 1-200-character title schema'),
-    ('work_item_seed.py', 'validate_seed', 1, 0): (
+    ('../mizu_development/creation.py', 'validate_seed', 1, 0): (
         '1', 'format', 'work-item seed / initial persisted revision is exactly one'),
-    ('work_item_seed.py', 'validate_tasks', 0, 0): (
-        '1', 'format', 'decision task manifest / a declared task list is nonempty'),
-    ('work_item_seed.py', 'validate_tasks', 0, 1): (
-        '1', 'format', 'decision task title / public title is nonempty'),
-    ('work_item_seed.py', 'validate_tasks', 2, 0): (
-        '200', 'format', 'decision task title / follows the 1-200-character task schema'),
     ('work_item_retirement.py', 'request', 1, 0): (
         '4000', 'format', 'exhausted-item retirement reason / follows the bounded transition-reason field'),
     ('work_item_retirement.py', 'read', 1, 0): (
@@ -2780,10 +2771,10 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'work history / queue ordinals start at the seed'),
     ('work_items.py', '_predecessors', 1, 0): (
         '1', 'format', 'work history / only the seed has no predecessor'),
-    ('work_items.py', 'WorkItems._create_id', 2, 0): (
+    ('../mizu_development/creation.py', 'create_id', 2, 0): (
         '128', 'safety',
         'work items / cap caller-supplied idempotency key before canonical hashing'),
-    ('work_items.py', 'WorkItems._create_id', 0, 0): (
+    ('../mizu_development/creation.py', 'create_id', 0, 0): (
         '1', 'format', 'work-item create key / the caller-supplied idempotency key is nonempty'),
     ('../mizu_development/completion.py', 'validate_delivery', 1, 0): (
         '1', 'format', 'work-item delivery / require the exact persisted delivery schema'),
@@ -3822,7 +3813,8 @@ def no_defaults(limit, /, count, *, size):
                     inventory(tree, EXTRA_CANDIDATES.get(filename, ()),
                               SYMBOLIC_BOUNDS.get(filename)),
                     {name: entry[0] for name, entry in declarations.items()})
-                if filename in ('work_items.py', '../mizu_development/lifecycle.py', '../mizu_development/completion.py',
+                if filename in ('work_items.py', '../mizu_development/creation.py',
+                                '../mizu_development/lifecycle.py', '../mizu_development/completion.py',
                                 '../mizu_development/wait_resolutions.py'):
                     expected = {(scope, argument, occurrence): entry[0]
                                 for (file, scope, argument, occurrence), entry

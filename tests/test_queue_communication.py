@@ -19,7 +19,7 @@ from mizu.kernel import parse_queues
 from mizu.project import Project
 from mizu.role_admission import should_run
 from mizu.runtime import Engine
-from mizu.work_item_seed import make_seed
+from mizu_development.creation import make_seed
 
 QUEUES = {
     "notes": {

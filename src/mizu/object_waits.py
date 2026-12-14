@@ -11,7 +11,7 @@ _reading = ContextVar('object_wait_targets', default=frozenset())
 
 
 def normalize(wait):
-    from .work_items import ITEM_ID
+    from mizu_development.creation import ITEM_ID
     if type(wait) is not dict or set(wait) != {'kind', 'subject'} or wait['kind'] != 'object_resolved':
         raise Denied('An object_resolved wait requires only a work-item subject')
     subject = wait['subject']

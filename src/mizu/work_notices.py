@@ -17,7 +17,7 @@ from .kernel.queues import AckSource, QueueStore, allows
 from .fs import DIGEST, canonical, digest, identifier, safe_read, sync_dir, write_json
 from . import work_item_retirement
 from .smoke_refs import record_lock
-from .work_item_seed import ITEM_ID
+from mizu_development.creation import ITEM_ID
 
 INTENT_NAME = "work-notices-intent.json"
 INTENT_MAX_BYTES = 1024

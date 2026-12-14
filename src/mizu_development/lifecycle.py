@@ -1,7 +1,7 @@
 """Successors and recorded transition authority for development work items."""
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, identifier, now
-from mizu.work_item_seed import SEED_FIELDS, validate_origin, validate_scope
+from mizu_development.creation import SEED_FIELDS, validate_origin, validate_scope
 from . import completion, waits
 
 OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}

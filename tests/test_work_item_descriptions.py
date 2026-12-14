@@ -9,7 +9,7 @@ from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.runtime import prompt_for, prompt_delta_for
 from mizu.storage import backup, restore
-from mizu.work_item_seed import SEED_FIELDS, make_seed, validate_seed
+from mizu_development.creation import SEED_FIELDS, make_seed, validate_seed
 from mizu_development.lifecycle import DELIVERY_EVENT_FIELDS
 from mizu.work_items import MAX_OPEN_ROW_BYTES
 
