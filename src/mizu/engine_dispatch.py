@@ -9,8 +9,6 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages
-
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
@@ -118,10 +116,6 @@ class EngineDispatchMixin:
         autonomous = bool(role.daemon or role.interval_seconds or role.calendar)
         unscheduled = not bool(role.daemon or role.interval_seconds or role.calendar)
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
-        ready_work_changed = False
-        if role.workspace != "write" and (not event_trigger or autonomous):
-            ready_work_changed, _ = open_pages._ready_work_observation(
-                project, cursor, role, work_items=work_items)
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
         wake_base = snapshot if role.workspace == "write" else cursor
@@ -134,7 +128,9 @@ class EngineDispatchMixin:
         has_code_event = has_code_event and wakes("code")
         operator_woke = operator_woke and wakes("operator")
         has_wait = has_wait and wakes("wait")
-        ready_work_wake = ready_work_changed and wakes("ready_work")
+        ready_work_wake = (role.workspace != "write" and (not event_trigger or autonomous)
+                           and wakes("ready_work")
+                           and project.ready_work_observation(role_name, role, cursor, self.config)[0])
         ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")

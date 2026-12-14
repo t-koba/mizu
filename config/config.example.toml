@@ -173,6 +173,12 @@ item = {type = "string", max = 35, required = true}
 ordinal = {type = "integer", min = 1, max = 257, required = true}
 record = {type = "string", max = 131593, required = true}
 
+# Only assigned non-writers with work_items_transition can wake on ready changes.
+[queue_consumers.observer_ready]
+source = "work_history"
+evaluators = ["ready_set"]
+roles = ["searcher", "reviewer"]
+
 # Wait-resolution notices: only the holder's own open resolution heads wake worker.
 [queues.worker_resolutions]
 write = ["host"]

@@ -70,7 +70,7 @@ class EventWakesGateTests(Fixture):
                                                  return_value={"events": [{"x": 1}]})]),
             "held_fact": ("worker", [patch("mizu.engine_dispatch.held_fact_events.delivery",
                                            return_value={"events": [{"x": 1}]})]),
-            "ready_work": ("reviewer", [patch("mizu_development.open_pages._ready_work_observation",
+            "ready_work": ("reviewer", [patch("mizu.project.Project.ready_work_observation",
                                                return_value=(True, True))]),
         }
 
@@ -121,11 +121,7 @@ class EventWakesGateTests(Fixture):
                                          (tuple(k for k in EVENT_WAKE_KINDS if k != kind), True),
                                          (EVENT_WAKE_KINDS, False)):
                 with self.subTest(kind=kind, allowed=allowed):
-                    if role == "reviewer":
-                        self._role(role, workspace="read",
-                                   event_wakes=allowed)
-                    else:
-                        self._role(role, event_wakes=allowed)
+                    self._role(role, event_wakes=allowed)
                     with contextlib.ExitStack() as stack:
                         for item in patches:
                             stack.enter_context(item)

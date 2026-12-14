@@ -288,6 +288,10 @@ class ReceiptTests(Fixture):
             work_receipts.run(sample, resolutions=True)
 
     def test_resolution_route_preflight(self):
+        consumers = self.config.queue_consumers
+        with (patch.dict(consumers, worker_resolutions=consumers["observer_ready"]),
+              self.assertRaisesRegex(Denied, "queue_consumers.worker_resolutions")):
+            work_receipts.run(self.project, resolutions=True)
         worker = self.config.roles["worker"]
         for role in (replace(worker, event_wakes=()),
                      replace(worker, capabilities=tuple(c for c in worker.capabilities if c != "queues"))):

@@ -271,31 +271,6 @@ class Consumer:
             return holder, partial(prepare, self, selected)
 
 
-def parse_consumers(raw, queues):
-    from mizu.work_items import HISTORY_QUEUE
-    if not isinstance(raw, dict):
-        raise ConfigError('queue_consumers must be a table')
-    if not raw:
-        return {}
-    try:
-        routes = notices.resolution_queues(queues)
-    except (Denied, LimitExceeded) as exc:
-        raise ConfigError(str(exc)) from exc
-    result = {}
-    for name, spec in raw.items():
-        if (name not in routes or not isinstance(spec, dict) or spec.keys() != {'source', 'evaluators'}
-                or spec['source'] != HISTORY_QUEUE or HISTORY_QUEUE not in queues):
-            raise ConfigError(f'Invalid queue_consumers.{name} work-history resolution route')
-        names = spec['evaluators']
-        if (not isinstance(names, list) or not names
-                or any(not isinstance(k, str) or k not in EVALUATORS for k in names)
-                or len(set(names)) != len(names)):
-            raise ConfigError(f'queue_consumers.{name}.evaluators requires unique shipped evaluator names')
-        route = routes[name]
-        result[name] = Consumer(queues[HISTORY_QUEUE], route, queues[route.ack_queue], tuple(names))
-    return result
-
-
 def prepare(consumer, selected, project, role_name, effective, *, role):
     """Only CAS attempts consume the budget. Recheck all grants under lock."""
     from mizu import ci_waits, work_items

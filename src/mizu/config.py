@@ -2296,7 +2296,7 @@ def load(file: Path) -> Config:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
-    from mizu_development.wait_resolutions import parse_consumers
+    from mizu_development import consumers
     queues = _kernel_queues(data.get("queues", {}))
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
@@ -2340,7 +2340,7 @@ def load(file: Path) -> Config:
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
                   workspace_cache=workspace_cache_policy(data.get("workspace_cache", {})), record_kinds=kinds,
                   queues=queues,
-                  queue_consumers=parse_consumers(data.get("queue_consumers", {}), queues),
+                  queue_consumers=consumers.parse(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,
                   drivers=drivers,
                   smoke_ownership=_smoke_ownership(data.get("smoke_ownership", {})),

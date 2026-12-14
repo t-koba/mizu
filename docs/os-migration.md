@@ -49,6 +49,12 @@ Transferred (shipped runtime, authoritative):
   a delivery queue alone does not enable production. The host
   retains indexed reads, limits, validation, append and restart catch-up.
 
+- Observer ready-set subscription: named observer roles subscribe to the
+  installed `ready_set` evaluator on the declared host `work_history` queue
+  (see [configuration](configuration.md#observer-ready-set-subscription)).
+  Admission and dispatch evaluate only through project composition; without a
+  declaration there is no ready wake. Writers never admit via ready.
+
 - Revision persistence: the host appends seeds, transitions and retirement
   records to `work_history`. The ledger is a derived index; the rehearsal
   `work` queue is not the writer.

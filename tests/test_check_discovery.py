@@ -454,7 +454,7 @@ class DiscoveryTests(Fixture):
         # Malformed diagnostics do not supply a wake; a healthy terminal owned
         # result wakes before any explicit wait, which remains compatible.
         with patch('mizu.role_admission._operator_woke', return_value=False), \
-             patch('mizu_development.open_pages._ready_work_observation',
+             patch('mizu.project.Project.ready_work_observation',
                    return_value=(False, False)):
             self.assertFalse(should_run(self.project, snapshot, role_name='worker'))
             self.assertIn('skip', engine._dispatch_state(self.project, 'worker',

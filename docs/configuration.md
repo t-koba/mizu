@@ -3519,6 +3519,28 @@ Verification command exit status alone does not prove semantic correctness,
 particularly when the repository's tests are editable. Use independent review
 and external acceptance fixtures for critical requirements.
 
+### Observer ready-set subscription
+
+In **config.toml**, declare which observers may wake on ready-set changes:
+
+```toml
+[queue_consumers.observer_ready]
+source = "work_history"
+evaluators = ["ready_set"]
+roles = ["searcher", "reviewer"]
+```
+
+Use a consumer identifier distinct from queue names. Only the three keys
+shown are accepted, with this immutable host source, this installed evaluator
+and a nonempty list of configured role names. Each role may subscribe once.
+No declaration means no ready wake. The host compares the indexed ready set
+with the observer's delivered signature; this neither requires `queues` nor
+exposes history bodies. Only assigned non-writers with `work_items_transition`
+qualify (the templates do not grant it to these roles). Read-only projects
+can observe too. A failed settings refresh or disagreement on the role,
+subscription or source between project and effective configuration prevents
+this wake. `event_wakes` masks `ready_work` only for standalone `--event`.
+
 ### Work-item wait resolution
 
 In **config.toml**, each automatic holder route needs a top-level consumer

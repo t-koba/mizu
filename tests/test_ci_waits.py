@@ -151,7 +151,7 @@ class CiWaitTests(CiWaitFixture):
                 self.poll()
             return due
 
-        with (patch("mizu_development.open_pages._ready_work_observation", side_effect=AssertionError("writer scan")),
+        with (patch("mizu.project.Project.ready_work_observation", side_effect=AssertionError("writer scan")),
               patch("mizu.runtime.check_jobs.wake_ready", return_value=False),
               patch("mizu.role_admission._receipt_wait_due", side_effect=due_then_publish) as wait_due):
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))

@@ -293,7 +293,10 @@ class WaitResolutionTests(Fixture):
 
     def test_mixed_holder_subscriptions(self):
         config = self.file.read_text()
-        route = config[config.index('[queues.worker_resolutions]'):config.index('[queues.resolution_acks]')]
+        # Clone only the holder route and its consumer; the observer ready-set
+        # subscription is shared and must not be duplicated.
+        route_end = config.index('[queues.resolution_acks]')
+        route = config[config.index('[queues.worker_resolutions]'):route_end]
         writer = config[config.index('[roles.worker]'):config.index('[roles.searcher]')]
         self.file.write_text(config + '\n' + route.replace('worker', 'builder')
                              + writer.replace('[roles.worker]', '[roles.builder]'))

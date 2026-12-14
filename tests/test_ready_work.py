@@ -12,7 +12,8 @@ from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_i
 from mizu import work_items as work_items_module
 from mizu_development import waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, ReadySelection, _ready_work_age
-from mizu.errors import Denied
+from mizu.errors import ConfigError, Denied
+from mizu.project import Project
 from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
 from mizu.fs import canonical, digest, now, read_json
@@ -706,19 +707,60 @@ class ReadySetChangeTests(Fixture):
         self.assertTrue(should_run(self.project, snapshot, role_name='worker'))
 
     def test_observer_records_offered_signature_not_work_arriving_during_run(self):
-        role = self.config.roles['reviewer']
-        self.config.roles['reviewer'] = dataclasses.replace(
-            role, capabilities=(*role.capabilities, 'work_items_transition'))
+        original = self.config.roles['reviewer']
+        role = dataclasses.replace(original, capabilities=('work_items_transition', 'finish'))
+        self.config.roles['reviewer'] = role
         before = self.signature('reviewer')
         engine = Engine(self.config, driver=ScriptDriver(lambda *_: self.item('observer-new')))
         engine.run(self.project, 'reviewer')
         cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
         self.assertEqual(cursor['progress']['ready_work_signature'], before)
         snapshot = self.project.snapshots.get()
-        self.assertTrue(should_run(self.project, snapshot, role_name='reviewer'))
+        probe = Project(self.config, 'sample', read_only=True)
+        self.assertTrue(should_run(probe, snapshot, role_name='reviewer'))
+        masked = dataclasses.replace(role, event_wakes=())
+        with patch.dict(self.config.roles, reviewer=masked):
+            self.assertTrue(should_run(probe, snapshot, role_name='reviewer'))
+            with patch.object(probe.work_items, 'ready_admission') as scan:
+                self.assertEqual(engine._dispatch_state(probe, 'reviewer', masked, event_trigger=True)
+                                 ['skip']['skipped'], 'no-event')
+                scan.assert_not_called()
+            self.assertNotIn('skip', engine._dispatch_state(probe, 'reviewer', masked, event_trigger=False))
         engine.driver = ScriptDriver()
         self.assertEqual(engine.run(self.project, 'reviewer', event_trigger=True)['status'], 'completed')
-        self.assertFalse(should_run(self.project, snapshot, role_name='reviewer'))
+        restarted = Project(self.config, 'sample')
+        self.assertFalse(should_run(restarted, snapshot, role_name='reviewer'))
+        self.assertEqual(engine.run(restarted, 'reviewer', event_trigger=True)['skipped'], 'no-event')
+
+    def test_observer_requires_matching_source_grants_and_assignment(self):
+        name = 'reviewer'
+        original = self.config.roles[name]
+        role = dataclasses.replace(original, capabilities=(*original.capabilities, 'work_items_transition'))
+        self.config.roles[name] = role
+        Engine(self.config, driver=ScriptDriver()).run(self.project, name)
+        self.item('undelivered')
+        snapshot = self.project.snapshots.get()
+
+        def refused(project, effective):
+            self.assertFalse(should_run(project, snapshot, role_name=name, config=effective))
+            state = Engine(effective)._dispatch_state(project, name, effective.roles[name], event_trigger=True)
+            self.assertEqual(state['skip']['skipped'], 'no-event')
+
+        self.assertTrue(should_run(self.project, snapshot, role_name=name))
+        omitted = dataclasses.replace(self.config, queue_consumers={})
+        refused(Project(omitted, 'sample'), omitted)
+        different = dataclasses.replace(role, capabilities=('work_items_transition', 'finish'))
+        for change in ({'queue_consumers': {}}, {'queues': {}},
+                       {'roles': {**self.config.roles, name: different}}):
+            refused(self.project, dataclasses.replace(self.config, **change))
+        with patch.dict(self.config.roles, reviewer=original):
+            refused(self.project, self.config)
+        self.project.roles = ('worker',)
+        self.assertEqual(self.project.ready_work_observation(name, role, {}, self.config), (False, False))
+        (self.project.root / 'project.toml').write_text('invalid')
+        with self.assertRaises(ConfigError):
+            self.project.refresh_settings()
+        self.assertEqual(self.project._ready_subscriptions, {})
 
     def test_fingerprint_scan_memory_output_and_order_are_bounded(self):
         import tracemalloc

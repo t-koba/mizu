@@ -10,8 +10,6 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
-from mizu_development import open_pages
-
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, queue_facts, reviews)
 from . import scheduling as _scheduling
@@ -211,7 +209,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
         elif needed == "operator_woke":
             value = _operator_woke(control, role_record, observer=observer)
         elif needed == "ready_work_changed":
-            value = observer and open_pages._ready_work_observation(project, role_record, role)[0]
+            value = observer and project.ready_work_observation(role_name, role, role_record, effective)[0]
         elif needed == "ci_wait_due":
             names = [role_name] if role_name in project.roles else [
                 name for name in project.roles

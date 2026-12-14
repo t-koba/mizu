@@ -24,7 +24,9 @@ class ShippedQueueDeclarations(unittest.TestCase):
             document = tomllib.loads((ROOT / path).read_text(encoding='utf-8'))
             self.assertEqual(document['queue_consumers'], {'worker_resolutions': {
                 'source': 'work_history', 'evaluators': ['publication_ci', 'object_resolved',
-                                                        'code_change', 'snapshot_identity']}})
+                                                        'code_change', 'snapshot_identity']},
+                'observer_ready': {'source': 'work_history', 'evaluators': ['ready_set'],
+                                   'roles': ['searcher', 'reviewer']}})
         self.assertEqual(set(shipped), NAMES)
         self.assertEqual(set(example), NAMES | {"work_wait_results", "work_wait_result_acks",
                                                 "work_catalog", "work_catalog_activations",

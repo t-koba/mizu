@@ -248,7 +248,8 @@ def receipt_routes(project, resolutions, report):
         if name not in by_holder:
             raise Denied(f"Configure a work-resolution queue for assigned writer {name!r}")
         consumer = project.config.queue_consumers.get(by_holder[name])
-        if consumer is None or not consumer.matches(project.work_items.queues):
+        if (not isinstance(consumer, wait_resolutions.Consumer) or consumer.route.name != by_holder[name]
+                or not consumer.matches(project.work_items.queues)):
             raise Denied(f"Configure queue_consumers.{by_holder[name]} for assigned writer {name!r}")
         if not wait_resolutions.authorized(role):
             raise Denied(f"Enable queues capability, queues prompt and queue wake for assigned writer {name!r}")

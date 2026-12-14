@@ -533,6 +533,13 @@ Move retired `work_items_doing` settings into [policy](#active-work-holds-and-re
 [backfill terminal notices](configuration.md#terminal-notice-upgrade) and
 complete the following check before restarting.
 
+### Observer ready-set upgrade
+
+To retain observer wakes, copy the [subscription](configuration.md#observer-ready-set-subscription)
+from `config/config.example.toml`, replacing the example names with configured
+observers intended to transition work. Reload the configuration. This does not
+require receipt conversion or grant access to the host history queue.
+
 ### Wait-resolution delivery upgrade
 
 With writers paused, stopped and backed up, install the `work_history`,

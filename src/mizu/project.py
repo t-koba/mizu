@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import published_waits, wait_resolutions
+from mizu_development import consumers, published_waits, wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, outcome_effects, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -143,6 +143,8 @@ class ProjectSettings:
         self.verify = ()
         self.recorded_batches = {}
         self.lineage_target = None
+        self._queue_preparers = {}
+        self._ready_subscriptions = {}
 
     def refresh_settings(self) -> None:
         """Reload and validate mutable project.toml without rebuilding stores.
@@ -153,6 +155,7 @@ class ProjectSettings:
         authority cannot be used after a caller handles the error.
         """
         self._queue_preparers = {}
+        self._ready_subscriptions = {}
         try:
             if self._settings_read_only:
                 raw_settings = safe_read(self.root, "project.toml", 65536)
@@ -169,12 +172,8 @@ class ProjectSettings:
             if not roles or any(role not in self.config.roles for role in roles):
                 raise ConfigError("Project roles must refer to configured roles")
             published_waits.apply_defaults(settings)
-            if not self._settings_read_only:
-                for consumer in self.config.queue_consumers.values():
-                    binding = consumer.bind(self.config, settings, roles)
-                    if binding is not None:
-                        holder, prepare = binding
-                        self._queue_preparers[holder] = prepare
+            self._queue_preparers, self._ready_subscriptions = consumers.bind(
+                self.config, settings, roles, read_only=self._settings_read_only)
         except ConfigError:
             self._clear_settings()
             raise
@@ -220,6 +219,12 @@ class Project(ProjectSettings):
         prepare = self._queue_preparers.get(role_name)
         if prepare is not None:
             return prepare(self, role_name, config or self.config, role=role)
+
+    def ready_work_observation(self, role_name, role, record, effective):
+        consumer = self._ready_subscriptions.get(role_name)
+        if consumer is None:
+            return False, False
+        return consumer.observe(self, effective, role_name, role, record)
 
     @property
     def kernel_queues(self) -> QueueStore:

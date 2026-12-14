@@ -242,9 +242,10 @@ controls automatic self-admission; progress remains recorded evidence, not a
 handoff gate. A host-imposed bounded yield may retain ready work.
 
 Ready-work presence alone never authorizes a timed re-admission, for either
-`wait` or no-progress `continue`/`bounded` records. Read-only observers may use
-ready-set changes through `should_run` and their configured `ready_work` event
-subscription; writers may not. A
+`wait` or no-progress `continue`/`bounded` records. Only [subscribed observers](configuration.md#observer-ready-set-subscription)
+may wake on ready-set changes through `should_run` or dispatch. A standalone
+`--event` skips this probe when `event_wakes` masks `ready_work`; that mask
+does not apply to daemon readiness or scheduled dispatch. A
 drain-to-undrained control edge is also one operator wake, consumed by the next
 snapshot's wake-generation cursor. Independent CI, decision, code, work-item and
 wait events keep their existing routing and acknowledgement rules. Explicit

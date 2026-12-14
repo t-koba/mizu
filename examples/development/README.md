@@ -1966,6 +1966,9 @@ capabilities = [..., "queues"]
 The declarations name `role:worker` and `role:auditor`; rename them to the
 roles of the deployment.
 
+In `queues.toml`, adapt the [observer subscription](../../docs/configuration.md#observer-ready-set-subscription)
+to your configured roles or omit it to disable ready-set wakes.
+
 For automatic wait resolution, keep `[queue_consumers.worker_resolutions]`
 from `queues.toml` alongside the holder and acknowledgement queues. Its
 [installed evaluators](../../docs/configuration.md#work-item-wait-resolution)
