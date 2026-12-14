@@ -13,7 +13,7 @@ from mizu.fs import now, read_json
 from support import history_write_json as write_json
 from mizu.runtime import (Engine, _progress_self_admits, _ready_work_observation,
                            _writer_wait_liveness, _writer_wait_sources, prompt_for, should_run)
-from mizu.work_item_waits import liveness as _live
+from mizu_development.waits import liveness as _live
 
 
 class WriterWaitTests(Fixture):
@@ -344,7 +344,7 @@ class WriterCiWaitTests(CiWaitFixture):
         args = {"outcome": "wait", "summary": "Waiting on external results",
                 "state": "Now: no eligible ready work"}
         unknown = {"state": "unknown", "reason": "unavailable", "wait_kind": "ci"}
-        with patch("mizu.work_items.liveness", return_value=unknown):
+        with patch("mizu_development.waits.liveness", return_value=unknown):
             self.assertTrue(self.context().handle("finish", args)["sealed"])
             self.block(key="own-unknown")
             ctx = self.context()

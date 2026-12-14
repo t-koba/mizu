@@ -7,7 +7,7 @@ from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu import object_waits
 from mizu_development import wait_resolutions as resolutions
-from mizu.work_item_waits import liveness
+from mizu_development.waits import liveness
 
 
 class ObjectWaitTests(Fixture):

@@ -9,7 +9,7 @@ from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
-from mizu.work_item_waits import liveness
+from mizu_development.waits import liveness
 
 
 class CompletionReopenTests(Fixture):

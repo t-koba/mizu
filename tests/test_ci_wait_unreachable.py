@@ -13,7 +13,7 @@ from mizu.fs import lock, write_json
 from mizu.ledger import NAME as LEDGER_NAME
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS
-from mizu.work_item_waits import ci_wait_identity
+from mizu_development.waits import ci_wait_identity
 from support import index_items
 from test_ci_waits import CiWaitFixture, SHA
 

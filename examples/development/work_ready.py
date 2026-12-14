@@ -51,7 +51,7 @@ def _validate_ci_wait(wait):
     from mizu.publication import SHA
     from mizu.smoke_refs import validate_refs
 
-    # WorkItems._stored_wait strips, validates and reattaches this outer field
+    # Runtime wait validation strips, validates and reattaches this outer field
     # around the core ci_waits.normalize(..., stored=True) schema.
     allowed = {"kind", "publication_id", "branch", "sha", "checks", "smoke_refs"}
     required = {"kind", "publication_id", "branch", "sha", "checks"}

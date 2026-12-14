@@ -164,7 +164,7 @@ class WaitResolutionTests(Fixture):
             wait={'kind': 'ci', 'publication_id': receipt['publication_id'], 'checks': ['unit']})
         store = Publication._receipt_store_for_id(self.project.root, receipt['publication_id'])
         store.path('dispatch').unlink()
-        from mizu.work_item_waits import liveness
+        from mizu_development.waits import liveness
         current_waiter = self.store.get(ci_waiter['id'])
         unresolved = liveness(self.store, current_waiter['wait'], None, item=current_waiter)
         self.assertEqual((unresolved['state'], unresolved['reason']),

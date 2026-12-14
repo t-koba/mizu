@@ -2669,7 +2669,7 @@ print((root / 'response').read_text())
         self.check_held_resume(dict(kind="code_change"))
 
     def check_held_resume(self, wait):
-        from mizu.work_item_waits import liveness
+        from mizu_development.waits import liveness
 
         pin = "cd" * 16
         self.smoke_pair(pin)

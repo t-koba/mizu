@@ -1,7 +1,7 @@
 """Userland validators for stored deadline/code_change/outside_fact waits.
 
 Pre-cutover queue projection helper with no product/kernel imports. It
-mirrors the stored semantics of ``mizu.work_item_waits.stored_wait`` for
+mirrors the stored semantics of ``mizu_development.waits.stored`` for
 exactly the three kinds the ready projection evaluates without the kernel:
 ``deadline`` must equal its normalized timezone-aware form, ``code_change``
 requires an exact digest with optional valid smoke refs, and

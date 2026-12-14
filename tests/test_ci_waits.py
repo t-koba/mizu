@@ -18,6 +18,7 @@ from support import history_write_json as write_json
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
+from mizu_development import waits
 from mizu.distribution import public_source_identity
 from mizu.runtime import (Context, Engine, _ready_work_observation, _role_events_due, _writer_wait_sources,
                           poll_project_vcs, refresh_poll_state, should_run)
@@ -1742,7 +1743,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(single_check["checks"], ["unit"])
         for key, value in (("code_digest", "c" * 64), ("snapshot_id", "f" * 64)):
             with self.assertRaises(Denied):
-                self.store._stored_wait({**item["wait"], key: value})
+                waits.stored(self.store, {**item["wait"], key: value})
 
     def test_matching_receipt_terminal_result_uses_host_poll_and_explicit_replay_ack(self):
         item = self.block()
@@ -2010,8 +2011,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertIsNone(ci_waits.evidence(self.store, current, sync=False))
         terminal = ci_waits.terminal_evidence(self.store, current, sync=False)
         self.assertIsNotNone(terminal)
-        from mizu.work_item_waits import liveness
-        live = liveness(self.store, current["wait"], self.project.snapshots.get(), item=current)
+        live = waits.liveness(self.store, current["wait"], self.project.snapshots.get(), item=current)
         payload = terminal[0]["payload"]
         expected = (payload["conclusion"] if payload["kind"] == "ci"
                     else payload["outcome"]["outcome"])
@@ -2120,23 +2120,21 @@ class PublicationCiWaitTests(CiWaitFixture):
     def test_retained_terminal_evidence_survives_pinned_manifest_reclamation(self):
         # A recorded terminal result is stronger than a reclaimed pinned
         # manifest: the wait is satisfied, not impossible.
-        from mizu.work_item_waits import liveness
         item = self.block()
         self.receipt_for()
         self.poll_until_observed()
         current = self.store.get(item['id'])
-        expected = liveness(self.store, current['wait'], self.project.snapshots.get(),
-                            item=current)
+        expected = waits.liveness(self.store, current['wait'], self.project.snapshots.get(),
+                                  item=current)
         self.assertEqual(expected['state'], 'terminal')
         pinned = self.snapshot
         self.descendant('move head')
         (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         current = self.store.get(item['id'])
-        live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        live = waits.liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
         self.assertEqual(without_blocked_age(live), without_blocked_age(expected))
 
     def test_descendant_terminal_evidence_survives_pinned_manifest_reclamation(self):
-        from mizu.work_item_waits import liveness
         item = self.block()
         self.descendant('intermediate one')
         self.descendant('intermediate two')
@@ -2151,18 +2149,17 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(before['publication_id'], receipt['publication_id'])
         self.assertEqual(before['observed_snapshot'], {
             'snapshot_id': child['id'], 'code_digest': child['code_digest']})
-        expected = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        expected = waits.liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
 
         self.descendant('advance history')
         pinned = self.snapshot
         (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         after = ci_waits._evidence(self.store, current)
         self.assertEqual(after, before)
-        live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        live = waits.liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
         self.assertEqual(without_blocked_age(live), without_blocked_age(expected))
 
     def test_descendant_terminal_proof_tampering_fails_closed_after_pin_reclamation(self):
-        from mizu.work_item_waits import liveness
         item = self.block()
         self.descendant('intermediate one')
         self.descendant('intermediate two')
@@ -2184,14 +2181,13 @@ class PublicationCiWaitTests(CiWaitFixture):
             write_json(path, record)
             with self.subTest(mutation=mutation), self.assertRaises(Denied):
                 ci_waits._evidence(self.store, current)
-            live = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+            live = waits.liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
             self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
             self.assertNotIn('outcome', live)
             self.assertNotIn('evidence', live)
             write_json(path, original)
 
     def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
-        from mizu.work_item_waits import liveness
         pinned = self.snapshot
         self.descendant('move head')
         item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
@@ -2199,13 +2195,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         current = self.store.get(item['id'])
         with patch('mizu.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
-            live = liveness(self.store, current['wait'], snapshots.get(), item=current)
+            live = waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
         self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
         self.assertNotIn('outcome', live)
         self.assertNotIn('evidence', live)
 
     def test_unretained_pinned_snapshot_reports_impossible_and_unlocks_holder(self):
-        from mizu.work_item_waits import liveness
         pinned = self.snapshot
         self.descendant('move head')  # The pinned manifest is no longer current.
         item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
@@ -2213,7 +2208,7 @@ class PublicationCiWaitTests(CiWaitFixture):
 
         def live():
             current = self.store.get(item['id'])
-            return liveness(self.store, current['wait'], snapshots.get(), item=current)
+            return waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
 
         # A retained pinned manifest keeps the existing pending outcome.
         self.assertEqual((live()['state'], live()['reason']),
@@ -2227,7 +2222,6 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertIn(item['id'], [row['id'] for row in ready['items']])
 
     def test_unreadable_pinned_manifest_is_not_claimed_absent(self):
-        from mizu.work_item_waits import liveness
         pinned = self.snapshot
         self.descendant('move head')
         item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
@@ -2235,18 +2229,17 @@ class PublicationCiWaitTests(CiWaitFixture):
         path = snapshots.root / 'snapshots' / (pinned['id'] + '.json')
         path.write_bytes(b'not a manifest')
         current = self.store.get(item['id'])
-        state = liveness(self.store, current['wait'], snapshots.get(), item=current)
+        state = waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
         self.assertNotEqual(state['reason'], 'pinned_snapshot_not_retained')
 
     def test_unretained_pinned_snapshot_does_not_affect_receipt_pinned_ci_wait(self):
-        from mizu.work_item_waits import liveness
         pinned = self.snapshot
         self.descendant('move head')
         item = self.block(wait={'kind': 'ci', 'publication_id': self.publication.id,
                                 'checks': ['unit', 'lint']})
         (self.project.snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         current = self.store.get(item['id'])
-        state = liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
+        state = waits.liveness(self.store, current['wait'], self.project.snapshots.get(), item=current)
         self.assertNotEqual(state['reason'], 'pinned_snapshot_not_retained')
 
     def test_publication_ci_wait_reaches_descendant_beyond_history_index(self):
@@ -2948,14 +2941,13 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         return reader
 
     def assert_readiness(self, items, ready):
-        from mizu.work_item_waits import liveness
         page = self.store.page_ready(role_name="worker")
         self.assertTrue(page["coverage_complete"], page)
         self.assertEqual(page["total"], len(items) if ready else 0, page)
         rows = {row["id"]: row for row in page["items"]}
         for item in items:
             if not ready:
-                live = liveness(self.store, item["wait"], None, item=item)
+                live = waits.liveness(self.store, item["wait"], None, item=item)
                 self.assertIsNone(live.get("self_resolvable"))
                 continue
             row = rows[item["id"]]

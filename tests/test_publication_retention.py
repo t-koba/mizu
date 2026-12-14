@@ -14,6 +14,7 @@ from unittest.mock import patch
 import mizu.fs
 
 from support import Fixture, bind_delivery, set_project_target
+from mizu_development import waits
 from mizu.cli import execute, parser
 from mizu import acceptance, ci_requests, ci_waits, publication_retention
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
@@ -559,8 +560,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(current["status"], "blocked")
         history = store.explain(item_id, limit=10)["history"]
         self.assertEqual(history[-1]["wait"]["publication_id"], exact["publication_id"])
-        from mizu.work_item_waits import liveness
-        unresolved = liveness(store, current["wait"], None, item=current)
+        unresolved = waits.liveness(store, current["wait"], None, item=current)
         self.project.prepare_queues("worker")
         self.assertEqual(store.get(item_id), current)
         self.assertEqual((unresolved["state"], unresolved["reason"]),
@@ -599,8 +599,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(current["status"], "blocked")
         history = store.explain(item["id"], limit=10)["history"]
         self.assertEqual(history[-1]["wait"]["publication_id"], exact["publication_id"])
-        from mizu.work_item_waits import liveness
-        unresolved = liveness(store, current["wait"], None, item=current)
+        unresolved = waits.liveness(store, current["wait"], None, item=current)
         self.assertEqual((unresolved["state"], unresolved["reason"]),
                          ("unknown", "publication_receipt_missing"))
         opened = store.transition(item["id"], expected_rev=current["rev"], status="open",
@@ -792,7 +791,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(self.ids(), {pinned["publication_id"], newest["publication_id"]})
         # The stored wait still replays: its exact receipt was never collected.
         self.assertIsNotNone(
-            self.project.work_items._stored_wait(
+            waits.stored(self.project.work_items,
                 self.project.work_items.page_open_readonly(limit=1)["items"][0]["wait"]))
 
     def test_promotion_candidate_pins_a_bound_lineage_receipt(self):

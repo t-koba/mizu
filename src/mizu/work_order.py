@@ -497,7 +497,7 @@ def _is_actionable_locked(project, role_name: str, item_id: str, published_snaps
         wait = item.get("wait")
         if not wait or not isinstance(wait, dict) or wait.get("kind") in ("ci", "publication_ci"):
             return False
-        from .work_item_waits import liveness
+        from mizu_development.waits import liveness
         try:
             if liveness(store, wait, published_snapshot)["state"] != "due":
                 return False

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
+from mizu_development import waits
 from mizu.errors import Denied
 from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
@@ -50,7 +51,7 @@ class ReadyWorkTests(Fixture):
         store = self.project.work_items
         self.item('older-open')
         item = self.item('code', 'blocked', {'kind': 'code_change'})
-        with patch.object(work_items_module, 'liveness', wraps=work_items_module.liveness) as observe:
+        with patch.object(waits, 'liveness', wraps=waits.liveness) as observe:
             ready = store.page_ready(role_name='worker')
             observe.assert_called_once()
             observe.reset_mock()

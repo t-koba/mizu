@@ -1044,7 +1044,7 @@ class ImportedWorkTests(Fixture):
         self.assertTrue(history_message_path(self.project, item_id, 1).exists())
         item = store.current(item_id)
         self.assertEqual((item["status"], item["origin"]), ("blocked", {"insight_id": "abc", "rev": 2}))
-        from mizu.work_item_waits import liveness
+        from mizu_development.waits import liveness
         self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
         args = cli.parser().parse_args(["--config", str(self.file), "work-items", "open", "sample",
                                         item_id, "--expected-rev", "1", "--reason", "Wait kind retired"])
@@ -1080,7 +1080,7 @@ class ImportedWorkTests(Fixture):
         item = store.current(item_id)
         self.assertEqual(item["status"], "blocked")
         self.assertEqual(item["origin"], {"insight_id": "7f3a91c2d4e6", "rev": 2})
-        from mizu.work_item_waits import liveness
+        from mizu_development.waits import liveness
         self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
         # The removed wait is inert; the operator conversion reopens the item.
         args = cli.parser().parse_args([

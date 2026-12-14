@@ -90,7 +90,7 @@ class WorkItemTests(Fixture):
         (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
         self.snapshot("valid")
         readers = self.status_readers()
-        with patch("mizu.work_item_waits.now", return_value="2030-01-01T00:00:00+00:00"):
+        with patch("mizu_development.waits.now", return_value="2030-01-01T00:00:00+00:00"):
             expected = [reader() for reader in readers]
         self.assertEqual(expected[:2], [1, 1])
         for page in (*expected[2:6], expected[6][0]):
@@ -101,7 +101,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(expected[4]["items"][0]["wait_liveness"]["state"], "due")
         self.assertEqual(expected[5]["items"][0]["state"], "due")
         # Status readers come from the index and read no snapshot manifest.
-        with patch("mizu.work_item_waits.now", return_value="2030-01-01T00:00:00+00:00"), \
+        with patch("mizu_development.waits.now", return_value="2030-01-01T00:00:00+00:00"), \
                 patch.object(self.store.snapshots, "binding", side_effect=AssertionError("manifest read")):
             for reader, result in zip(readers, expected):
                 with self.subTest(reader=reader.__name__):

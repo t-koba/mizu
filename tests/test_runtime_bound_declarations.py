@@ -212,7 +212,7 @@ occurrence. Most slices use magnitude 3 in `check_jobs.py`, `codex.py`,
 `ci_wake.py`, `selection.py`, `usage.py`,
 `config.py`, `runtime.py`, `project.py`, `services.py`, `persistent_exec.py`,
 `cli.py`, `vcs.py`, `pi_durable.py`, `platform.py`,
-`work_item_seed.py`, `work_item_retirement.py`, `work_item_waits.py`; numeric-only arithmetic
+`work_item_seed.py`, `work_item_retirement.py`, `../mizu_development/waits.py`; numeric-only arithmetic
 operands, including bounded integer powers, are evaluated without source
 execution. The `services.py` entries pin Windows Task Scheduler's one-minute
 minimum and 31-day maximum repetition interval. Lower-threshold slices are
@@ -1302,7 +1302,7 @@ DECLARATIONS = {
             '512', 'safety',
             'proposal polling / bounded surfaced adapter and recording diagnostics'),
     },
-    'work_item_waits.py': {
+    '../mizu_development/waits.py': {
         'MAX_INERT_WAIT_BYTES': (
             '4096', 'safety',
             'work-item waits / bounded canonical size of a stored wait the product no longer evaluates'),
@@ -2503,11 +2503,11 @@ COMPARISON_BOUND_ARGUMENTS = {
         '4000', 'format', 'exhausted-item retirement reason / follows the bounded transition-reason field'),
     ('work_item_retirement.py', 'read', 1, 0): (
         '1', 'format', 'work-item retirement sidecar / require exact schema version one'),
-    ('work_item_waits.py', '_liveness', 1, 0): (
+    ('../mizu_development/waits.py', '_liveness', 1, 0): (
         '1', 'format', 'wait target / current insight revision is positive'),
-    ('work_item_waits.py', '_liveness', 0, 0): (
+    ('../mizu_development/waits.py', '_liveness', 0, 0): (
         '1', 'format', 'wait target / insight title is nonempty'),
-    ('work_item_waits.py', '_liveness', 2, 0): (
+    ('../mizu_development/waits.py', '_liveness', 2, 0): (
         '200', 'format', 'wait target / insight title follows its 1-200-character schema'),
     ('../mizu_development/wait_resolutions.py', 'validate_resolution', 1, 0): (
         '25', 'format', 'wait-resolution timestamp / exact UTC seconds-precision ISO-8601 text length'),

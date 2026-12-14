@@ -2,6 +2,7 @@
 from contextvars import ContextVar
 from contextlib import contextmanager
 
+from mizu_development import waits
 from .errors import Denied
 from .fs import canonical, digest, identifier
 
@@ -23,8 +24,7 @@ def normalize(wait):
 
 def subject_of(wait):
     """The work-item subject of an evaluated object wait, else None."""
-    from .work_item_waits import evaluated
-    return wait['subject'] if wait.get('kind') == 'object_resolved' and evaluated(wait) else None
+    return wait['subject'] if wait.get('kind') == 'object_resolved' and waits.evaluated(wait) else None
 
 
 @contextmanager
@@ -59,7 +59,7 @@ def require_acyclic(store, waiter, subject):
         item = target(store, current)  # Missing/unsafe traversal cannot authorize a new edge.
         if item['status'] not in ('blocked', 'doing') or not item.get('wait'):
             return
-        next_subject = subject_of(store._stored_wait(item['wait']))
+        next_subject = subject_of(waits.stored(store, item['wait']))
         if next_subject is None or next_subject['type'] != 'work_item':
             return
         current = next_subject['id']
@@ -85,8 +85,7 @@ def observe(store, wait, item):
     subject = subject_of(wait)
     if subject is None:
         return None
-    from .work_item_waits import liveness
-    if liveness(store, wait, None, item=item)['state'] != 'due':
+    if waits.liveness(store, wait, None, item=item)['state'] != 'due':
         return None
     record = target(store, subject['id'])
     if record['status'] not in ('done', 'dropped'):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import published_waits
+from mizu_development import waits
 from . import reviews
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -244,8 +244,7 @@ SCOPE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
 
 #: Work-item wait arguments; store-side normalization validates each kind.
 WORK_ITEM_WAIT_SCHEMA = obj({
-    "kind": {"type": "string", "enum": [*published_waits.TABLE, "object_resolved", "ci",
-                                                 "publication_ci", "proposal_merged"]},
+    "kind": {"type": "string", "enum": list(waits.KINDS)},
     "smoke_refs": SMOKE_REFS_SCHEMA,
     "subject": obj({"type": {"type": "string", "enum": ["work_item"]}, "id": text(256)},
                    ("type", "id")),
@@ -532,7 +531,7 @@ DEFINITIONS = {
                               "select the policy, and closing an item does not satisfy writer "
                               "finish verification.\n\n"
                               "Blocking can omit wait, use a subscribed snapshot change "
-                              f"({published_waits.TOOL_HELP}), or use a work-item or CI wait below. "
+                              f"({waits.TOOL_HELP}), or use a work-item or CI wait below. "
                               "For a terminal or impossible wait, move to "
                               "open with a reason before renewing it or moving through doing to "
                               "register another; terminal completion or drop still requires its own "

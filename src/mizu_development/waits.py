@@ -1,17 +1,25 @@
-"""Observable wait normalization and read-only liveness; no registration."""
+"""Authoritative work-item wait grammar, registration, validation and readiness.
+
+Single owner for every wait kind the product evaluates. Fresh waits are
+registered under the caller's locks; stored waits are validated without
+rebasing evidence; readiness is read-only liveness. Inert history stays
+bounded and replayable without resubscribing.
+"""
 from __future__ import annotations
 
 import datetime as dt
 from functools import cache
 
-from mizu_development import published_waits
-from .errors import (Busy, ConfigError, Denied, LimitExceeded,
-                     MissingPublicationPrerequisite, MissingPublicationReceipt)
-from .smoke_refs import validate_refs
-from .fs import canonical, digest, now
+from mizu.errors import (Busy, ConfigError, Denied, LimitExceeded,
+                         MissingPublicationPrerequisite, MissingPublicationReceipt)
+from mizu.fs import canonical, digest, now
+from mizu.smoke_refs import validate_refs
+from . import published_waits
 
-EVALUATED_KINDS = frozenset({*published_waits.TABLE, "ci", "publication_ci",
-                             "object_resolved", "proposal_merged"})
+#: All evaluated wait kinds, in tool-schema order.
+KINDS = (*published_waits.TABLE, "object_resolved", "ci",
+         "publication_ci", "proposal_merged")
+TOOL_HELP = published_waits.TOOL_HELP
 
 
 def current_snapshot_once(store):
@@ -28,7 +36,7 @@ def current_snapshot_once(store):
 
 def evaluated(wait) -> bool:
     """Whether the product evaluates this stored wait's kind (and subject)."""
-    if not isinstance(wait, dict) or wait.get("kind") not in EVALUATED_KINDS:
+    if not isinstance(wait, dict) or wait.get("kind") not in KINDS:
         return False
     if wait["kind"] == "object_resolved":
         subject = wait.get("subject")
@@ -60,37 +68,71 @@ def split_wait(wait):
 MAX_INERT_WAIT_BYTES = 4096
 
 
-def _stored_wait(value) -> dict:
-    """Validate normalized observable waits without rebasing code evidence."""
-    if not isinstance(value, dict):
-        raise Denied("Blocked work items require a structured wait")
-    kind = value.get("kind")
-    if not isinstance(kind, str):
-        raise Denied("Invalid stored work-item wait")
-    # Only a live work-item subject is authorized as an evaluated wait. A
-    # retired object subject is inert stored history: keep it bounded and
-    # replayable without resubscribing, while the creation path
-    # still validates new work-item waits strictly.
-    if kind == "object_resolved" and evaluated(value):
-        from .object_waits import normalize
-        return normalize(value)
-    if kind in published_waits.TABLE:
-        return published_waits.stored(value)
+def stored(store, value) -> dict:
+    """Validate a normalized stored wait, with smoke pins reattached.
+
+    ``store`` is the owning WorkItems (or None for storeless seed checks).
+    Kinds that need receipts, snapshots or history require a store and raise
+    when it is absent. Inert history is bounded and returned unchanged.
+    """
     if not evaluated(value):
+        if not isinstance(value, dict):
+            raise Denied("Blocked work items require a structured wait")
+        kind = value.get("kind")
+        if not isinstance(kind, str):
+            raise Denied("Invalid stored work-item wait")
         try:
             if len(canonical(value)) > MAX_INERT_WAIT_BYTES:
                 raise Denied("Stored work-item wait exceeds its bound")
         except (TypeError, ValueError, RecursionError) as exc:
             raise Denied("Invalid stored work-item wait") from exc
         return value
-    raise Denied("Invalid stored work-item wait")
+    return _normalize(store, value, stored=True, item_id=None)
 
 
-def stored_wait(value):
-    if not evaluated(value):
-        return _stored_wait(value)
-    raw, pins = split_wait(value)
-    return {**_stored_wait(raw), **pins}
+def register(store, wait, *, item_id: str) -> dict:
+    """Register a fresh wait under the caller's locks."""
+    return _normalize(store, wait, stored=False, item_id=item_id)
+
+
+def _normalize(store, wait, *, stored, item_id):
+    raw, pins = split_wait(wait)
+    kind = raw.get("kind")
+    if kind not in KINDS:
+        raise Denied("Unsupported wait kind")
+    if kind in published_waits.TABLE:
+        result = (published_waits.stored(raw) if stored else published_waits.register(
+            raw, settings=store.wait_settings(), snapshots=store.snapshots))
+    elif kind == "object_resolved":
+        from mizu import object_waits
+        result = object_waits.normalize(raw)
+        if not stored:
+            object_waits.require_acyclic(store, item_id, result["subject"])
+    elif store is None:
+        raise Denied("Invalid stored work-item wait")
+    elif kind == "proposal_merged":
+        from mizu import proposal_waits
+        if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("poll_proposals_enabled")
+                               and store.vcs.get("command")):
+            raise Denied("Proposal waits require proposal polling, an adapter and a queue")
+        result = proposal_waits.normalize(store, raw, stored=stored)
+    else:
+        from mizu import ci_waits
+        if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("command")):
+            raise Denied("CI waits require automatic VCS polling and an adapter")
+        if kind == "publication_ci":
+            result = ci_waits.normalize_publication(
+                raw, snapshots=store.snapshots, stored=stored,
+                branch=None if stored else store.vcs.get("ci_branch"))
+        else:
+            result = ci_waits.normalize(store.root, raw, stored=stored)
+    return {**result, **pins}
+
+
+def needs_publication_lock(wait) -> bool:
+    """Whether registering this fresh wait takes the publication lock."""
+    return (isinstance(wait, dict)
+            and wait.get("kind") in ("publication_ci", *published_waits.TABLE))
 
 
 def blocked_start(since, record):
@@ -110,11 +152,7 @@ def blocked_age(item):
 
 
 def ci_wait_identity(item) -> str:
-    """Bounded key binding a CI liveness hint to one exact wait episode.
-
-    The record revision and the stored wait are part of the key, so a hint
-    gathered before a lock can never answer for a changed waiter.
-    """
+    """Bounded key binding a CI liveness hint to one exact wait episode."""
     try:
         return digest(canonical([item["id"], item["rev"], item.get("wait")]))
     except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
@@ -128,14 +166,7 @@ def liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreacha
 
 
 def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreachable=None) -> dict:
-    """Read-only work replanning evidence, never completion authority.
-
-    Work-item subjects follow the target's current status. CI waits use only
-    their receipt-bound routes when a current item is supplied (readiness);
-    generic diagnostics leave them receipt_bound. A stored wait of a kind the
-    product no longer evaluates is ``unknown``. Unsafe or inconsistent
-    observations are unknown.
-    """
+    """Read-only work replanning evidence, never completion authority."""
     holder = item.get("holder") if item is not None else None
     self_resolvable = None
 
@@ -160,23 +191,15 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
         if (isinstance(wait, dict) and wait.get("kind") == "publication_ci"
                 and item is not None
                 and store.snapshots.manifest_absent(wait.get("snapshot_id"))):
-            # A pinned manifest is never a retention root; once reclaimed, no
-            # later fact can satisfy the wait. Check before normalization,
-            # which itself reads that manifest to validate the bound digest.
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from . import ci_waits
-            # A recorded terminal result resolves from the stored code digest
-            # and branch without the pinned manifest, and is stronger than a
-            # reclaimed manifest: the wait is satisfied, not impossible. A
-            # failed read propagates to the outer handler, as it does when the
-            # manifest is present, so an unknown cannot become an impossibility.
+            from mizu import ci_waits
             observed = ci_waits.terminal_evidence(store, item)
             if observed is not None:
                 return terminal_result(observed)
             return result("impossible", "pinned_snapshot_not_retained")
-        wait = store._stored_wait(wait)
+        wait = stored(store, wait)
         kind = wait["kind"]
         if kind in ("ci", "publication_ci"):
             if item is None:
@@ -184,12 +207,9 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from . import ci_waits
+            from mizu import ci_waits
             observed = ci_waits.terminal_evidence(store, item)
             if observed is None:
-                # Locked callers pass hints gathered before the lock: only
-                # look them up, never run the adapter while records.lock is
-                # held. An unlocked reader keeps the direct query.
                 unreachable = (ci_waits.unreachable(store, item) if ci_unreachable is None
                                else ci_unreachable.get(ci_wait_identity(item)))
                 if unreachable is not None:
@@ -204,7 +224,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from . import proposal_waits
+            from mizu import proposal_waits
             observed = proposal_waits.evidence(store, item)
             if observed is None:
                 return result("pending", "proposal_evidence_absent")
@@ -212,7 +232,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             return {**result("terminal", "receipt_route_terminal"), "outcome": envelope["payload"]["state"],
                     "evidence": {"record_digest": computed or digest(canonical(envelope))}}
         if kind == "object_resolved":
-            from .object_waits import work_item_state
+            from mizu.object_waits import work_item_state
             state, reason = work_item_state(store, wait["subject"])
             return result(state, reason)
         if kind not in published_waits.TABLE:
@@ -221,8 +241,9 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             snapshot = store.snapshots.get()
         elif callable(snapshot):
             snapshot = snapshot()
+        settings = store.wait_settings()
         state, reason, self_resolvable = published_waits.witness(
-            wait, snapshot, holder=holder, writer_roles=writer_roles, settings=store.wait_settings())
+            wait, snapshot, holder=holder, writer_roles=writer_roles, settings=settings)
         return result(state, reason)
     except MissingPublicationPrerequisite:
         return result("unknown", "publication_prerequisite_missing")

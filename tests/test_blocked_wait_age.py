@@ -17,7 +17,7 @@ CODE = {"kind": "code_change"}
 @contextmanager
 def clock(seconds):
     stamp = (START + dt.timedelta(seconds=seconds)).isoformat()
-    with patch("mizu.work_items.now", return_value=stamp), patch("mizu.work_item_waits.now", return_value=stamp):
+    with patch("mizu.work_items.now", return_value=stamp), patch("mizu_development.waits.now", return_value=stamp):
         yield stamp
 
 

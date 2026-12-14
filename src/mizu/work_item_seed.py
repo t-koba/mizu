@@ -4,9 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+from mizu_development import waits
 from .errors import Denied
 from .smoke_refs import validate_refs
-from .work_item_waits import stored_wait
 from .fs import canonical
 
 ITEM_ID = re.compile(r"wi_([0-9a-f]{32})\Z")
@@ -81,7 +81,7 @@ def validate_seed(seed, *, imported=False) -> dict:
     if fields not in SEED_SHAPES:
         raise Denied("Invalid work-item seed fields")
     if blocked:
-        stored_wait(seed["wait"])
+        waits.stored(None, seed["wait"])
     if "description" in seed:
         validate_text(seed["description"], "description")
     if "scope" in seed:

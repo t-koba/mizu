@@ -10,8 +10,7 @@ from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
 from mizu.fs import DIGEST, canonical, digest
 from mizu.snapshot import SnapshotNotDescendant
-from mizu.work_item_waits import current_snapshot_once, evaluated
-from . import published_waits
+from . import published_waits, waits
 
 
 # Intrinsic canonical member growth, including its leading comma. The exact
@@ -75,10 +74,10 @@ def validate_resolution(store, previous, record, *, allow_missing_proof=False):
         valid_stamp = False
     if not valid_stamp:
         raise Denied('Invalid wait resolution time')
-    if not evaluated(wait):
+    if not waits.evaluated(wait):
         return
     try:
-        wait = store._stored_wait(wait)
+        wait = waits.stored(store, wait)
     except MissingPublicationReceipt:
         if not allow_missing_proof:
             raise
@@ -139,7 +138,7 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
     repeats it with a fresh read under the publication lock.
     """
     from mizu import ci_waits
-    wait = store._stored_wait(item['wait'])
+    wait = waits.stored(store, item['wait'])
     if wait['kind'] == 'object_resolved':
         return object_waits.observe(store, wait, item)
     if wait['kind'] in published_waits.TABLE:
@@ -242,7 +241,7 @@ def prepare(route, ack, project, role_name, effective, *, role):
         return None
     attempts = 0
     receipt_cache = {}
-    published = current_snapshot_once(store)
+    published = waits.current_snapshot_once(store)
     for item in candidates:
         if attempts == limit:
             break

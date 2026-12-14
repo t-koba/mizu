@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age
 from mizu import delivery_settlement, proposal_waits, vcs
-from mizu_development import wait_resolutions
+from mizu_development import wait_resolutions, waits
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
 from mizu.fs import canonical, digest, read_json, write_json
@@ -286,7 +286,7 @@ class ProposalWaitTests(Fixture):
             self.assertEqual(self.store.get(blocked["id"]), blocked)
             read_receipt.reset_mock()
             with self.assertRaisesRegex(Denied, "pinned head and base endpoints"):
-                self.store._stored_wait(malformed)
+                waits.stored(self.store, malformed)
             read_receipt.assert_not_called()
 
     def test_missing_or_corrupt_inventory_denies_registration_not_stored_waits(self):

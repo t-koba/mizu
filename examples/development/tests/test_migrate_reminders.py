@@ -219,7 +219,7 @@ mig.main()
         import sys as _sys
         _sys.path.insert(0, str(DEVELOPMENT.parents[1] / "src"))
         from mizu.fs import canonical as _canonical
-        from mizu.work_item_waits import MAX_INERT_WAIT_BYTES
+        from mizu_development.waits import MAX_INERT_WAIT_BYTES
         refs = ["%032x" % i for i in range(64)]
         wait = {"kind": "deadline", "at": AT, "smoke_refs": refs}
         self.assertLessEqual(len(_canonical(wait)), MAX_INERT_WAIT_BYTES)

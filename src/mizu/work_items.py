@@ -27,14 +27,11 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import published_waits
+from mizu_development import waits
+from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
-from .work_item_waits import (split_wait, stored_wait, liveness, blocked_start,
-                              blocked_age, ci_wait_identity,
-                              current_snapshot_once, visible_to_role)
-from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
 from .config import CompletionEvidence, PublicationEvidence
 from .completion_evidence import (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION, recorded_policy,
                                   validate_attestation)
@@ -560,25 +557,6 @@ class WorkItems:
             raise Denied("Work-item history lost an indexed revision")
         return revisions
 
-    def _stored_wait(self, value) -> dict:
-        """Validate normalized waits without rebasing stored wait evidence."""
-        if not isinstance(value, dict):
-            raise Denied("Blocked work items require a structured wait")
-        kind = value.get("kind")
-        if kind not in ("proposal_merged", "ci", "publication_ci"):
-            return stored_wait(value)
-        raw, pins = split_wait(value)
-        if kind == "proposal_merged":
-            from .proposal_waits import normalize
-            result = normalize(self, raw, stored=True)
-        elif kind == "publication_ci":
-            from .ci_waits import normalize_publication
-            result = normalize_publication(raw, snapshots=self.snapshots, stored=True)
-        else:
-            from .ci_waits import normalize
-            result = normalize(self.root, raw, stored=True)
-        return {**result, **pins}
-
     def _validate_delivery(self, previous, record, *, verify_snapshots: bool = True):
         """Replay the explicit binding, without consulting mutable history/config."""
         snapshot = None
@@ -656,8 +634,8 @@ class WorkItems:
             if since is not None and not _timestamp(since):
                 raise Denied("Invalid blocked start timestamp")
             if ("blocked_since" in previous or previous["status"] == "open" or previous["rev"] == 1):
-                start = previous.get("blocked_since", blocked_start(None, previous))
-                expected = blocked_start(start, record)
+                start = previous.get("blocked_since", waits.blocked_start(None, previous))
+                expected = waits.blocked_start(start, record)
                 if since != expected:
                     raise Denied("A blocked start resets only on an explicit open transition")
         if "smoke_refs" in record:
@@ -738,7 +716,7 @@ class WorkItems:
             raise Denied("Dropping a work item requires a reason")
         if status in ("blocked", "doing") and record["wait"] is not None:
             try:
-                self._stored_wait(record["wait"])
+                waits.stored(self, record["wait"])
             except MissingPublicationReceipt:
                 if not allow_missing_proof:
                     raise
@@ -790,7 +768,7 @@ class WorkItems:
         current = self._seed(item_id)
         chain_hash = hashlib.sha256()
         chain_hash.update(canonical(current) + b"\n")
-        blocked_since = blocked_start(None, current)
+        blocked_since = waits.blocked_start(None, current)
         yield current
         for ordinal in sorted(history_revisions or ()):
             record = self._history_record(item_id, ordinal)
@@ -798,7 +776,7 @@ class WorkItems:
                 raise Denied("Gapped work-item history")
             self._validate_transition(current, record, verify_snapshots=verify_snapshots,
                                       allow_missing_proof=True)
-            blocked_since = blocked_start(blocked_since, record)
+            blocked_since = waits.blocked_start(blocked_since, record)
             if "blocked_since" in record and record["blocked_since"] != blocked_since:
                 raise Denied("Blocked start does not match work-item history")
             if (superseded_ci is not None and current["status"] in ("blocked", "doing")
@@ -831,7 +809,7 @@ class WorkItems:
             if previous is not None:
                 last_transition = (previous, current)
             previous = current
-            blocked_since = blocked_start(blocked_since, current)
+            blocked_since = waits.blocked_start(blocked_since, current)
             if blocked_waiter is not None:
                 if current["status"] == "open":
                     blocked_waiter.clear()
@@ -1029,7 +1007,7 @@ class WorkItems:
     def _projection_unlocked(self, item_id: str) -> dict:
         """Build a bounded projection while the caller holds records.lock."""
         item, since = self._indexed(item_id, locked=True)
-        view = {"item": item, **self._hold_projection(since), **blocked_age(item)}
+        view = {"item": item, **self._hold_projection(since), **waits.blocked_age(item)}
         if len(canonical(view)) > MAX_PROJECTION_BYTES:
             raise LimitExceeded("Work-item projection exceeds byte bound")
         return view
@@ -1070,7 +1048,7 @@ class WorkItems:
                     last_transition = (previous, record)
                 previous = record
                 current = record
-                blocked_since = blocked_start(blocked_since, record)
+                blocked_since = waits.blocked_start(blocked_since, record)
                 since = (since or record["updated_at"]) if record["status"] == "doing" else None
                 revision = record["rev"]
                 if revision <= after_rev or len(history) >= limit or stopped_for_bytes:
@@ -1117,7 +1095,7 @@ class WorkItems:
             if terminal:
                 since = None
             projection = {"item": current, **self._hold_projection(since),
-                          **blocked_age({**current, "blocked_since": blocked_since})}
+                          **waits.blocked_age({**current, "blocked_since": blocked_since})}
             if len(canonical(projection)) > MAX_PROJECTION_BYTES:
                 raise LimitExceeded("Work-item projection exceeds byte bound")
             history_total = current["rev"]
@@ -1360,7 +1338,7 @@ class WorkItems:
                         continue
                     reason = ci_waits.unreachable(self, item)
                     if reason is not None:
-                        hints[ci_wait_identity(item)] = reason
+                        hints[waits.ci_wait_identity(item)] = reason
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {}
         return hints
@@ -1390,7 +1368,7 @@ class WorkItems:
             # An unanswered adapter keeps the wait pending; only an
             # unverifiable index may justify refusing a held CI waiter.
             reason = None
-        return {ci_wait_identity(item): reason}
+        return {waits.ci_wait_identity(item): reason}
 
     def _page_open_impl(self, *, cursor, limit, readonly: bool, ready_only: bool = False,
                         role_name: str | None = None, order_fingerprint: bool = False,
@@ -1411,7 +1389,7 @@ class WorkItems:
         active = self._active_rows(locked=not readonly)
         held_pending_waits = 0
 
-        current_published = current_snapshot_once(self)
+        current_published = waits.current_snapshot_once(self)
 
         selected = []
         counts = {state: 0 for state in
@@ -1426,19 +1404,19 @@ class WorkItems:
             item, since = self._decode(*entry)
             state = None
             wait_state = None
-            view = {"item": item, **self._hold_projection(since), **blocked_age(item)}
+            view = {"item": item, **self._hold_projection(since), **waits.blocked_age(item)}
             if len(canonical(view)) > MAX_PROJECTION_BYTES:
                 raise LimitExceeded("Work-item projection exceeds byte bound")
             open_count += 1
             if order_fingerprint:
                 leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
                 order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
-            if ready_only and not visible_to_role(item, role_name):
+            if ready_only and not waits.visible_to_role(item, role_name):
                 continue
             if (ready_only or blocked_only) and item["status"] == "blocked":
                 wait = item.get("wait")
-                state = liveness(self, wait, current_published, item=item,
-                                 writer_roles=writer_roles, ci_unreachable=ci_unreachable)
+                state = waits.liveness(self, wait, current_published, item=item,
+                                       writer_roles=writer_roles, ci_unreachable=ci_unreachable)
                 if ready_only:
                     if state["state"] == "unknown":
                         unknown_blocked += 1
@@ -1452,9 +1430,9 @@ class WorkItems:
             elif (ready_only and role_name is not None and item["status"] == "doing"
                   and item.get("wait") is not None):
                 wait = item.get("wait")
-                wait_state = liveness(self, wait, current_published, item=item,
-                                      writer_roles=writer_roles,
-                                      ci_unreachable=ci_unreachable)
+                wait_state = waits.liveness(self, wait, current_published, item=item,
+                                            writer_roles=writer_roles,
+                                            ci_unreachable=ci_unreachable)
                 if wait_state["state"] in ("pending", "unknown", "receipt_bound"):
                     held_pending_waits += 1
                     continue
@@ -1791,12 +1769,12 @@ class WorkItems:
                 raise Denied("Cannot verify CI wait reachability: work-item change index "
                              "unavailable; retry after locked recovery")
             if (current["status"] == "blocked"
-                    and ci_wait_identity(blocked_waiter) not in ci_unreachable):
+                    and waits.ci_wait_identity(blocked_waiter) not in ci_unreachable):
                 raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
                              "re-read and retry")
         hints = ci_unreachable if ci_unreachable is not None else {}
-        state = liveness(self, blocked_wait, None, item=blocked_waiter,
-                         ci_unreachable=hints)
+        state = waits.liveness(self, blocked_wait, None, item=blocked_waiter,
+                               ci_unreachable=hints)
         needs_open = state["state"] in ("terminal", "impossible")
         if needs_open and (status == "blocked" or (status == "doing" and current["status"] == "blocked")):
             raise Denied(f"Reopen blocked work with a reason before renewing its wait: {state['reason']}")
@@ -1854,7 +1832,7 @@ class WorkItems:
             record = build(current)
             self._check_blocked_liveness(current, blocked_waiter, ci_unreachable,
                                          status=record["status"], reason=record["reason"])
-            record["blocked_since"] = blocked_start(current.get("blocked_since"), record)
+            record["blocked_since"] = waits.blocked_start(current.get("blocked_since"), record)
             if record.get("smoke_refs") is not None:
                 validate_refs(record["smoke_refs"])
                 require_pairs(self.root, record["smoke_refs"])
@@ -1911,8 +1889,7 @@ class WorkItems:
         # Smoke retention serializes candidate admission and then scans this
         # project's record lock, so no machine-wide lock belongs on this write.
         binding_request = (status == "doing" and snapshot_id is not None)
-        publication_wait = (status in ("blocked", "doing") and isinstance(wait, dict)
-                            and wait.get("kind") in ("publication_ci", *published_waits.TABLE))
+        publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
 
         def build(current):
             if (status == "done" and policy == HOLDER_ATTESTATION
@@ -1924,35 +1901,7 @@ class WorkItems:
             if wait is not None:
                 if status not in ("blocked", "doing"):
                     raise Denied("Only blocked or doing work items carry waits")
-                raw, pins = split_wait(wait)
-                kind = raw.get("kind")
-                if kind in ("ci", "publication_ci"):
-                    if not self.vcs.get("poll_enabled") or not self.vcs.get("command"):
-                        raise Denied("CI waits require automatic VCS polling and an adapter")
-                    if kind == "publication_ci":
-                        from .ci_waits import normalize_publication
-                        registered = normalize_publication(
-                            raw, snapshots=self.snapshots, branch=self.vcs.get("ci_branch"))
-                    else:
-                        from .ci_waits import normalize
-                        registered = normalize(self.root, raw)
-                elif kind == "proposal_merged":
-                    if (not self.vcs.get("poll_enabled")
-                            or not self.vcs.get("poll_proposals_enabled")
-                            or not self.vcs.get("command")):
-                        raise Denied("Proposal waits require proposal polling, an adapter and a queue")
-                    from .proposal_waits import normalize
-                    registered = normalize(self, raw)
-                elif kind == "object_resolved":
-                    from .object_waits import normalize, require_acyclic
-                    registered = normalize(raw)
-                    require_acyclic(self, item_id, registered["subject"])
-                elif isinstance(kind, str) and kind in published_waits.TABLE:
-                    registered = published_waits.register(
-                        raw, settings=self.wait_settings(), snapshots=self.snapshots)
-                else:
-                    raise Denied("Unsupported wait kind")
-                registered = {**registered, **pins}
+                registered = waits.register(self, wait, item_id=item_id)
             holder = self._manual_holder(current, status, actor)
             record = self._successor(current, status, actor, holder, reason)
             record["wait"] = registered

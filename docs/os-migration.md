@@ -52,23 +52,33 @@ Transferred (shipped runtime, authoritative):
   records to `work_history`. The ledger is a derived index. Native transition
   validation still applies; the rehearsal `work` queue is not the writer.
 
-Published subscriptions (partial transfer):
+Wait grammar, registration, validation and readiness (transferred):
 
 - Packaging and installation include
   `src/mizu_development` alongside `src/mizu`. The host statically imports
-  `published_waits` from the release, not a project workspace. Its format
-  table defines `code_change` and opt-in `snapshot_identity`; development
-  policy handles registration, subscriptions and readiness witnesses.
-  Proof and replay use the recorded binding independently of current flags.
+  the shipped `waits` policy from the release, not a project workspace.
+  `waits.KINDS` is the single kind list for the tool schema, fresh
+  registration and stored validation; `waits.TOOL_HELP` describes the
+  subscribed snapshot kinds. `published_waits.TABLE` remains only the
+  subscription format table (`code_change` and opt-in `snapshot_identity`);
+  `waits` delegates snapshot registration and witnesses to `published_waits`, with
+  proof and replay using the recorded binding independently of current flags.
+  Fresh waits are registered by one `waits.register` call (smoke pins,
+  VCS polling gates, receipt/snapshot pinning, subscription check and
+  object cycle check); stored waits by one `waits.stored` call (receipt,
+  snapshot and history replay, inert bound). The publication lock follows
+  `waits.needs_publication_lock`, and readiness follows `waits.liveness`
+  with lazy snapshots, receipt evidence, stale-identity hints and host locks.
   For each role sampled by the host, development policy checks grants, the
   manual veto, holder route and subscribed kinds. It selects candidates,
   checks advisory proof and calls the same host CAS as manual transitions.
   Under the publication and record locks, `wait_resolutions` rechecks the
   holder, subscription and proof and builds the held-open successor. It also
   validates recorded resolutions on replay. The host still recognizes the
-  proof field, imports its validator and size bound, supplies the record
-  format and checks history, liveness, snapshots and smoke pins. It appends
-  one `work_history` revision and delivers the holder notice.
+  proof field, imports its validator and size bound and supplies the record
+  format, history, snapshots and ledger append. `WorkItems` delegates wait
+  normalization to development policy. The `work_ready` rehearsal projection
+  shares low-level validators but not the runtime wait interpreter.
 
 Next transfer: make the shipped policy an independently configured queue
 consumer. Keep restart catch-up, the locked request and publication recheck,
