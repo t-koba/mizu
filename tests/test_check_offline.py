@@ -2674,14 +2674,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         core = workflow.split('  core:\n', 1)[1].split('  platform-compatibility:\n', 1)[0]
         self.assertIn('os: [ubuntu-24.04]', core)
-        self.assertIn('python: ["3.11", "3.12", "3.13", "3.14"]', core)
-        core_matrix = core.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
-        self.assertEqual(re.findall(r'- os: macos-latest\n            python: "([\d.]+)"', core_matrix),
-                         ['3.14'])
-        self.assertEqual(re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
-                                    r'            shard: "(\d)"\n', core_matrix),
-                         [('3.14', '0'), ('3.14', '1'), ('3.14', '2'), ('3.14', '3'),
-                          ('3.14', '4'), ('3.14', '5')])
+        # Exact OS/version/shard coverage lives in test_check_sharding.
         compatibility = workflow.split('  platform-compatibility:\n', 1)[1].split(
             '  durable-contract:\n', 1)[0]
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
@@ -2695,7 +2688,8 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn(CORE_SCOPE_EXPRESSION, workflow)
         shard_command = (
             "run: python scripts/check.py ${{ matrix.shard && "
-            "format('--test-shard {0} --test-shard-count 6 ', matrix.shard) || '' }}--report "
+            "format('--test-shard {0} ', matrix.shard) || '' }}${{ "
+            "matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report "
             "private-validation/offline.json")
         self.assertIn(shard_command, workflow)
         self.assertIn("format('--test-shard {0}', matrix.shard)", compatibility)

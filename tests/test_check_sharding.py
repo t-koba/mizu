@@ -332,16 +332,21 @@ class WindowsShardWorkflowTests(unittest.TestCase):
         self.assertIn('    runs-on: ${{ matrix.os }}\n', core)
         self.assertNotRegex(core, r'(?m)^    name:')
         core_matrix = core.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
-        full_windows = re.findall(r'- os: windows-latest\n            python: "([\d.]+)"\n'
-                                  r'            shard: "(\d)"\n', core_matrix)
-        self.assertEqual(full_windows, [('3.14', '0'), ('3.14', '1'),
-                                           ('3.14', '2'), ('3.14', '3'),
-                                           ('3.14', '4'), ('3.14', '5')])
-        self.assertEqual(core_matrix.count('windows-latest'), 6)
+        self.assertIn('python: ["3.11", "3.12", "3.13"]', core_matrix)
+        self.assertNotIn('exclude:', core_matrix)
+        for os_name, count in (('ubuntu-24.04', 2), ('windows-latest', 6)):
+            shards = re.findall(r'- os: ' + re.escape(os_name) + r'\n            python: "([\d.]+)"\n'
+                                r'            shard: "(\d)"\n', core_matrix)
+            self.assertEqual(shards, [('3.14', str(i)) for i in range(count)])
+            self.assertEqual(core_matrix.count('- os: ' + os_name), count)
+        self.assertEqual(core_matrix.count('shard:'), 8)
         self.assertEqual(re.findall(r'- os: macos-latest\n            python: "([\d.]+)"', core_matrix),
                          ['3.14'])
         self.assertNotIn('--suite-child-timeout', core)
-        self.assertIn("format('--test-shard {0} --test-shard-count 6 ', matrix.shard)", core)
+        self.assertIn('name: test-timings-${{ matrix.os }}-${{ matrix.python }}'
+                      "${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}", core)
+        self.assertIn('name: project-import-diagnostic-${{ matrix.os }}-${{ matrix.python }}'
+                      "${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}", core)
         self.assertNotIn('continue-on-error', core)
 
         compat_matrix = compatibility.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]

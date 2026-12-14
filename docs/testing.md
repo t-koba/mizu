@@ -300,7 +300,7 @@ before promotion:
 
 | Job | Cells | Purpose |
 |---|---|---|
-| `core` | Linux x Python 3.11–3.14; macOS x 3.14; Windows x 3.14 as six stable-ID shards | The complete gate and suite; Linux/3.13 also runs the installer gate, rootless OCI integration and the sdist build |
+| `core` | Linux x Python 3.11–3.13 plus 3.14 as two stable-ID shards; macOS x 3.14; Windows x 3.14 as six stable-ID shards | The complete gate and suite; Linux/3.13 also runs the installer gate, rootless OCI integration and the sdist build |
 | `platform-compatibility` | macOS x 3.11; Windows x 3.11 as two stable-ID shards | Focused tests of OS-dependent runtime behavior at the oldest supported interpreter; no unrelated full-suite repeat |
 | `durable-contract` | Linux 3.13 | Pinned Pi SDKs provisioned, gate unwaived |
 | `delegation-recovery-smoke` | Linux 3.13 | Synthetic supervisor death and recovery on rootless OCI |
@@ -330,15 +330,18 @@ zero and less than the count. Supplying a count without an index or using
 duplicate or invalid stable IDs for sharding fails closed. Without shard
 options, discovery runs the full suite as usual. The last four SHA-256 bytes
 of each UTF-8 test ID form a big-endian integer; its remainder modulo the
-count assigns it to one shard without changing test order. Windows 3.14
-`core` uses six shards; Windows 3.11 compatibility uses two, preserving
+count assigns it to one shard without changing test order. Ubuntu 3.14
+`core` uses two default-count shards and Windows 3.14 `core` uses six
+shards; Windows 3.11 compatibility uses two, preserving
 SHA-256 parity. Compatibility cells record only their selected unittest
 outcomes and bounded timing sidecar. `core` shard receipts identify the index
 and count with `suite: "offline-shard"` and are never reusable as full offline
 receipts.
 
 Every core cell uploads its bounded timing summary and detail pages (per shard
-on Windows) and, on Windows, the managed-import diagnostic. Compatibility
+on sharded Ubuntu 3.14 and Windows cells, whose `matrix.os` plus shard suffix
+keeps every artifact name unique) and, on Windows, the managed-import
+diagnostic (likewise suffixed per shard). Compatibility
 cells upload only their bounded per-test timing sidecar; artifacts are
 diagnostic, never pass/failure inputs. The suite child is bounded at 1,800
 seconds, the later phase at 1,200 seconds (each check 600 seconds, each pinned

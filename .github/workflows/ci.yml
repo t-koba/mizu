@@ -12,19 +12,27 @@ concurrency:
   cancel-in-progress: true
 jobs:
   core:
-    # Linux runs the full suite on every supported Python; Linux/3.13 also
-    # stages the installer, builds the sdist and runs rootless OCI. macOS and
-    # Windows run the full suite on newest Python; oldest-version platform-only
-    # behavior is covered by the focused compatibility job below.
+    # Linux runs the full suite on every supported Python (3.14 as two stable-ID
+    # shards); Linux/3.13 also stages the installer, builds the sdist and runs
+    # rootless OCI. macOS and Windows run the full suite on newest Python;
+    # oldest-version platform-only behavior is covered by the focused
+    # compatibility job below.
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 120 || 60) }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        python: ["3.11", "3.12", "3.13", "3.14"]
-        # Split the full Windows suite by stable test ID to stay within the child timeout.
+        python: ["3.11", "3.12", "3.13"]
+        # Split the full Windows suite into six stable-ID shards and Ubuntu 3.14
+        # into two default-count shards to stay within the child timeout.
         include:
+          - os: ubuntu-24.04
+            python: "3.14"
+            shard: "0"
+          - os: ubuntu-24.04
+            python: "3.14"
+            shard: "1"
           - os: macos-latest
             python: "3.14"
           - os: windows-latest
@@ -66,7 +74,7 @@ jobs:
         # SDK, namespace, durable, and reasoning-replay gates are waived here;
         # the authoritative network-enabled job below provisions both adapters.
         # Every cell publishes sanitized per-test timing evidence.
-        run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} --test-shard-count 6 ', matrix.shard) || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests --fail-fast
+        run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} ', matrix.shard) || '' }}${{ matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests --fail-fast
       - name: Core installer and CLI lifecycle
         if: runner.os == 'Linux' && matrix.python == '3.13'
         # The installer runs no source suite: it stages the tree and verifies
