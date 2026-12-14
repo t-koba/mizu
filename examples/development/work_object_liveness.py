@@ -1,7 +1,7 @@
 """Read-only diagnosis of a current work-item object wait before cutover."""
 from __future__ import annotations
 
-from convert_work import ConversionError
+from work_records import ConversionError
 from work_object_waits import exact_work_reader, object_wait_target
 import work_view
 

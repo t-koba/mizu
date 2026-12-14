@@ -2,15 +2,15 @@
 
 Both feeds coalesce current items, but they are different facts: the store's
 `page_changes_readonly` carries the full record plus live-index timestamps,
-while the queue-backed `changes_page` carries a validated projection, the
-chain seal, and explicit advisory coverage labels. This pins the mapping so a
+while the queue-backed `changes_page` carries a validated projection and
+explicit advisory coverage labels. This pins the mapping so a
 consumer never treats the queue page as parity or as an acknowledgement.
 """
-import json
 import sys
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, retired_store
@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
-sys.path.insert(0, str(ROOT / "examples" / "development"))
-import convert_work
-import work_view
+with patch.object(sys, "path", [str(ROOT / "examples" / "development"), *sys.path]):
+    import work_view
+    import work_writer
 
 
 class ChangesFieldParityTests(DevelopmentWorkFixture):
@@ -34,19 +34,37 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         store_page = store.page_changes_readonly(limit=64)
         self.assertEqual(set(store_page), {"items", "cursor", "next_cursor", "has_more"})
 
-        for item in (alpha, beta):
-            _, messages = convert_work.chain_plan(self.project.root, item["id"], SCHEMA)
-            for message in messages:
-                self.project.kernel_queues.append(
-                    "work", message["body"], "host", refs=message.get("refs", []),
-                    id=message["id"])
-        queue_page = work_view.changes_page(
-            lambda query: query_queue(self.project.kernel_queues, query["queue"], "operator",
-                                      query=query["query"], cursor=query.get("cursor")),
-            SCHEMA, limit=64,
-            snapshot_lookup=lambda key: self.project.snapshots.binding(key),
-            message_lookup=lambda key: self.project.kernel_queues.message(
-                key, "operator", no_recovery=True))
+        seeds = {}
+        for key, title in (("alpha", "Alpha"), ("beta", "Beta")):
+            seeds[key] = work_writer.append_seed(
+                self.project.kernel_queues, SCHEMA, actor="worker",
+                idempotency_key=key, title=title)
+        # Advance one queue item to doing so the advisory page covers both
+        # open and doing currents without any store replay.
+        queue_alpha = next(
+            view for view in work_view.project(
+                work_view.read_global_messages(
+                    lambda query: query_queue(
+                        self.project.kernel_queues, query["queue"], "operator",
+                        query=query["query"], cursor=query.get("cursor")),
+                    pages=1),
+                SCHEMA)
+            if view["title"] == "Alpha")
+        work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=queue_alpha,
+            previous_event_id=seeds["alpha"]["message"]["id"], expected_rev=1,
+            status="doing", actor="worker")
+
+        def changes(**kwargs):
+            return work_view.changes_page(
+                lambda query: query_queue(self.project.kernel_queues, query["queue"],
+                                          "operator", query=query["query"],
+                                          cursor=query.get("cursor")),
+                SCHEMA, snapshot_lookup=lambda key: self.project.snapshots.binding(key),
+                message_lookup=lambda key: self.project.kernel_queues.message(
+                    key, "operator", no_recovery=True), **kwargs)
+
+        queue_page = changes(limit=64)
         self.assertEqual(queue_page["coverage"], "bounded_window_page_only")
         self.assertIs(queue_page["source_coverage_proved"], False)
         self.assertIs(queue_page["advisory"], True)
@@ -62,63 +80,41 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         entries = {entry["item"]: entry for entry in queue_page["items"]}
         self.assertEqual(set(rows), {alpha["id"], beta["id"]})
         self.assertEqual(set(entries), set(rows))
-        for item_id, row in rows.items():
-            entry = entries[item_id]
+        # Independent seeds with the same actor/key share an identity.
+        for row in rows.values():
             self.assertEqual(set(row), {"item", "doing_since", "blocked_since"})
-            self.assertEqual(set(entry), {"item", "current", "latest_seq", "seal_event"})
+            self.assertIn(row["item"]["title"], {"Alpha", "Beta"})
+        by_title = {entry["current"]["title"]: entry for entry in entries.values()}
+        self.assertEqual(set(by_title), {"Alpha", "Beta"})
+        for entry in entries.values():
+            self.assertEqual(set(entry) - {"seal_event"}, {"item", "current", "latest_seq"})
+            if "seal_event" in entry:
+                self.assertRegex(entry["seal_event"], r"^[0-9a-f]{32}$")
             current = entry["current"]
-            self.assertEqual(current["item"], item_id)
             self.assertNotIn("id", current)
-            for field in ("title", "status", "rev", "created_at"):
-                self.assertEqual(current[field], row["item"][field])
+            for field in ("title", "status", "rev"):
+                self.assertEqual(current[field], rows[entry["item"]]["item"][field])
+            self.assertIn("created_at", current)
             self.assertIsInstance(entry["latest_seq"], int)
-            self.assertRegex(entry["seal_event"], r"^[0-9a-f]{32}$")
             self.assertIn(current["kind"], {"item", "transition"})
+            self.assertNotIn("transition", current)
+            self.assertNotIn("updated_at", current)
 
-        doing = rows[alpha["id"]]
-        doing_current = entries[alpha["id"]]["current"]
-        self.assertIsNotNone(doing["doing_since"])
-        self.assertEqual(doing["item"]["holder"], "worker")
-        self.assertEqual(doing_current["holder"], "role:worker")
+        doing_current = by_title["Alpha"]["current"]
+        self.assertEqual(doing_current["status"], "doing")
         self.assertEqual(doing_current["kind"], "transition")
-        self.assertNotIn("transition", doing_current)
-        self.assertIn("transition", doing["item"])
-        self.assertEqual(json.loads(doing_current["delivery"]), doing["item"]["delivery"])
-        self.assertEqual(doing_current["delivery_schema"], doing["item"]["delivery_schema"])
-        self.assertNotIn("scope", doing_current)
-        self.assertNotIn("wait", doing_current)
-        self.assertNotIn("updated_at", doing_current)
-        for field in ("scope", "wait", "updated_at"):
-            self.assertIn(field, doing["item"])
-
-        open_row = rows[beta["id"]]
-        self.assertIsNone(open_row["doing_since"])
-        self.assertNotIn("holder", entries[beta["id"]]["current"])
-        self.assertNotIn("delivery", entries[beta["id"]]["current"])
+        open_current = by_title["Beta"]["current"]
+        self.assertEqual(open_current["status"], "open")
+        self.assertNotIn("holder", open_current)
+        self.assertNotIn("delivery", open_current)
 
         with retired_store(self.project):
-            retired_page = work_view.changes_page(
-                lambda query: query_queue(self.project.kernel_queues, query["queue"],
-                                          "operator", query=query["query"],
-                                          cursor=query.get("cursor")),
-                SCHEMA, limit=64,
-                snapshot_lookup=lambda key: self.project.snapshots.binding(key),
-                message_lookup=lambda key: self.project.kernel_queues.message(
-                    key, "operator", no_recovery=True))
+            retired_page = changes(limit=64)
         self.assertEqual(retired_page["items"], queue_page["items"])
         for key in ("coverage", "source_coverage_proved", "advisory", "pre_cutover",
                     "store_authoritative", "window_complete", "limit", "after",
                     "fence", "high_water", "generation", "has_more"):
             self.assertEqual(retired_page[key], queue_page[key])
-
-        def changes(**kwargs):
-            return work_view.changes_page(
-                lambda query: query_queue(self.project.kernel_queues, query["queue"],
-                                          "operator", query=query["query"],
-                                          cursor=query.get("cursor")),
-                SCHEMA, snapshot_lookup=lambda key: self.project.snapshots.binding(key),
-                message_lookup=lambda key: self.project.kernel_queues.message(
-                    key, "operator", no_recovery=True), **kwargs)
 
         first = changes(limit=1)
         self.assertIsNotNone(first["next_cursor"])

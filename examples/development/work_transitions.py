@@ -1,7 +1,7 @@
 """Shared worker eligibility checks and field construction for Stage-3 transitions."""
 from __future__ import annotations
 
-from convert_work import ConversionError
+from work_records import ConversionError
 
 WORKER = "role:worker"
 _UNSET = object()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from convert_work import (ConversionError, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
+from work_records import (ConversionError, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
                           MESSAGE_ID, canonical)
 from work_transitions import WORKER, transition_body
 

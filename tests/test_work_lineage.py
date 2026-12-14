@@ -39,17 +39,16 @@ def page(rows=(), **changes):
 
 
 class RevisionCeilingTests(unittest.TestCase):
-    def test_revision_ceiling_matches_convert_work(self):
-        import convert_work
-        self.assertEqual(convert_work.MAX_REVISIONS, 256)
-        self.assertEqual(LINEAGE.MAX_REVISIONS, convert_work.MAX_REVISIONS)
-        self.assertEqual(LINEAGE.MAX_REV, convert_work.MAX_REVISIONS)
+    def test_revision_ceiling_matches_work_records(self):
+        import work_records
+        self.assertEqual(work_records.MAX_REVISIONS, 256)
+        self.assertEqual(LINEAGE.MAX_REVISIONS, work_records.MAX_REVISIONS)
         for field in ("source_rev", "target_rev"):
             with self.subTest(field=field):
-                accepted = row(**{field: convert_work.MAX_REVISIONS})
-                self.assertEqual(LINEAGE.validate_edge(accepted)[field], convert_work.MAX_REVISIONS)
+                accepted = row(**{field: work_records.MAX_REVISIONS})
+                self.assertEqual(LINEAGE.validate_edge(accepted)[field], work_records.MAX_REVISIONS)
                 with self.assertRaises(ValueError):
-                    LINEAGE.validate_edge(row(**{field: convert_work.MAX_REVISIONS + 1}))
+                    LINEAGE.validate_edge(row(**{field: work_records.MAX_REVISIONS + 1}))
 
 
 class QueueQueryBoundsTests(unittest.TestCase):

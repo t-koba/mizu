@@ -288,8 +288,7 @@ open transition releases the holder. Replay verifies only these live proofs:
 
 Replay refuses a live resolution if its kind is unsupported, a required source
 is absent or unavailable, or the source does not establish the exact proof.
-Chain conversion preserves a validated source `wait_resolution` in the same
-wait-bound bundle; host-authored archived bundles are checked for binding, not
+Host-authored archived wait-resolution bundles are checked for binding, not
 independently re-evaluated against their original evidence sources. Histories
 with these proof-bearing transitions use v3 event ids throughout the chain, so
 append-only queues never reuse old ids for changed bodies; earlier v2 chains
@@ -342,11 +341,8 @@ fact will become true, and do not change the item to `blocked` merely because
 that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
 messages do not expire by age; before cutover, only `host` and `operator` may
 explicitly remove conversion messages, and only when no conversion proof or
-cutover depends on them. Before retiring a preexisting v2 inventory projection,
-inspect a dry-run conversion plan and apply a normal conversion that appends a
-new bridge referencing the old row and every older replayable candidate. If no
-new id is planned or the refs bound is exceeded, keep the row; removing it
-first can expose an older state when its tombstone expires. At cutover, an
+cutover depends on them. Keep older inventory projections while removing them
+could expose stale state after tombstones expire. At cutover, an
 unresolved thread stays until policy retires it. Any later worker removal grant
 is also policy: do not remove a message while its item is open or its history is
 still needed for provenance, review or another retained work proof.
@@ -377,7 +373,7 @@ host-authored v2 inventory projections and v2–v5 archival chain events or
 seals that replay could select. Its removal tombstone stays visible while any
 referenced candidate identity survives, so an older complete chain cannot
 reappear after the bridge ages out. If the refs bound cannot cover every
-candidate, conversion refuses before appending. If a retained historical
+candidate, do not assume a bridge is complete. If a retained historical
 removal has no recoverable item key, the query refuses
 rather than claiming a complete thread. The `message` projection gives the complete `body`
 and `refs` of a visible message, including list-valued fields, and creates no
@@ -949,8 +945,8 @@ transaction: if an error stops later admissions, retry with the same fixture
 inputs for any still-current wait. Waking, delivery, acknowledgement and
 resolution remain separate. Even when the pass exhausts the advisory catalog
 without an observed gap, the catalog itself does not prove global coverage.
-This is pre-cutover scheduling evidence only. An integration fixture converts
-blocked `ci`, `publication_ci` and `proposal_merged` items to sealed chains,
+This is pre-cutover scheduling evidence only. An integration fixture creates sealed
+chains with `ci`, `publication_ci` and `proposal_merged` waits,
 materializes their catalog candidates, and schedules one result per exact wait.
 The validated thread exposes its seal ID only when that seal directly commits
 the selected event tail. The guarded append pins the wait's exact queue, body
@@ -1160,7 +1156,7 @@ This is an advisory index of potentially active work, not a work ledger or
 an admission signal. Before cutover, use it only for cutover preparation and
 verification, not for live decisions. A missing pointer never proves the
 item or its wait is absent; the exact `work` thread supplies state. The
-catalog alone never establishes coverage of converted work.
+catalog alone never establishes coverage of retained work.
 
 For per-item cutover preparation, `work_catalog.existing_candidate_write`
 replays one exact indexed `work` thread and checks that item's bounded catalog
@@ -1172,17 +1168,15 @@ conflicting evidence. The caller must separately establish source/queue equality
 and quiescence; this planner does neither. Planning does not write anything,
 prove bulk coverage or change work authority.
 
-For a pre-cutover proof, run `verify_work_conversion.py --project-root DIR
---catalog-coverage` with the indexed work and catalog queues declared and
-operator read access. Keep the source, work queue and catalog evidence
-quiesced for the entire check; separate reads are not a transaction. The gate
-requires a complete audited source inventory and exact conversion and replay
-before comparing all active source views with the bounded global catalog
-projection. Every active source item must have one live candidate with the
+For a retained coverage proof, read the bounded global catalog projection
+with the indexed work and catalog queues declared and operator read access
+(`work_retained.py --project-root DIR --catalog-coverage`). Keep the work queue and
+catalog evidence quiesced for the entire check; separate reads are not a
+transaction. Every active retained item must have one live candidate with the
 same replayed view. Missing, extra, stale, duplicate or incomplete evidence
 fails the check, as do unexhausted reads and unproven tombstones. Retired
 candidates do not count as live. This non-consuming check does not write
-work or catalog records, run a cutover or change authority. Normal kernel
+work or catalog records or change authority. Normal kernel
 read housekeeping still applies.
 
 After cutover the worker serializes each item's writes, including abort,

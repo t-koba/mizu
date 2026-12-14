@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_code_change_resolutions import build_code_change_resolution
     from work_resolution_fixtures import append_archival_waiter
-    from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
+    from work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from convert_work import ConversionError
+    from work_records import ConversionError
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
     from work_ready import project_ready

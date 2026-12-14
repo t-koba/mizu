@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 
-from convert_work import WAIT_RESOLUTION_REASON, ConversionError, canonical
+from work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from mizu.kernel.queues import allows
 from work_object_waits import exact_work_reader
 from work_outside_fact_liveness import observe_outside_fact_wait

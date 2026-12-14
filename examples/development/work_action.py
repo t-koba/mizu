@@ -27,7 +27,7 @@ from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
-import convert_work
+import work_records
 import work_catalog as catalog
 from work_completion_evidence import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, validate_attestation
 from work_code_change_resolutions import build_code_change_resolution
@@ -129,7 +129,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     # may be its legacy seal. Replay binds both to the events.
                     if legacy_for is not None:
                         native, legacy_for = legacy_for, None
-                        if body.get("reason") == convert_work.CHAIN_SEAL_REASON:
+                        if body.get("reason") == work_records.CHAIN_SEAL_REASON:
                             legacy = work_view.checked_seal(
                                 dict(id=row["id"], refs=row["message"]["refs"]), body)
                             if (body["kind"] != "transition" or "native_digest" in legacy
@@ -139,7 +139,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                     if sealed_done is not None:
                         # Native completions split the proof and delivery over
                         # two rows. Replay proves their linkage and scope.
-                        if sealed_done.get("reason") == convert_work.CHAIN_SEAL_REASON:
+                        if sealed_done.get("reason") == work_records.CHAIN_SEAL_REASON:
                             if (row["id"] != sealed_tail or body["kind"] != "completion"
                                     or body["status"] != "done" or "snapshot" not in body):
                                 raise ValueError
@@ -187,7 +187,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         reopened = None
                     if row["id"] == sealed_tail and body["status"] == "open" and body.get("holder") is not None:
                         if (actor != "worker" or body.get("holder") != catalog.WORKER or body["kind"] != "transition"
-                                or body.get("reason") != convert_work.WAIT_RESOLUTION_REASON
+                                or body.get("reason") != work_records.WAIT_RESOLUTION_REASON
                                 or "wait" in body or "proof_bundle" not in body):
                             raise ValueError
                         if newer:
@@ -221,7 +221,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                     raise ValueError
                                 check_done(newer, lookup, receipt, correction=False)
                             newer = None
-                    if row["id"] != convert_work.chain_message_id_v5(item, rev, body["kind"]):
+                    if row["id"] != work_records.chain_message_id_v5(item, rev, body["kind"]):
                         raise ValueError
                 else:
                     status = body["status"]
@@ -246,7 +246,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         if manifest["version"] == 3:
                             legacy_for = manifest
                         if status == "done":
-                            if sealed_tail != convert_work.chain_message_id_v5(item, rev, "completion"):
+                            if sealed_tail != work_records.chain_message_id_v5(item, rev, "completion"):
                                 raise ValueError
                             sealed_done = body
                     elif status not in ("blocked", "open", "doing"):
@@ -271,10 +271,10 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                             raise ValueError
                     elif newer["status"] == "open":
                         if (not dependency and action == "open" and request["expected_rev"] == rev
-                                and newer.get("reason") != convert_work.WAIT_RESOLUTION_REASON):
+                                and newer.get("reason") != work_records.WAIT_RESOLUTION_REASON):
                             claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
                     elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
-                        if status == "blocked" and sealed_tail != convert_work.chain_message_id_v5(item, rev, "wait"):
+                        if status == "blocked" and sealed_tail != work_records.chain_message_id_v5(item, rev, "wait"):
                             raise ValueError
                         retry = action == "doing" or (action == "bind" and status != "blocked")
                         if not dependency and retry and request["expected_rev"] == rev:
@@ -315,7 +315,7 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                                             or body.get("holder") != row["author"]):
                     raise ValueError
                 check_done(newer, lookup, receipt, correction=status == "dropped")
-            if not open_link and body.get("reason") == convert_work.WAIT_RESOLUTION_REASON:
+            if not open_link and body.get("reason") == work_records.WAIT_RESOLUTION_REASON:
                 evidence = work_view.checked_proof_bundle(body)["evidence"]
                 if body.get("snapshot") != evidence.get("snapshot_id"):
                     raise ValueError
@@ -734,7 +734,7 @@ def require_capacity(store, schema, actor, config, lookup, current):
     cursor, holders = None, set()
     if saved is not missing:
         cursor, holders = saved["cursor"], set(saved["holders"])
-        if (not isinstance(cursor, str) or any(not convert_work.ITEM_ID.fullmatch(i) for i in holders)
+        if (not isinstance(cursor, str) or any(not work_records.ITEM_ID.fullmatch(i) for i in holders)
                 or work_writer.canonical(saved) != work_writer.canonical(admission_record(holders, cursor))):
             raise Denied("Invalid work checkpoint")
 
@@ -850,9 +850,9 @@ def projection_page(path, key, pin, start, size, budget):
             if saved != pin or start >= total or width > budget:
                 return None
             if lower or upper:
-                moment = convert_work.timestamp(now(), "ready-work current_time")
-                if ((lower and moment < convert_work.timestamp(lower, "latest due"))
-                        or (upper and moment >= convert_work.timestamp(upper, "earliest pending"))):
+                moment = work_records.timestamp(now(), "ready-work current_time")
+                if ((lower and moment < work_records.timestamp(lower, "latest due"))
+                        or (upper and moment >= work_records.timestamp(upper, "earliest pending"))):
                     return None
             base = f.tell()
             if f.seek(0, 2) != base + total * (32 + width):
@@ -865,7 +865,7 @@ def projection_page(path, key, pin, start, size, budget):
                     return None
                 rows.append(json.loads(slot))
             return result, rows, total
-    except (OSError, ValueError, convert_work.ConversionError):
+    except (OSError, ValueError, work_records.ConversionError):
         return None
 
 
@@ -1053,7 +1053,7 @@ def require_sealed_activation(store, schema, thread, tail_id, facts):
     """
     try:
         tail = work_view.appendable_tail(thread)
-    except convert_work.ConversionError as exc:
+    except work_records.ConversionError as exc:
         raise ValueError(str(exc)) from None
     if thread.get("seal_event") is None or tail["id"] != tail_id:
         raise ValueError
@@ -1128,7 +1128,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         if set(request) - {"action", "target_item"} or snapshots is None or config is None:
             raise ValueError
         hint = request.get("target_item")
-        if "target_item" in request and (type(hint) is not str or not convert_work.ITEM_ID.fullmatch(hint)):
+        if "target_item" in request and (type(hint) is not str or not work_records.ITEM_ID.fullmatch(hint)):
             raise ValueError
         require_listing(store, actor)
         view, _, summary = live_catalog(store, schema, snapshots, config)
@@ -1148,8 +1148,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     elif action == "create":
         if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope", "smoke_refs"}:
             raise ValueError
-        key = convert_work.text_field(request["idempotency_key"], "key", limit=128)
-        title = convert_work.text_field(request["title"], "title", limit=convert_work.MAX_TITLE)
+        key = work_records.text_field(request["idempotency_key"], "key", limit=128)
+        title = work_records.text_field(request["title"], "title", limit=work_records.MAX_TITLE)
         item = work_writer._item_id(actor, key)
     else:
         fields = {"action", "item", "expected_rev", "reason"}
@@ -1177,13 +1177,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             fields.update(selector)
         elif action != "reopen":
             raise ValueError
-        if set(request) - fields or not convert_work.ITEM_ID.fullmatch(request["item"]):
+        if set(request) - fields or not work_records.ITEM_ID.fullmatch(request["item"]):
             raise ValueError
         item = request["item"]
         # Evidence pins do not append to the work thread.
         if request.get("expected_rev") == work_view.MAX_REVISIONS:
             if action == "dropped" and "smoke_refs" not in request:
-                reason = convert_work.text_field(request.get("reason"), "retirement reason").strip()
+                reason = work_records.text_field(request.get("reason"), "retirement reason").strip()
                 request = dict(request, reason=reason)
             elif action not in ("pin_merge", "pin_ci", "ci_result"):
                 raise ValueError
@@ -1470,7 +1470,7 @@ def main(envelope):
     root = config.data / "projects" / identifier(context["project"])
     driver = config.drivers["work_action"]
     policy = config.queues["work"]
-    installed = tomllib.loads(convert_work.SCHEMA_FILE.read_text(encoding="utf-8"))["queues"]
+    installed = tomllib.loads(work_records.SCHEMA_FILE.read_text(encoding="utf-8"))["queues"]
     declared = parse_queues(installed)
     required = declared["work"]
     if (root != Path(context["project_root"]) or root.resolve(strict=True) != root
@@ -1483,7 +1483,7 @@ def main(envelope):
             or not set(required.publication_refs).issubset(policy.publication_refs)
             or policy.fields != required.fields):
         raise ValueError
-    convert_work.check_work_policy(root, policy, required)
+    work_records.check_work_policy(root, policy, required)
     validate_request(driver, envelope["request"])
     action = envelope["request"]["action"]
     if action == "open_request":

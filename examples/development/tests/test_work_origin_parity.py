@@ -1,6 +1,6 @@
 """Bounded parity between userland origin checks and the policy seed validator.
 
-Test-only migration evidence: compares ``convert_work.origin_field`` and
+Test-only migration evidence: compares ``work_records.origin_field`` and
 ``work_ready._origin`` against ``mizu_development.creation.validate_origin`` with
 ``stored=True`` on fixed accept/refuse fixtures. Product code does not depend
 on the policy; only this test imports it.
@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from convert_work import (
+    from work_records import (
         MAX_ORIGIN_CHARS,
         ConversionError,
         canonical,
@@ -34,7 +34,7 @@ def policy_accepts(value):
     return True
 
 
-def convert_accepts(value):
+def record_accepts(value):
     try:
         origin_field(value)
     except ConversionError:
@@ -94,7 +94,7 @@ class OriginBoundTests(unittest.TestCase):
         self.assertEqual(len(("é" * MAX_ORIGIN_CHARS).encode("utf-8")), 1024)
 
     def test_policy_import_is_test_only(self):
-        for name in ("convert_work.py", "work_ready.py"):
+        for name in ("work_records.py", "work_ready.py"):
             text = (DEVELOPMENT / name).read_text(encoding="utf-8")
             self.assertNotIn("mizu_development.creation", text)
 
@@ -104,14 +104,14 @@ class OriginParityTests(unittest.TestCase):
         for value in ACCEPTED:
             with self.subTest(value=repr(value)[:80]):
                 self.assertTrue(policy_accepts(value))
-                self.assertTrue(convert_accepts(value))
+                self.assertTrue(record_accepts(value))
                 self.assertTrue(ready_accepts(value))
 
     def test_refused_fixtures_agree(self):
         for value in REFUSED:
             with self.subTest(value=repr(value)[:80]):
                 self.assertFalse(policy_accepts(value))
-                self.assertFalse(convert_accepts(value))
+                self.assertFalse(record_accepts(value))
                 self.assertFalse(ready_accepts(value))
 
 

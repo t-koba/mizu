@@ -16,7 +16,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_outside_fact_liveness import observe_outside_fact
     from work_outside_fact_resolutions import build_outside_fact_resolution
     from work_resolution_fixtures import append_archival_waiter
-    from convert_work import ConversionError, WAIT_RESOLUTION_REASON, canonical
+    from work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
 

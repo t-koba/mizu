@@ -11,9 +11,9 @@ from __future__ import annotations
 import math
 
 if __package__:
-    from .convert_work import canonical
+    from .work_records import canonical
 else:
-    from convert_work import canonical
+    from work_records import canonical
 
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 HOLDER_ATTESTATION = "holder_attestation_v1"

@@ -42,7 +42,7 @@ _EXAMPLE_DIR = str(Path(__file__).resolve().parent)
 if _EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, _EXAMPLE_DIR)
 
-from convert_work import (  # noqa: E402
+from work_records import (  # noqa: E402
     ConversionError,
     IDENTIFIER,
     bounded,

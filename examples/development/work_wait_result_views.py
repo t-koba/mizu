@@ -1,7 +1,7 @@
 """Read-only diagnosis of current receipt-backed wait results without delivery."""
 from __future__ import annotations
 
-from convert_work import ConversionError
+from work_records import ConversionError
 import work_view
 
 if __package__:

@@ -1,203 +1,45 @@
-"""Bounded stage-3 pre-cutover verification gate.
-
-Operator-run userland example, not a product command and not a runtime path::
-
-    python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage | --smoke-parity | --activate-smoke NAME | --catalog-status]
-
-``--smoke-parity`` instead checks only current smoke pin ownership and live
-catalog coverage under locks, not history conversion. See README for limits.
-
-Only ``--activate-smoke NAME`` writes the ownership marker after parity and
-command agreement. For isolated, paused, unarmed fixtures only.
-
-DIR is the managed project root; its directory name is the project name used
-for the public work-items CLI. ``--pages`` is 1-64 (default 64). Work history uses
-``--history-pages`` (positive, defaults to ``--pages``), with
-at most 512 rows per budget page, fetched as up to 512 non-consuming query
-pages per budget page (each up to 64 rows and subject to the 256 KiB response
-limit). The gate first
-verifies that DIR resolves to the same managed project root selected by the
-CLI's private config (``MIZU_CONFIG`` or the platform default).
-It refuses a cutover unless the declared work queue reproduces the dedicated
-work-item store: it first requires a read-only ``mizu work-items PROJECT --audit``
-with a complete index and no divergent entries (or a proven empty source),
-then reads the complete open and closed inventories through ``mizu work-items``
-with up to 100 rows per page and matches their count to the audit. It replays
-each stored item's full chain through the declared conversion and queue replay,
-checking represented delivery bindings against exact retained snapshots through
-a read-only snapshot lookup; missing binding facts refuse the gate. Every
-deterministic converted event and final seal must have matching body
-and predecessor refs in queue history. It then compares both current views as
-exact canonical JSON
-restricted to inventoried ids, refusing queue items absent from the store.
-
-With ``--catalog-coverage``, also prove that the declared catalog has exactly
-one valid live candidate for each active source item and nothing stale, extra
-or incomplete. ``--pages`` bounds each catalog index read (64 rows
-per page); exact work-thread reads keep their own bounds. Global work history
-and optional catalog checks use non-consuming queue queries and record no
-delivery facts. Keep the source, work queue and catalog evidence quiesced
-because the separate reads are not transactional. Verification alone does not write work
-items or queue messages, switch authority or add a runtime migration command.
-Lost, incomplete or conflicting evidence is a bounded refusal with exit 1.
-Success prints ``{"project": name, "checked": N, "matched": true}`` with
-``"catalog_coverage": true`` added only when requested. ``MIZU_CONFIG`` selects
-both the root check and CLI configuration; ``PYTHONPATH`` is handled by the
-CLI helper in ``convert_work.py``.
-
-``--catalog-status`` reports verified retained inventory with a bounded,
-non-consuming, local liveness diagnostic. It is advisory only: not parity,
-not authority, not a work order and never scheduling. See README for limits.
-"""
+"""Check retained work catalog coverage, diagnose waits or verify smoke ownership."""
 from __future__ import annotations
 
 import datetime as dt
-from collections import Counter
-from contextlib import ExitStack
-from functools import cache
-from heapq import nsmallest
 import json
 import sqlite3
 import sys
 import tomllib
+from collections import Counter
+from contextlib import ExitStack
+from functools import cache
+from heapq import nsmallest
 from pathlib import Path
 
-_EXAMPLE_DIR = str(Path(__file__).resolve().parent)
-if _EXAMPLE_DIR not in sys.path:
-    sys.path.insert(0, _EXAMPLE_DIR)
-
-from convert_work import (  # noqa: E402
-    ITEM_ID, IDENTIFIER, INVENTORY_PAGE_ROWS, ConversionError, bounded, canonical, chain_plan, history_reader,
-    CHAIN_SEAL_REASON, bind_project_root, chain_event_version, declaration, integer,
-    read_inventory, selected_config, SCHEMA_FILE, check_work_policy, timestamp,
+from work_records import (
+    ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
+    CHAIN_SEAL_REASON, SCHEMA_FILE, check_work_policy, declaration,
+    chain_event_version, timestamp,
 )
-from work_object_liveness import target_verdict  # noqa: E402
-from work_object_waits import object_wait_target  # noqa: E402
-from work_outside_fact_liveness import observe_outside_fact_wait  # noqa: E402
-from work_wait_shapes import validate_code_change_wait, validate_deadline_wait  # noqa: E402
-import work_smoke_refs  # noqa: E402
-from mizu import smoke_retention as retention  # noqa: E402
-from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json  # noqa: E402
-from mizu.smoke_refs import project_record_lock, shared_lock  # noqa: E402
-from mizu.errors import Busy, Denied, MizuError  # noqa: E402
-from mizu.kernel.query import INTEGER_LIMIT  # noqa: E402
-from mizu.kernel.queue_query import query_queue  # noqa: E402
-from mizu.kernel.queues import QueueStore, parse_queues  # noqa: E402
-from mizu.snapshot import open_store  # noqa: E402
-from work_catalog import project_catalog  # noqa: E402
-from work_view import (  # noqa: E402
-    CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup, Parser, project, read_global_messages,
-    is_digest,
+from work_object_liveness import target_verdict
+from work_object_waits import object_wait_target
+from work_outside_fact_liveness import observe_outside_fact_wait
+from work_wait_shapes import validate_code_change_wait, validate_deadline_wait
+import work_smoke_refs
+from mizu import smoke_retention as retention
+from mizu.errors import Busy, Denied, MizuError
+from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json
+from mizu.kernel.query import INTEGER_LIMIT
+from mizu.kernel.queue_query import query_queue
+from mizu.kernel.queues import QueueStore, parse_queues
+from mizu.smoke_refs import project_record_lock, shared_lock
+from mizu.snapshot import open_store
+from work_catalog import project_catalog
+from work_view import (
+    CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup,
+    Parser, is_digest, project, read_global_messages,
 )
 
+INVENTORY_PAGE_ROWS = 100
 
-# Reserve one sequence beyond the replay budget for the retained head probe.
 MAX_HISTORY_PAGES = min((INTEGER_LIMIT - 1) // PAGE_LIMIT,
                         sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET)
-
-
-def add_page_arguments(parser):
-    parser.add_argument("--pages", type=int, default=MAX_PAGES,
-                        help="Pages per catalog index and default history budget (1-64; default: 64)")
-    parser.add_argument("--history-pages", type=int,
-                        help="Positive work history budget in 512-row pages (default: --pages)")
-
-
-def history_budget(pages, history_pages):
-    integer(pages, 1, MAX_PAGES, "--pages")
-    return pages if history_pages is None else integer(history_pages, 1, MAX_HISTORY_PAGES, "--history-pages")
-
-
-def parser() -> Parser:
-    gate = Parser(allow_abbrev=False, description=__doc__.splitlines()[0])
-    gate.add_argument("--project-root", required=True, metavar="DIR",
-                      help="Managed project root; its name is the project name")
-    add_page_arguments(gate)
-    mode = gate.add_mutually_exclusive_group()
-    mode.add_argument("--smoke-parity", action="store_true",
-                      help="Check live smoke pin ownership instead of conversion history")
-    mode.add_argument("--activate-smoke", metavar="NAME",
-                      help="Transfer smoke ownership to a configured provider (isolated fixture only)")
-    mode.add_argument("--catalog-coverage", action="store_true",
-                      help="Also verify active catalog coverage on the quiesced project")
-    mode.add_argument("--catalog-status", action="store_true",
-                      help="Retained active inventory and local wait diagnostics (no gate)")
-    return gate
-
-
-def chain_rows(root: Path, items: list[str], schema: dict, *, history=None) -> list[dict]:
-    """Convert every stored chain into kernel rows with deterministic sequences."""
-    rows, seen = [], set()
-    for item in items:
-        if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
-            raise ConversionError("malformed inventory row: invalid work item id")
-        converted_project, messages = chain_plan(root, item, schema, history=history)
-        if converted_project != root.name:
-            raise ConversionError("chain conversion named a different project")
-        if not isinstance(messages, list):
-            raise ConversionError("malformed converted chain")
-        for message in messages:
-            if not isinstance(message, dict) or not isinstance(message.get("body"), dict):
-                raise ConversionError("malformed converted chain row")
-            identifier = message.get("id")
-            if not isinstance(identifier, str) or identifier in seen:
-                raise ConversionError("duplicate converted message id")
-            seen.add(identifier)
-            row = {"seq": len(rows) + 1, "id": identifier, "body": message["body"], "author": "host"}
-            if "refs" in message:
-                row["refs"] = message["refs"]
-            rows.append(row)
-    return rows
-
-
-def require_chain_rows(expected_rows: list[dict], queue_rows: list[dict]) -> None:
-    """Require each deterministic converted event and seal in the queue."""
-    actual = {row["id"]: row for row in queue_rows}
-    for expected in expected_rows:
-        row = actual.get(expected["id"])
-        if row is None:
-            raise ConversionError("work queue is missing a converted chain message")
-        if canonical(row["body"]) != canonical(expected["body"]):
-            raise ConversionError("work queue converted chain body does not match the store")
-        if canonical(row.get("refs", [])) != canonical(expected.get("refs", [])):
-            raise ConversionError("work queue converted chain refs do not match the store")
-
-
-def checked_view(view: object) -> list[dict]:
-    """Validate the ids of a projected current view before comparing it."""
-    if not isinstance(view, list):
-        raise ConversionError("malformed item view")
-    for row in view:
-        if not isinstance(row, dict):
-            raise ConversionError("malformed item view row")
-        item = row.get("item")
-        if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
-            raise ConversionError("malformed item view id")
-    return view
-
-
-def restricted(view: list[dict], items: list[str]) -> list[dict]:
-    """Canonically sort a view restricted to the inventoried item ids."""
-    wanted = set(items)
-    return sorted((row for row in checked_view(view) if row["item"] in wanted),
-                  key=lambda row: row["item"])
-
-
-def compare_views(store_view: list[dict], queue_view: list[dict], items: list[str]) -> None:
-    """Refuse any extra, missing or inexactly projected queue item."""
-    queue_ids = {row["item"] for row in checked_view(queue_view)}
-    expected_ids = set(items)
-    extra = queue_ids - expected_ids
-    if extra:
-        raise ConversionError("work queue has items absent from the store inventory: "
-                              + ", ".join(sorted(extra)))
-    missing = expected_ids - queue_ids
-    if missing:
-        raise ConversionError("work queue is missing stored work items: "
-                              + ", ".join(sorted(missing)))
-    if canonical(restricted(store_view, expected_ids)) != canonical(
-            restricted(queue_view, expected_ids)):
-        raise ConversionError("work queue view does not reproduce the stored chain view")
 
 
 def query_page(store: QueueStore, args: dict, *, inspect_retained=False) -> dict:
@@ -232,20 +74,20 @@ def read_catalog(store: QueueStore, schema: dict, pages: int, snapshot_lookup: F
     return catalog
 
 
-def require_catalog_coverage(catalog, source_view):
-    """Match exhausted, verified catalog discovery to the authoritative replay."""
+def require_catalog_coverage(catalog, retained_views):
+    """Match exhausted, verified catalog discovery to complete retained work replay."""
     if (catalog["item_filter"] is not None or catalog["coverage_incomplete"] is not False
             or not isinstance(catalog["active"], list)):
         raise ConversionError("incomplete global catalog")
     owners = {}
-    uncovered = {row["item"]: row for row in source_view if row["status"] not in CLOSED}
+    uncovered = {row["item"]: row for row in retained_views if row["status"] not in CLOSED}
     for candidate in catalog["active"]:
         item = candidate["item"]
         source = uncovered.pop(item, None)
         if source is None:
             raise ConversionError("extra catalog candidate for " + item)
         if canonical(candidate["view"]) != canonical(source):
-            raise ConversionError("catalog view does not match the source replay for " + item)
+            raise ConversionError("catalog view does not match retained replay for " + item)
         owners[item] = source
     if uncovered:
         raise ConversionError("missing live catalog candidate for " + min(uncovered))
@@ -276,7 +118,7 @@ def retained_work(store, schema, pages, snapshot_lookup):
                     message_lookup=message_reader(store),
                     queue_query=lambda args: query_page(store, args, inspect_retained=True))
     # Ordinary replay can skip unsupported inventories or select an older
-    # complete generation while conversion is still appending its successor.
+    # complete generation despite a partial successor.
     known = {view["item"] for view in views}
     tails = {}
     sealed = set()
@@ -385,7 +227,7 @@ def retained_liveness(wait, targets, now, published_digest, outside):
     return "unknown", "unsupported_kind"
 
 
-def catalog_status(root, schema, pages, history_pages):
+def catalog_status(root, schema, pages, history_pages, *, coverage_only=False):
     """Diagnose retained waits only; native work may also exist outside the catalog."""
     config = selected_config()
     identity = retention.project_identity(root)
@@ -393,6 +235,8 @@ def catalog_status(root, schema, pages, history_pages):
         _, owners, views, snapshots = retained_catalog(
             stack, root, config, schema, pages, history_pages, identity=identity)
 
+        if coverage_only:
+            return {"project": root.name, "checked": len(owners), "catalog_coverage": True}
         stack.enter_context(reuse_owned_locks([root / "locks" / "queues.lock"]))
         outside = outside_observer(QueueStore(root, config.queues), ready_fact_budget())
 
@@ -517,7 +361,7 @@ def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, ac
             previous, command = activation_command(stack, config, metadata, root, activate, pairs)
             revalidate(previous)
         catalog, owners, _, _ = retained_catalog(stack, root, config, schema, pages, history_pages,
-                                           identity=identity, records_held=activate is not None)
+                                                 identity=identity, records_held=activate is not None)
         pins = work_smoke_refs.collect_refs(catalog, pairs, max_refs=metadata.budgets.refs)
 
         def compare(_, item, refs, wait_refs):
@@ -558,44 +402,44 @@ def smoke_parity(root: Path, schema: dict, pages: int, history_pages=None, *, ac
         return result
 
 
+def add_page_arguments(parser):
+    parser.add_argument("--pages", type=int, default=MAX_PAGES,
+                        help="Pages per catalog index and default history budget (1-64; default: 64)")
+    parser.add_argument("--history-pages", type=int,
+                        help="Positive work history budget in 512-row pages (default: --pages)")
+
+
+def history_budget(pages, history_pages):
+    integer(pages, 1, MAX_PAGES, "--pages")
+    return pages if history_pages is None else integer(history_pages, 1, MAX_HISTORY_PAGES, "--history-pages")
+
+
 def main(argv: list[str] | None = None) -> int:
+    parser = Parser(allow_abbrev=False, description=__doc__)
+    parser.add_argument("--project-root", required=True, type=Path, metavar="DIR")
+    add_page_arguments(parser)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--catalog-coverage", action="store_true",
+                      help="Compare active candidates with complete retained queue replay")
+    mode.add_argument("--catalog-status", action="store_true",
+                      help="Report retained active inventory and local wait diagnostics")
+    mode.add_argument("--smoke-parity", action="store_true",
+                      help="Compare live smoke pin ownership with native owners")
+    mode.add_argument("--activate-smoke", metavar="NAME",
+                      help="Transfer smoke ownership to a configured provider (isolated fixture only)")
     try:
-        args = parser().parse_args(argv)
-        supplied = Path(args.project_root)
-        name = supplied.name
-        if not IDENTIFIER.fullmatch(name):
-            raise ConversionError("invalid project name")
-        history_pages = history_budget(args.pages, args.history_pages)
-        root = bind_project_root(supplied, name)
+        args = parser.parse_args(argv)
+        history = history_budget(args.pages, args.history_pages)
+        root = bind_project_root(args.project_root, args.project_root.name)
         schema = declaration()
-        if args.smoke_parity or args.activate_smoke is not None:
-            result = smoke_parity(root, schema, args.pages, history_pages, activate=args.activate_smoke)
-            print(json.dumps(result, sort_keys=True))
-            return 0
-        if args.catalog_status:
-            result = catalog_status(root, schema, args.pages, history_pages)
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
-            return 0
-        items = [row["id"] for row in read_inventory(name)]
-        config = selected_config()
-        with history_reader(root, config.queues) as history:
-            source_rows = chain_rows(root, items, schema, history=history)
-        snapshots = open_store(root, config, create_dirs=False)
-        snapshot_lookup = snapshots.binding
-        expected = project(source_rows, schema, snapshot_lookup=snapshot_lookup)
-        store = QueueStore(root, config.queues)
-        queue_rows = read_global_messages(lambda request: query_page(store, request), history_pages)
-        actual = project(queue_rows, schema, snapshot_lookup=snapshot_lookup)
-        require_chain_rows(source_rows, queue_rows)
-        compare_views(expected, actual, items)
-        result = {"project": name, "checked": len(items), "matched": True}
-        if args.catalog_coverage:
-            require_catalog_coverage(read_catalog(store, schema, args.pages, snapshot_lookup), expected)
-            result["catalog_coverage"] = True
+        if args.catalog_status or args.catalog_coverage:
+            result = catalog_status(root, schema, args.pages, history, coverage_only=args.catalog_coverage)
+        else:
+            result = smoke_parity(root, schema, args.pages, history, activate=args.activate_smoke)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
         return 0
     except (ConversionError, MizuError, OSError, ValueError, sqlite3.Error) as exc:
-        print("verify_work_conversion: " + bounded(str(exc)), file=sys.stderr)
+        print("work_retained: " + bounded(str(exc)), file=sys.stderr)
         return 1
 
 

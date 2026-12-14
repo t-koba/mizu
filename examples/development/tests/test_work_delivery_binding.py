@@ -12,7 +12,7 @@ SOURCE = DEVELOPMENT.parents[1] / "src"
 with patch.object(sys, "path", [str(SOURCE), str(DEVELOPMENT), *sys.path]):
     import work_view
     import work_writer
-    from convert_work import ConversionError, canonical, chain_body
+    from work_records import ConversionError, canonical, chain_body
     from mizu.kernel.queues import ExpectedReferenceUnavailable
 
 SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]["work"]["schema"]

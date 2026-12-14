@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 
-from convert_work import WAIT_RESOLUTION_REASON, ConversionError, canonical
+from work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from work_object_waits import exact_work_reader, object_wait_target
 import work_transitions
 import work_view

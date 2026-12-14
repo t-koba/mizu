@@ -15,7 +15,7 @@ from mizu.kernel.queue_query import query_queue
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
-    import convert_work
+    import work_records
     import work_revisions
     import work_transitions
     import work_view
@@ -103,7 +103,7 @@ class ScopeRevisionTest(unittest.TestCase):
         body = {"kind": "item", "item": ITEM, "rev": 2, "status": "open",
                 "title": "Example", "body": "Description", "scope": "Accepted scope",
                 "origin": ORIGIN}
-        self.store.append("work", body, "host", refs=[], id=convert_work.inventory_id(body, []))
+        self.store.append("work", body, "host", refs=[], id=work_records.inventory_id(body, []))
         before = self.thread()
         self.assertIsNone(before["seal_event"])
         self.assertEqual(before["item"]["rev"], 2)
@@ -128,7 +128,7 @@ class ScopeRevisionTest(unittest.TestCase):
             "title": "Example", "body": "Description", "scope": "Accepted scope",
             "origin": ORIGIN,
         }
-        seed_id = convert_work.chain_message_id(ITEM, 1, "item")
+        seed_id = work_records.chain_message_id(ITEM, 1, "item")
         events = [{"id": seed_id, "body": seed_body, "refs": []}]
         manifest = work_view.chain_manifest(events)
         seal_body = {
@@ -153,7 +153,7 @@ class ScopeRevisionTest(unittest.TestCase):
 
     def test_reason_uses_shared_text_bound(self):
         thread = self.thread()
-        reason = "r" * convert_work.MAX_TEXT
+        reason = "r" * work_records.MAX_TEXT
         plan = work_revisions.plan_scope_revision(
             thread, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
             reason=reason, schema=SCHEMA)

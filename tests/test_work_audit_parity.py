@@ -3,8 +3,7 @@
 The audit holds the record lock, replays every chain, compares the files with
 the derived index, reports counts and divergence, and writes nothing unless a
 requested repair rebuilds the index. The queue is history-only: it has no
-current-state index to compare or repair. Divergence detection itself is covered
-by the conversion gate's index-omission test; this pins the clean report's
+current-state index to compare or repair. This pins the clean report's
 no-write contract and the queue's missing audit surface.
 """
 import unittest

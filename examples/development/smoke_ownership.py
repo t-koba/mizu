@@ -11,8 +11,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from convert_work import SCHEMA_FILE, check_work_policy
-from verify_work_conversion import Parser, add_page_arguments, smoke_owner_provider
+from work_records import SCHEMA_FILE, check_work_policy
+from work_retained import Parser, add_page_arguments, smoke_owner_provider
 from mizu.config import load
 from mizu.fs import identifier
 from mizu.kernel.drivers import _loads, MAX_BYTES_MAX

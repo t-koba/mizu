@@ -36,8 +36,8 @@ omit a newly completed candidate, so rerun before acting. Its output always sets
 discovered catalog gaps, not missing source items. Item-scoped catalog output
 reports only indexed evidence for the requested ID; absence does not prove that
 the source or queue lacks that item. Use
-``verify_work_conversion.py --catalog-coverage`` for the separate source-bound
-check. ``--catalog-summary`` reuses the same bounded indexed evidence and
+``work_retained.py --project-root DIR --catalog-coverage`` to check the
+index against complete retained queue replay. ``--catalog-summary`` reuses the same bounded indexed evidence and
 validation as ``--catalog`` but returns only a compact ``catalog_summary`` with
 the same ``catalog_scope``/``item_filter`` markers, ``active_count``/``stale_count``/
 ``incomplete_count``, sorted ``incomplete_reasons`` counts, ``page_limit`` (the
@@ -231,8 +231,7 @@ or ``--delivery-audit``), ``--global-delivery-audit`` (including
 ``--summary-only`` and the ``--audit-cursor``/``--audit-limit`` window), ``--thread-audit`` or any wait/result/request mode; only
 ``--pages`` is allowed alongside it. Reads are non-consuming and not one
 atomic snapshot; rerun before acting.
-``MIZU_CONFIG`` and
-``PYTHONPATH`` are handled by the CLI helper in ``convert_work.py``.
+Set ``MIZU_CONFIG`` to select a non-default configuration.
 
 ``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
 ``--status``, ``--deliveries`` (including ``--deliveries-for`` or
@@ -545,7 +544,7 @@ from collections.abc import Callable, Iterable
 from functools import cache
 from pathlib import Path
 
-from convert_work import (
+from work_records import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,

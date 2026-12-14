@@ -23,8 +23,8 @@ deployment configuration and policy. [os-migration.md](os-migration.md) records
 completed and pending migration stages. The proposal, decision, question,
 answer, notice and receipt flows now use declared queues and policy text. Stage
 3 is not complete: the dedicated work-item ledger, waits, completion rules and
-readiness projection remain in `src/mizu`; the example converter and replay
-gate prepare and verify queue data but do not switch runtime authority. A
+readiness projection remain in `src/mizu`; the example queue reader and writer
+do not switch runtime authority. A
 Markdown policy explains which work to choose; it cannot grant capabilities or
 change limits.
 

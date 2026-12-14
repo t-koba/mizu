@@ -8,7 +8,7 @@ doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
 or sealed split blocked wait, a done transition carrying its completion proof inline, a
 dropped transition that is its own completion, and a revision-ceiling
-retirement completion. Each append validates the converter's body rules and
+retirement completion. Each append validates the shared body rules and
 binds the exact predecessor event; the store remains authoritative until
 cutover. For registration the writer checks object history and cycles through
 a trusted exact query. For resolution the planner replays the target.
@@ -36,7 +36,7 @@ from mizu import ci_waits as _ci_waits, vcs as _vcs
 from mizu.errors import Denied
 from mizu.kernel.queues import ExpectedReferenceUnavailable
 
-from convert_work import (
+from work_records import (
     DIGEST,
     IDENTIFIER,
     ITEM_ID,
@@ -285,11 +285,8 @@ def seed_request(schema: dict, *, actor: str, idempotency_key: str,
         seed["scope"] = scope
     if smoke_refs is not None:
         seed["smoke_refs"] = smoke_refs
-    validate_seed(seed, item, imported=False)
+    validate_seed(seed, item)
     body = chain_body(seed, item, 1, "item", schema, creator=actor)
-    # Live seed time is the authenticated queue message time; only converted
-    # host archives carry an explicit created_at field.
-    body.pop("created_at")
     # Only a replay-validated, already committed seed can outlive its pairs.
     if committed is not None:
         row, original = committed
@@ -486,7 +483,7 @@ def append_transition(queue, schema: dict, *, previous: dict,
         record["scope"] = previous["scope"]
     _item_refs(record, previous, smoke_refs)
 
-    # The replayed view carries the canonical delivery text; the converter
+    # The replayed view carries the canonical delivery text; the body builder
     # compares store-shaped decoded values, so decode only that field here.
     body_previous = dict(previous)
     if "delivery_schema" in body_previous:
@@ -1602,7 +1599,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
     """Append one blocked transition with a CI wait or a local/outside-fact wait.
 
     The transition itself carries the canonical wait payload, so a crash can
-    never publish a blocked revision without its wait. Archive conversion keeps
+    never publish a blocked revision without its wait. Retained archives use
     its separate same-revision wait message; replay accepts both forms. An
     object wait validates cross-item target history and cycles through a
     caller-supplied trusted exact work-history query; without it the wait fails

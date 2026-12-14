@@ -20,7 +20,7 @@ SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
 sys.path.insert(0, str(ROOT / "examples" / "development"))
-import convert_work
+import work_records
 import work_view
 import work_writer
 import work_wait_results
@@ -28,7 +28,7 @@ from work_completion_evidence import HOLDER_ATTESTATION
 
 
 def queue_binding(record):
-    digest = hashlib.sha256(convert_work.canonical(record["scope"])).hexdigest()
+    digest = hashlib.sha256(work_records.canonical(record["scope"])).hexdigest()
     return {**record["delivery"], "scope_digest": digest}
 
 
@@ -93,9 +93,9 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, **kwargs)
         self.assertEqual(written["item"], stored)
         self.assertEqual(written["message"]["author"], "role:worker")
-        expected_body = convert_work.chain_body(
+        expected_body = work_records.chain_body(
             stored, stored["id"], 1, "item", SCHEMA, creator="worker")
-        expected_body.pop("created_at")
+        self.assertNotIn("created_at", expected_body)
         self.assertEqual(written["message"]["body"], expected_body)
 
         retry = work_writer.append_seed(
@@ -172,17 +172,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
                       snapshot={"id": snapshot["id"],
                                 "code_digest": snapshot["code_digest"]})
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "delivery binding requires a trusted snapshot lookup"):
             work_writer.append_binding(self.project.kernel_queues, SCHEMA, **common)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "delivery binding snapshot is missing"):
             work_writer.append_binding(
                 self.project.kernel_queues, SCHEMA,
                 snapshot_lookup=lambda key: None, **common)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "delivery binding snapshot binding mismatch"):
             work_writer.append_binding(
                 self.project.kernel_queues, SCHEMA,
@@ -194,7 +194,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA,
             snapshot_lookup=self.snapshot_lookup, **common)
 
-        expected_body = convert_work.chain_body(
+        expected_body = work_records.chain_body(
             {**stored_binding, "delivery": queue_binding(stored_binding)},
             stored_seed["id"], 3, "transition", SCHEMA,
             previous=stored_doing, status="doing")
@@ -257,11 +257,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=blocked["message"]["id"], expected_rev=3,
             status="open", actor="worker", reason="Code changed",
             now=stored_open["updated_at"])
-        expected = next(message["body"] for message in convert_work.chain_plan(
-            self.project.root, stored["id"], SCHEMA)[1]
-            if message["body"]["kind"] == "transition"
-            and message["body"]["rev"] == 4)
-        self.assertEqual(opened["message"]["body"], expected)
         view = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((view["rev"], view["status"], view.get("wait")),
                          (4, "open", None))
@@ -420,7 +415,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             {**wait, "head": {**wait["head"], "repo": "a\x85b"}},
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(
-                    convert_work.ConversionError, "proposal"):
+                    work_records.ConversionError, "proposal"):
                 work_writer.append_blocked(
                     self.project.kernel_queues, SCHEMA, previous=doing_view,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -507,7 +502,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     {**publication, "branch": "bad\x85branch"},
                     {**publication, "branch": "bad\u202ebranch"}):
             with self.subTest(bad=bad), self.assertRaisesRegex(
-                    convert_work.ConversionError,
+                    work_records.ConversionError,
                     "CI wait|CI check|invalid CI wait branch"):
                 work_writer.append_blocked(
                     self.project.kernel_queues, SCHEMA, previous=doing_view,
@@ -517,7 +512,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     {**receipt_wait, "sha": "bad"},
                     {**receipt_wait, "checks": ["unit", "bad\x85"]}):
             with self.subTest(bad=bad), self.assertRaisesRegex(
-                    convert_work.ConversionError,
+                    work_records.ConversionError,
                     "ci wait requires|CI wait check"):
                 work_writer.append_blocked(
                     self.project.kernel_queues, SCHEMA,
@@ -591,7 +586,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
              "detail": detail, "extra": True},
         ):
             with self.subTest(bad=bad), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_resolution(
                     self.project.kernel_queues, SCHEMA, previous=blocked_view,
                     previous_event_id=blocked["message"]["id"], expected_rev=3,
@@ -692,7 +687,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         view = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((view["rev"], view["status"]), (4, "doing"))
         earlier = {**view, "rev": 3}
-        with self.assertRaisesRegex(convert_work.ConversionError, "exhausted"):
+        with self.assertRaisesRegex(work_records.ConversionError, "exhausted"):
             work_writer.append_retirement(
                 self.project.kernel_queues, SCHEMA, previous=earlier,
                 previous_event_id=doing["message"]["id"], expected_rev=3,
@@ -750,13 +745,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIsNotNone(view["wait"])
         before = len(self.messages())
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "no longer the live tail"):
+                work_records.ConversionError, "no longer the live tail"):
             work_writer.append_retirement(
                 self.project.kernel_queues, SCHEMA, previous=stale_view,
                 previous_event_id=doing["message"]["id"], expected_rev=4,
                 actor="worker", reason="Retire wait")
         self.assertEqual(len(self.messages()), before)
-        with self.assertRaisesRegex(convert_work.ConversionError, "replayed"):
+        with self.assertRaisesRegex(work_records.ConversionError, "replayed"):
             work_writer.append_retirement(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=4,
@@ -776,7 +771,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         _seed, doing, _overlay, view, _stale_view = self._doing_with_wait_overlay(
             "stale-tail", "Stale tail")
         before = [row["id"] for row in self.messages()]
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_transition(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -794,7 +789,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                (work_writer.append_drop, {}),
                                (work_writer.append_completion, dict(evidence={"statement": "checked"}))):
             with self.subTest(append=append), self.assertRaisesRegex(
-                    convert_work.ConversionError, "no longer the live tail"):
+                    work_records.ConversionError, "no longer the live tail"):
                 append(self.project.kernel_queues, SCHEMA, previous=stale_view,
                        previous_event_id=doing["message"]["id"], expected_rev=2,
                        actor="worker", reason="Stale projection", **fields)
@@ -951,10 +946,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker",
             wait={"kind": "outside_fact", "queue": "notices",
                   "observation": observation})
-        self.assertLessEqual(len(convert_work.canonical(accepted["wait"])), 4096)
+        self.assertLessEqual(len(work_records.canonical(accepted["wait"])), 4096)
 
         before = len(self.messages())
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=doing_view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -984,7 +979,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         other_view = next(view for view in work_view.project(
             self.messages(), SCHEMA) if view["item"] == other["id"])
         before = len(self.messages())
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=other_view,
                 previous_event_id=other_doing["message"]["id"], expected_rev=2,
@@ -1045,7 +1040,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         for evidence in ({"queue": "notices", "message_id": "bad"},
                          {"queue": "questions", "message_id": notice["id"]}):
             with self.subTest(evidence=evidence), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_resolution(
                     self.project.kernel_queues, SCHEMA, previous=blocked_view,
                     previous_event_id=blocked["message"]["id"], expected_rev=3,
@@ -1091,18 +1086,18 @@ class WorkWriterTests(DevelopmentWorkFixture):
                       previous_event_id=blocked["message"]["id"],
                       expected_rev=3, actor="worker")
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "fact source is unavailable"):
+                work_records.ConversionError, "fact source is unavailable"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common, evidence=good)
         self.assertEqual(len(self.messages()), before)
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common,
                 evidence={"queue": "notices", "message_id": "c" * 32},
                 message_lookup={}.get)
         self.assertEqual(len(self.messages()), before)
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "does not match the wait"):
+                work_records.ConversionError, "does not match the wait"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common,
                 evidence={"queue": "notices", "message_id": other["id"]},
@@ -1110,7 +1105,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
         fake = dict(notice, queue="questions")
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "does not match the wait"):
+                work_records.ConversionError, "does not match the wait"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common, evidence=good,
                 message_lookup={notice["id"]: fake}.get)
@@ -1118,7 +1113,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         forged = {**blocked_view, "wait": {**blocked_view["wait"],
                                            "observation": "Forged observation"}}
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "exact current wait event"):
+                work_records.ConversionError, "exact current wait event"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, previous=forged,
                 previous_event_id=blocked["message"]["id"],
@@ -1127,14 +1122,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
         tampered_wait = dict(blocked["message"], refs=[seed["message"]["id"]])
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "exact current wait event"):
+                work_records.ConversionError, "exact current wait event"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common, evidence=good,
                 message_lookup=good_lookup,
                 wait_event_lookup={blocked["message"]["id"]: tampered_wait}.get)
         self.assertEqual(len(self.messages()), before)
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "not available before"):
+                work_records.ConversionError, "not available before"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common,
                 evidence={"queue": "notices", "message_id": delayed["id"]},
@@ -1197,11 +1192,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
                       previous_event_id=blocked["message"]["id"],
                       expected_rev=3, actor="worker")
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "fact source is unavailable"):
+                work_records.ConversionError, "fact source is unavailable"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common, evidence=good)
         self.assertEqual(len(self.messages()), before)
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common,
                 evidence={"result_id": "c" * 32,
@@ -1210,7 +1205,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
         forged_detail = {"kind": "ci", "conclusion": "failure", "checks": []}
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "invalid wait-result resolution"):
+                work_records.ConversionError, "invalid wait-result resolution"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common,
                 evidence={"result_id": result["id"],
@@ -1220,7 +1215,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before)
         tampered = dict(result_row, refs=[])
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "invalid wait-result resolution"):
+                work_records.ConversionError, "invalid wait-result resolution"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, **common, evidence=good,
                 message_lookup={result_row["id"]: tampered}.get)
@@ -1228,7 +1223,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         forged_wait = dict(wait, sha="c" * 40)
         forged = {**blocked_view, "wait": forged_wait}
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "exact current wait event"):
+                work_records.ConversionError, "exact current wait event"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, previous=forged,
                 previous_event_id=blocked["message"]["id"],
@@ -1280,25 +1275,25 @@ class WorkWriterTests(DevelopmentWorkFixture):
         before = len(self.messages())
         common = dict(previous=blocked_view, previous_event_id=blocked["message"]["id"],
                       expected_rev=3, actor="worker")
-        with self.assertRaisesRegex(convert_work.ConversionError, "blocked item"):
+        with self.assertRaisesRegex(work_records.ConversionError, "blocked item"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, previous=open_view,
                 previous_event_id=seed["message"]["id"], expected_rev=1,
                 actor="worker", evidence=good)
-        with self.assertRaisesRegex(convert_work.ConversionError, "current holder"):
+        with self.assertRaisesRegex(work_records.ConversionError, "current holder"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA,
                 previous={**blocked_view, "holder": "role:reviewer"},
                 previous_event_id=blocked["message"]["id"], expected_rev=3,
                 actor="worker", evidence=good)
-        with self.assertRaisesRegex(convert_work.ConversionError, "only code-change"):
+        with self.assertRaisesRegex(work_records.ConversionError, "only code-change"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA,
                 previous={**blocked_view,
                           "wait": {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}},
                 previous_event_id=blocked["message"]["id"], expected_rev=3,
                 actor="worker", evidence=good)
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA,
                 previous={**blocked_view, "wait": {**wait, "extra": 1}},
@@ -1307,7 +1302,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         for evidence in ({}, {**good, "digest": "bad"},
                          {**good, "extra": 1}, {**good, "event": "wi_" + "b" * 32}):
             with self.subTest(evidence=evidence), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_resolution(
                     self.project.kernel_queues, SCHEMA, **common, evidence=evidence)
         self.assertEqual(len(self.messages()), before)
@@ -1325,12 +1320,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": view["item"]}}
         before = len(self.messages())
-        with self.assertRaisesRegex(convert_work.ConversionError, "own item"):
+        with self.assertRaisesRegex(work_records.ConversionError, "own item"):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
                 actor="worker", wait=wait)
-        with self.assertRaisesRegex(convert_work.ConversionError, "own item"):
+        with self.assertRaisesRegex(work_records.ConversionError, "own item"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -1394,14 +1389,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
                             "id": target_seed["item"]["id"]}}
         before = len(self.messages())
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "trusted target-history query and chain limit"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
                 actor="worker", reason="Wait", wait=wait)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "trusted target-history query and chain limit"):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=view,
@@ -1409,7 +1404,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 actor="worker", wait=wait,
                 object_wait_query=self.object_wait_query)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "trusted target-history query and chain limit"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=view,
@@ -1418,7 +1413,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 object_wait_query=self.object_wait_query,
                 object_wait_chain_limit=0)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "trusted target-history query and chain limit"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=view,
@@ -1446,7 +1441,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 "subject": {"type": "work_item", "id": "wi_" + "f" * 32}}
         before = len(self.messages())
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "object wait target missing"):
+                work_records.ConversionError, "object wait target missing"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -1454,7 +1449,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 object_wait_query=self.object_wait_query,
                 object_wait_chain_limit=8)
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "object wait target missing"):
+                work_records.ConversionError, "object wait target missing"):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -1499,7 +1494,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.messages(), SCHEMA) if view["item"] == b_id)
         before = len(self.messages())
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "object wait cycle"):
+                work_records.ConversionError, "object wait cycle"):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=b_view,
                 previous_event_id=b_doing["message"]["id"], expected_rev=2,
@@ -1619,7 +1614,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             wait={"kind": "code_change", "digest": snapshot["code_digest"]})
         view = work_view.project(self.messages(), SCHEMA)[0]
         blocked_view = view
-        with self.assertRaisesRegex(convert_work.ConversionError,
+        with self.assertRaisesRegex(work_records.ConversionError,
                                     "changed snapshot evidence"):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA, previous=blocked_view,
@@ -1692,12 +1687,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=binding["message"]["id"], expected_rev=3,
             status="open", actor="worker", reason="Release held work",
             now=stored_open["updated_at"])
-        expected = next(message["body"] for message in convert_work.chain_plan(
-            self.project.root, stored_seed["id"], SCHEMA)[1]
-            if message["body"]["kind"] == "transition"
-            and message["body"]["rev"] == 4)
-        self.assertEqual(opened["message"]["body"], expected)
-
         stored_resume = self.project.work_items.transition(
             stored_seed["id"], expected_rev=4, status="doing", actor="worker",
             reason="Resume held work")
@@ -1708,12 +1697,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=opened["message"]["id"], expected_rev=4,
             status="doing", actor="worker", reason="Resume held work",
             now=stored_resume["updated_at"])
-        expected = next(message["body"] for message in convert_work.chain_plan(
-            self.project.root, stored_seed["id"], SCHEMA)[1]
-            if message["body"]["kind"] == "transition"
-            and message["body"]["rev"] == 5)
-        self.assertEqual(resumed["message"]["body"], expected)
-
         stored_blocked = self.project.work_items.transition(
             stored_seed["id"], expected_rev=5, status="blocked",
             actor="worker", reason="Blocked held work",
@@ -1726,17 +1709,6 @@ class WorkWriterTests(DevelopmentWorkFixture):
             actor="worker", reason="Blocked held work",
             wait={"kind": "code_change", "digest": snapshot["code_digest"]},
             now=stored_blocked["updated_at"])
-        _, messages = convert_work.chain_plan(
-            self.project.root, stored_seed["id"], SCHEMA)
-        expected = next(message["body"] for message in messages
-                        if message["body"]["kind"] == "transition"
-                        and message["body"]["rev"] == 6)
-        expected_wait = next(message["body"] for message in messages
-                             if message["body"]["kind"] == "wait"
-                             and message["body"]["rev"] == 6)
-        body = dict(blocked["message"]["body"])
-        self.assertEqual(body.pop("wait"), expected_wait["body"])
-        self.assertEqual(body, expected)
 
         view = work_view.project(self.messages(), SCHEMA,
                                  snapshot_lookup=lookup)[0]
@@ -1764,12 +1736,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
         before = len(self.messages())
         common = dict(previous=previous, previous_event_id=doing["message"]["id"],
                       expected_rev=2)
-        with self.assertRaisesRegex(convert_work.ConversionError, "current holder"):
+        with self.assertRaisesRegex(work_records.ConversionError, "current holder"):
             work_writer.append_binding(
                 self.project.kernel_queues, SCHEMA, actor="reviewer",
                 snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
                 **common)
-        with self.assertRaisesRegex(convert_work.ConversionError, "projection is invalid"):
+        with self.assertRaisesRegex(work_records.ConversionError, "projection is invalid"):
             work_writer.append_binding(
                 self.project.kernel_queues, SCHEMA, actor="worker",
                 snapshot={"id": "bad", "code_digest": snapshot["code_digest"]},
@@ -1785,7 +1757,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             {"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
             if key == snapshot["id"] else None))[0]
         before = len(self.messages())
-        with self.assertRaisesRegex(convert_work.ConversionError,
+        with self.assertRaisesRegex(work_records.ConversionError,
                                     "already has a delivery binding"):
             work_writer.append_binding(
                 self.project.kernel_queues, SCHEMA, previous=previous,
@@ -1832,10 +1804,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=overlay["message"]["id"], expected_rev=2,
             actor="worker", evidence=evidence, now=stored_done["updated_at"])
 
-        expected_transition = convert_work.chain_body(
+        expected_transition = work_records.chain_body(
             stored_done, stored_seed["id"], 3, "transition", SCHEMA,
             previous=stored_doing, status="done")
-        expected_completion = convert_work.chain_body(
+        expected_completion = work_records.chain_body(
             stored_done, stored_seed["id"], 3, "completion", SCHEMA,
             previous=stored_doing, status="done")
         expected_body = {**expected_transition,
@@ -1912,17 +1884,17 @@ class WorkWriterTests(DevelopmentWorkFixture):
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
                       "verification": stored_done["verification"]})
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion requires a trusted snapshot lookup"):
             work_writer.append_completion(self.project.kernel_queues, SCHEMA, **common)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion snapshot is missing"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
                 snapshot_lookup=lambda key: None, **common)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion snapshot binding mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
@@ -1934,13 +1906,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
             "id": snapshot["id"], "code_digest": snapshot["code_digest"],
             "verification": {**stored_done["verification"], "run": "other-run"}}}
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
                 snapshot_lookup=self.snapshot_lookup, **changed)
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
@@ -1952,7 +1924,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         changed = {**common, "snapshot": {
             **common["snapshot"], "verification": boolean_confusion}}
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
@@ -1965,10 +1937,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
         delivery = queue_binding(stored_binding)
         bound = {**stored_binding, "delivery": delivery}
         completed = {**stored_done, "delivery": delivery}
-        expected_transition = convert_work.chain_body(
+        expected_transition = work_records.chain_body(
             completed, stored_seed["id"], 4, "transition", SCHEMA,
             previous=bound, status="done", reason="Finished")
-        expected_completion = convert_work.chain_body(
+        expected_completion = work_records.chain_body(
             completed, stored_seed["id"], 4, "completion", SCHEMA,
             previous=bound, status="done", reason="Finished")
         expected_body = {**expected_transition,
@@ -2047,7 +2019,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 "passed": True,
                 "evidence": evidence,
             }
-        receipt_id = hashlib.sha256(convert_work.canonical(receipt)).hexdigest()
+        receipt_id = hashlib.sha256(work_records.canonical(receipt)).hexdigest()
         return receipt, receipt_id
 
     def _authoritative_lookup(self):
@@ -2057,7 +2029,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
     def _retained_ci_scope(self, snapshot_id):
         import hashlib
         local = self._retained_scope()
-        local_digest = hashlib.sha256(convert_work.canonical(local)).hexdigest()
+        local_digest = hashlib.sha256(work_records.canonical(local)).hexdigest()
         policy = {
             "schema": 1,
             "version": "v1",
@@ -2122,7 +2094,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         verification = {"source": "retained_acceptance", "receipt_id": receipt_id,
                         "passed": True, "code_digest": snapshot["code_digest"]}
         expected_scope = hashlib.sha256(
-            convert_work.canonical(scope)).hexdigest()
+            work_records.canonical(scope)).hexdigest()
         lookup = self._authoritative_lookup()
         before = len(self.messages())
         done = work_writer.append_completion(
@@ -2232,7 +2204,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
         # Missing acceptance lookup fails closed.
         with self.assertRaisesRegex(
-                convert_work.ConversionError,
+                work_records.ConversionError,
                 "requires a trusted acceptance lookup"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA, **common(valid))
@@ -2245,7 +2217,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                 "passed": True,
                                 "code_digest": snapshot["code_digest"]}
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "acceptance receipt is unavailable"):
+                work_records.ConversionError, "acceptance receipt is unavailable"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
                 acceptance_lookup=good_lookup, **common(unknown_verification))
@@ -2258,7 +2230,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                               "receipt_id": other_id,
                               "passed": True, "code_digest": snapshot["code_digest"]}
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "acceptance receipt code mismatch"):
+                work_records.ConversionError, "acceptance receipt code mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
                 acceptance_lookup=good_lookup,
@@ -2271,7 +2243,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             acceptance_lookup=good_lookup, **common(valid))
         self.assertEqual(len(self.messages()), before + 1)
         self.assertEqual(done["record"]["verification_scope"],
-                         hashlib.sha256(convert_work.canonical(scope)).hexdigest())
+                         hashlib.sha256(work_records.canonical(scope)).hexdigest())
 
     def test_completion_retained_acceptance_ci_publication_binding(self):
         import hashlib
@@ -2361,11 +2333,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
                 # Seed historical bytes directly: retention now refuses them.
                 path = root / acceptance._OBJECTS / f"{receipt_id}.json"
                 self.assertFalse(path.exists())
-                path.write_bytes(convert_work.canonical(receipt))
+                path.write_bytes(work_records.canonical(receipt))
                 with self.assertRaises(Denied):
                     good_lookup(receipt_id)
                 with self.assertRaisesRegex(
-                        convert_work.ConversionError, "acceptance receipt is unavailable"):
+                        work_records.ConversionError, "acceptance receipt is unavailable"):
                     work_writer.append_completion(
                         self.project.kernel_queues, SCHEMA, acceptance_lookup=good_lookup,
                         **common(dict(valid, receipt_id=receipt_id)))
@@ -2374,7 +2346,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         # The publication matches, but the writer still checks snapshot scope.
         wrong_snapshot = retain_ci(self._retained_ci_scope("a" * 64))
         with self.assertRaisesRegex(
-                convert_work.ConversionError, "CI snapshot mismatch"):
+                work_records.ConversionError, "CI snapshot mismatch"):
             work_writer.append_completion(
                 self.project.kernel_queues, SCHEMA,
                 acceptance_lookup=good_lookup, **common(wrong_snapshot))
@@ -2388,10 +2360,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual(len(self.messages()), before + 1)
         self.assertEqual(done["record"]["verification"], valid)
         self.assertEqual(done["record"]["verification_scope"],
-                         hashlib.sha256(convert_work.canonical(bound_scope)).hexdigest())
+                         hashlib.sha256(work_records.canonical(bound_scope)).hexdigest())
         bundle = json.loads(done["message"]["body"]["proof_bundle"])
         self.assertEqual(bundle["verification_scope"],
-                         hashlib.sha256(convert_work.canonical(bound_scope)).hexdigest())
+                         hashlib.sha256(work_records.canonical(bound_scope)).hexdigest())
         retry = work_writer.append_completion(
             self.project.kernel_queues, SCHEMA,
             acceptance_lookup=good_lookup, **common(valid),
@@ -2437,7 +2409,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )
         for kwargs, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(
-                    convert_work.ConversionError, error):
+                    work_records.ConversionError, error):
                 work_writer.append_completion(self.project.kernel_queues, SCHEMA,
                                               **kwargs, **common)
         self.assertEqual(len(self.messages()), before)
@@ -2507,7 +2479,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     expected_rev=stored_previous["rev"], actor="worker",
                     reason=reason, now=stored_drop["updated_at"])
 
-                expected_body = convert_work.chain_body(
+                expected_body = work_records.chain_body(
                     stored_drop, stored_seed["id"], stored_drop["rev"],
                     "transition", SCHEMA, previous=stored_previous,
                     status="dropped", reason=reason)
@@ -2552,7 +2524,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             (dict(reason="   "), "reason"),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(
-                    convert_work.ConversionError, error):
+                    work_records.ConversionError, error):
                 work_writer.append_drop(
                     self.project.kernel_queues, SCHEMA, previous=previous,
                     previous_event_id=seed["message"]["id"], expected_rev=1,
@@ -2577,7 +2549,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )
         for changed, expected_rev, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(
-                    convert_work.ConversionError, error):
+                    work_records.ConversionError, error):
                 work_writer.append_drop(
                     self.project.kernel_queues, SCHEMA, previous=changed,
                     previous_event_id=seed["message"]["id"],
@@ -2608,7 +2580,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             status="doing", actor="worker", reason="start work",
             now=stored_current["updated_at"],
         )
-        expected_body = convert_work.chain_body(
+        expected_body = work_records.chain_body(
             stored_current, stored_seed["id"], 2, "transition", SCHEMA,
             previous=stored_seed, status="doing", reason="start work",
         )
@@ -2670,7 +2642,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             status="open", actor="worker",
             scope="Narrowed scope", now=stored_open["updated_at"],
         )
-        expected_body = convert_work.chain_body(
+        expected_body = work_records.chain_body(
             stored_open, stored_seed["id"], 3, "transition", SCHEMA,
             previous=stored_doing, status="open", reason=None,
         )
@@ -2690,7 +2662,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         before = self.project.kernel_queues._stored_head("work")
         for reason in ("", "   ", "\x00bad"):
             with self.subTest(reason=reason), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_transition(
                     self.project.kernel_queues, SCHEMA, previous=previous,
                     previous_event_id=seed["message"]["id"], expected_rev=1,
@@ -2763,28 +2735,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         object_wait_query=self.object_wait_query,
                         object_wait_chain_limit=8)
 
-                _, messages = convert_work.chain_plan(
-                    self.project.root, stored_seed["id"], SCHEMA)
-                if state == "doing":
-                    expected = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "wait"
-                        and message["body"]["rev"] == 2)
-                    self.assertEqual(written["message"]["body"], expected)
-                    expected_rev = 2
-                else:
-                    expected = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "transition"
-                        and message["body"]["rev"] == 3)
-                    expected_wait = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "wait"
-                        and message["body"]["rev"] == 3)
-                    body = dict(written["message"]["body"])
-                    self.assertEqual(body.pop("wait"), expected_wait["body"])
-                    self.assertEqual(body, expected)
-                    expected_rev = 3
+                expected_rev = 2 if state == "doing" else 3
                 view = next(view for view in work_view.project(
                     self.messages(), SCHEMA)
                     if view["item"] == stored_seed["id"])
@@ -2863,28 +2814,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                         object_wait_query=self.object_wait_query,
                         object_wait_chain_limit=8)
 
-                _, messages = convert_work.chain_plan(
-                    self.project.root, stored_seed["id"], SCHEMA)
-                if state == "doing":
-                    expected = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "wait"
-                        and message["body"]["rev"] == 2)
-                    self.assertEqual(written["message"]["body"], expected)
-                    expected_rev = 2
-                else:
-                    expected = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "transition"
-                        and message["body"]["rev"] == 3)
-                    expected_wait = next(
-                        message["body"] for message in messages
-                        if message["body"]["kind"] == "wait"
-                        and message["body"]["rev"] == 3)
-                    body = dict(written["message"]["body"])
-                    self.assertEqual(body.pop("wait"), expected_wait["body"])
-                    self.assertEqual(body, expected)
-                    expected_rev = 3
+                expected_rev = 2 if state == "doing" else 3
                 view = next(view for view in work_view.project(
                     self.messages(), SCHEMA)
                     if view["item"] == stored_seed["id"])
@@ -2929,12 +2859,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
                      {"kind": "deadline", "at": at, "extra": 1},
                      {"kind": "deadline", "at": 123}):
             with self.subTest(wait=wait), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_wait(
                     self.project.kernel_queues, SCHEMA, previous=previous,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
                     actor="worker", wait=wait)
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=previous,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -2948,7 +2878,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             idempotency_key="blocked-bad", title="Blocked bad")
         open_view = work_view.project(self.messages(), SCHEMA)[0]
         before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=open_view,
                 previous_event_id=seed["message"]["id"], expected_rev=1,
@@ -2958,7 +2888,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker")
         current = work_view.project(self.messages(), SCHEMA)[0]
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=current,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -2977,7 +2907,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                      {"kind": "deadline", "at": at, "extra": 1},
                      {"kind": "deadline", "at": 123}):
             with self.subTest(wait=wait), self.assertRaises(
-                    convert_work.ConversionError):
+                    work_records.ConversionError):
                 work_writer.append_blocked(
                     self.project.kernel_queues, SCHEMA, previous=current,
                     previous_event_id=doing["message"]["id"], expected_rev=2,
@@ -2990,12 +2920,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
             idempotency_key="stale", title="Stale")
         previous = work_view.project(self.messages(), SCHEMA)[0]
         before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_transition(
                 self.project.kernel_queues, SCHEMA, previous=previous,
                 previous_event_id=seed["message"]["id"], expected_rev=2,
                 status="doing", actor="worker", reason="stale")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_transition(
                 self.project.kernel_queues, SCHEMA, previous=previous,
                 previous_event_id="0" * 32, expected_rev=1,
@@ -3018,7 +2948,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
     def test_seed_rejects_nonstring_origin_before_append(self):
         before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_seed(
                 self.project.kernel_queues, SCHEMA, actor="worker",
                 idempotency_key="origin", title="Origin", origin={"a": 1})
@@ -3026,12 +2956,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
     def test_seed_requires_retained_smoke_pairs(self):
         before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_seed(
                 self.project.kernel_queues, SCHEMA, actor="worker",
                 idempotency_key="smoke", title="Smoke",
                 smoke_refs=["a" * 32])
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_seed(
                 self.project.kernel_queues, SCHEMA, actor="worker",
                 idempotency_key="smoke", title="Smoke",
@@ -3057,7 +2987,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
     def test_invalid_seed_fails_before_append(self):
         before = self.project.kernel_queues._stored_head("work")
-        with self.assertRaises(convert_work.ConversionError):
+        with self.assertRaises(work_records.ConversionError):
             work_writer.append_seed(
                 self.project.kernel_queues, SCHEMA, actor="worker",
                 idempotency_key="bad", title="")

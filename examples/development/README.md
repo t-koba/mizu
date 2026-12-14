@@ -27,7 +27,7 @@ nothing here specially.
   to current waits on verified active catalog candidates using an injected
   fixture reader. Neither helper uses the dedicated work store. The advisory
   catalog does not prove global coverage; the pass remains pre-cutover
-  scheduling evidence only. An end-to-end fixture converts store-backed waits
+  scheduling evidence only. An end-to-end fixture exercises sealed queue waits
   of all three kinds and schedules results that refer directly to each exact
   wait event. Replay exposes the exact seal only when it directly seals the
   current tail; the internal append guard compares that bounded same-queue
@@ -143,7 +143,7 @@ nothing here specially.
   For cutover preparation only, `existing_candidate_write` plans or reuses
   one exact candidate request for an already-active replayable thread; it
   does not verify source/queue equality, write the candidate or prove coverage.
-  For coverage against the authoritative source, use the conversion gate's
+  For coverage against retained queue history, use `work_retained.py` in
   `--catalog-coverage` mode. The catalog alone cannot prove completeness and
   is never evidence of lifecycle state or readiness.
 - `policies/messages.md` says what a message in each queue means and what its
@@ -161,40 +161,11 @@ nothing here specially.
    Direct seeds use `work_items_create` (`title`,
    `idempotency_key`, opaque `origin`); `imported` ordinal-1 records are
    host-written history installed with the translated queue.
-- `convert_work.py` is an operator-run, userland-only procedure with two
-  mutually exclusive modes. Inventory mode (`PROJECT [--limit N] [--closed N]`)
-  pages through every open and closed work item before appending deterministic
-  `work` messages. `--limit` and `--closed` are per-page sizes (1–100; defaults
-  25 and 10), not inventory caps. Keep both the source and the work queue
-  quiesced through conversion. Use the development `work` declaration. Inventory
-  text fields are previews, and `created_at` is copied from the source row only
-  when present (the closed CLI inventory omits it). Inventory uses a non-consuming,
-  indexed host `queue_query` (at most 64 pages per item) to find every older host-authored
-  v2 inventory projection and v2–v5 archival chain event or seal that replay
-  could select. The v2 id binds the body and exact ordered `refs` list. Those
-  refs keep a removed projection's tombstone visible while any older candidate
-  identity survives. Incomplete coverage or more candidates than the
-  queue can reference fails closed before appending. An unchanged projection
-  that already links all other candidates is reused. Retired v1 inventory and chain
-  ids require an external rewrite before install (see `docs/operations.md`). Before removing
-  a preexisting v2 projection, inspect the `--dry-run` plan and run conversion
-  normally while the old row is still live; the plan must have a new id and refs
-  containing that row and every older replayable candidate. The new bridge keeps
-  those tombstones visible. If the plan reuses the old id or exceeds the refs
-  bound, keep the existing row: removing it first can expose older state after
-  its tombstone expires. This does not replace chain conversion or change
-  authority. Stage 3 is not complete: `queues/work_history` stays the live
-  authority and the `work` queue stays a projection. Chain mode (`--project-root DIR
-  --item wi_<32hex>`) replays one legacy stopped item's creation record, numbered
-  revisions and optional retirement sidecar into declared `item`, `transition`,
-  `wait` and `completion` messages,
-  carrying full text with no previews or skipped declared fields, including the
-  item's provenance as a canonical-JSON `origin`. Before reading the chain or
-  writing queue messages, it requires DIR to resolve to the project selected
-  by `MIZU_CONFIG` (or the platform default), preventing same-name config
-  mismatches. All new chains use v5 identities and carry the source `created_at`
-  only on the seed. Prior v2–v4 chains remain replayable and are not rewritten;
-  timestamps missing from them stay absent. Events link to their predecessor.
+- `work_records.py` defines the declared queue identities, field bounds and
+  record validation shared by the example reader and writer. Read the
+  [record shapes](../../docs/operations.md#work-queue-record-shapes) before
+  inspecting retained archives. No example command translates native history
+  into queue messages.
   Smoke refs stay on item/transition events or in canonical wait payloads and
   must be unique exact 32-hex IDs, with at most 64 per field.
   `work_smoke_refs.collect_refs()` is a pure pre-cutover projection over an
@@ -203,8 +174,8 @@ nothing here specially.
   for active work, charges each occurrence against a shared caller budget, and
   requires caller-supplied complete pair manifests. Filtered or incomplete
   catalogs, bad refs, missing pairs, or budget overflow refuse; this helper is
-  not wired into runtime retention or an authority switch.
-  Run `python3 examples/development/verify_work_conversion.py --project-root DIR --smoke-parity [--pages N] [--history-pages H]`
+  not itself an authority switch.
+  Run `python3 examples/development/work_retained.py --project-root DIR --smoke-parity [--pages N] [--history-pages H]`
   before cutover on the quiesced managed project selected by `MIZU_CONFIG`.
   This separate check exhausts indexed catalog evidence (1–64 pages per
   index, default 64; normal exact thread bounds), rejects stale or incomplete
@@ -231,10 +202,10 @@ nothing here specially.
   most 64 rows each (default maximum 32,768 positions per project). Closed
   history counts toward this bound but needs no active candidate. Gaps,
   pruning, delayed bodies, pending intents, unprojected items and unsealed
-  conversion tails refuse the scan. Reads do not recover, expire or deliver
+  archive tails refuse the scan. Reads do not recover, expire or deliver
   messages; locks, cursor state and derived query indexes may be created.
-  This does not compare native history; also run `--catalog-coverage` before
-  handoff. Neither check changes retention authority.
+  `--catalog-coverage` runs just the retained comparison, without checking
+  native ownership. Neither check changes retention authority.
 
   **Ownership rehearsal — isolated fixtures only. Never run on live data.**
   The [host-only grant](../../docs/configuration.md#smoke-ownership-commands)
@@ -242,7 +213,7 @@ nothing here specially.
   source tree for manual and automatic scans. It reloads the supplied config,
   checks the configured project name and canonical root, requires the example
   work, open request/result, wait result/ack and four catalog declarations
-  exactly, and calls `verify_work_conversion.smoke_owner_provider`. Append
+  exactly, and calls `work_retained.smoke_owner_provider`. Append
   e.g. `"--history-pages", "128"` to the configured command argv for up to
   65,536 positions. Budget for full replay memory and lock time; indexed
   threads are checked independently, sharing only snapshot binding reads. A single bounded reply must fit all owners; contention
@@ -260,7 +231,7 @@ nothing here specially.
   **Smoke handoff (isolated development only):** Stop all writers, runners
   and sweeps. Keep the project paused and unarmed and the config stable.
   Finish native recovery before proceeding.
-  Use `queues.toml` as shipped for host conversion, `--catalog-coverage` and
+  Use `queues.toml` as shipped for `--catalog-coverage` and
   `--smoke-parity`. Install the trusted ownership command above. Then edit
   `[queues.work]` and add `replace` (its implicit default grants the author):
 
@@ -274,7 +245,7 @@ nothing here specially.
   Leave the rest of the declaration unchanged. In that same `MIZU_CONFIG`, run:
 
   ```sh
-  python3 examples/development/verify_work_conversion.py --project-root DIR --activate-smoke catalog
+  python3 examples/development/work_retained.py --project-root DIR --activate-smoke catalog
   ```
 
   The name must select a configured grant. The isolated command accepts either
@@ -300,13 +271,13 @@ nothing here specially.
   retention through the configured ownership command in an isolated fixture.
   The ownership command (including staged restore) and `work_action`
   refuse other work declarations on marked roots. Historical host events still
-  replay. `convert_work.py` refuses new appends there; the ACL denies both
+  replay. The ACL denies both
   operator and `--host` CLI writes. Only use `work_action` for new events.
   Operators can request an open through the worker, not write it directly.
   Retention apply really deletes pairs.
 
   ACLs are config-wide, not marker-driven in the kernel. Every config accessing
-  the same data must agree; isolate conversion from marked installations.
+  the same data must agree.
   A stale CLI config or trusted code calling the queue directly as worker can
   bypass coordination. Neither driver can police those callers.
 
@@ -614,7 +585,7 @@ nothing here specially.
   of the same status, ordered by item ID; `ordering_fallback_count`,
   `ordering_complete`, and each row's `ordering_fallback` expose that fallback.
   The catalog exposes `created_at` through its replayed `view` when known: host
-  conversion copies the source time, while a native worker seed uses
+  v5 archives supply the source time, while a native worker seed uses
   authenticated kernel `at` metadata, not a worker body claim. Replay requires
   timezone-aware ISO timestamps and never takes a new timestamp from a
   transition. The projection reports
@@ -650,11 +621,11 @@ nothing here specially.
   transition with a canonical `proof_bundle`
   carrying `wait_rev`, `wait_digest` and `evidence`; replay verifies the binding
   to the preceding wait, but does not independently re-evaluate the source fact.
-  Only after every event is appended, the converter adds a deterministic
+  A complete host archive ends with a deterministic
   `chain-seal` whose canonical manifest commits to the ordered
   event ids, bodies, refs, count and final id. Versions 2 and 3 bind audited
-  reopen markers when present. For ordinary `done` and `dropped` tails the
-  host converter emits version 3, binding `native_digest` (SHA-256 of the
+  reopen markers when present. For ordinary `done` and `dropped` tails a
+  version 3 manifest binds `native_digest` (SHA-256 of the
   complete canonical native terminal record, including the final newline)
   alongside the events. Retirement sidecars lack this binding. The
   reader ranks the latest validated chain against inventory by revision,
@@ -671,10 +642,7 @@ nothing here specially.
   attested evidence stays inspectable after the store is retired. The bundle
   is bounded by the durable work-item event ceiling (131593 bytes), not by
   the 65536-byte completion-evidence object ceiling it contains, so a
-  maximum-size valid attestation still converts and replays. Both modes
-  use caller ids chosen for idempotent retries, change no runtime authority
-  and are not product commands. `--dry-run` prints planned messages without
-  appending; mixing the two modes' options fails closed.
+  maximum-size valid attestation still replays.
 - **Native delivery upgrade.** Before opening an upgraded project, follow the
   [stopped upgrade](../../docs/operations.md#work-history-queue-current-only). Native delivery now records only
   `snapshot_id`, `code_digest` and `binding_rev`. Queue bindings and proof
@@ -684,7 +652,7 @@ nothing here specially.
   deadline waits are inert, not timers.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
-  operational data or conversion. Native work tools remain authoritative;
+  operational data. Native work tools remain authoritative;
   the driver writes rehearsal queues and local checkpoints, not the native work store.
   `reopen` exists on marked/unmarked development queues under the same
   operator gates as native `work_items.reopen`; native tools stay authoritative
@@ -726,7 +694,7 @@ nothing here specially.
   In isolated handoff rehearsals only, a manually written valid ownership
   marker naming a configured provider permits `read` on unheld open
   and worker-held blocked or doing imports. The selected thread must start with exactly one host v5
-  `chain_plan` generation and its matching seal, without other archival rows.
+  archive generation and its matching seal, without other archival rows.
   The first write requires one verified active candidate matching the same
   view and tail in the scoped catalog. A verified `open_request` can reopen
   a blocked import. Unheld open and worker-held doing imports without waits
@@ -1277,14 +1245,14 @@ nothing here specially.
   retrying; never advance the expected revision blindly.
 - `work_writer.py` is the first live-writer slice over `queues/work_history`. `append_seed(queue, schema,
   actor=..., idempotency_key=..., title=..., ...)` validates a new seed with
-  the converter's rules, derives the same actor-scoped item identity as the
+  the shared record rules, derives the same actor-scoped item identity as the
   store, omits the host-only `created_at` field from the live event, and
   appends the `item` message idempotently. An exact retry returns the
   committed queue timestamp; origins are strings; nonempty smoke refs require
   `root=` and retained pairs. `append_transition(...,
   previous=..., previous_event_id=..., expected_rev=..., status=..., ...)`
   appends one nonterminal doing/open transition from the replayed predecessor,
-  references that exact live event, uses the converter's body rules, and
+  references that exact live event, uses the shared body rules, and
   preserves any delivery binding the item already carries. A blocked
   predecessor may reopen or resume this way; the new transition clears its
   wait and carries no proof bundle, so a claimed resolution uses
@@ -1347,7 +1315,7 @@ nothing here specially.
   proof logic. Other wait kinds remain store-backed. The reader
   applies inline proof, a live
   dropped transition, and the archive's transition plus separate completion
-  message; the converter still writes the archive pair. It is not wired into
+  message; archive pairs remain readable. It is not wired into
   runtime.
 - `work_view.py` is the operator-run proof reader for those messages:
   `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
@@ -1389,9 +1357,9 @@ nothing here specially.
   modes accept at most one `--item`; repeated selectors are rejected before project
   or queue access. The same rule applies to `--wait-results`, `--open-requests`,
   `--thread-audit`, object/outside-fact liveness and resolution, code-change resolution,
-  and selected-thread delivery views. For the separate source-bound check on a quiesced
+  and selected-thread delivery views. For the separate retained-coverage check on a quiesced
   project, run
-  `python3 examples/development/verify_work_conversion.py --project-root DIR --catalog-coverage`.
+  `python3 examples/development/work_retained.py --project-root DIR --catalog-coverage`.
   `--catalog-summary` reuses the same bounded indexed evidence and validation as
   `--catalog` but returns only a compact `catalog_summary` with the same
   `catalog_scope`/`item_filter` markers,
@@ -1744,7 +1712,7 @@ nothing here specially.
   authenticated author and declared body, then replays them in `seq` order
   into deterministic JSON sorted by item id. It never calls `queue read`,
   so it records no delivery facts and changes no work state.
-  It accepts host-authored deterministic conversion rows and worker-authored
+  It accepts host-authored deterministic archive rows and worker-authored
   live rows; scoped role queries must select `author`. Only a v2 inventory id
   matching its body and refs can provide an inventory view. This proof reader
   still does not replace the store-backed paged inventory, complete source-wide
@@ -1752,8 +1720,8 @@ nothing here specially.
   In lifecycle chains,
   waits are allowed only on blocked or doing revisions and at most once per
   revision; a blocked transition carries its wait either in the same message's
-  `wait` field or in the immediate same-revision wait message produced by
-  archive conversion, and a blocked seed or transition without one fails
+  `wait` field or in the immediate same-revision wait message in an
+  archive, and a blocked seed or transition without one fails
   closed; a doing wait is optional. A live worker may revise title,
   and description only while both revisions are nonterminal. Scope edits
   do not require a reason or invalidate a binding. The `work_revisions.py`
@@ -1794,7 +1762,7 @@ nothing here specially.
   store:
   `python3 examples/development/submit_work_open_request.py PROJECT --item WI_ID
   --expected-rev N --reason TEXT --request-id REQUEST_ID` (`--id` aliases
-  `--request-id`). It follows `convert_work.py`'s project-loading convention
+  `--request-id`). It uses the configured project
   (`MIZU_CONFIG` or the platform default, with the project root bound to the
   configured root) and reuses `work_open_requests.request_body`/
   `check_request_id` for schema validation (`--expected-rev` is 1-255,
@@ -1816,46 +1784,18 @@ nothing here specially.
   interruption: replay recovers a missing receipt even after successors and
   returns an existing outcome without repeating the transition. Inspect with
   `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
-- `verify_work_conversion.py` is the operator-run pre-cutover gate:
-  `python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H] [--catalog-coverage]`.
-  It requires DIR to resolve to the same managed project selected by the CLI
-  configuration. It requires a complete, consistent source index audit (or
-  proven empty source) and exhausts both open and closed cursors, at most 100
-  rows per page, on the quiesced source. Work history is read through the
-  non-consuming queue-query interface (up to 512 rows per `--history-pages` budget
-  page); optional catalog checks use the same non-consuming interface. Neither
-  path records delivery facts. The gate does not append work messages or mutate
-  the source store. It replays each stored chain into the same declared current
-  view as the queue, requires
-  every current-generation (v5) event and final seal with matching ids, bodies and
-  predecessor refs, and compares both views as exact canonical JSON restricted
-  to the inventoried ids. Inconsistent or lost pages, duplicate or malformed
-  ids, missing chains, malformed rows, extra queue items and mismatches all
-  fail closed; success prints only
-  `{"project": name, "checked": N, "matched": true}`. Non-retirement chain
-  completions carry a canonical
-  `proof` digest of the verified completion evidence and the matching canonical
-  `proof_bundle`, which the gate compares, so `matched: true` also confirms
-  that the queue completion proof and bundle equal the store's; replay rehashes
-  the bundle to bind it to the digest.
-
-  `--catalog-coverage` additionally requires the declared `work` and catalog
-  queues with their indexes and operator read grants. Quiesce the source,
-  work and catalog evidence throughout audit and replay: these reads do not
-  form a transaction. The gate exhausts the global `kind=active` catalog
-  index and validates catalog evidence with `project_catalog`. It requires
-  exactly one valid live candidate per active source item (`open`, `doing`
-  or `blocked`) and compares each full indexed work view to the source replay.
-  Missing, extra, stale or duplicate candidates, incomplete evidence and
-  unexhausted pages cause exit 1. A tombstone cannot count as coverage and a
-  surviving tombstone without valid retirement proof is refused.
-  `--pages` bounds each catalog index read to 1–64 pages of up to 64 rows
-  (default 64). `--history-pages` defaults to that count but may be larger
-  (512 work rows per page); exact work-thread reads retain their own bounds. Success in
-  this mode adds `"catalog_coverage": true` to the usual result. Coverage
-  reads do not record deliveries; normal kernel read housekeeping still
-  applies. The gate writes no work items or queue messages and performs no
-  cutover: the dedicated store stays authoritative and the catalog advisory.
+- `work_retained.py` checks the configured managed project root (`MIZU_CONFIG`
+  or platform default). Choose exactly one mode: `--catalog-coverage`,
+  `--catalog-status`, `--smoke-parity` or `--activate-smoke NAME`.
+  `python3 examples/development/work_retained.py --project-root DIR --catalog-coverage [--pages N] [--history-pages H]`
+  compares indexed candidates with complete retained queue replay under lock,
+  **not** with the native inventory. It requires operator read access. Missing,
+  extra, stale or incomplete candidates, gaps, unsealed generations, exceeded
+  budgets and busy locks refuse the check (exit 1); correct the cause and retry
+  from scratch. Success prints JSON with `project`, `checked` (active items)
+  and `catalog_coverage: true`. Coverage and status neither record deliveries
+  nor change work authority. See the smoke procedure above for budget details
+  and the separate ownership checks.
 
   `--catalog-status` requires complete retained replay and matching indexed
   coverage within the page budgets, with or without a smoke marker. It reports

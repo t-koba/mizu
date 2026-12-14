@@ -5,7 +5,7 @@ import base64
 import hashlib
 import json
 
-from convert_work import (
+from work_records import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
     MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, chain_event_version,
     is_inventory,

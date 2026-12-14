@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 
-from convert_work import ConversionError
+from work_records import ConversionError
 from work_object_waits import exact_work_reader
 import work_view
 

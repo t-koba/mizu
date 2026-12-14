@@ -408,6 +408,33 @@ class DevelopmentWorkFixture(Fixture):
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
 
+    def queue_target(self, item, snapshot=None):
+        """A current open or snapshot-completed dependency, independent of native work."""
+        from mizu.fs import digest
+        queue = self.project.kernel_queues
+        base = dict(item=item, title="Target")
+        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
+        if snapshot is None:
+            return
+        doing = dict(base, kind="transition", holder="role:worker", status="doing")
+        claim = queue.append("work", dict(doing, rev=2), "role:worker", refs=[seed["id"]])
+        delivery = dict(snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
+                        binding_rev=3, scope_digest=None)
+        binding = dict(delivery_schema=1, delivery=canonical(delivery).decode())
+        bound = queue.append("work", dict(doing, rev=3, **binding), "role:worker", refs=[claim["id"]])
+        proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_policy="verified_snapshot_v1",
+                               delivered_tree=snapshot["code_digest"], verification=snapshot["verification"]))
+        queue.append("work", dict(base, kind="transition", status="done", rev=4, snapshot=snapshot["id"],
+                                  proof=digest(proof), proof_bundle=proof.decode(), **binding),
+                     "role:worker", refs=[bound["id"]])
+
+    def queue_waiter(self, item, wait, *, title="Waiter", created_at=None):
+        queue = self.project.kernel_queues
+        base = dict(item=item, title=title)
+        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker", now=created_at)
+        queue.append("work", dict(base, kind="transition", rev=2, holder="role:worker", status="blocked",
+                                  wait=canonical(wait).decode().rstrip()), "role:worker", refs=[seed["id"]])
+
     def install_work_action(self):
         dev = ROOT / "examples/development"
         install = self.root / "release"

@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_outside_fact_liveness import observe_outside_fact
     from work_outside_fact_resolutions import build_outside_fact_resolution
-    from convert_work import ConversionError
+    from work_records import ConversionError
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
 

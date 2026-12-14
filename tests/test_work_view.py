@@ -1,6 +1,6 @@
 """Stage-3 proof: declared work messages rebuild a current item view.
 
-Fixture tests exercise operator conversion and replay through the public CLI,
+Fixture tests exercise queue replay through the public CLI,
 and non-consuming role query replay through a worker Context. Unit tests cover
 replay refusals and page boundaries.
 """
@@ -22,10 +22,9 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
-from support import (DevelopmentWorkFixture, bind_delivery, capture_main, corrupt_history_record,
-                     history_fingerprint, history_message_path, history_record, retired_store)
+from support import (DevelopmentWorkFixture, bind_delivery, capture_main,
+                     history_fingerprint, retired_store)
 from test_kernel_queues import seed_messages
-from mizu.cli import main as cli_main
 from mizu.config import load
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -38,7 +37,6 @@ from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
-CONVERT_SCRIPT = ROOT / "examples" / "development" / "convert_work.py"
 QUEUES = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]
@@ -74,7 +72,7 @@ with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
         HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH, VERIFIED_SNAPSHOT,
     )
     import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
-import convert_work as CONVERTER  # noqa: E402 (loaded with work_view)
+import work_records  # noqa: E402 (loaded with work_view)
 from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
                                build_result)  # noqa: E402 (loaded with work_view)
 
@@ -106,7 +104,7 @@ def sealed_archive(events):
     for event in events:
         body = event["body"]
         event.update(author="host", refs=refs,
-                     id=CONVERTER.chain_message_id(body["item"], body["rev"], body["kind"]))
+                     id=work_records.chain_message_id(body["item"], body["rev"], body["kind"]))
         event.pop("at", None)
         refs = [event["id"]]
     return [*events, archive_seal(events)]
@@ -190,36 +188,6 @@ def result_tombstone(result):
         }}}
 
 
-def replay_converted(messages, *, snapshot_lookup=None):
-    """Replay converter output rows without a queue store."""
-    events = []
-    for seq, message in enumerate(messages, start=1):
-        record = {"seq": seq, "id": message["id"], "author": "host",
-                  "refs": message.get("refs", []), "body": message["body"]}
-        events.append((record, message["body"]))
-    return VIEW.replay_item(events, SCHEMA, set(), snapshot_lookup=snapshot_lookup)
-
-
-def inline_terminal_messages(messages):
-    """Return the archive prefix with a terminal proof inside its transition."""
-    terminal_at = next(index for index, message in enumerate(messages)
-                       if message["body"]["kind"] == "transition"
-                       and message["body"]["status"] in ("done", "dropped"))
-    completion_at = next(index for index, message in enumerate(messages)
-                         if message["body"]["kind"] == "completion")
-    if completion_at != terminal_at + 1:
-        raise AssertionError("terminal transition and completion are not adjacent")
-    rows = messages[:completion_at + 1]
-    transition = dict(rows[terminal_at])
-    body = dict(transition["body"])
-    completion = rows[completion_at]["body"]
-    for name in ("snapshot", "checks", "proof", "proof_bundle"):
-        if name in completion:
-            body[name] = completion[name]
-    transition["body"] = body
-    return [*rows[:terminal_at], transition]
-
-
 class WorkView(DevelopmentWorkFixture):
     def setUp(self):
         super().setUp()
@@ -232,56 +200,11 @@ class WorkView(DevelopmentWorkFixture):
         variables["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + variables.get("PYTHONPATH", "")
         return variables
 
-    def cli_json(self, *args):
-        # Queue pages carry non-ASCII attestation text; pin both pipes to
-        # UTF-8 so neither an ambient locale nor PYTHONIOENCODING can break
-        # this fixture read. The child writes raw UTF-8 (ensure_ascii=False);
-        # decoding those bytes as a locale encoding (for example cp1252 on
-        # Windows) stays canonical JSON yet breaks the proof digest.
-        result = subprocess.run(
-            [sys.executable, "-m", "mizu", "--config", str(self.file), *args],
-            capture_output=True, text=True, encoding="utf-8",
-            env={**self.env(), "PYTHONIOENCODING": "utf-8"}, check=True)
-        return json.loads(result.stdout)
-
-    def messages(self):
-        page = self.cli_json("queue", "sample", "read", "work", "--host",
-                             "--cursor", "0", "--limit", "512")
-        return page["messages"]
-
-    def configure_holder_attestation(self):
-        text = self.file.read_text()
-        marker = "[completion_evidence.by_role]\n"
-        self.assertIn(marker, text)
-        self.file.write_text(text.replace(
-            marker, marker + 'worker = "holder_attestation_v1"\n', 1))
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-        self.store = self.project.work_items
-
     def run_script(self, script, *args):
         # Scripts print ASCII-only JSON; decode as UTF-8 explicitly so a
         # non-UTF-8 locale cannot reinterpret the pipes.
         return subprocess.run([sys.executable, str(script), *args], capture_output=True,
                               text=True, encoding="utf-8", env=self.env(), check=False)
-
-    def convert_chain(self, item):
-        return self.run_script(CONVERT_SCRIPT, "--project-root", str(self.project.root),
-                               "--item", item)
-
-    def convert_chain_in_process(self, item):
-        """Use the same CLI entry points without restarting Python per event."""
-        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
-              patch.object(CONVERTER, "cli", self.converter_cli_in_process)):
-            return capture_main(CONVERTER.main, ["--project-root", str(self.project.root),
-                                                 "--item", item])
-
-    def converter_cli_in_process(self, argv, *, stdin=None):
-        result = capture_main(cli_main, ["--config", str(self.file), *argv], stdin=stdin)
-        if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip() or "no diagnostic"
-            raise CONVERTER.ConversionError("CLI failed: " + CONVERTER.bounded(detail))
-        return result.stdout
 
     def view(self, *args):
         return self.run_script(VIEW_SCRIPT, "sample", *args)
@@ -323,99 +246,25 @@ class WorkView(DevelopmentWorkFixture):
     def seed_fingerprint(self):
         return history_fingerprint(self.project)
 
-    def assert_store_fields(self, view_row, record):
-        self.assertEqual(view_row["rev"], record["rev"])
-        self.assertEqual(view_row["status"], record["status"])
-        self.assertEqual(view_row["title"], record["title"])
-        self.assertEqual(view_row.get("body"), record.get("description"))
-        self.assertEqual(view_row.get("scope"), record.get("scope"))
-        if record.get("origin") is None:
-            self.assertNotIn("origin", view_row)
-        else:
-            self.assertEqual(json.loads(view_row["origin"]), record["origin"])
-        holder = record.get("holder")
-        self.assertEqual(view_row.get("holder"), "role:" + holder if holder else None)
-        self.assertEqual(view_row.get("snapshot"), record.get("snapshot_id"))
-        self.assertEqual(view_row.get("reason"), record.get("reason"))
-        self.assertEqual(view_row.get("wait"), record.get("wait"))
+    def audit_thread(self, item, description):
+        events = sealed_archive([row("item", item, 1, 1, body=description),
+                                 row("transition", item, 2, 2, status="doing", holder="role:worker", body=description)])
+        for event in events:
+            self.project.kernel_queues.append("work", event["body"], "host", id=event["id"], refs=event["refs"])
 
-    def test_converted_chain_reconstructs_current_items_from_the_queue(self):
-        opened = self.make_item("view-open", "Open view", "Open description",
-                                scope="Open scope", origin="open-origin")
-        dropped = self.make_item("view-dropped", "Dropped view", "Dropped description")
-        self.store.transition(dropped, expected_rev=1, status="dropped", actor="worker",
-                              reason="No longer needed")
-        snapshot = self.make_snapshot("view-run")
-        live_wait = {"kind": "code_change", "digest": snapshot["code_digest"]}
-        blocked = self.make_item("view-blocked", "Blocked view", "Blocked description")
-        self.store.transition(blocked, expected_rev=1, status="blocked", actor="worker",
-                              wait={"kind": "code_change"}, reason="Waiting for a wake")
-        done = self.make_item("view-done", "Done view", "Done description",
-                              scope="Done scope", origin="done-origin")
-        self.store.transition(done, expected_rev=1, status="doing", actor="worker",
-                              reason="Claimed")
-        self.store.transition(done, expected_rev=2, status="blocked", actor="worker",
-                              wait={"kind": "code_change"}, reason="Waiting")
-        self.store.transition(done, expected_rev=3, status="doing", actor="worker",
-                              reason="Resumed")
-        bind_delivery(self.project, done, snapshot["id"], expected_rev=4)
-        self.store.transition(done, expected_rev=5, status="done", actor="worker",
-                              reason="Finished", snapshot_id=snapshot["id"])
-        checked = self.make_item("view-checked", "Checked view", "Checked description")
-        self.store.transition(checked, expected_rev=1, status="doing", actor="worker")
-        # Inject view-only checks without dropping the derived index, mirroring
-        # the pre-queue direct file write the converter must still observe.
-        from mizu.fs import canonical as _canonical
-        _path = history_message_path(self.project, checked, 2)
-        _message = json.loads(_path.read_bytes())
-        _body = _message["body"]
-        checked_record = json.loads(_body["record"])
-        checked_record["checks"] = ["check-a", "check-b"]
-        _message["body"] = {**_body, "record": _canonical(checked_record).decode()}
-        _path.write_bytes(_canonical(_message))
-        items = (opened, dropped, blocked, done, checked)
-        store_records = {item: self.store.current(item)
-                         for item in (opened, dropped, blocked, done)}
-        before_files = self.seed_fingerprint()
-        before_records = self.store.current_items()
-
-        # This is a multi-item replay proof, not a process-startup test. The
-        # conversion suite covers the real script/pipe boundary; run the
-        # converter and queue CLI entry points in-process here to avoid one
-        # Python child per event while keeping the same validation path.
-        for item in items:
-            result = self.convert_chain_in_process(item)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        result = self.view()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        output = json.loads(result.stdout)
-        self.assertEqual(set(output), {
-            "project", "items", "coverage", "source_coverage_proved",
-            "replay_page_budget",
-        })
-        self.assertEqual(output["coverage"], "replayed_work_items_only")
-        self.assertIs(output["source_coverage_proved"], False)
-        self.assertEqual(output["replay_page_budget"], VIEW.MAX_PAGES)
-        self.assertEqual(output["project"], "sample")
-        by_item = {entry["item"]: entry for entry in output["items"]}
-        self.assertEqual(list(by_item), sorted(items))
-        self.assertEqual(len(by_item), len(items))
-
-        for item in items:
-            if item != checked:
-                self.assert_store_fields(by_item[item], store_records[item])
-        self.assertEqual(by_item[opened]["kind"], "item")
-        self.assertEqual(by_item[opened]["status"], "open")
-        self.assertEqual(by_item[dropped]["kind"], "completion")
-        self.assertEqual(by_item[dropped]["status"], "dropped")
-        self.assertEqual(by_item[done]["kind"], "completion")
-        self.assertEqual(by_item[blocked]["wait"], live_wait)
-        self.assertEqual(by_item[done]["snapshot"], snapshot["id"])
-        self.assertNotIn("wait", by_item[done])  # the blocked wait was resolved
-        self.assertEqual(by_item[checked]["checks"], checked_record["checks"])
-        self.assertEqual(by_item[checked]["holder"], "role:worker")
-        self.assertEqual(self.seed_fingerprint(), before_files)
-        self.assertEqual(self.store.current_items(), before_records)
+    def queue_item(self, item, *, blocked=True, digest=None, seed=None):
+        queue = self.project.kernel_queues
+        base = dict(item=item, title="Example")
+        seed = seed or queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
+        if blocked:
+            doing = queue.append("work", dict(base, kind="transition", rev=2, status="doing", holder="role:worker"),
+                                 "role:worker", refs=[seed["id"]])
+            state = dict(base, rev=3, status="blocked")
+            blocked_event = queue.append("work", dict(state, kind="transition", holder="role:worker"),
+                                         "role:worker", refs=[doing["id"]])
+            wait = {"kind": "code_change", "digest": digest or self.project.snapshots.get()["code_digest"]}
+            queue.append("work", dict(state, kind="wait", body=json.dumps(wait)),
+                         "role:worker", refs=[blocked_event["id"]])
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
@@ -423,7 +272,7 @@ class WorkView(DevelopmentWorkFixture):
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker",
                               wait={"kind": "code_change"},
                               reason="Wait for code change")
-        self.convert_chain_in_process(item)
+        self.queue_item(item)
         modes = (("--item", item), ())
         before = [self.view(*args) for args in modes]
         self.assertEqual([result.returncode for result in before], [0, 0],
@@ -437,126 +286,6 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(current.stderr, "")
             self.assertEqual((current.stdout, current.stderr),
                              (previous.stdout, previous.stderr))
-
-    def test_attested_completion_survives_store_retirement_in_replay(self):
-        self.configure_holder_attestation()
-        evidence = {"statement": "Reviewed the attached record",
-                    "attachment": {"name": "notes.json", "bytes": 42,
-                                   "nested": [1, True, None], "note": "日本語 preserved"}}
-        item = self.make_item("view-attestation", "Attested view", "Attested description")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
-                                     evidence=evidence)
-        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
-        self.assertEqual(done["completion_evidence"], evidence)
-        self.assertIsNone(done["snapshot_id"])
-        with patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}):
-            result = self.convert_chain(item)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rows = self.messages()
-
-        with retired_store(self.project):
-            views = VIEW.project(rows, SCHEMA)
-
-        self.assertEqual(len(views), 1)
-        view = views[0]
-        self.assertEqual((view["kind"], view["status"], view["rev"]),
-                         ("completion", "done", 3))
-        self.assertNotIn("snapshot", view)
-        self.assertIn("proof_bundle", view)
-        self.assertEqual(hashlib.sha256(view["proof_bundle"].encode("utf-8")).hexdigest(),
-                         view["proof"])
-        bundle = json.loads(view["proof_bundle"])
-        self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
-        self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
-        self.assertEqual(bundle["completion_evidence"], evidence)
-        self.assertEqual(bundle["completion_evidence"]["statement"], evidence["statement"])
-        self.assertEqual(bundle["completion_evidence"]["attachment"], evidence["attachment"])
-        self.assertNotIn("verification", bundle)
-
-    def test_inline_terminal_attestation_replays_like_archive_completion(self):
-        self.configure_holder_attestation()
-        evidence = {"statement": "Checked the inline terminal proof"}
-        item = self.make_item("inline-attestation", "Inline attestation",
-                              "Inline attestation description")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
-                                     evidence=evidence)
-        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
-        _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
-        completion_at = next(index for index, message in enumerate(messages)
-                             if message["body"]["kind"] == "completion")
-        archive = replay_converted(messages[:completion_at + 1])
-        inline_rows = inline_terminal_messages(messages)
-        inline = replay_converted(inline_rows)
-        self.assertEqual(inline, archive)
-        self.assertEqual((inline["kind"], inline["status"], inline["rev"]),
-                         ("completion", "done", 3))
-        self.assertIn("proof_bundle", inline)
-        self.assertEqual(hashlib.sha256(inline["proof_bundle"].encode("utf-8")).hexdigest(),
-                         inline["proof"])
-        with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
-            replay_converted([*inline_rows, messages[completion_at]])
-
-    def test_inline_terminal_verified_snapshot_replays_like_archive_completion(self):
-        item = self.make_item("inline-snapshot", "Inline snapshot",
-                              "Inline snapshot description", scope="Inline scope")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        snapshot = self.make_snapshot("inline-run")
-        bind_delivery(self.project, item, snapshot["id"], expected_rev=2)
-        self.store.transition(item, expected_rev=3, status="done", actor="worker",
-                              reason="Finished", snapshot_id=snapshot["id"])
-        _, messages = CONVERTER.chain_plan(self.project.root, item, SCHEMA)
-        lookup = lambda key: {"id": snapshot["id"], "code_digest": snapshot["code_digest"]}
-        archive = replay_converted(messages[:next(
-            index + 1 for index, message in enumerate(messages)
-            if message["body"]["kind"] == "completion")], snapshot_lookup=lookup)
-        inline = replay_converted(inline_terminal_messages(messages),
-                                  snapshot_lookup=lookup)
-        self.assertEqual(inline, archive)
-        self.assertEqual((inline["kind"], inline["status"], inline["rev"]),
-                         ("completion", "done", 4))
-        delivery = json.loads(inline["delivery"])
-        self.assertEqual(delivery.pop("scope_digest"), hashlib.sha256(canonical("Inline scope")).hexdigest())
-        with self.assertRaisesRegex(VIEW.ConversionError, "delivery.*shape"):
-            VIEW.delivery_value({"delivery_schema": 1, "delivery": canonical(delivery).decode()})
-        self.assertEqual(inline["snapshot"], snapshot["id"])
-        self.assertNotIn("checks", inline)
-
-    def test_maximum_size_holder_attestation_converts_and_replays(self):
-        # A valid evidence object at the durable 65536-byte ceiling makes the
-        # emitted bundle larger than that ceiling: it also carries the policy
-        # and field names. Conversion and replay must both still accept it.
-        text = self.file.read_text()
-        marker = "maximum_evidence_bytes = 8192"
-        self.assertIn(marker, text)
-        self.file.write_text(text.replace(marker, "maximum_evidence_bytes = 65536", 1))
-        self.configure_holder_attestation()
-
-        overhead = len(canonical({"statement": ""}))
-        evidence = {"statement": "a" * (MAX_EVIDENCE_BYTES - overhead)}
-        self.assertEqual(len(canonical(evidence)), MAX_EVIDENCE_BYTES)
-
-        item = self.make_item("view-max-attestation", "Maximum attestation",
-                              "Maximum attestation description")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        done = self.store.transition(item, expected_rev=2, status="done", actor="worker",
-                                     evidence=evidence)
-        self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
-        result = self.convert_chain(item)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        views = VIEW.project(self.messages(), SCHEMA)
-        self.assertEqual(len(views), 1)
-        view = views[0]
-        bundle_bytes = view["proof_bundle"].encode("utf-8")
-        self.assertGreater(len(bundle_bytes), MAX_EVIDENCE_BYTES)
-        self.assertLessEqual(len(bundle_bytes), MAX_EVENT_BYTES)
-        self.assertEqual(view["proof"], hashlib.sha256(bundle_bytes).hexdigest())
-        bundle = json.loads(view["proof_bundle"])
-        self.assertEqual(view["proof_bundle"], canonical(bundle).decode("utf-8"))
-        self.assertEqual(bundle["completion_policy"], HOLDER_ATTESTATION)
-        self.assertEqual(bundle["completion_evidence"], evidence)
 
     def test_cli_reads_wait_facts_from_fixture_storage(self):
         baseline = self.make_snapshot("before-change")
@@ -688,6 +417,7 @@ class WorkView(DevelopmentWorkFixture):
                 wait={"kind": "object_resolved",
                       "subject": {"type": "work_item", "id": target}},
                 reason="Wait for target")
+            self.queue_waiter(waiter, {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
             return waiter
 
         pending_target = self.make_item("wait-pending-target", "Pending target",
@@ -700,8 +430,8 @@ class WorkView(DevelopmentWorkFixture):
         self.store.transition(done_target, expected_rev=3, status="done", actor="worker",
                               reason="Finished", snapshot_id=snapshot["id"])
 
-        for item in (pending_waiter, pending_target, done_waiter, done_target):
-            self.convert_chain_in_process(item)
+        self.queue_target(pending_target)
+        self.queue_target(done_target, snapshot)
 
         for waiter, target, expected in (
                 (pending_waiter, pending_target,
@@ -736,8 +466,8 @@ class WorkView(DevelopmentWorkFixture):
         bind_delivery(self.project, target, snapshot["id"])
         self.store.transition(target, expected_rev=3, status="done", actor="worker",
                               reason="Finished", snapshot_id=snapshot["id"])
-        self.convert_chain_in_process(waiter)
-        self.convert_chain_in_process(target)
+        self.queue_waiter(waiter, {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
+        self.queue_target(target, snapshot)
         queue = self.project.kernel_queues
         head_before = queue._stored_head("work")
         waiter_before = self.store.get(waiter)
@@ -778,7 +508,7 @@ class WorkView(DevelopmentWorkFixture):
             "VALUE = 3\n", encoding="utf-8")
         snapshot = self.make_snapshot("code-plan-current")
         self.assertNotEqual(snapshot["code_digest"], baseline)
-        self.convert_chain_in_process(waiter)
+        self.queue_waiter(waiter, wait)
         queue = self.project.kernel_queues
         head_before = queue._stored_head("work")
         waiter_before = self.store.get(waiter)
@@ -818,7 +548,7 @@ class WorkView(DevelopmentWorkFixture):
             "VALUE = 9\n", encoding="utf-8")
         snapshot = self.make_snapshot("code-retire-current")
         self.assertNotEqual(snapshot["code_digest"], baseline)
-        self.convert_chain_in_process(waiter)
+        self.queue_item(waiter, digest=baseline)
 
         args = ("--item", waiter, "--code-change-resolution-plan",
                 "--current-snapshot", snapshot["id"])
@@ -847,8 +577,8 @@ class WorkView(DevelopmentWorkFixture):
         bind_delivery(self.project, target, snapshot["id"])
         self.store.transition(target, expected_rev=3, status="done", actor="worker",
                               reason="Finished", snapshot_id=snapshot["id"])
-        self.convert_chain_in_process(waiter)
-        self.convert_chain_in_process(target)
+        self.queue_waiter(waiter, {"kind": "object_resolved", "subject": {"type": "work_item", "id": target}})
+        self.queue_target(target, snapshot)
 
         liveness = ["--item", waiter, "--object-wait-liveness"]
         planning = ["--item", waiter, "--object-wait-resolution-plan"]
@@ -1784,8 +1514,7 @@ outside_fact_digest = {type = "digest"}
     def test_global_delivery_window_cli_skips_seal_and_reuses_thread(self):
         item = self.make_item("delivery-window", "Converted", "Private description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker", reason="Claimed")
-        converted = self.convert_chain_in_process(item)
-        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.audit_thread(item, "Private description")
 
         def audit(*args):
             result = capture_main(VIEW.main, ["sample", "--global-delivery-audit", *args])
@@ -2074,8 +1803,7 @@ outside_fact_digest = {type = "digest"}
 
         unindexed_item = self.make_item(
             "catalog-summary-unindexed-source", "Unindexed source", "No catalog candidate")
-        converted = self.convert_chain_in_process(unindexed_item)
-        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.queue_item(unindexed_item, blocked=False)
         unindexed_rows = query_queue(
             queue, "work", "role:worker",
             query=item_query(unindexed_item)["query"])["rows"]
@@ -2539,8 +2267,7 @@ outside_fact_digest = {type = "digest"}
         item = self.make_item("thread-audit", "Audited item", "Private event description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
-        converted = self.convert_chain_in_process(item)
-        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.audit_thread(item, "Private event description")
         queue = self.project.kernel_queues
         queue_head = queue._stored_head("work")
 
@@ -2922,8 +2649,7 @@ outside_fact_digest = {type = "digest"}
         self.store.transition(
             item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
             wait={"kind": "code_change"})
-        converted = self.convert_chain_in_process(item)
-        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.queue_item(item)
 
         existing_id, pending_id = "c" * 32, "d" * 32
         existing = queue.append(
@@ -2975,8 +2701,7 @@ outside_fact_digest = {type = "digest"}
             self.store.transition(
                 item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
                 wait={"kind": "code_change"})
-            converted = self.convert_chain_in_process(item)
-            self.assertEqual(converted.returncode, 0, converted.stderr)
+            self.queue_item(item)
             return item
 
         self.make_snapshot("open-result-run")
@@ -3120,8 +2845,7 @@ outside_fact_digest = {type = "digest"}
                 self.store.transition(
                     item_id, expected_rev=2, status="blocked", actor="worker",
                     reason="Waiting", wait={"kind": "code_change"})
-            converted = self.convert_chain_in_process(item_id)
-            self.assertEqual(converted.returncode, 0, converted.stderr)
+            self.queue_item(item_id, blocked=blocked)
             return item_id
 
         def result_for(item_id, request_id, expected_rev, outcome, observed_rev):
@@ -3158,14 +2882,14 @@ outside_fact_digest = {type = "digest"}
         nonblocked_item = item("open-request-nonblocked-control")
         nonblocked_id = "f" * 32
         result_for(nonblocked_item, nonblocked_id, 1, "nonblocked", 1)
+        seed_id = query_queue(queue, "work", "operator", query=item_query(nonblocked_item)["query"])["rows"][0]["id"]
         self.store.transition(nonblocked_item, expected_rev=1, status="doing", actor="worker",
                               reason="Claimed")
         self.make_snapshot("open-request-scope-run")
         self.store.transition(
             nonblocked_item, expected_rev=2, status="blocked", actor="worker",
             reason="Waiting", wait={"kind": "code_change"})
-        converted = self.convert_chain_in_process(nonblocked_item)
-        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.queue_item(nonblocked_item, seed=queue.message(seed_id, "operator"))
         exact = self.view("--open-request-result", nonblocked_id)
         self.assertEqual(exact.returncode, 0, exact.stderr)
         self.assertEqual(json.loads(exact.stdout)["open_request_result"]["result"]["outcome"],
@@ -3228,8 +2952,7 @@ outside_fact_digest = {type = "digest"}
             self.store.transition(
                 item, expected_rev=2, status="blocked", actor="worker", reason="Waiting",
                 wait={"kind": "code_change"})
-            converted = self.convert_chain_in_process(item)
-            self.assertEqual(converted.returncode, 0, converted.stderr)
+            self.queue_item(item)
             return item
 
         self.make_snapshot("open-requests-run")
@@ -3444,7 +3167,7 @@ outside_fact_digest = {type = "digest"}
         previous = []
         for event in events:
             body = event["body"]
-            event["id"] = CONVERTER.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["id"] = work_records.chain_message_id(ITEM_A, body["rev"], body["kind"])
             event["refs"] = previous
             previous = [event["id"]]
         manifest = VIEW.chain_manifest(events)
@@ -3633,17 +3356,17 @@ outside_fact_digest = {type = "digest"}
         stale = []
         for rev, status in ((1, "open"), (2, "doing")):
             snapshot = {**body, "rev": rev, "status": status}
-            identifier = CONVERTER.inventory_id(snapshot, [])
+            identifier = work_records.inventory_id(snapshot, [])
             stale.append(queue.append("work", snapshot, "host", id=identifier, refs=[], now=created))
         current = {**body, "rev": 2, "status": "doing"}
         other = {**body, "item": ITEM_B}
         args = item_query(ITEM_A, limit=1)
-        queue.append("work", other, "host", id=CONVERTER.inventory_id(other, []), now=created)
+        queue.append("work", other, "host", id=work_records.inventory_id(other, []), now=created)
         with patch("mizu.kernel.queue_query.now", return_value=created):
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
-            bridge = CONVERTER.inventory_plan(queue, current)
-            self.assertEqual(bridge["refs"], [entry["id"] for entry in reversed(stale)])
-            queue.append("work", current, "host", id=bridge["id"], refs=bridge["refs"], now=created)
+            refs = [entry["id"] for entry in reversed(stale)]
+            bridge = queue.append("work", current, "host", id=work_records.inventory_id(current, refs),
+                                  refs=refs, now=created)
             self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
             # Superseded stale candidates stay ignored while their live bridge survives.
             queue.remove(stale[0]["id"], "operator", now=created)
@@ -3690,20 +3413,20 @@ outside_fact_digest = {type = "digest"}
 
         seed_body = {"kind": "item", "item": ITEM_A, "rev": 1,
                      "title": "Archival chain", "status": "open"}
-        seed_id = CONVERTER.chain_message_id_v3(ITEM_A, 1, "item")
+        seed_id = work_records.chain_message_id_v3(ITEM_A, 1, "item")
         queue.append("work", seed_body, "host", id=seed_id, refs=[], now=created)
         transition_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
                            "title": "Archival chain", "status": "doing"}
-        transition_id = CONVERTER.chain_message_id_v3(ITEM_A, 2, "transition")
+        transition_id = work_records.chain_message_id_v3(ITEM_A, 2, "transition")
         queue.append("work", transition_body, "host", id=transition_id,
                      refs=[seed_id], now=created)
 
         sealed_seed = {"kind": "item", "item": ITEM_A, "rev": 1,
                        "title": "Sealed chain", "status": "open"}
-        sealed_seed_id = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        sealed_seed_id = work_records.chain_message_id(ITEM_A, 1, "item")
         sealed_transition = {"kind": "transition", "item": ITEM_A, "rev": 2,
                              "title": "Sealed chain", "status": "doing"}
-        sealed_transition_id = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
+        sealed_transition_id = work_records.chain_message_id(ITEM_A, 2, "transition")
         sealed_events = [
             {"id": sealed_seed_id, "body": sealed_seed, "refs": []},
             {"id": sealed_transition_id, "body": sealed_transition,
@@ -3725,24 +3448,19 @@ outside_fact_digest = {type = "digest"}
         for rev, status in ((1, "open"), (2, "doing")):
             body = {"kind": "item", "item": ITEM_A, "rev": rev,
                     "title": f"Independent projection {rev}", "status": status}
-            identifier = CONVERTER.inventory_id(body, [])
+            identifier = work_records.inventory_id(body, [])
             stale.append(queue.append("work", body, "host", id=identifier,
                                       refs=[], now=created))
         other = {"kind": "item", "item": ITEM_B, "rev": 1,
                  "title": "Unrelated", "status": "open"}
-        other_id = CONVERTER.inventory_id(other, [])
+        other_id = work_records.inventory_id(other, [])
         queue.append("work", other, "host", id=other_id, refs=[], now=created)
         current = {"kind": "item", "item": ITEM_A, "rev": 3,
                    "title": "Current projection", "status": "open"}
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            bridge = CONVERTER.inventory_plan(queue, current)
-        expected_refs = {seed_id, transition_id, sealed_seed_id, sealed_transition_id,
-                         seal_id, *(entry["id"] for entry in stale)}
-        self.assertEqual(set(bridge["refs"]), expected_refs)
-        queue.append("work", bridge["body"], "host", id=bridge["id"],
-                     refs=bridge["refs"], now=created)
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            self.assertEqual(CONVERTER.inventory_plan(queue, current), bridge)
+        refs = [entry["id"] for entry in reversed(stale)] + [
+            seal_id, sealed_transition_id, sealed_seed_id, transition_id, seed_id]
+        bridge = queue.append("work", current, "host", id=work_records.inventory_id(current, refs),
+                              refs=refs, now=created)
         args = item_query(ITEM_A, limit=1)
         other_args = item_query(ITEM_B, limit=1)
         with patch("mizu.kernel.queue_query.now", return_value=created):
@@ -3798,75 +3516,6 @@ outside_fact_digest = {type = "digest"}
         retired_ids = {bridge["id"], seed_id, transition_id, sealed_seed_id,
                        sealed_transition_id, seal_id, *(entry["id"] for entry in stale)}
         self.assertTrue(all(queue._id_pointer(identifier) is None for identifier in retired_ids))
-
-    def test_preexisting_v2_projection_gets_a_bridge_before_retirement(self):
-        queue = self.project.kernel_queues
-        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=1)
-        ctx = self.context("worker")
-        item = "wi_" + "c" * 32
-        created = "2035-02-01T00:00:00+00:00"
-        removed = "2035-02-01T00:00:01+00:00"
-        aged = "2035-02-03T00:00:00+00:00"
-        retired = "2035-02-05T00:00:00+00:00"
-        final = "2035-02-08T00:00:00+00:00"
-
-        older = {"kind": "item", "item": item, "rev": 1,
-                 "title": "Older source view", "status": "open"}
-        older_id = CONVERTER.chain_message_id(item, 1, "item")
-        queue.append("work", older, "host", id=older_id, refs=[], now=created)
-        current = {"kind": "item", "item": item, "rev": 2,
-                   "title": "Existing v2 projection", "status": "doing"}
-        old_id = CONVERTER.inventory_id(current, [])
-        old = queue.append("work", current, "host", id=old_id, refs=[], now=created)
-        self.assertEqual(old["refs"], [])
-        self.assertNotIn(older_id, old["refs"])
-        other = {"kind": "item", "item": ITEM_B, "rev": 1,
-                 "title": "Unrelated", "status": "open"}
-        other_id = CONVERTER.inventory_id(other, [])
-        queue.append("work", other, "host", id=other_id, refs=[], now=created)
-
-        args = item_query(item, limit=1)
-        other_args = item_query(ITEM_B, limit=1)
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
-                             [current])
-            bridge = CONVERTER.inventory_plan(queue, current)
-        self.assertNotEqual(bridge["id"], old_id)
-        self.assertEqual(set(bridge["refs"]), {old_id, older_id})
-        queue.append("work", bridge["body"], "host", id=bridge["id"],
-                     refs=bridge["refs"], now=created)
-
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            queue.remove(old_id, "operator", now=removed)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
-                             [current])
-            queue.remove(older_id, "operator", now=removed)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), item, SCHEMA),
-                             [current])
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-
-        with patch("mizu.kernel.queue_query.now", return_value=aged):
-            pages = query_pages(ctx, args)
-            self.assertEqual(VIEW.project_query_pages(pages, item, SCHEMA), [current])
-            visible_tombstones = {row["id"] for _, page in pages for row in page["rows"]
-                                  if row["removed"] is True}
-            self.assertTrue({old_id, older_id} <= visible_tombstones)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-
-        queue.remove(bridge["id"], "operator", now=retired)
-        with patch("mizu.kernel.queue_query.now", return_value=final):
-            for _ in range(8):
-                pages = query_pages(ctx, args)
-                if not any(page["rows"] for _, page in pages):
-                    break
-            self.assertFalse(any(page["rows"] for _, page in pages))
-            self.assertEqual(VIEW.project_query_pages(pages, item, SCHEMA), [])
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-        self.assertTrue(all(queue._id_pointer(identifier) is None
-                            for identifier in (bridge["id"], old_id, older_id)))
 
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
@@ -3956,7 +3605,7 @@ outside_fact_digest = {type = "digest"}
         previous = None
         for event in events:
             body = event["body"]
-            event["id"] = CONVERTER.chain_message_id(ITEM_A, body["rev"], body["kind"])
+            event["id"] = work_records.chain_message_id(ITEM_A, body["rev"], body["kind"])
             event["refs"] = [] if previous is None else [previous]
             previous = event["id"]
         marker = {"challenged_rev": 2, "challenger": "reviewer",
@@ -4351,11 +4000,11 @@ outside_fact_digest = {type = "digest"}
 
     def test_projection_prefers_sealed_v2_chain_and_checks_direct_predecessor_refs(self):
         stale = row("item", ITEM_A, 1, 1, body="old projection")
-        stale["id"] = CONVERTER.inventory_id(stale["body"], stale["refs"])
+        stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
         seed = row("item", ITEM_A, 1, 2, body="full description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
-        transition["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
+        transition["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
         transition["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, transition])
         seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
@@ -4377,9 +4026,9 @@ outside_fact_digest = {type = "digest"}
 
     def test_linked_live_transition_and_wait_extend_a_sealed_v2_chain(self):
         seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
+        converted["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
         converted["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, converted])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4403,9 +4052,9 @@ outside_fact_digest = {type = "digest"}
 
     def test_live_forks_and_bad_predecessors_fail_closed(self):
         seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
+        converted["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
         converted["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, converted])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4438,9 +4087,9 @@ outside_fact_digest = {type = "digest"}
 
     def test_incomplete_later_generation_keeps_the_last_sealed_v2_view(self):
         seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         transition = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        transition["id"] = CONVERTER.chain_message_id(ITEM_A, 2, "transition")
+        transition["id"] = work_records.chain_message_id(ITEM_A, 2, "transition")
         transition["refs"] = [seed["id"]]
         manifest = VIEW.chain_manifest([seed, transition])
         seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
@@ -4450,7 +4099,7 @@ outside_fact_digest = {type = "digest"}
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [transition["id"]], "queue": "work"}
         partial = row("transition", ITEM_A, 3, 4, status="blocked", body="description")
-        partial["id"] = CONVERTER.chain_message_id(ITEM_A, 3, "transition")
+        partial["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
         partial["refs"] = [transition["id"]]
 
         state = VIEW.project([seed, transition, seal, partial], SCHEMA)
@@ -4458,15 +4107,14 @@ outside_fact_digest = {type = "digest"}
 
     def test_unsealed_v2_prefix_without_older_view_fails_closed(self):
         seed = row("item", ITEM_A, 1, 1, body="partial")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         with self.assertRaisesRegex(VIEW.ConversionError, "no complete seal"):
             VIEW.project([seed], SCHEMA)
 
     def test_projection_is_deterministic_without_delivery_or_work_state_changes(self):
         item = self.make_item("view-again", "Again", "Again description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
-        result = self.convert_chain(item)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.audit_thread(item, "Again description")
         queue = self.project.kernel_queues
         head = queue._stored_head("work")
         deliveries_before = [queue.delivered("work", seq, "operator")
@@ -4518,7 +4166,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_retired_v1_ids_raise_named_error_and_are_never_ranked(self):
         current = row("item", ITEM_A, 2, 2, author="host", status="doing")
-        current["id"] = CONVERTER.inventory_id(current["body"], [])
+        current["id"] = work_records.inventory_id(current["body"], [])
         for tag, field in (("work-item-chain-conversion-v1", "item"),
                            ("work-item-conversion-v1", "open")):
             raw = json.dumps([tag, ITEM_A, 1, field], separators=(",", ":")).encode()
@@ -4530,20 +4178,20 @@ class ReplayRules(unittest.TestCase):
                     VIEW.project([retired, current], SCHEMA)
 
     def test_seal_binds_the_v5_creation_timestamp_and_older_chains_still_replay(self):
-        for version, identifier in ((2, CONVERTER.chain_message_id),
-                                    (3, CONVERTER.chain_message_id_v3),
-                                    (4, CONVERTER.chain_message_id_v4),
-                                    (5, CONVERTER.chain_message_id_v5)):
+        for version, identifier in ((2, work_records.chain_message_id),
+                                    (3, work_records.chain_message_id_v3),
+                                    (4, work_records.chain_message_id_v4),
+                                    (5, work_records.chain_message_id_v5)):
             with self.subTest(version=version):
                 seed = row("item", ITEM_A, 1, 1, author="host")
                 seed.update(id=identifier(ITEM_A, 1, "item"), at=event_time(3))
                 if version == 5:
                     seed["body"]["created_at"] = event_time(1)
-                manifest = CONVERTER.chain_manifest([seed])
+                manifest = work_records.chain_manifest([seed])
                 seal = row("transition", ITEM_A, 1, 2, author="host", refs=[seed["id"]],
-                           reason=CONVERTER.CHAIN_SEAL_REASON,
+                           reason=work_records.CHAIN_SEAL_REASON,
                            body=canonical(manifest).decode().rstrip("\n"))
-                seal["id"] = CONVERTER.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
+                seal["id"] = work_records.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
                 events = [seed, seal]
                 self.assertEqual(VIEW.project(events, SCHEMA), [seed["body"]])
                 if version == 5:
@@ -4597,7 +4245,7 @@ class ReplayRules(unittest.TestCase):
         # Archive conversion is a projection, not a live action; keep its holder.
         inventory = row("item", ITEM_B, 3, 1, author="host", status="doing",
                         holder="role:reviewer")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
 
     def test_live_wait_resolution_is_bound_and_preserves_its_holder(self):
@@ -4886,7 +4534,7 @@ class ReplayRules(unittest.TestCase):
         waiter = resolution_thread(wait, proof, seq=4)
         self.assertEqual(VIEW.project(target + waiter, SCHEMA)[0]["wait_resolution"]["evidence"], proof)
         inventory = row("item", ITEM_B, 2, 1, author="host", status="dropped")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         for targets in ([], target[:1]):
             with self.subTest(targets=targets), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
                 VIEW.project(targets + waiter, SCHEMA)
@@ -4915,7 +4563,7 @@ class ReplayRules(unittest.TestCase):
                                  row("transition", ITEM_B, 2, 2, status="done"),
                                  row("completion", ITEM_B, 2, 3, status="done", **proof_fields({}))])
         stale = row("item", ITEM_B, 1, 5, author="host", status="open")
-        stale["id"] = CONVERTER.inventory_id(stale["body"], stale["refs"])
+        stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
         target = [*sealed, stale]
         projection = VIEW.project(target, SCHEMA)[0]
         self.assertEqual((projection["rev"], projection["status"]), (2, "done"))
@@ -5136,7 +4784,7 @@ class ReplayRules(unittest.TestCase):
             ]
             previous = None
             for event in events:
-                event["id"] = CONVERTER.chain_message_id(
+                event["id"] = work_records.chain_message_id(
                     ITEM_A, event["body"]["rev"], event["body"]["kind"])
                 event["refs"] = [] if previous is None else [previous]
                 previous = event["id"]
@@ -5222,7 +4870,7 @@ class ReplayRules(unittest.TestCase):
 
         # A partial inventory projection is not a lifecycle seed and has no wait event.
         inventory = row("item", ITEM_A, 3, 1, status="blocked")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         inventory_view = VIEW.project([inventory], SCHEMA)[0]
         self.assertEqual(inventory_view["status"], "blocked")
         self.assertNotIn("wait", inventory_view)
@@ -5247,10 +4895,10 @@ class ReplayRules(unittest.TestCase):
 
     def test_invalid_sealed_lifecycle_is_not_masked_by_inventory(self):
         seed = row("item", ITEM_A, 1, 1, body="description")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         gap = row("transition", ITEM_A, 3, 2, status="blocked", body="gap",
                   refs=[seed["id"]])
-        gap["id"] = CONVERTER.chain_message_id(ITEM_A, 3, "transition")
+        gap["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
         manifest = VIEW.chain_manifest([seed, gap])
         seal = {"seq": 3,
                 "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
@@ -5259,7 +4907,7 @@ class ReplayRules(unittest.TestCase):
                          "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
                 "refs": [gap["id"]], "queue": "work"}
         inventory = row("item", ITEM_A, 4, 4, status="doing", body="usable snapshot")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
 
         with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
             VIEW.project([seed, gap, seal, inventory], SCHEMA)
@@ -5267,32 +4915,32 @@ class ReplayRules(unittest.TestCase):
     def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
         for refs in (["g" * 32], ["a" * 32, "a" * 32]):
             seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="host")
-            seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+            seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
             with self.subTest(refs=refs), self.assertRaisesRegex(
                     VIEW.ConversionError, "smoke_refs"):
                 VIEW.project([seed], SCHEMA)
 
         misplaced = row("completion", ITEM_B, 1, 1, status="dropped",
                         smoke_refs=["b" * 32], author="host")
-        misplaced["id"] = CONVERTER.chain_message_id(ITEM_B, 1, "completion")
+        misplaced["id"] = work_records.chain_message_id(ITEM_B, 1, "completion")
         with self.assertRaisesRegex(VIEW.ConversionError, "only valid on item or transition"):
             VIEW.project([misplaced], SCHEMA)
 
         seed = row("item", ITEM_A, 1, 1, status="blocked", author="host")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
         wait_payload = json.dumps(
             {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
              "smoke_refs": ["g" * 32]}, sort_keys=True, separators=(",", ":"))
         wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_payload,
                    refs=[seed["id"]], author="host")
-        wait["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "wait")
-        manifest = CONVERTER.chain_manifest([seed, wait])
+        wait["id"] = work_records.chain_message_id(ITEM_A, 1, "wait")
+        manifest = work_records.chain_manifest([seed, wait])
         last = wait["body"]
         seal_body = {"kind": "transition", "item": ITEM_A, "rev": 1,
                      "title": last["title"], "status": "blocked",
-                     "reason": CONVERTER.CHAIN_SEAL_REASON,
+                     "reason": work_records.CHAIN_SEAL_REASON,
                      "body": canonical(manifest).decode("utf-8").rstrip("\n")}
-        seal = {"queue": "work", "seq": 3, "id": CONVERTER.chain_seal_id(
+        seal = {"queue": "work", "seq": 3, "id": work_records.chain_seal_id(
                     ITEM_A, manifest["count"], manifest["digest"]),
                 "author": "host", "body": seal_body, "refs": [manifest["last"]]}
         with self.assertRaisesRegex(VIEW.ConversionError, "wait smoke_refs"):
@@ -5301,14 +4949,14 @@ class ReplayRules(unittest.TestCase):
     def test_replay_ranks_complete_heads_by_revision_then_source(self):
         def inventory(seq, rev, status, body):
             item = row("item", ITEM_A, rev, seq, status=status, body=body)
-            item["id"] = CONVERTER.inventory_id(item["body"], item["refs"])
+            item["id"] = work_records.inventory_id(item["body"], item["refs"])
             return item
 
         sealed = sealed_archive([row("item", ITEM_A, 1, 1, body="sealed"),
                                  row("transition", ITEM_A, 2, 2, status="doing", body="sealed")])
         extension = row("transition", ITEM_A, 3, 5, status="blocked", body="partial",
                         refs=[sealed[-2]["id"]])
-        extension["id"] = CONVERTER.chain_message_id(ITEM_A, 3, "transition")
+        extension["id"] = work_records.chain_message_id(ITEM_A, 3, "transition")
 
         def check(messages, expected):
             head, = VIEW.project(messages, SCHEMA)
@@ -5327,7 +4975,7 @@ class ReplayRules(unittest.TestCase):
     def test_inventory_v2_requires_exact_body_and_ordered_refs(self):
         inventory = row("item", ITEM_A, 3, 1, status="blocked", author="host",
                         refs=["a" * 32, "b" * 32])
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA), [inventory["body"]])
         for changed in ({"refs": inventory["refs"][::-1]}, {"refs": []},
                         {"body": {**inventory["body"], "title": "other"}}, {"author": "role:worker"}):
@@ -5336,7 +4984,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_noninitial_inventory_is_a_complete_current_view(self):
         inventory = row("item", ITEM_A, 3, 1, status="blocked", body="current view")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
 
         state = VIEW.project([inventory], SCHEMA)
 
@@ -5413,14 +5061,14 @@ class ReplayRules(unittest.TestCase):
                                        dropped_receipt], SCHEMA)[0]["status"], "dropped")
 
         inventory = row("item", ITEM_B, 4, 4, status="done")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["status"], "done")
 
     def test_noninitial_inventory_survives_an_unsealed_v2_seed(self):
         inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], inventory["refs"])
+        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         seed = row("item", ITEM_A, 1, 2, body="partial conversion")
-        seed["id"] = CONVERTER.chain_message_id(ITEM_A, 1, "item")
+        seed["id"] = work_records.chain_message_id(ITEM_A, 1, "item")
 
         state = VIEW.project([inventory, seed], SCHEMA)
 
@@ -5609,6 +5257,21 @@ class ReplayRules(unittest.TestCase):
         events[-1]["body"].update(proof_fields({"completion_policy": "unknown_v1"}))
         with self.assertRaisesRegex(VIEW.ConversionError, "unknown completion contract"):
             VIEW.project(sealed_archive(events), SCHEMA)
+
+    def test_inline_terminal_proofs_match_split_archive_and_refuse_duplicate_completion(self):
+        for bundle in ({"completion_policy": HOLDER_ATTESTATION,
+                        "completion_evidence": {"statement": "Reviewed", "note": "日本語"}},
+                       {"completion_policy": VERIFIED_SNAPSHOT, "verification": {"archived": True}}):
+            with self.subTest(policy=bundle["completion_policy"]):
+                proof = proof_fields(bundle)
+                seed = row("item", ITEM_A, 1, 1)
+                transition = row("transition", ITEM_A, 2, 2, status="done")
+                receipt = row("completion", ITEM_A, 2, 3, status="done", **proof)
+                split = VIEW.project(sealed_archive([seed, transition, receipt]), SCHEMA)
+                inline = row("transition", ITEM_A, 2, 2, status="done", **proof)
+                self.assertEqual(VIEW.project(sealed_archive([seed, inline]), SCHEMA), split)
+                with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
+                    VIEW.project(sealed_archive([seed, inline, receipt]), SCHEMA)
 
     def test_replay_refuses_a_lone_surrogate_proof_bundle(self):
         seed = row("item", ITEM_A, 1, 1)
@@ -5836,14 +5499,14 @@ class ContinuationRules(unittest.TestCase):
     def test_endpoint_from_conversion_requires_its_seal(self):
         events = self.source()
         inventory = row("item", ITEM_B, 1, 4, author="host")
-        inventory["id"] = CONVERTER.inventory_id(inventory["body"], [])
+        inventory["id"] = work_records.inventory_id(inventory["body"], [])
         converted = row("item", ITEM_B, 1, 5, author="host")
-        converted["id"] = CONVERTER.chain_message_id(ITEM_B, 1, "item")
+        converted["id"] = work_records.chain_message_id(ITEM_B, 1, "item")
         material = [{k: converted[k] for k in ("id", "body", "refs")}]
-        manifest = CONVERTER.chain_manifest(material)
+        manifest = work_records.chain_manifest(material)
         seal = row("transition", ITEM_B, 1, 6, author="host", refs=[converted["id"]],
                    reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
-        seal["id"] = CONVERTER.chain_seal_id(ITEM_B, manifest["count"], manifest["digest"])
+        seal["id"] = work_records.chain_seal_id(ITEM_B, manifest["count"], manifest["digest"])
         query = lambda _: self.page(self.edge(events[1], converted))
         with self.assertRaisesRegex(VIEW.ConversionError, "target event has no validated"):
             VIEW.project([*events, inventory, converted], SCHEMA, queue_query=query)
@@ -6133,11 +5796,11 @@ class ContinuationRules(unittest.TestCase):
 class LifecycleCompanionRecovery(unittest.TestCase):
     def test_lifecycle_companions_recover_after_partial_publication(self):
         seed_id, blocked_id, wait_id, transition_id, completion_id = (
-            CONVERTER.chain_message_id(ITEM_A, 1, "item"),
-            CONVERTER.chain_message_id(ITEM_A, 2, "transition"),
-            CONVERTER.chain_message_id(ITEM_A, 2, "wait"),
-            CONVERTER.chain_message_id(ITEM_A, 3, "transition"),
-            CONVERTER.chain_message_id(ITEM_A, 3, "completion"))
+            work_records.chain_message_id(ITEM_A, 1, "item"),
+            work_records.chain_message_id(ITEM_A, 2, "transition"),
+            work_records.chain_message_id(ITEM_A, 2, "wait"),
+            work_records.chain_message_id(ITEM_A, 3, "transition"),
+            work_records.chain_message_id(ITEM_A, 3, "completion"))
         seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
                 "status": "open", "body": "Description", "scope": "Accepted scope"}
         blocked = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",

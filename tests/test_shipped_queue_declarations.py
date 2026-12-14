@@ -351,7 +351,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
             encoding="utf-8").split())
         self.assertIn("shipped `work` declaration uses `retain_days = 0`", migration)
         self.assertIn("only host/operator explicit removal is granted before cutover", migration)
-        self.assertIn("only when no conversion proof or cutover depends on those messages", migration)
+        self.assertIn("only when no retained proof or cutover depends on those messages", migration)
 
     def test_policy_and_docs_describe_the_thread_model(self):
         policy = (ROOT / "policies/shared.md").read_text(encoding="utf-8")
@@ -384,7 +384,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                         flat,
                     )
                     self.assertIn(
-                        "the example converter and replay gate prepare and verify queue data but do not switch runtime authority",
+                        "the example queue reader and writer do not switch runtime authority",
                         flat,
                     )
 

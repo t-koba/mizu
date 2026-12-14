@@ -1,7 +1,7 @@
 """Plan one exact worker-authored scope revision without queue I/O."""
 from __future__ import annotations
 
-from convert_work import (RESERVED_TRANSITION_REASONS, ConversionError,
+from work_records import (RESERVED_TRANSITION_REASONS, ConversionError,
                           ITEM_ID, MAX_REVISIONS, MESSAGE_ID, scope_field, text_field)
 from work_transitions import WORKER, transition_body
 

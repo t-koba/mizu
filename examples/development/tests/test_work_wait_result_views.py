@@ -14,7 +14,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_wait_result_views import observe_wait_results
     from work_wait_results import ACK_QUEUE, QUEUE, build_result
-    from convert_work import ConversionError
+    from work_records import ConversionError
     from mizu.fs import canonical, digest
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue

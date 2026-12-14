@@ -109,19 +109,19 @@ class WaitResultShape(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 validate_result(altered, wait_event(), holder=WORKER)
 
-    def test_revision_ceiling_matches_convert_work(self):
+    def test_revision_ceiling_matches_work_records(self):
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-            import convert_work
+            import work_records
             from work_wait_results import MAX_REVISIONS as RESULT_MAX
-        self.assertEqual(convert_work.MAX_REVISIONS, 256)
-        self.assertEqual(RESULT_MAX, convert_work.MAX_REVISIONS)
-        event = wait_event(rev=convert_work.MAX_REVISIONS)
+        self.assertEqual(work_records.MAX_REVISIONS, 256)
+        self.assertEqual(RESULT_MAX, work_records.MAX_REVISIONS)
+        event = wait_event(rev=work_records.MAX_REVISIONS)
         result = build(event=event)
-        self.assertEqual(result["body"]["wait_rev"], convert_work.MAX_REVISIONS)
+        self.assertEqual(result["body"]["wait_rev"], work_records.MAX_REVISIONS)
         self.assertEqual(validate_result(envelope(result), event, holder=WORKER),
                          {"publication_id": PUBLICATION})
         with self.assertRaises(ValueError):
-            build(event=wait_event(rev=convert_work.MAX_REVISIONS + 1))
+            build(event=wait_event(rev=work_records.MAX_REVISIONS + 1))
 
     def test_bounds_and_types(self):
         for rev in (0, 257, True, "1"):

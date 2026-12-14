@@ -1,7 +1,7 @@
 """Shared archival fixtures for Stage-3 work resolution tests."""
 import json
 
-import convert_work
+import work_records
 import work_view
 from mizu.fs import canonical
 
@@ -15,19 +15,23 @@ def append_archival_waiter(store, item, wait, *, holder, sealed=True):
         {"kind": "wait", "item": item, "rev": 2, "status": "blocked",
          "title": "Example", "body": json.dumps(wait)},
     ]
+    rows = archive_rows(bodies)
+    for event in rows if sealed else rows[:-1]:
+        store.append("work", actor="host", **event)
+    return rows[-2]["id"]
+
+
+def archive_rows(bodies, *, identity=work_records.chain_message_id, native_digest=None):
+    """Link already declared queue bodies and seal the last event."""
     events = []
     for body in bodies:
-        refs = [] if not events else [events[-1]["id"]]
-        event_id = convert_work.chain_message_id(item, body["rev"], body["kind"])
-        store.append("work", body, "host", refs=refs, id=event_id)
-        events.append({"id": event_id, "body": body, "refs": refs})
-
-    if not sealed:
-        return events[-1]["id"]
-    manifest = work_view.chain_manifest(events)
-    seal_id = work_view.chain_seal_id(item, manifest["count"], manifest["digest"])
-    seal = {"kind": "transition", "item": item, "rev": 2, "title": "Example",
-            "status": "blocked", "reason": work_view.CHAIN_SEAL_REASON,
-            "body": canonical(manifest).decode("utf-8").rstrip("\n")}
-    store.append("work", seal, "host", refs=[events[-1]["id"]], id=seal_id)
-    return events[-1]["id"]
+        refs = [events[-1]["id"]] if events else []
+        event_id = identity(body["item"], body["rev"], body["kind"])
+        events.append(dict(id=event_id, body=body, refs=refs))
+    manifest = work_view.chain_manifest(events, native_digest=native_digest)
+    last = bodies[-1]
+    seal_id = work_view.chain_seal_id(last["item"], manifest["count"], manifest["digest"])
+    seal = {name: last[name] for name in ("item", "title", "rev", "status")}
+    seal.update(kind="transition", reason=work_view.CHAIN_SEAL_REASON,
+                body=canonical(manifest).decode().rstrip())
+    return [*events, dict(id=seal_id, body=seal, refs=[manifest["last"]])]

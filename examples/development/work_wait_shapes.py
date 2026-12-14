@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from convert_work import (ConversionError, DIGEST, MAX_WAIT_BYTES, canonical,
+from work_records import (ConversionError, DIGEST, MAX_WAIT_BYTES, canonical,
                           smoke_refs_field)
 
 

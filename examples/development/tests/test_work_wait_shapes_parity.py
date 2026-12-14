@@ -9,7 +9,7 @@ from mizu_development import waits
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from convert_work import ConversionError, canonical
+    from work_records import ConversionError, canonical
     from work_wait_shapes import (
         validate_code_change_wait,
         validate_outside_fact_wait,

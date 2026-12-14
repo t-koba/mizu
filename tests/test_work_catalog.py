@@ -22,7 +22,7 @@ with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
     import work_ready
     import work_wait_results
-    from convert_work import DIGEST, canonical, inventory_id
+    from work_records import DIGEST, canonical, inventory_id
     from work_lineage import edge_id
 
 
@@ -50,7 +50,7 @@ def _write_all(test, writes):
 
 
 class SharedDigestValidator(unittest.TestCase):
-    def test_work_helpers_reuse_conversion_digest_format(self):
+    def test_work_helpers_reuse_record_digest_format(self):
         self.assertIs(catalog._DIGEST_RE, DIGEST)
         self.assertIs(work_ready._DIGEST, DIGEST)
         self.assertIs(work_wait_results._DIGEST, DIGEST)

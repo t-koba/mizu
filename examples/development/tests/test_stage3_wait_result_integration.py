@@ -9,9 +9,9 @@ from unittest.mock import Mock, PropertyMock, patch
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
+    from examples.development.tests.work_resolution_fixtures import archive_rows
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
-    from examples.development.convert_work import chain_plan
     from examples.development.work_catalog import (
         QUEUE as CATALOG_QUEUE, catalog_id, existing_candidate_write,
     )
@@ -1173,9 +1173,13 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 "checks": [{"check": "unrequested", "sha": SHA, "state": "success",
                             "run": "run-unrequested"}, *reversed(checks)]}
 
-    def _converted_thread_and_candidate(self, item):
-        project, messages = chain_plan(self.project.root, item["id"], self.schema)
-        self.assertEqual(project, "sample")
+    def _sealed_thread_and_candidate(self, item):
+        state = dict(item=item["id"], title=item["title"])
+        messages = archive_rows([
+            dict(state, kind="item", rev=1, status="open"),
+            dict(state, kind="transition", rev=2, status="blocked", holder=WORKER),
+            dict(state, kind="wait", rev=2, status="blocked", body=canonical(item["wait"]).decode()),
+        ])
         for message in messages:
             self.queues.append("work", message["body"], "host",
                                refs=message.get("refs", []), id=message["id"])
@@ -1200,7 +1204,7 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
                 self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker",
                                       wait=wait_input)
                 item = self.store.get(item_id)
-                thread = self._converted_thread_and_candidate(item)
+                thread = self._sealed_thread_and_candidate(item)
                 event = thread["events"][-1][0]
                 facts = self._facts(kind, item["wait"])
                 seen = []
@@ -1248,7 +1252,7 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
         item_id = seed["record"]["work_item"]["id"]
         self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker", wait=wait_input)
         item = self.store.get(item_id)
-        thread = self._converted_thread_and_candidate(item)
+        thread = self._sealed_thread_and_candidate(item)
         event = thread["events"][-1][0]
         facts = self._facts("ci", item["wait"])
 
@@ -1297,7 +1301,7 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
         item_id = seed["record"]["work_item"]["id"]
         self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker", wait=wait_input)
         item = self.store.get(item_id)
-        thread = self._converted_thread_and_candidate(item)
+        thread = self._sealed_thread_and_candidate(item)
         event = thread["events"][-1][0]
         facts = self._facts("ci", item["wait"])
         observed = []

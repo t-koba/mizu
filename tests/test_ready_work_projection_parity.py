@@ -1,8 +1,6 @@
 """Bounded pre-cutover characterization of store and queue-projection ready selectors."""
 import copy
 import hashlib
-import os
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -13,7 +11,6 @@ from support import DevelopmentWorkFixture, Fixture, bind_delivery, retired_stor
 from mizu.kernel.queue_query import query_queue
 
 DEVELOPMENT = Path(__file__).resolve().parents[1] / "examples" / "development"
-CONVERT = DEVELOPMENT / "convert_work.py"
 SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))[
     "queues"]["work"]["schema"]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
@@ -225,6 +222,9 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
                               wait={"kind": "object_resolved",
                                     "subject": {"type": "work_item",
                                                 "id": target["id"]}})
+        self.queue_waiter(waiter["id"], {"kind": "object_resolved",
+                                         "subject": {"type": "work_item", "id": target["id"]}},
+                          title=key, created_at=waiter["created_at"])
         return self.store.get(waiter["id"])
 
     def make_snapshot(self, run):
@@ -236,16 +236,6 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
             summary="Snapshot", verification=verification)
         self.project.snapshots.publish(snapshot)
         return snapshot
-
-    def convert(self, item):
-        variables = dict(os.environ)
-        variables["MIZU_CONFIG"] = str(self.file)
-        variables["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src") + \
-            os.pathsep + variables.get("PYTHONPATH", "")
-        result = subprocess.run(
-            [sys.executable, str(CONVERT), "--project-root", str(self.project.root),
-             "--item", item], capture_output=True, text=True, env=variables)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def catalog(self, *items):
         return {"item_filter": None, "coverage_incomplete": False,
@@ -273,8 +263,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
     def test_open_object_target_keeps_waiter_pending_like_store(self):
         target = self.add_item("object-pending-target")
         waiter = self.add_waiter("object-pending-waiter", target)
-        self.convert(waiter["id"])
-        self.convert(target["id"])
+        self.queue_target(target["id"])
         stored, projected = self.compare(self.catalog(waiter, target))
 
         selected = [(target["id"], "open")]
@@ -299,8 +288,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
         self.store.transition(target["id"], expected_rev=3, status="done",
                               actor=ROLE, reason="Finished",
                               snapshot_id=snapshot["id"])
-        self.convert(waiter["id"])
-        self.convert(target["id"])
+        self.queue_target(target["id"], snapshot)
         catalog = self.catalog(waiter)
         queue = self.project.kernel_queues
 
@@ -333,8 +321,7 @@ class ObjectReadyProjectionParityTests(DevelopmentWorkFixture):
         self.store.transition(target["id"], expected_rev=3, status="done",
                               actor=ROLE, reason="Finished",
                               snapshot_id=snapshot["id"])
-        self.convert(waiter["id"])
-        self.convert(target["id"])
+        self.queue_target(target["id"], snapshot)
         stored, projected = self.compare(self.catalog(waiter))
 
         selected = [(waiter["id"], "blocked")]

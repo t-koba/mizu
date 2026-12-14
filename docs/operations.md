@@ -474,7 +474,7 @@ legacy resolution sidecars externally before installation.
 
 ### Work-history queue (current-only)
 
-`queues/work_history` is authoritative, not the stage-3 `work` projection.
+`queues/work_history` is authoritative, not the `work` queue projection.
 Pause and back up data and configuration with the previous release, stop all
 writers and finish any interrupted upgrade with that release. Translate old
 history **externally before installation**, including old records already in
@@ -568,29 +568,6 @@ Old snapshot delivery fields are historical evidence, not live wake state.
 Use `--resolutions --report` instead to inspect without consuming, even after
 restart; add `--item ID` for one chain.
 
-### Queue conversion
-
-Converting current work items into `work` queue messages is an operator-run
-userland example procedure, `examples/development/convert_work.py`, not a
-product command. It never writes the dedicated work-item store, adds no runtime
-dual-write and changes no runtime authority: that store stays authoritative
-until cutover. `MIZU_CONFIG` selects a non-default private config; `--dry-run`
-prints planned messages without appending. The product itself ships no
-migration command.
-
-Inventory mode pages through all open and closed work items via the public CLI and
-appends `item` messages with deterministic ids:
-
-```sh
-python3 examples/development/convert_work.py PROJECT [--limit N] [--closed N] [--dry-run]
-```
-
-`--limit` (default 25) and `--closed` (default 10) select page sizes from 1
-to 100, not inventory caps. Keep the source quiesced; these cursors page a
-live view, not a snapshot. The inventory exposes bounded previews rather
-than full text, so this result is a projection, not a lossless conversion
-and not sufficient on its own for a cutover.
-
 For manual inspection, `mizu work-items PROJECT` still shows a newest-first
 closed summary, with `--closed 0` available for a count only. To page the
 closed inventory, start with `--closed-cursor ""` and a positive `--closed`
@@ -599,82 +576,67 @@ size. The first page echoes `cursor: null`; pass `closed.next_cursor` as
 then newest update, then ID. Open inventory uses its independent `--cursor`.
 Both inventories and the event-delivery summary remain read-only.
 
-Chain mode converts one item's whole stored revision chain instead:
+### Work queue record shapes
 
-```sh
-python3 examples/development/convert_work.py \
-    --project-root DIR --item wi_<32hex> [--dry-run]
-```
+`examples/development/work_writer.py` appends directly to the example `work`
+queue; `work_view.py` replays it. They share record identities, bounds and
+schema validation in `work_records.py`. There is no native-to-queue import.
+The dedicated `work_history` ledger remains authoritative.
 
-`DIR` is the managed project root (`data/projects/<name>` under the selected
-config); its directory name is the project name used for the public queue CLI.
-The procedure reads the chain from `work_history`, not the legacy archive.
-It emits one
-declared message per event: the creation becomes `kind=item`, every numbered
-revision `kind=transition`, every record carrying a wait also `kind=wait` (the
-full wait object is the declared `body` string), every done or dropped revision
-`kind=completion`, and a valid retirement sidecar one more `kind=completion` at
-its bound revision. Fields with a declared counterpart in
-`examples/development/queues.toml` (`[queues.work.schema]`) are carried in
-full, including description, scope, reason, checks, holder and snapshot. The
-item message also carries `origin` as canonical JSON, so a string message id and
-a legacy structured reference both decode exactly. A field absent from a source
-record is omitted, never guessed. Store bookkeeping without a declared field
-(timestamps and actor) is not renamed or dropped from the store; a completion
-carries a canonical `proof` digest of its verified completion-evidence subset,
-not the proof objects themselves. Every body is validated against the declaration before the
-first append.
+A live `item` seed at revision 1 carries the title and optional description
+(`body`), scope, origin and smoke references. Updates are `transition` events.
+A live block carries its wait inline; a doing wait uses a same-revision `wait`
+overlay. Live done transitions carry a proof and canonical `proof_bundle`;
+a live drop requires a reason, not a proof. Retained archives can have separate
+wait and completion events. Each event references its predecessor. Queue
+delivery bindings use the exact queue object
+`{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
 
-**Conversion identities.** Use the first 32 lowercase hex digits of SHA-256
-of the indicated JSON array. Compact JSON uses UTF-8, no ASCII escaping of
-non-ASCII characters, separators `,` and `:` without spaces, and **no trailing
-newline**. Canonical JSON uses the same encoding with sorted object keys,
-finite numbers only and **one final LF byte included in the hash**.
-`item` is the `wi_<32hex>` string, `rev` the integer revision, `status` the
-inventory status string and `kind` one of `item`, `transition`, `wait` or
-`completion`.
+**Record identities.** Message ids are the first 32 lowercase hex digits of
+SHA-256 over the indicated JSON array. Compact JSON uses UTF-8, no ASCII
+escaping of non-ASCII characters, separators `,` and `:` without spaces, and
+**no trailing newline**. Canonical JSON uses the same encoding with sorted
+object keys, finite numbers only and **one final LF byte included in the
+hash**. `item` is the `wi_<32hex>` string and `rev` the integer revision.
 
-| Message | Hash input | Encoding |
-| --- | --- | --- |
-| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact |
-| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact |
-| Current inventory | `["work-item-conversion-v2", body, refs]` | canonical |
-| New chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact |
-| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact |
+| Message | Hash input | Encoding | Status |
+| --- | --- | --- | --- |
+| Live worker event | `["live-work-item", item, rev, kind]` | canonical | current |
+| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact | retired, rejected |
+| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact | retired, rejected |
+| Inventory projection | `["work-item-conversion-v2", body, refs]` | canonical | readable fallback only |
+| Chain event, generation 2 | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | readable |
+| Chain event, generation 3 | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | readable |
+| Chain event, generation 4 | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | readable |
+| Archive generation 5 | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | current |
+| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact | current marker |
 
-Before install, rewrite retired data externally from authoritative source
-records. A v1 inventory row lacked candidate bindings; use the full declared
-`item` body and the superseded candidate ids in descending queue sequence as
-`refs`. A v1 chain lacked a seal; emit predecessor-linked events with source
-`created_at` on the seed only and a matching `chain-seal-v1` manifest. The seal tag
-is not retired: `count` and `digest` are the manifest’s integer event count
-and SHA-256 hex digest of the canonical payload. Manifest versions are
-independent of id tags. Version 1 hashes the ordered array of `{id, body,
-refs}` events. With reopen markers, version 2 hashes an object with that
-`events` array and `reopens`. For a terminal record without a retirement
-sidecar, version 3 hashes an object with `events`, `reopens` if nonempty,
-and `native_digest` (SHA-256 hex of the complete canonical terminal record).
-The manifest carries `version`, `count`, `last` (final event id), `digest`
-and any `reopens` or `native_digest`. The seal is a `transition`
-referencing the last event, with `reason="chain-seal-v1"` and the manifest
-as canonical JSON text **without** its final LF in `body`. Earlier sealed
-generations use the same event preimage with the `v2`, `v3` or `v4`
-tag suffix. Recompute dependent references and seals, not just ids. Do not
-edit ledger JSON or hand-write queue messages. Replay rejects retired ids as
+In v5 archives the seed alone carries the source
+`created_at`. Generations v2-v4 stay readable and are never rewritten. A
+seal is a `transition` referencing the last event, with
+`reason="chain-seal-v1"` and the manifest as canonical JSON text **without**
+its final LF in `body`. Manifest versions are independent of id tags:
+version 1 hashes the ordered array of `{id, body, refs}` events; version 2
+adds audited completion-reopen markers under `reopens`; version 3
+additionally binds the terminal record digest under `native_digest`. The
+manifest carries `version`, `count`, `last` (final event id), `digest` and
+any `reopens` or `native_digest`. The reader selects the newest complete
+sealed v2-v5 chain per item and keeps older projections archival without
+deleting them. An unsealed prefix leaves the previous complete view in use,
+or fails closed when no prior view exists. Replay rejects retired v1 ids as
 `retired work-item-conversion-v1 inventory id` or
-`retired work-item-chain-conversion-v1 chain id`, never as live or fallback
-history. There is no in-product v1 migration.
+`retired work-item-chain-conversion-v1 chain id`. Do not hand-write queue
+messages.
 
-Chain mode reads only pinned regular files under a fixed bound (128 KiB for the
-creation and retirement files, 128 KiB plus the resolution allowance for
-revision files) and refuses symlinks, unexpected directory entries, unknown
-JSON fields, preview fields, gapped or out-of-range revisions, unsafe sidecars
-and broken identities or bindings before any queue write. Diagnostics are
-bounded and name only the file, never a private path or stored content.
-Supplying a positional project name, `--limit` or `--closed` together with
-chain options is refused. The modes cannot be combined in one run.
+Run `python3 examples/development/work_retained.py --project-root DIR` with
+`--catalog-coverage` to compare indexed discovery against retained queue replay
+or `--catalog-status` for active inventory and wait diagnostics. Neither mode
+consumes messages or compares native history. The separate `--smoke-parity`
+check compares native and queue pin ownership. Only `--activate-smoke NAME`
+writes the ownership marker, **only in isolated rehearsal**; follow the
+[handoff and retry procedure](../examples/development/README.md).
 
-The declared messages can be replayed into a current item view by another
+The queued messages replay into a current item view through the
 operator-run userland reader:
 
 ```sh
@@ -712,35 +674,6 @@ evidence without partial output. Retry from the start on refusal. The
 diagnostic records no delivery and cannot attest to other principals' activity,
 work status, terminal-event acknowledgement or wait-result acknowledgement.
 
-Before a stage-3 authority cutover, an operator can check that the declared
-queue reproduces the dedicated store with another read-only userland gate:
-
-```sh
-python3 examples/development/verify_work_conversion.py --project-root DIR [--pages N] [--history-pages H]
-```
-
-`DIR` is the managed project root (its name is the project name) and `--pages`
-is 1-64 per catalog index (default 64). The positive `--history-pages` work
-budget defaults to `--pages`; H × 512 must fit `sys.maxsize` and H × 512 + 1
-must fit a signed 64-bit integer. Each budget page covers up to 512 work
-rows through at most 512 non-consuming `query_queue` pages of up to 64 rows,
-subject to the 256 KiB response-byte limit. The gate records no delivery facts.
-It exhausts both work-item inventories in
-pages of at most 100 rows each. It requires echoed cursors, advancing
-continuation, stable totals, unique IDs and exact coverage before
-converting each inventoried item's whole stored chain with the same chain
-procedure, replays both store and queue messages through the declared
-projection and compares the current views as exact canonical JSON restricted
-to the inventoried ids. Any queue item absent from the inventory, missing
-stored item, malformed row or mismatch is a bounded stderr error with exit 1;
-success prints only `{"project": ..., "checked": N, "matched": true}`. The
-gate writes no work items, switches no authority and adds no product migration
-command.
-The chain conversion carries a canonical `proof` digest of the verified
-completion evidence in each non-retirement completion message, and the gate
-compares it, so `matched: true` also confirms that the queue completion proof
-equals the store's. The dedicated store stays authoritative until the cutover
-slice; the gate does not itself perform a cutover.
 
 For an older deployment, take a verified backup first (see
 [upgrade and rollback](#バージョン更新とロールバック)) and restore the project

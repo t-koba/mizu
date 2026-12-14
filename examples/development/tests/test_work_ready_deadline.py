@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from convert_work import ConversionError
+    from work_records import ConversionError
     from work_ready import project_ready
 
 WORKER = "role:worker"

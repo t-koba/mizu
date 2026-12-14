@@ -9,7 +9,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_completion_evidence as userland
     import work_view
-    from convert_work import ConversionError
+    from work_records import ConversionError
 
 from mizu_development import completion
 from mizu.errors import Denied

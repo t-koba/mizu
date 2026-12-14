@@ -7,7 +7,7 @@ import hashlib
 import heapq
 import re
 
-from convert_work import (
+from work_records import (
     DIGEST,
     MAX_REVISIONS,
     MAX_TITLE,

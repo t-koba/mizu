@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    import convert_work
+    import work_records
     import work_ready
-    from convert_work import ConversionError
+    from work_records import ConversionError
     from work_ready import _row, project_ready
 
 WORKER = "role:worker"
@@ -31,25 +31,25 @@ def catalog():
 
 
 class RevisionCeilingTests(unittest.TestCase):
-    def test_revision_ceiling_matches_convert_work(self):
-        self.assertEqual(convert_work.MAX_REVISIONS, 256)
-        self.assertEqual(work_ready.MAX_REVISIONS, convert_work.MAX_REVISIONS)
+    def test_revision_ceiling_matches_work_records(self):
+        self.assertEqual(work_records.MAX_REVISIONS, 256)
+        self.assertEqual(work_ready.MAX_REVISIONS, work_records.MAX_REVISIONS)
         entry = candidate()
-        entry["view"]["rev"] = convert_work.MAX_REVISIONS
+        entry["view"]["rev"] = work_records.MAX_REVISIONS
         _row(entry)
-        entry["view"]["rev"] = convert_work.MAX_REVISIONS + 1
+        entry["view"]["rev"] = work_records.MAX_REVISIONS + 1
         with self.assertRaises(ConversionError):
             _row(entry)
 
 
 class TitleCeilingTests(unittest.TestCase):
-    def test_title_ceiling_matches_convert_work(self):
-        self.assertEqual(convert_work.MAX_TITLE, 200)
-        self.assertEqual(work_ready.MAX_TITLE, convert_work.MAX_TITLE)
+    def test_title_ceiling_matches_work_records(self):
+        self.assertEqual(work_records.MAX_TITLE, 200)
+        self.assertEqual(work_ready.MAX_TITLE, work_records.MAX_TITLE)
         entry = candidate()
-        entry["view"]["title"] = "x" * convert_work.MAX_TITLE
+        entry["view"]["title"] = "x" * work_records.MAX_TITLE
         _row(entry)
-        entry["view"]["title"] = "x" * (convert_work.MAX_TITLE + 1)
+        entry["view"]["title"] = "x" * (work_records.MAX_TITLE + 1)
         with self.assertRaises(ConversionError):
             _row(entry)
 
