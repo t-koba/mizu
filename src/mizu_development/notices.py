@@ -182,9 +182,13 @@ def receipt_messages(items, routes, heads, project):
     for head, received in heads:
         unknown = set()
         bodies = messages(items, head, routes=routes, unknown=unknown)
-        if project is not None and _has_resolution(head) and head["holder"] not in checked:
-            require_wake(project, next(iter(bodies)), head["holder"])
-            checked.add(head["holder"])
+        if project is not None:
+            for name in bodies:
+                if name in checked:
+                    continue
+                for actor in routes[name].wake:
+                    require_wake(project, name, actor.removeprefix("role:"))
+                checked.add(name)
         yield head, received, bodies, unknown
 
 
@@ -229,7 +233,9 @@ def receipt_routes(project, resolutions, report):
         if not report:
             for name, decl in routes.items():
                 for actor in decl.wake:
-                    require_wake(project, name, actor.removeprefix("role:"))
+                    recipient = actor.removeprefix("role:")
+                    if recipient in project.roles:
+                        require_wake(project, name, recipient)
         return routes
     routes = resolution_queues(project.work_items)
     by_holder = {decl.fields["holder"].values[0]: name for name, decl in routes.items()}

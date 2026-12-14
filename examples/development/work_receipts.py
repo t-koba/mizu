@@ -7,6 +7,9 @@ interrupted applies unchanged. A temporary work-receipt-append.json binds
 the exact queue operation eligible for recovery before history replay. Only matching current heads inherit receipts;
 work-item-receipts becomes work-item-receipts.backup for audit, never input
 again. Repeat the backfill when adding queues; new lanes start unacknowledged.
+Terminal preflight checks assigned wake recipients. A route for another
+project needs no local assignment unless it matches a current head; every
+recipient of a matching route must be reachable before any backfill.
 
 --resolutions leaves terminal receipts alone. It migrates held open resolution
 heads using the current published snapshot's exact delivery tokens and any

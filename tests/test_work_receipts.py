@@ -246,14 +246,34 @@ class ReceiptTests(Fixture):
             detail = self.cli("--resolutions", "--report", "--item", token.split(":")[0])
             self.assertEqual(detail["acknowledgements"], {"worker": {"worker_resolutions": token != pending}})
 
+    def add_builder(self, route):
+        config = self.file.read_text()
+        writer = config[config.index("[roles.worker]"):config.index("[roles.searcher]")]
+        self.file.write_text(config + "\n" + route.replace("worker", "builder")
+                             + writer.replace("[roles.worker]", "[roles.builder]"))
+
+    def test_terminal_routes_are_project_specific(self):
+        self.add_builder(self.fragment.split("[queues.terminal_acks]")[0])
+        self.receipt(self.drop())
+        shared = self.file.read_text()
+        matching = shared.replace('values = ["builder"]', 'values = ["worker"]')
+        self.file.write_text(matching.replace('"role:builder"', '"role:worker", "role:builder"'))
+        before = self.tree()
+        self.assertEqual(self.cli("--report")["roles"]["builder"]["missing"], 1)
+        self.cli(error="Cannot wake builder")
+        self.cli("--apply", error="Cannot wake builder")
+        self.assertEqual(self.tree(), before)
+
+        self.file.write_text(shared)
+        plan = self.cli()["planned"]
+        self.assertEqual(plan, dict(messages=1, acknowledgements=1, legacy_receipts=1))
+        self.assertEqual(self.cli("--apply")["migrated"], plan)
+
     def test_resolution_routes_are_project_specific(self):
         from mizu.project import initialize
         self.resolutions(1)
         config = self.file.read_text()
-        route = config[config.index("[queues.worker_resolutions]"):config.index("[queues.resolution_acks]")]
-        writer = config[config.index("[roles.worker]"):config.index("[roles.searcher]")]
-        self.file.write_text(config + "\n" + route.replace("worker", "builder")
-                             + writer.replace("[roles.worker]", "[roles.builder]"))
+        self.add_builder(config[config.index("[queues.worker_resolutions]"):config.index("[queues.resolution_acks]")])
         shared = load(self.file)
         initialize(shared, "other", self.root / "source", self.goal, ["builder"], [])
         other = Project(shared, "other")
