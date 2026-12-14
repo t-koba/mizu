@@ -28,6 +28,7 @@ from pathlib import Path
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, now, safe_read, write_json
+from mizu_development import open_pages
 from mizu_development.creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
@@ -276,8 +277,8 @@ def _capture_opening(context) -> dict:
                 or DIGEST.fullmatch(raw_ready["signature"]) is None):
             raise Denied("Invalid ready signature")
         ready_signature = raw_ready["signature"]
-        from .unit_prompts import _ready_work_projection
-        ready_work = _ready_work_projection(raw_ready, context=context)
+        ready_work = open_pages.ready_work_projection(raw_ready)
+        context.ready_work_signature = ready_signature
         from .ci_observation import wake_ci_facts
         ci_current_summary = wake_ci_facts(project, context.config)
         queues = list(getattr(context, "queues", []) or [])
@@ -377,8 +378,7 @@ def _fresh_generation_for_role(project, role) -> str:
     open_work_items = _decorate(_ctx, open_work_items)
     raw_ready = project.work_items.page_ready(limit=limit_open, role_name=role.name)
     ready_signature = raw_ready["signature"]
-    from .unit_prompts import _ready_work_projection
-    ready_work = _ready_work_projection(raw_ready)
+    ready_work = open_pages.ready_work_projection(raw_ready)
     from .ci_observation import wake_ci_facts
     ci_current_summary = wake_ci_facts(project, project.config)
     from . import ci_waits as _ciw

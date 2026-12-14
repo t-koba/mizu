@@ -11,7 +11,7 @@ from unittest.mock import patch
 from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
 from mizu import work_items as work_items_module
 from mizu_development import waits
-from mizu_development.open_pages import ReadySelection
+from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, ReadySelection, _ready_work_age
 from mizu.errors import Denied
 from mizu.config import load, role_no_progress_backoff_seconds
 from mizu.distribution import public_source_identity
@@ -19,8 +19,7 @@ from mizu.fs import canonical, digest, now, read_json
 from mizu.publication import Publication
 from support import corrupt_history_record, history_record
 from support import history_write_json as write_json
-from mizu.runtime import (Engine, MAX_READY_WORK_AGE_SECONDS, _ready_work_age,
-                          daemon, prompt_delta_for, prompt_for, should_run)
+from mizu.runtime import Engine, daemon, prompt_delta_for, prompt_for, should_run
 from mizu.snapshot import PROGRESS_SIGNALS
 
 
@@ -238,7 +237,7 @@ class ReadyWorkTests(Fixture):
         ctx.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, work_items_prompt=2))
         stamp = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp()
-        with patch("mizu.runtime.time.time", return_value=stamp + 42.9):
+        with patch("mizu_development.open_pages.time.time", return_value=stamp + 42.9):
             full = json.loads(prompt_for(ctx))
             delta = json.loads(prompt_delta_for(ctx))
         self.assertTrue(full["open_work_items"]["truncated"])

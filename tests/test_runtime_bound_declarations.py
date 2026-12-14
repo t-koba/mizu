@@ -1299,10 +1299,10 @@ DECLARATIONS = {
             '8', 'mechanism',
             'storage runs / fixed traversal depth'),
     },
-    'unit_prompts.py': {
+    '../mizu_development/open_pages.py': {
         'MAX_READY_WORK_AGE_SECONDS': (
             '2 ** 31 - 1', 'format',
-            'unit prompts / age render clamp'),
+            'ready work / age render clamp'),
     },
     'vcs_proposal_poll.py': {
         'MAX_PROPOSAL_POLL_ERROR_CHARS': (

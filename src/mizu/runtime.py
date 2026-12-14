@@ -113,11 +113,9 @@ from .vcs_upstream_poll import poll_upstream, refresh_upstream
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)
 from .unit_finish import (ContextFinishMixin, _READY_WORK_UNSET,
                           _progress_record, _writer_next_task)
-from .unit_prompts import (MAX_READY_WORK_AGE_SECONDS,
-                            _prompt_capture_limit,
+from .unit_prompts import (_prompt_capture_limit,
                             _prompt_clock, _prompt_research_state, _prompt_run_identity,
-                            _prompt_tool_surface, _ready_work_age,
-                            _ready_work_projection,  # preserved unit_prompts re-export seam
+                            _prompt_tool_surface,
                             prompt_delta_for, prompt_for, session_prompt)
 # Wake evidence keeps its established runtime re-export seam.
 from .wake_evidence import (OBSERVED_CURSOR_MAX_BYTES,

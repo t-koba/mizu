@@ -6,10 +6,9 @@ from unittest.mock import patch
 from support import Fixture
 
 
-MOVED = ("MAX_READY_WORK_AGE_SECONDS",
-         "_prompt_clock", "_prompt_research_state",
+MOVED = ("_prompt_clock", "_prompt_research_state",
          "_prompt_tool_surface", "_prompt_run_identity",
-         "_prompt_capture_limit", "_ready_work_age", "_ready_work_projection",
+         "_prompt_capture_limit",
          "prompt_for", "prompt_delta_for", "session_prompt")
 STAYS_IN_RUNTIME = ("_reject_constant", "should_run")
 
@@ -75,28 +74,22 @@ class UnitPromptSeamTests(Fixture):
         self.assertEqual(second.pop("now"), second_clock["now"])
         self.assertEqual(first, second)
 
-    def test_ready_helper_uses_captured_page_without_another_scan(self):
-        import mizu.unit_prompts as unit_prompts
+    def test_opening_records_one_ready_page_for_full_and_delta(self):
+        from mizu.unit_prompts import prompt_for, prompt_delta_for
         ctx = self.context("worker")
-        page = self.project.work_items.page_ready(
-            limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
-        with patch.object(self.project.work_items, "page_ready", side_effect=AssertionError("rescan")):
-            ready = unit_prompts._ready_work_projection(page, context=ctx)
-        self.assertEqual(ctx.ready_work_signature, page["signature"])
+        store = self.project.work_items
+        page = store.page_ready(limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
+        self.assertFalse(hasattr(ctx, "ready_work_signature"))
+        with patch.object(store, "page_ready", return_value=page) as scan:
+            ready = json.loads(prompt_for(ctx))["ready_work"]
+            self.assertEqual(ctx.ready_work_signature, page["signature"])
+            self.assertEqual(json.loads(prompt_delta_for(ctx))["ready_work"], ready)
+            self.assertEqual(ctx.ready_work_signature, page["signature"])
+            scan.assert_called_once_with(limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
         self.assertEqual(ready["total"], page["total"])
         self.assertEqual(list(ready), ["items", "total", "overflow_count", "truncated",
                                       "coverage_complete", "unknown_blocked",
                                       "held_pending_waits"])
-
-    def test_moved_builders_still_set_the_ready_work_signature(self):
-        import mizu.unit_prompts as unit_prompts
-        ctx = self.context("worker")
-        self.assertFalse(hasattr(ctx, "ready_work_signature"))
-        unit_prompts.prompt_for(ctx)
-        first = ctx.ready_work_signature
-        self.assertTrue(first)
-        unit_prompts.prompt_delta_for(ctx)
-        self.assertEqual(ctx.ready_work_signature, first)
 
     def test_full_delta_compaction_preserves_metadata_and_reduces_utf8_bytes(self):
         import copy

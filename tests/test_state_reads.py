@@ -67,12 +67,13 @@ class StateReadTests(Fixture):
             page.assert_called_once_with(limit=25, role_name="worker")
 
     def test_excluded_full_and_delta_still_allow_bounded_ready_read(self):
-        ids = [self.create(str(n)) for n in range(3)]
         ctx = self.reader()
         for payload in (json.loads(prompt_for(ctx)), json.loads(prompt_delta_for(ctx))):
             for key in ("ready_work", "work_order", "previous_report"):
                 self.assertNotIn(key, payload)
             self.assertIn("mizu_ready_work_read", payload["unit_tool_surface"]["tools"])
+        # A later tool read sees a different inventory, not a new opening.
+        ids = [self.create(str(n)) for n in range(3)]
         before = self.state_files()
         signature = ctx.ready_work_signature
         inputs = copy.deepcopy(ctx._work_order_inputs)

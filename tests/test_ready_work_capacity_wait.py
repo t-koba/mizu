@@ -2,8 +2,7 @@
 from support import external_wait, Fixture
 
 from mizu.errors import Denied
-from mizu.unit_prompts import _ready_work_projection
-from mizu_development.open_pages import _has_ready_work
+from mizu_development.open_pages import _has_ready_work, ready_work_projection
 
 
 class ReadyWorkCapacityWaitTests(Fixture):
@@ -103,10 +102,10 @@ class ReadyWorkCapacityWaitTests(Fixture):
         held = self.item("projection-held")
         self.change(held, "doing")
         page = self.store.page_ready(role_name="worker")
-        ready = _ready_work_projection(page)
+        ready = ready_work_projection(page)
         self.assertEqual(ready["held_pending_waits"], page["held_pending_waits"])
         self.assertIs(type(ready["held_pending_waits"]), int)
         with self.assertRaisesRegex(Denied, "Invalid ready-work held_pending_waits"):
-            _ready_work_projection({**page, "held_pending_waits": "0"})
+            ready_work_projection({**page, "held_pending_waits": "0"})
         with self.assertRaisesRegex(Denied, "Invalid ready-work held_pending_waits"):
-            _ready_work_projection({**page, "held_pending_waits": -1})
+            ready_work_projection({**page, "held_pending_waits": -1})

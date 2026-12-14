@@ -1,6 +1,9 @@
 """Ready and blocked projections, ready-set probes and parked-writer liveness."""
 from __future__ import annotations
 
+import datetime as dt
+import time
+
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
@@ -51,6 +54,54 @@ class ReadySelection:
         return {**result, "signature": signature, "unknown_blocked": self.unknown_blocked,
                 "held_pending_waits": self.held_pending_waits,
                 "coverage_complete": self.unknown_blocked == 0}
+
+
+# Saturating display bound, not an admission/aging policy.
+MAX_READY_WORK_AGE_SECONDS = 2 ** 31 - 1
+
+
+def _ready_work_age(updated_at, current_time):
+    """Idle seconds since the latest ledger transition; unknown stays unknown."""
+    try:
+        timestamp = dt.datetime.fromisoformat(updated_at)
+        if timestamp.tzinfo is None:
+            return None
+        age = current_time - timestamp.timestamp()
+        if age != age or age in (float("inf"), float("-inf")):
+            return None
+        return int(min(MAX_READY_WORK_AGE_SECONDS, max(0, age)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def ready_work_projection(page: dict) -> dict:
+    """Display one captured ready page without recording delivery.
+
+    The projection carries the bounded ``unknown_blocked`` count,
+    ``coverage_complete`` and the role's held-pending fact from the ready scan,
+    so an incomplete scan never reads as an exhaustive zero and a held item
+    with a pending wait is explained without changing readiness authority.
+    """
+    if type(page.get("unknown_blocked")) is not int or page["unknown_blocked"] < 0:
+        raise Denied("Invalid ready-work unknown count")
+    if type(page.get("coverage_complete")) is not bool:
+        raise Denied("Invalid ready-work coverage")
+    if type(page.get("held_pending_waits")) is not int or page["held_pending_waits"] < 0:
+        raise Denied("Invalid ready-work held_pending_waits")
+    current_time = time.time()
+    return {"items": [{**{key: row[key] for key in
+                        ("id", "title", "status", "updated_at",
+                         "doing_since", "doing_age_seconds")},
+                       "age_seconds": _ready_work_age(row["updated_at"], current_time),
+                       **({key: row[key] for key in ("rev", "holder", "wait_resolution")}
+                          if "wait_resolution" in row else {}),
+                       **({"wait": row["wait"], "wait_liveness": row["wait_liveness"],
+                           "wait_satisfied": row["wait_liveness"]["state"] == "due"}
+                          if "wait" in row and "wait_liveness" in row else {})}
+                      for row in page["items"]],
+            **{key: page[key] for key in ("total", "overflow_count", "truncated",
+                                         "coverage_complete", "unknown_blocked",
+                                         "held_pending_waits")}}
 
 
 class BlockedSelection:

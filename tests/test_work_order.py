@@ -830,8 +830,8 @@ class CiRequestStateDisplayTests(Fixture):
         # Ready rows carry no request state; the helper keeps its volatile-age contract.
         from mizu.work_order import _stable_ready_for_hash
         ready = self.project.work_items.page_ready(limit=25, role_name="worker")
-        from mizu.unit_prompts import _ready_work_projection
-        projection = _ready_work_projection(ready)
+        from mizu_development.open_pages import ready_work_projection
+        projection = ready_work_projection(ready)
         for row in projection["items"]:
             self.assertNotIn("ci_request_state", row)
         # Hashing the plain ready projection succeeds and is stable.

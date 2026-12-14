@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from mizu.errors import Denied
 from mizu.protocol import operation_allowed
-from mizu.unit_prompts import _ready_work_projection
 
+from . import open_pages
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -15,7 +15,7 @@ def ready(context, args: dict) -> dict:
     page = context.project.work_items.page_ready(
         limit=args.get("limit", 25), role_name=context.role.name)
     # Only the opening page records the delivered ready-set signature.
-    return _ready_work_projection(page)
+    return open_pages.ready_work_projection(page)
 
 
 def read(context, args: dict) -> dict:
