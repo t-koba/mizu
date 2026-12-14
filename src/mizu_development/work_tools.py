@@ -1,11 +1,13 @@
 """Development work tools registered directly in the host dispatch table."""
 from __future__ import annotations
 
+from mizu import work_order
 from mizu.errors import Denied
+from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu.work_items import _history_decl
 
-from . import open_pages, queue_reply_waits, work_rows
+from . import open_pages, queue_reply_waits, work_review, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -93,3 +95,53 @@ def reopen(context, args: dict) -> dict:
         raise Denied("Role is not allowed by completion_evidence.reopen_roles")
     return context.project.work_items.reopen(
         args["id"], expected_rev=args["expected_rev"], reason=args["reason"], actor=context.role.name)
+
+
+def order_read(context, args: dict) -> dict:
+    """Inspect the stored work order against the unit opening generation."""
+    if not operation_allowed("work_order_read", context.role.capabilities):
+        raise Denied("Work-order read requires the work_order grant")
+    check_request(context, "work_order_read", args)
+    return work_order.projection_for(context)
+
+
+def order(context, args: dict) -> dict:
+    """Record the writer's ordered work-item plan without scheduling."""
+    if "work_order" not in context.role.capabilities:
+        raise Denied("Work-order recording requires the work_order grant")
+    check_request(context, "work_order", args)
+    opening = work_review.frozen_generation(context)
+    if opening is None:
+        raise Denied("Work-order review is unavailable; re-read before recording")
+    # Protocol already bounds items/rationale/rev/generation shapes; the
+    # store revalidates exact IDs, order-uniqueness and byte bounds.
+    out = work_order.write_plan(
+        context.project, actor=context.role.name, run=context.run_dir.name,
+        items=args["items"], rationale=args["rationale"],
+        expected_rev=args["expected_rev"],
+        expected_generation=args["expected_generation"],
+        opening_generation=opening)
+    # Every acknowledged revision gets an immutable, bounded receipt. The
+    # digest keeps the run-retained path fixed-length even as revisions grow.
+    evidence = f"work-order-{digest(canonical(out))}.json"
+    write_json(context.run_dir / evidence, out, exclusive=True)
+    return {"rev": out["rev"], "generation": out["generation"],
+            "evidence": evidence}
+
+
+def is_observational(operation: str, result) -> bool:
+    """Reads and exact creation retries do not advance work."""
+    return (operation in ("ready_work_read", "work_order_read", "work_items_read")
+            or (operation == "work_items_create" and isinstance(result, dict)
+                and result.get("created") is False))
+
+
+HANDLERS = {
+    "ready_work_read": ready,
+    "work_order_read": order_read,
+    "work_items_read": read,
+    "work_items_create": create,
+    "work_items_transition": transition,
+    "work_items_reopen": reopen,
+    "work_order": order,
+}

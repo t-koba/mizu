@@ -720,7 +720,7 @@ class WorkOrderTests(Fixture):
         item = self.project.work_items.create(idempotency_key="receipt-failure", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
         args = self._order_args(ctx, [item["id"]], rationale="committed before receipt")
-        with patch("mizu.work_order_ops.write_json", side_effect=OSError("receipt write failed")):
+        with patch("mizu_development.work_tools.write_json", side_effect=OSError("receipt write failed")):
             with self.assertRaises(OSError):
                 ctx.handle("work_order", args)
         stored = plan._read_stored(self.project.root)

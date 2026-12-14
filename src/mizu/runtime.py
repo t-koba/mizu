@@ -57,7 +57,7 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
-from mizu_development import work_protocol, work_tools
+from mizu_development import work_tools as installed_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .context_vcs_read_tools import ContextVcsReadToolsMixin
 from .context_vcs_publish_tools import ContextVcsPublishMixin
@@ -155,9 +155,9 @@ WRAP_UP_TOOLS = 5
 OBSERVATIONAL_OPS = frozenset({
     "files", "read", "diff", "research_read", "input_history_list",
     "input_history_read", "vcs_read",
-    "command_evidence_read", "experiment_evidence_read", "work_items_read",
+    "command_evidence_read", "experiment_evidence_read",
     "queue_read", "queue_query", "message_read", "message_refs",
-    "result_read", "ready_work_read", "work_order_read", "report_read",
+    "result_read", "report_read",
     "snapshot_note_read",
 })
 REPLAYABLE_READ_ARGUMENTS = {"fetch": "receipt_id", "probe": "receipt_id", "search": "result_id"}
@@ -170,7 +170,7 @@ def _is_observational_operation(operation: str, arguments: dict, result=None) ->
             return True
         if arguments.get("action") == "result":
             return not (isinstance(result, dict) and result.get("status") in check_jobs.TERMINAL_WAKE_STATUSES)
-    if operation in OBSERVATIONAL_OPS:
+    if operation in OBSERVATIONAL_OPS or installed_tools.is_observational(operation, result):
         return True
     replay_argument = REPLAYABLE_READ_ARGUMENTS.get(operation)
     return replay_argument is not None and replay_argument in arguments
@@ -560,18 +560,14 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                         self.wrap_up_tools += 1
             if operation == DRIVER_CALL_OPERATION:
                 validate(arguments, DRIVER_CALL_SCHEMA)
-            elif operation not in work_protocol.TOOLS:  # Work handlers also serve direct calls.
+            elif operation not in installed_tools.HANDLERS:  # Installed handlers validate on direct dispatch too.
                 validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
             self._activity_change(lambda: setattr(self, "_activity_operation", operation),
                                   count="tool_call:" + operation)
             try:
                 result = self.dispatch(operation, arguments)
-                idempotent_replay = (operation == "work_items_create"
-                                     and isinstance(result, dict)
-                                     and result.get("created") is False)
-                if (operation != "finish" and not _is_observational_operation(operation, arguments, result)
-                        and not idempotent_replay):
+                if operation != "finish" and not _is_observational_operation(operation, arguments, result):
                     self.progress_tool = True
                 if operation in ("queue_write", "queue_remove"):
                     self.progress_message = True
@@ -644,14 +640,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         "verify": ContextCheckToolsMixin._op_verify, "check_job": ContextCheckToolsMixin._op_check_job,
         "fetch": ContextWebToolsMixin._op_fetch, "probe": ContextWebToolsMixin._op_probe, "search": ContextWebToolsMixin._op_search, "feed_updates": ContextWebToolsMixin._op_feed_updates,
         "snapshot_note_read": ContextGrantReadToolsMixin._op_snapshot_note_read,
-        "ready_work_read": work_tools.ready,
-        "work_order_read": ContextGrantReadToolsMixin._op_work_order_read,
+        **installed_tools.HANDLERS,
         "report_read": ContextGrantReadToolsMixin._op_report_read,
-        "work_items_read": work_tools.read,
-        "work_items_create": work_tools.create,
-        "work_items_transition": work_tools.transition,
-        "work_items_reopen": work_tools.reopen,
-        "work_order": ContextRoleToolsMixin._op_work_order,
         "queue_write": ContextKernelToolsMixin._op_queue_write,
         "queue_read": ContextKernelToolsMixin._op_queue_read,
         "queue_query": ContextKernelToolsMixin._op_queue_query,

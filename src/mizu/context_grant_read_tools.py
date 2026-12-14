@@ -1,4 +1,4 @@
-"""Context reads for the published snapshot note, work order and report."""
+"""Context reads for the published snapshot note and report."""
 from __future__ import annotations
 
 from .errors import Denied
@@ -19,14 +19,6 @@ class ContextGrantReadToolsMixin:
         maximum = DEFINITIONS["finish"][1]["properties"]["state"]["maxLength"]
         return {"snapshot": snapshot if isinstance(snapshot, str) else "",
                 "state": note[:maximum] if isinstance(note, str) else ""}
-
-    def _op_work_order_read(self, args: dict) -> dict:
-        if not operation_allowed("work_order_read", self.role.capabilities):
-            raise Denied("Work-order read requires the work_order grant")
-        from mizu_development.work_tools import check_request
-        check_request(self, "work_order_read", args)
-        from . import work_order
-        return work_order.projection_for(self)
 
     def _op_report_read(self, args: dict) -> dict:
         if not operation_allowed("report_read", self.role.capabilities):

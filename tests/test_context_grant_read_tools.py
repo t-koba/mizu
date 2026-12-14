@@ -1,8 +1,4 @@
-"""Grant-checked Context read dispatch is owned by an extracted mixin.
-
-The handlers keep their grants, defaults, dispatch keys and patch seams
-while reaching their owning modules with the trusted Context.
-"""
+"""Grant-checked reads use the authenticated Context."""
 import unittest
 from unittest.mock import Mock, patch
 
@@ -10,11 +6,9 @@ from mizu.context_grant_read_tools import ContextGrantReadToolsMixin
 from mizu.errors import Denied
 from mizu.runtime import Context
 
+from mizu_development import work_protocol, work_tools
+
 OWNER = "mizu.context_grant_read_tools"
-HANDLERS = (
-    ("work_order_read", "_op_work_order_read", "Work-order read requires the work_order grant"),
-    ("report_read", "_op_report_read", "Report read requires the report grant"),
-)
 
 
 def _context():
@@ -25,29 +19,19 @@ def _context():
 
 
 class ContextGrantReadToolsTests(unittest.TestCase):
-    def test_context_inherits_every_handler(self):
-        for _, name, _ in HANDLERS:
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextGrantReadToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        for key, name, _ in HANDLERS:
-            with self.subTest(op=key):
-                self.assertIs(Context._DISPATCH[key],
-                              getattr(ContextGrantReadToolsMixin, name))
-
-    def test_handlers_are_owned_by_the_mixin(self):
-        for _, name, _ in HANDLERS:
-            with self.subTest(name=name):
-                method = getattr(Context, name)
-                self.assertIs(method, getattr(ContextGrantReadToolsMixin, name))
-                self.assertEqual(method.__module__, OWNER)
+    def test_dispatch_handlers(self):
+        self.assertIs(Context._DISPATCH["report_read"], ContextGrantReadToolsMixin._op_report_read)
+        self.assertEqual(work_tools.HANDLERS.keys(), work_protocol.TOOLS.keys())
+        for key, handler in work_tools.HANDLERS.items():
+            self.assertIs(Context._DISPATCH[key], handler)
 
     def test_each_handler_refuses_without_its_grant(self):
-        for key, name, message in HANDLERS:
+        for key, owner, message in (
+                ("work_order_read", work_tools.__name__, "Work-order read requires the work_order grant"),
+                ("report_read", OWNER, "Report read requires the report grant")):
             with self.subTest(op=key):
                 context = _context()
-                with patch(f"{OWNER}.operation_allowed", return_value=False) as allowed, \
+                with patch(f"{owner}.operation_allowed", return_value=False) as allowed, \
                         patch(f"{OWNER}._previous_report") as previous, \
                         patch("mizu.work_order.projection_for") as order:
                     with self.assertRaisesRegex(Denied, message):
@@ -62,7 +46,7 @@ class ContextGrantReadToolsTests(unittest.TestCase):
         context = _context()
         context.config = context.project.config = load(default_config_tree() / "config.toml")
         context.project.work_items.queues = context.config.queues
-        with patch(f"{OWNER}.operation_allowed", return_value=True) as allowed, \
+        with patch.object(work_tools, "operation_allowed", return_value=True) as allowed, \
                 patch("mizu.work_order.projection_for",
                       return_value={"status": "absent"}) as order:
             result = Context._DISPATCH["work_order_read"](context, {})

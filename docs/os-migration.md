@@ -95,10 +95,11 @@ Wait grammar, registration, validation and readiness (transferred):
   The [work tool contracts](configuration.md#work-tool-contracts) can
   narrow those shapes without changing the history queue declaration.
 
-- The host dispatch table registers the shipped `mizu_development.work_tools`
-  handlers for `work_items_read`, `work_items_create`, `work_items_transition`,
-  `work_items_reopen` and `ready_work_read` directly. The host checks tool
-  grants and supplies the authenticated role. Reopening also checks the role's
+- The host merges `mizu_development.work_tools.HANDLERS` into its dispatch
+  table for work items, ready reads and work orders. These handlers check
+  grants and validate the installed schema even on direct calls. The same
+  policy classifies reads and exact creation retries as non-progress.
+  Reopening also checks the role's
   capability and allowlist; ready reads check work authority and leave the
   opening signature untouched. CI request diagnostics decorate transition
   responses only. No handler is loaded from a project workspace.
