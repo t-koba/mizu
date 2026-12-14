@@ -221,37 +221,6 @@ def status_for_project(project, *, role_name: str | None = None) -> dict:
             "current_generation": current}
 
 
-def _is_actionable_locked(project, role_name: str, item_id: str, published_snapshot) -> bool:
-    """Locked ready check mirroring open_pages.page_ready holder/wait policy."""
-    store = project.work_items
-    item = store.current(item_id)
-    status = item.get("status")
-    if status not in ("open", "doing", "blocked"):
-        return False
-    holder = item.get("holder")
-    if status == "open":
-        if holder not in (None, role_name):
-            return False
-    elif status == "doing":
-        if holder != role_name:
-            return False
-    else:  # blocked
-        if holder is not None and holder != role_name:
-            return False
-        wait = item.get("wait")
-        if not wait or not isinstance(wait, dict) or wait.get("kind") in ("ci", "publication_ci"):
-            return False
-        from mizu_development.waits import liveness
-        try:
-            if liveness(store, wait, published_snapshot)["state"] != "due":
-                return False
-        except Exception as exc:
-            raise Denied("Work-order wait is unavailable") from exc
-    if item.get("wait") is not None and status != "blocked":
-        return False
-    return True
-
-
 def write_plan(project, *, actor: str, run: str, items, rationale: str,
                expected_rev: int, expected_generation: str,
                opening_generation: str | None) -> dict:
@@ -288,7 +257,7 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
             raise Denied("Work-order snapshot is unavailable") from exc
         for item_id in items:
             try:
-                if not _is_actionable_locked(project, actor, item_id, published):
+                if not work_review.plan_eligible(project.work_items, actor, item_id, published):
                     raise Denied(f"Work-order item is not actionable: {item_id}")
             except Denied:
                 raise

@@ -4,7 +4,24 @@ from __future__ import annotations
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
-from . import open_pages, work_rows
+from . import open_pages, waits, work_rows
+
+
+def plan_eligible(store, role, item_id, snapshot) -> bool:
+    """Under records.lock, accept work to do, not waits ready for replanning."""
+    item = store.current(item_id)
+    status = item.get("status")
+    if status not in ("open", "doing", "blocked") or not waits.visible_to_role(item, role):
+        return False
+    wait = item.get("wait")
+    if status != "blocked":
+        return wait is None
+    if not isinstance(wait, dict) or not wait or wait.get("kind") in ("ci", "publication_ci"):
+        return False
+    try:
+        return waits.liveness(store, wait, snapshot)["state"] == "due"
+    except Exception as exc:
+        raise Denied("Work-order wait is unavailable") from exc
 
 
 def validate_generation(value, error="Invalid work-order generation") -> str:

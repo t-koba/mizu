@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from mizu_development import lifecycle, open_pages
+from mizu_development import lifecycle, open_pages, work_review
 from support import (Fixture, ScriptDriver, bind_delivery, corrupt_history_record, forget_ledger,
                      history_message, history_message_path, history_record, index_items)
 from mizu import queue_facts, work_order
@@ -496,6 +496,35 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(before, after)
         self.assertEqual(self.store.get(item['id']), item)
 
+    def test_plan_rechecks_local_waits_without_ci_probes(self):
+        blocked = self.block()
+        other = self.block('other', actor='reviewer')
+        doing = self.block('doing')
+        self.store.transition(doing['id'], expected_rev=doing['rev'], actor='worker',
+                              status='doing', wait={'kind': 'code_change'})
+        publication = self.block('publication', kind='publication_ci')
+        receipt = self.receipt(self.baseline)
+        ci = self.store.create(actor='worker', idempotency_key='ci', title='CI')['record']['work_item']
+        self.store.transition(ci['id'], expected_rev=ci['rev'], actor='worker', status='blocked',
+                              wait={'kind': 'ci', 'publication_id': receipt['publication_id'], 'checks': ['unit']})
+        ctx = self.context()
+        generation = work_review.frozen_generation(ctx)
+
+        def record(item):
+            return work_order.write_plan(self.project, actor='worker', run=ctx.run_dir.name,
+                items=[item['id']], rationale='next', expected_rev=0,
+                expected_generation=generation, opening_generation=generation)
+
+        with patch.object(self.store, '_ci_unreachable_hints') as probes:
+            with self.assertRaisesRegex(Denied, 'not actionable'):
+                record(blocked)  # Pending, even though the sole writer can resolve it.
+            self.snapshot()
+            for item in (doing, other, publication, ci):
+                with self.subTest(item=item['id']), self.assertRaisesRegex(Denied, 'not actionable'):
+                    record(item)
+            self.assertEqual(record(blocked)['items'], [blocked['id']])
+            probes.assert_not_called()
+
     def test_scheduler_reconciles_before_projections_once_and_requires_existing_grants(self):
         from mizu.runtime import Engine
         item = self.block()
@@ -510,8 +539,8 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(locked.call_count, 1)
         self.assertEqual(opening['open_work_items']['items'][0]['status'], 'open')
         self.assertEqual(opening['ready_work']['items'][0]['id'], item['id'])
-        self.assertTrue(work_order._is_actionable_locked(self.project, 'worker', item['id'], None))
-        self.assertFalse(work_order._is_actionable_locked(self.project, 'reviewer', item['id'], None))
+        self.assertTrue(work_review.plan_eligible(self.store, 'worker', item['id'], None))
+        self.assertFalse(work_review.plan_eligible(self.store, 'reviewer', item['id'], None))
         second = self.block('second')
         self.snapshot('next')
         context = self.context()

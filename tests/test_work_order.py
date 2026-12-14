@@ -799,7 +799,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(plan.MAX_WORK_ORDER_BYTES, 8192)
         ctx = self.context("worker")
         args = self._order_args(ctx, [f"wi_{n:032x}" for n in range(100)], rationale="\x01" * 1024)
-        with patch.object(plan, "_is_actionable_locked", return_value=True):
+        with patch.object(self.project.work_items, "current", return_value={"status": "open"}):
             with self.assertRaises(LimitExceeded):
                 plan.write_plan(self.project, actor="worker", run=ctx.run_dir.name,
                                 opening_generation=args["expected_generation"], **args)
