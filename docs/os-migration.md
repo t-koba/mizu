@@ -10,8 +10,8 @@ policy text. A stage is complete only when its dedicated code is deleted.
 
 Stage 3 moves one concern at a time. A concern moves authority in one step:
 replace the dedicated mechanism with queue facts or role policy and delete
-its old paths. For stored state, ship an operator-run conversion: stop writers,
-preview, apply once and verify before restart. Require exact evidence and
+its old paths. Operations stops writers, rewrites stored state externally
+and verifies it before restart. Require exact evidence and
 end-to-end checks for that concern, not parallel parity for unrelated work.
 There are no dual formats or converted/adopted runtime variants.
 
@@ -168,11 +168,12 @@ Work creation, successors and completion evidence (transferred):
   constructs delivery bindings and completion evidence under the host's locks,
   and validates recorded contracts independently of current settings. Replay
   checks exact snapshot or retained receipt proof even on status projections;
-  holder attestations do not rely on inherited deliveries. Legacy records
-  without an explicit policy retain the verified-snapshot contract.
+  holder attestations do not rely on inherited deliveries. Native `done`
+  revisions require both `completion_policy` and `completion_evidence`;
+  replay refuses either omission. Before installing, follow the
+  [work-history rewrite contract](operations.md#work-history-queue-current-only).
 - `mizu_development.notices` selects eligible terminal and held resolution
-  heads, validates routes and builds the same bodies for live changes and
-  stopped conversion. It maps legacy receipts to current heads; the host
+  heads, validates routes and builds bodies for live changes. The host
   binds queue identities, validates bodies and enforces exact source references
   and acknowledgements. `src/mizu/work_notices.py` owns live intent recovery,
   publication and withdrawal. Unrelated transitions skip notice planning.
