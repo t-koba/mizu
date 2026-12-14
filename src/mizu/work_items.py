@@ -27,14 +27,14 @@ import re
 import stat
 from pathlib import Path
 
-from mizu_development import completion, waits
+from mizu_development import completion, lifecycle, waits
 from mizu_development.open_pages import BlockedSelection, ReadySelection
-from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, validate_resolution
+from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from . import work_item_retirement, work_notices
 from .config import PublicationEvidence
-from .errors import Denied, LimitExceeded, MissingPublicationReceipt
+from .errors import Denied, LimitExceeded
 from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, now,
                  can_reuse_lock, reuse_owned_locks, shared_lock, text_preview)
 from .kernel import Queue, QueueField, QueueStore
@@ -42,31 +42,15 @@ from .kernel.queues import MAX_MESSAGE_BYTES
 from .ledger import rows as _rows
 from . import check_job_index
 from .work_item_index import ITEMS
-from .work_item_seed import (DESCRIPTION_UNSET, ITEM_ID, SCOPE_UNSET, SEED_FIELDS, make_seed,
-                             validate_origin, validate_scope, validate_seed)
+from .work_item_seed import (DESCRIPTION_UNSET, ITEM_ID, SCOPE_UNSET, make_seed,
+                             validate_origin, validate_seed)
 
 MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
-MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
-STATUSES = ("open", "doing", "blocked", "done", "dropped")
-#: Records written before the delivery claim existed keep the older field
-#: set. They stay readable history; a closure written now always carries the
-#: claim, and the ledger refuses one that cannot state it.
-LEGACY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
-                                    "verification"}
-#: Records written before the scope existed carry the delivery claim
-#: but no scope. They stay readable history.
-DELIVERED_EVENT_FIELDS = LEGACY_EVENT_FIELDS | {"delivered_tree"}
-#: Pre-delivery-schema records carry scope but no explicit delivery binding.
-SCOPED_EVENT_FIELDS = DELIVERED_EVENT_FIELDS | {"scope"}
-#: Every transition written now carries the delivery-schema
-#: projection; older shapes remain readable without rewriting their history.
-DELIVERY_EVENT_FIELDS = SCOPED_EVENT_FIELDS | {"delivery_schema", "delivery", "verification_scope"}
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 MAX_OPEN_PAGE_ROWS = 100
 MAX_OPEN_CURSOR_CHARS = 128
 MAX_OPEN_ROW_BYTES = 8192
-OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 MAX_OPEN_PAGE_BYTES = 1024 * 1024
 MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 MAX_CLOSED_PAGE_ROWS = 100
@@ -245,7 +229,6 @@ _CI_HINT_QUERY = (
 _HISTORY_UNSET = object()
 _OPEN_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _CLOSED_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
-_CLOSED_STATUSES = frozenset({"done", "dropped"})
 
 
 def _reject_json_constant(value: str):
@@ -277,10 +260,10 @@ def _open_cursor_key(cursor: str | None):
     if not isinstance(cursor, str) or len(cursor) > MAX_OPEN_CURSOR_CHARS:
         raise Denied("Invalid work-item cursor")
     parts = cursor.split("|")
-    if (len(parts) != 4 or parts[0] != "wi1" or parts[1] not in OPEN_STATUS_ORDER
+    if (len(parts) != 4 or parts[0] != "wi1" or parts[1] not in lifecycle.OPEN_STATUS_ORDER
             or _OPEN_CURSOR_TIME.fullmatch(parts[2]) is None or ITEM_ID.fullmatch(parts[3]) is None):
         raise Denied("Invalid work-item cursor")
-    return (OPEN_STATUS_ORDER[parts[1]], int(parts[2]), int(parts[3][3:], 16))
+    return (lifecycle.OPEN_STATUS_ORDER[parts[1]], int(parts[2]), int(parts[3][3:], 16))
 
 
 def _open_cursor_token(row: dict) -> str:
@@ -296,7 +279,7 @@ def _closed_cursor_key(cursor: str | None):
     if not isinstance(cursor, str) or len(cursor) > MAX_OPEN_CURSOR_CHARS:
         raise Denied("Invalid closed work-item cursor")
     parts = cursor.split("|")
-    if (len(parts) != 4 or parts[0] != "wc2" or parts[1] not in _CLOSED_STATUSES
+    if (len(parts) != 4 or parts[0] != "wc2" or parts[1] not in lifecycle.TERMINALS
             or _CLOSED_CURSOR_TIME.fullmatch(parts[2]) is None
             or ITEM_ID.fullmatch(parts[3]) is None):
         raise Denied("Invalid closed work-item cursor")
@@ -560,134 +543,38 @@ class WorkItems:
         from .acceptance import get
         return get(self.root, receipt_id)
 
-    def _validate_transition(self, previous: dict, record: dict, *, verify_snapshots: bool = True,
-                             allow_missing_proof: bool = False) -> None:
-        """Validate transitions; only history replay tolerates absent proof bytes."""
-        fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
-                                "completion_policy", "completion_evidence", "reopen"}
-        policy = completion.stored_policy(record)
-        if "blocked_since" in previous and "blocked_since" not in record:
-            raise Denied("A transition cannot remove its blocked start")
-        if "blocked_since" in record:
-            since = record["blocked_since"]
-            if since is not None and not _timestamp(since):
-                raise Denied("Invalid blocked start timestamp")
-            if ("blocked_since" in previous or previous["status"] == "open" or previous["rev"] == 1):
-                start = previous.get("blocked_since", waits.blocked_start(None, previous))
-                expected = waits.blocked_start(start, record)
-                if since != expected:
-                    raise Denied("A blocked start resets only on an explicit open transition")
-        if "smoke_refs" in record:
-            validate_refs(record["smoke_refs"])
-        if "smoke_refs" in previous and "smoke_refs" not in record:
-            raise Denied("A transition cannot remove its smoke reference field")
-        # Scope is optional descriptive text; a record written before it
-        # existed keeps the older field set and stays readable history.
-        description = {"description"} if "description" in previous else set()
-        allowed = {frozenset(base | description | scope)
-                   for base in (DELIVERY_EVENT_FIELDS, SCOPED_EVENT_FIELDS, DELIVERED_EVENT_FIELDS, LEGACY_EVENT_FIELDS)
-                   for scope in (set(), {"scope"})}
-        if frozenset(fields) not in allowed:
-            raise Denied("Invalid work-item transition fields")
-        actor = identifier(record["actor"])
-        reopening = "reopen" in record
-        if reopening:
-            marker, reason = record["reopen"], record["reason"]
-            if (previous["status"] != "done" or record["status"] != "open"
-                    or previous["rev"] > MAX_REOPEN_REV
-                    or not isinstance(marker, dict)
-                    or set(marker) != {"challenged_rev", "challenger", "reason_digest"}
-                    or type(marker["challenged_rev"]) is not int
-                    or marker["challenged_rev"] != previous["rev"]
-                    or marker["challenger"] != actor
-                    or not isinstance(reason, str) or not reason.strip() or len(reason) > 4000
-                    or marker["reason_digest"] != digest(canonical(reason))
-                    or record.get("scope") != previous.get("scope")
-                    or any(key in record for key in ("completion_policy", "completion_evidence", "wait_resolution"))
-                    or any(record.get(key) is not None for key in
-                           ("holder", "wait", "snapshot_id", "verification", "delivered_tree",
-                            "verification_scope", "delivery", "blocked_since"))):
-                raise Denied("Invalid audited completion reopen marker or state")
-        validate_origin(record["origin"], stored=True)
-        status = record["status"]
-        previous_scope = previous.get("scope")
-        record_scope = record.get("scope")
-        if record_scope is not None:
-            validate_scope(record_scope)
-        scope_changed = record_scope != previous_scope
-        wait_changed = (status == previous["status"] == "doing"
-                        and (record.get("wait") or None) != (previous.get("wait") or None))
-        refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
-                        or (record.get("wait") or {}).get("smoke_refs", []) !=
-                           (previous.get("wait") or {}).get("smoke_refs", []))
-        binding, delivery_snapshot = completion.validate_delivery(
-            self, previous, record, verify_snapshots=verify_snapshots)
-        release = (status == previous["status"] == "open" and previous["holder"] is not None
-                   and record["holder"] is None and "wait_resolution" not in record)
-        if (status not in STATUSES or (previous["status"] == "done" and not reopening)
-                or (previous["status"] == "dropped" and status != "done")
-                or (status == previous["status"] and not scope_changed and not refs_changed
-                    and not binding and not release and not wait_changed)):
-            raise Denied("Invalid work-item status transition")
-        completion.check_holder(previous, status, actor, policy)
-        if previous["status"] == "open" and previous["holder"] not in (None, actor):
-            raise Denied("Held-open work belongs to its holder")
-        if "wait_resolution" in record:
-            validate_resolution(self, previous, record, allow_missing_proof=allow_missing_proof)
-        elif record["holder"] != self._manual_holder(previous, status, actor):
-            raise Denied("Invalid work-item revision chain")
-        if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
-                + (("description",) if "description" in previous else ()))
-                or type(record["rev"]) is not int or record["rev"] != previous["rev"] + 1
-                or record["rev"] > MAX_REVISIONS
-                or not _timestamp(record["updated_at"])
-                or record["transition"] != {"from": previous["status"], "to": status}):
-            raise Denied("Invalid work-item revision chain")
-        reason = record["reason"]
-        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-            raise Denied(f"{policy}: Work-item reason must be nonempty text" if status == "done"
-                         else "Work-item reason must be nonempty text")
-        if status == "dropped" and reason is None:
-            raise Denied("Dropping a work item requires a reason")
-        if status in ("blocked", "doing") and record["wait"] is not None:
-            try:
-                waits.stored(self, record["wait"])
-            except MissingPublicationReceipt:
-                if not allow_missing_proof:
-                    raise
-        elif record["wait"] is not None:
-            raise Denied("Only blocked or doing work items carry waits")
-        completion.validate_completion(self, previous, record, policy, delivery_snapshot)
-
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,
                     verify_snapshots: bool = True, superseded_ci=None):
         if history_revisions is _HISTORY_UNSET:
             history_revisions = self._history_revisions(item_id)
-        current = self._seed(item_id)
         chain_hash = hashlib.sha256()
-        chain_hash.update(canonical(current) + b"\n")
-        blocked_since = waits.blocked_start(None, current)
-        yield current
-        for ordinal in sorted(history_revisions or ()):
-            record = self._history_record(item_id, ordinal)
-            if record is None:
-                raise Denied("Gapped work-item history")
-            self._validate_transition(current, record, verify_snapshots=verify_snapshots,
-                                      allow_missing_proof=True)
-            blocked_since = waits.blocked_start(blocked_since, record)
-            if "blocked_since" in record and record["blocked_since"] != blocked_since:
-                raise Denied("Blocked start does not match work-item history")
-            if (superseded_ci is not None and current["status"] in ("blocked", "doing")
-                    and (current.get("wait") or {}).get("kind") == "ci"):
-                superseded_ci.append({key: current[key] for key in
-                                      ("id", "rev", "status", "holder", "updated_at", "wait")})
-            current = record
+        for current in self._validated_revisions(item_id, history_revisions, verify_snapshots, superseded_ci):
             chain_hash.update(canonical(current) + b"\n")
             yield current
         chain_sha256 = chain_hash.hexdigest()
         terminal = work_item_retirement.read(self, current, chain_sha256)
         if retirement is not None:
             retirement.update(chain_sha256=chain_sha256, record=terminal)
+
+    def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_ci):
+        current = self._seed(item_id)
+        blocked_since = waits.blocked_start(None, current)
+        yield current
+        for ordinal in sorted(history_revisions or ()):
+            record = self._history_record(item_id, ordinal)
+            if record is None:
+                raise Denied("Gapped work-item history")
+            if "smoke_refs" in record:
+                validate_refs(record["smoke_refs"])
+            blocked_since = lifecycle.validate_transition(
+                self, current, record, verify_snapshots=verify_snapshots,
+                allow_missing_proof=True, blocked_since=blocked_since)
+            if (superseded_ci is not None and current["status"] in ("blocked", "doing")
+                    and (current.get("wait") or {}).get("kind") == "ci"):
+                superseded_ci.append({key: current[key] for key in
+                                      ("id", "rev", "status", "holder", "updated_at", "wait")})
+            current = record
+            yield current
 
     def _get(self, item_id: str, *, history_revisions=_HISTORY_UNSET, verify_snapshots: bool = True,
              verify_current_delivery: bool = False) -> dict:
@@ -717,7 +604,7 @@ class WorkItems:
             since = (since or current["updated_at"]) if current["status"] == "doing" else None
         terminal = retirement["record"]
         if (verify_current_delivery and not verify_snapshots and terminal is None
-                and current["status"] in OPEN_STATUS_ORDER and current.get("delivery") is not None):
+                and current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None):
             if last_transition is None:
                 raise Denied("Current delivery lacks a validated transition")
             completion.validate_delivery(self, *last_transition)
@@ -821,7 +708,7 @@ class WorkItems:
         """Current records of every seeded item in ID order, optionally by status."""
         query = "SELECT item FROM items"
         if statuses is not None:
-            if not statuses or any(status not in STATUSES for status in statuses):
+            if not statuses or any(status not in lifecycle.STATUSES for status in statuses):
                 raise Denied("Invalid work-item status filter")
             query += f" WHERE status IN ({', '.join('?' * len(statuses))})"
         with self._ledger.read("items", locked=False) as db:
@@ -1079,7 +966,7 @@ class WorkItems:
     @staticmethod
     def _open_row(item: dict, view: dict, *, wait_liveness=None) -> tuple:
         """Build one bounded open-page row and its ordering key."""
-        sort_key = (OPEN_STATUS_ORDER[item["status"]],
+        sort_key = (lifecycle.OPEN_STATUS_ORDER[item["status"]],
                     _timestamp_order(item["created_at"]),
                     int(item["id"][3:], 16))
         row = {key: item[key] for key in
@@ -1436,7 +1323,7 @@ class WorkItems:
         if type(limit) is not int or not 1 <= limit <= MAX_CLOSED_PAGE_ROWS:
             raise Denied("Closed work-item page limit must be an integer in [1, 100]")
         cursor_key = _closed_cursor_key(cursor)
-        if status is not None and (not isinstance(status, str) or status not in _CLOSED_STATUSES):
+        if status is not None and (not isinstance(status, str) or status not in lifecycle.TERMINALS):
             raise Denied("Closed work-item status filter must be done or dropped")
         if origin is not None and (not isinstance(origin, str) or not origin
                                    or len(origin) > MAX_OPEN_CURSOR_CHARS):
@@ -1524,78 +1411,26 @@ class WorkItems:
         identifier(actor)
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > 4000:
-            raise Denied("Completion reopen reason must be nonblank text of 1-4000 characters")
+        lifecycle.validate_reopen_reason(reason)
         with record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
             current = self._get(item_id)
             if current["rev"] != expected_rev:
                 raise Denied("Work item changed; re-read before reopening")
-            if current["status"] != "done":
-                raise Denied("Completion reopening requires a done work item")
-            if current["rev"] > MAX_REOPEN_REV:
-                raise Denied("Completion reopening requires revision headroom: current rev must be <= 252")
-            record = {**current, "rev": current["rev"] + 1, "status": "open",
-                      "updated_at": now(), "actor": actor,
-                      "transition": {"from": "done", "to": "open"},
-                      "holder": None, "wait": None, "blocked_since": None,
-                      "snapshot_id": None, "verification": None, "delivered_tree": None,
-                      "verification_scope": None, "scope": current.get("scope"),
-                      "delivery_schema": current.get("delivery_schema", 1), "delivery": None,
-                      "reason": reason,
-                      "reopen": {"challenged_rev": current["rev"], "challenger": actor,
-                                 "reason_digest": digest(canonical(reason))}}
-            for key in ("completion_policy", "completion_evidence", "wait_resolution"):
-                record.pop(key, None)
-            self._validate_transition(current, record)
-            if len(canonical(record)) > PREVIEW_BYTES:
-                raise LimitExceeded("Work-item event exceeds byte bound")
-            with work_notices.committing(self, current, record), commit:
-                self._append_history(item_id, record["rev"], record)
+            record = lifecycle.reopen(current, actor, reason)
+            self._commit_transition(current, record, commit)
             return record
 
-    def _check_blocked_liveness(self, current, blocked_waiter, ci_unreachable, *, status, reason) -> None:
-        """Check the pre-lock CI hint against the locked wait without adapter I/O."""
-        if not blocked_waiter:
-            return
-        blocked_wait = blocked_waiter.get("wait")
-        if (isinstance(blocked_wait, dict)
-                and blocked_wait.get("kind") in ("ci", "publication_ci")):
-            if ci_unreachable is None:
-                raise Denied("Cannot verify CI wait reachability: work-item change index "
-                             "unavailable; retry after locked recovery")
-            if (current["status"] == "blocked"
-                    and waits.ci_wait_identity(blocked_waiter) not in ci_unreachable):
-                raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
-                             "re-read and retry")
-        hints = ci_unreachable if ci_unreachable is not None else {}
-        state = waits.liveness(self, blocked_wait, None, item=blocked_waiter,
-                               ci_unreachable=hints)
-        needs_open = state["state"] in ("terminal", "impossible")
-        if needs_open and (status == "blocked" or (status == "doing" and current["status"] == "blocked")):
-            raise Denied(f"Reopen blocked work with a reason before renewing its wait: {state['reason']}")
-        if (status == "open" and needs_open
-                and (not isinstance(reason, str) or not reason.strip())):
-            raise Denied("Reopening blocked work requires a reason")
-
-    @staticmethod
-    def _manual_holder(current, status, actor):
-        return (actor if status == "doing" else
-                (current["holder"] or actor) if status == "blocked" else None)
-
-    @staticmethod
-    def _successor(current, status, actor, holder, reason):
-        """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
-        record = {**current, "rev": current["rev"] + 1, "status": status,
-                  "updated_at": now(), "actor": actor, "holder": holder, "reason": reason,
-                  "transition": {"from": current["status"], "to": status},
-                  "wait": None, "snapshot_id": None, "verification": None, "delivered_tree": None,
-                  "scope": current.get("scope"), "delivery_schema": 1,
-                  "delivery": current.get("delivery"), "verification_scope": None}
-        record.pop("reopen", None)
-        record.pop("wait_resolution", None)
-        return record
+    def _commit_transition(self, previous, record, commit, *, blocked_since=None):
+        lifecycle.validate_transition(self, previous, record, blocked_since=blocked_since)
+        if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
+            raise LimitExceeded("Work-item event exceeds byte bound")
+        notify = any(item["status"] in lifecycle.TERMINALS or "wait_resolution" in item
+                     for item in (previous, record))
+        notices = work_notices.committing(self, previous, record) if notify else contextlib.nullcontext()
+        with notices, commit:
+            self._append_history(previous["id"], record["rev"], record)
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
         """Build against locked exact history, validate and append one successor."""
@@ -1627,22 +1462,13 @@ class WorkItems:
                     retire_waiter(self, waiter, replay=True)
                 raise Denied("Work item changed; re-read before transitioning")
             record = build(current)
-            self._check_blocked_liveness(current, blocked_waiter, ci_unreachable,
-                                         status=record["status"], reason=record["reason"])
-            record["blocked_since"] = waits.blocked_start(current.get("blocked_since"), record)
+            lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
+                                             status=record["status"], reason=record["reason"])
             if record.get("smoke_refs") is not None:
-                validate_refs(record["smoke_refs"])
                 require_pairs(self.root, record["smoke_refs"])
             if record["wait"] is not None:
                 require_pairs(self.root, record["wait"].get("smoke_refs", []))
-            self._validate_transition(current, record)
-            if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
-                raise LimitExceeded("Work-item event exceeds byte bound")
-            notices = (work_notices.committing(self, previous, record)
-                       if record.get("status") in work_notices.TERMINALS or "wait_resolution" in record
-                       or "wait_resolution" in previous else contextlib.nullcontext())
-            with notices, commit:
-                self._append_history(item_id, record["rev"], record)
+            self._commit_transition(previous, record, commit, blocked_since=blocked)
             retire_waiter(self, current)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)
@@ -1672,34 +1498,11 @@ class WorkItems:
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
-        policy, binding_request = completion.select(
-            self.completion_evidence, actor, status, snapshot_id, evidence)
-        # Publication membership and this record append stay ordered together.
-        # Smoke retention serializes candidate admission and then scans this
-        # project's record lock, so no machine-wide lock belongs on this write.
-        publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
-
-        def build(current):
-            completion.check_holder(current, status, actor, policy)
-            if current["status"] == "open" and current["holder"] not in (None, actor):
-                raise Denied("Held-open work belongs to its holder")
-            registered = None
-            if wait is not None:
-                if status not in ("blocked", "doing"):
-                    raise Denied("Only blocked or doing work items carry waits")
-                registered = waits.register(self, wait, item_id=item_id)
-            holder = self._manual_holder(current, status, actor)
-            record = self._successor(current, status, actor, holder, reason)
-            record["wait"] = registered
-            completion.attach(self, current, record, policy, snapshot_id, evidence, binding_request)
-            if scope is not None:
-                validate_scope(scope)
-                record["scope"] = scope
-            if smoke_refs is not None:
-                record["smoke_refs"] = smoke_refs
-            return record
+        build, publication = lifecycle.manual(
+            self, item_id, status=status, actor=actor, reason=reason, wait=wait,
+            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs, evidence=evidence)
 
         return self._transition_cas(
-            item_id, expected_rev, build, publication=binding_request or publication_wait,
+            item_id, expected_rev, build, publication=publication,
             retirement=dict(status=status, actor=actor, reason=reason, wait=wait,
                             snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs))

@@ -49,8 +49,8 @@ Transferred (shipped runtime, authoritative):
   retains indexed reads, limits, validation, append and restart catch-up.
 
 - Revision persistence: the host appends seeds, transitions and retirement
-  records to `work_history`. The ledger is a derived index. Native transition
-  validation still applies; the rehearsal `work` queue is not the writer.
+  records to `work_history`. The ledger is a derived index; the rehearsal
+  `work` queue is not the writer.
 
 Wait grammar, registration, validation and readiness (transferred):
 
@@ -75,8 +75,8 @@ Wait grammar, registration, validation and readiness (transferred):
   Under the publication and record locks, `wait_resolutions` rechecks the
   holder, subscription and proof and builds the held-open successor. It also
   validates recorded resolutions on replay. The host still recognizes the
-  proof field, imports its validator and size bound and supplies the record
-  format, history, snapshots and ledger append. `WorkItems` delegates wait
+  proof field and applies its size bound. It supplies history, snapshots
+  and ledger append. `WorkItems` delegates wait
   normalization to development policy. The `work_ready` rehearsal projection
   shares low-level validators but not the runtime wait interpreter.
 
@@ -95,7 +95,13 @@ The deployment can subscribe holders independently without removing their
 receipt routes. The consumer implementation is still release-linked, not
 replaceable by configuration.
 
-Delivery and completion evidence (transferred):
+Work successors and completion evidence (transferred):
+
+- `mizu_development.lifecycle` owns the status vocabulary, manual holder
+  rules, successor format and transition replay. Manual changes, automatic
+  wait resolutions and audited completion challenges share one record builder.
+  The blocked-work guard matches pre-lock CI hints against the locked wait;
+  replay checks the recorded transition, not current liveness.
 
 - `mizu_development.completion` selects the actor's contract for new requests,
   constructs delivery bindings and completion evidence under the host's locks,
@@ -103,8 +109,9 @@ Delivery and completion evidence (transferred):
   checks exact snapshot or retained receipt proof even on status projections;
   holder attestations do not rely on inherited deliveries. Legacy records
   without an explicit policy retain the verified-snapshot contract.
-- `WorkItems` retains lifecycle, record layout, history, locking and CAS. The
-  host supplies snapshot and receipt reads and effective verification callbacks.
+- `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins,
+  notices and retirement. The host supplies snapshot and receipt reads,
+  retention and effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
 
 ## Why
@@ -249,7 +256,7 @@ preserves the exact source receipt identity. The Stage-3
 poller producer is temporary, reads only the queue-authoritative wait state
 for concerns already moved, and ends when Stage 5 replaces it with declared
 drivers. That target is not yet the current authority for unmoved concerns:
-the dedicated `Project.work_items` ledger and its lifecycle code remain in
+the dedicated `Project.work_items` store and derived ledger remain in
 use for those concerns until each concern's verified, approved cutover lands.
 
 Unsupported history remains unknown, never proof. Each cutover must preserve:

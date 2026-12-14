@@ -1,6 +1,7 @@
 """Audited completion challenges: opt-in authority, immutable replay and projections."""
 import dataclasses
 
+from mizu_development import lifecycle
 from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
 from mizu import object_waits, storage
 from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
@@ -219,7 +220,7 @@ class CompletionReopenTests(Fixture):
         corrupt_history_record(self.project, done['id'], opened['rev'], record=opened)
         doing = self.change(opened, 'doing')
         with self.assertRaisesRegex(Denied, 'reopen marker'):
-            self.store._validate_transition(opened, {**doing, 'reopen': opened['reopen']})
+            lifecycle.validate_transition(self.store, opened, {**doing, 'reopen': opened['reopen']})
 
     def test_pages_wait_proofs_and_closed_page_follow_new_head(self):
         self.configure(HOLDER_ATTESTATION)

@@ -220,6 +220,7 @@ explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 `pi_durable.py` uses magnitude 1 for attempt identity; selected work-item
 slices use magnitude 1 for positive revisions, schema versions, nonempty
 fields and positive page sizes, including history ordinals in `work_items.py`,
+the reopen reason in `mizu_development/lifecycle.py`,
 delivery and receipt schemas in `mizu_development/completion.py`
 and the timestamp check in `mizu_development/wait_resolutions.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
@@ -795,6 +796,11 @@ DECLARATIONS = {
         'OBSERVED_CURSOR_MAX_BYTES': (
             '4096', 'safety', 'wake evidence / bounded role cursor state read'),
     },
+    '../mizu_development/lifecycle.py': {
+        'MAX_REOPEN_REV': (
+            '252', 'mechanism',
+            'work items / reserves four appends for reopen/claim/bind/close before the 256-revision ceiling'),
+    },
     '../mizu_development/wait_resolutions.py': {
         'MAX_RESOLUTION_BYTES': (
             '521', 'format', 'work items / exact maximum canonical wait-resolution member growth'),
@@ -813,9 +819,6 @@ DECLARATIONS = {
         'MAX_REVISIONS': (
             '256', 'mechanism',
             'work items / revision-chain format bound including the immutable seed'),
-        'MAX_REOPEN_REV': (
-            '252', 'mechanism',
-            'work items / reserves four appends for reopen/claim/bind/close before the 256-revision ceiling'),
         'MAX_OPEN_PAGE_ROWS': (
             '100', 'mechanism', 'work items / public open-page row contract'),
         'MAX_OPEN_CURSOR_CHARS': (
@@ -2786,14 +2789,10 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'work-item delivery / require the exact persisted delivery schema'),
     ('../mizu_development/completion.py', 'validate_retained', 1, 0): (
         '2', 'format', 'retained acceptance evidence / schema two carries its publication binding'),
-    ('work_items.py', 'WorkItems._validate_transition', 1, 0): (
-        '1', 'format', 'work-item transition / revision-one predecessor is the immutable seed'),
-    ('work_items.py', 'WorkItems._validate_transition', 1, 1): (
+    ('../mizu_development/lifecycle.py', '_valid_reopen_reason', 1, 0): (
         '4000', 'format', 'work-item reopen reason / follows the 4000-character transition-reason field'),
     ('work_items.py', 'WorkItems.reopen', 1, 0): (
         '1', 'format', 'work-item reopen CAS / expected revision is positive'),
-    ('work_items.py', 'WorkItems.reopen', 1, 1): (
-        '4000', 'format', 'work-item reopen request reason / follows the 4000-character transition-reason field'),
     ('work_items.py', 'WorkItems.explain', 0, 0): (
         '1', 'mechanism', 'work-item history page / a bounded page must request at least one revision'),
     ('work_items.py', 'validate_open_limit', 0, 0): (
@@ -3823,7 +3822,7 @@ def no_defaults(limit, /, count, *, size):
                     inventory(tree, EXTRA_CANDIDATES.get(filename, ()),
                               SYMBOLIC_BOUNDS.get(filename)),
                     {name: entry[0] for name, entry in declarations.items()})
-                if filename in ('work_items.py', '../mizu_development/completion.py',
+                if filename in ('work_items.py', '../mizu_development/lifecycle.py', '../mizu_development/completion.py',
                                 '../mizu_development/wait_resolutions.py'):
                     expected = {(scope, argument, occurrence): entry[0]
                                 for (file, scope, argument, occurrence), entry

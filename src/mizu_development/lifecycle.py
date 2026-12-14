@@ -1,0 +1,220 @@
+"""Successors and recorded transition authority for development work items."""
+from mizu.errors import Denied, MissingPublicationReceipt
+from mizu.fs import canonical, digest, identifier, now
+from mizu.work_item_seed import SEED_FIELDS, validate_origin, validate_scope
+from . import completion, waits
+
+OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
+TERMINALS = ("done", "dropped")
+STATUSES = ("open", "doing", "blocked", *TERMINALS)
+MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
+#: Records written before the delivery claim existed keep the older field
+#: set. They stay readable history; a closure written now always carries the
+#: claim, and the ledger refuses one that cannot state it.
+LEGACY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
+                                    "verification"}
+#: Records written before the scope existed carry the delivery claim
+#: but no scope. They stay readable history.
+DELIVERED_EVENT_FIELDS = LEGACY_EVENT_FIELDS | {"delivered_tree"}
+#: Pre-delivery-schema records carry scope but no explicit delivery binding.
+SCOPED_EVENT_FIELDS = DELIVERED_EVENT_FIELDS | {"scope"}
+#: Every transition written now carries the delivery-schema
+#: projection; older shapes remain readable without rewriting their history.
+DELIVERY_EVENT_FIELDS = SCOPED_EVENT_FIELDS | {"delivery_schema", "delivery", "verification_scope"}
+# Description is immutable, scope optional on older records.
+_EVENT_SHAPES = {
+    described: {frozenset(base | scope | ({"description"} if described else set()))
+                for base in (DELIVERY_EVENT_FIELDS, DELIVERED_EVENT_FIELDS, LEGACY_EVENT_FIELDS)
+                for scope in (set(), {"scope"})}
+    for described in (False, True)
+}
+
+
+def manual_holder(current, status, actor):
+    return (actor if status == "doing" else
+            (current["holder"] or actor) if status == "blocked" else None)
+
+
+def successor(current, status, actor, holder, reason):
+    """Inherit descriptive fields, delivery and smoke pins, not one-shot evidence."""
+    record = {**current, "rev": current["rev"] + 1, "status": status,
+              "updated_at": now(), "actor": actor, "holder": holder, "reason": reason,
+              "transition": {"from": current["status"], "to": status},
+              "wait": None, "snapshot_id": None, "verification": None, "delivered_tree": None,
+              "scope": current.get("scope"), "delivery_schema": 1,
+              "delivery": current.get("delivery"), "verification_scope": None}
+    record["blocked_since"] = waits.blocked_start(current.get("blocked_since"), record)
+    record.pop("reopen", None)
+    record.pop("wait_resolution", None)
+    return record
+
+
+def _check_holder(previous, status, actor, policy):
+    completion.check_holder(previous, status, actor, policy)
+    if previous["status"] == "open" and previous["holder"] not in (None, actor):
+        raise Denied("Held-open work belongs to its holder")
+
+
+def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, evidence):
+    """Plan the publication guard before locking; build only against locked history."""
+    policy, binding_request = completion.select(
+        store.completion_evidence, actor, status, snapshot_id, evidence)
+    publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
+
+    def build(current):
+        _check_holder(current, status, actor, policy)
+        registered = None
+        if wait is not None:
+            if status not in ("blocked", "doing"):
+                raise Denied("Only blocked or doing work items carry waits")
+            registered = waits.register(store, wait, item_id=item_id)
+        holder = manual_holder(current, status, actor)
+        record = successor(current, status, actor, holder, reason)
+        record["wait"] = registered
+        completion.attach(store, current, record, policy, snapshot_id, evidence, binding_request)
+        if scope is not None:
+            record["scope"] = scope
+        if smoke_refs is not None:
+            record["smoke_refs"] = smoke_refs
+        return record
+
+    return build, binding_request or publication_wait
+
+
+def _valid_reopen_reason(reason):
+    return isinstance(reason, str) and reason.strip() and len(reason) <= 4000
+
+
+def validate_reopen_reason(reason):
+    if not _valid_reopen_reason(reason):
+        raise Denied("Completion reopen reason must be nonblank text of 1-4000 characters")
+
+
+def reopen(current, actor, reason):
+    if current["status"] != "done":
+        raise Denied("Completion reopening requires a done work item")
+    if current["rev"] > MAX_REOPEN_REV:
+        raise Denied("Completion reopening requires revision headroom: current rev must be <= 252")
+    record = successor(current, "open", actor, None, reason)
+    record.update(delivery=None, delivery_schema=current.get("delivery_schema", 1),
+                  reopen={"challenged_rev": current["rev"], "challenger": actor,
+                          "reason_digest": digest(canonical(reason))})
+    record.pop("completion_policy", None)
+    record.pop("completion_evidence", None)
+    return record
+
+
+def check_blocked_liveness(store, current, blocked_waiter, ci_unreachable, *, status, reason) -> None:
+    """Check the pre-lock CI hint against the locked wait without adapter I/O."""
+    if not blocked_waiter:
+        return
+    blocked_wait = blocked_waiter.get("wait")
+    if (isinstance(blocked_wait, dict)
+            and blocked_wait.get("kind") in ("ci", "publication_ci")):
+        if ci_unreachable is None:
+            raise Denied("Cannot verify CI wait reachability: work-item change index "
+                         "unavailable; retry after locked recovery")
+        if (current["status"] == "blocked"
+                and waits.ci_wait_identity(blocked_waiter) not in ci_unreachable):
+            raise Denied("Cannot verify CI wait reachability: the blocked wait changed; "
+                         "re-read and retry")
+    hints = ci_unreachable if ci_unreachable is not None else {}
+    state = waits.liveness(store, blocked_wait, None, item=blocked_waiter,
+                           ci_unreachable=hints)
+    needs_open = state["state"] in ("terminal", "impossible")
+    if needs_open and (status == "blocked" or (status == "doing" and current["status"] == "blocked")):
+        raise Denied(f"Reopen blocked work with a reason before renewing its wait: {state['reason']}")
+    if (status == "open" and needs_open
+            and (not isinstance(reason, str) or not reason.strip())):
+        raise Denied("Reopening blocked work requires a reason")
+
+
+def validate_transition(store, previous: dict, record: dict, *, verify_snapshots: bool = True,
+                         allow_missing_proof: bool = False, blocked_since=None):
+    """Return the blocked start across legacy revisions; only replay tolerates absent proof bytes."""
+    from mizu.work_items import MAX_REVISIONS, _timestamp
+    from .wait_resolutions import validate_resolution
+
+    fields = set(record) - {"smoke_refs", "blocked_since", "wait_resolution",
+                            "completion_policy", "completion_evidence", "reopen"}
+    policy = completion.stored_policy(record)
+    if "blocked_since" in previous and "blocked_since" not in record:
+        raise Denied("A transition cannot remove its blocked start")
+    since = record.get("blocked_since")
+    if since is not None and not _timestamp(since):
+        raise Denied("Invalid blocked start timestamp")
+    if "smoke_refs" in previous and "smoke_refs" not in record:
+        raise Denied("A transition cannot remove its smoke reference field")
+    if fields not in _EVENT_SHAPES["description" in previous]:
+        raise Denied("Invalid work-item transition fields")
+    start = waits.blocked_start(previous.get("blocked_since", blocked_since), record)
+    if "blocked_since" in record and since != start:
+        raise Denied("Blocked start does not match work-item history")
+    actor = identifier(record["actor"])
+    reopening = "reopen" in record
+    if reopening:
+        marker, reason = record["reopen"], record["reason"]
+        if (previous["status"] != "done" or record["status"] != "open"
+                or previous["rev"] > MAX_REOPEN_REV
+                or not isinstance(marker, dict)
+                or set(marker) != {"challenged_rev", "challenger", "reason_digest"}
+                or type(marker["challenged_rev"]) is not int
+                or marker["challenged_rev"] != previous["rev"]
+                or marker["challenger"] != actor
+                or not _valid_reopen_reason(reason)
+                or marker["reason_digest"] != digest(canonical(reason))
+                or record.get("scope") != previous.get("scope")
+                or any(key in record for key in ("completion_policy", "completion_evidence", "wait_resolution"))
+                or any(record.get(key) is not None for key in
+                       ("holder", "wait", "snapshot_id", "verification", "delivered_tree",
+                        "verification_scope", "delivery", "blocked_since"))):
+            raise Denied("Invalid audited completion reopen marker or state")
+    validate_origin(record["origin"], stored=True)
+    status = record["status"]
+    previous_scope = previous.get("scope")
+    record_scope = record.get("scope")
+    if record_scope is not None:
+        validate_scope(record_scope)
+    scope_changed = record_scope != previous_scope
+    wait_changed = (status == previous["status"] == "doing"
+                    and (record.get("wait") or None) != (previous.get("wait") or None))
+    refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
+                    or (record.get("wait") or {}).get("smoke_refs", []) !=
+                       (previous.get("wait") or {}).get("smoke_refs", []))
+    binding, delivery_snapshot = completion.validate_delivery(
+        store, previous, record, verify_snapshots=verify_snapshots)
+    release = (status == previous["status"] == "open" and previous["holder"] is not None
+               and record["holder"] is None and "wait_resolution" not in record)
+    if (status not in STATUSES or (previous["status"] == "done" and not reopening)
+            or (previous["status"] == "dropped" and status != "done")
+            or (status == previous["status"] and not scope_changed and not refs_changed
+                and not binding and not release and not wait_changed)):
+        raise Denied("Invalid work-item status transition")
+    _check_holder(previous, status, actor, policy)
+    if "wait_resolution" in record:
+        validate_resolution(store, previous, record, allow_missing_proof=allow_missing_proof)
+    elif record["holder"] != manual_holder(previous, status, actor):
+        raise Denied("Invalid work-item revision chain")
+    if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
+            + (("description",) if "description" in previous else ()))
+            or type(record["rev"]) is not int or record["rev"] != previous["rev"] + 1
+            or record["rev"] > MAX_REVISIONS
+            or not _timestamp(record["updated_at"])
+            or record["transition"] != {"from": previous["status"], "to": status}):
+        raise Denied("Invalid work-item revision chain")
+    reason = record["reason"]
+    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+        raise Denied(f"{policy}: Work-item reason must be nonempty text" if status == "done"
+                     else "Work-item reason must be nonempty text")
+    if status == "dropped" and reason is None:
+        raise Denied("Dropping a work item requires a reason")
+    if status in ("blocked", "doing") and record["wait"] is not None:
+        try:
+            waits.stored(store, record["wait"])
+        except MissingPublicationReceipt:
+            if not allow_missing_proof:
+                raise
+    elif record["wait"] is not None:
+        raise Denied("Only blocked or doing work items carry waits")
+    completion.validate_completion(store, previous, record, policy, delivery_snapshot)
+    return start

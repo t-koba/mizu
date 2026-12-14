@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
+from mizu_development.lifecycle import TERMINALS
 from mizu_development.completion import snapshot_completion
 from .errors import Denied, LimitExceeded
 from .kernel.queues import AckSource, QueueStore, allows
@@ -21,7 +22,6 @@ from .work_item_seed import ITEM_ID
 INTENT_NAME = "work-notices-intent.json"
 INTENT_MAX_BYTES = 1024
 SOURCE = "work_item"
-TERMINALS = ("done", "dropped")
 
 
 UNKNOWN = ":unknown"

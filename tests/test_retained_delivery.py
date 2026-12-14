@@ -5,6 +5,7 @@ import os
 import threading
 from unittest.mock import patch
 
+from mizu_development import lifecycle
 from support import Fixture
 from mizu import acceptance, smoke_retention
 from mizu.errors import Denied
@@ -190,14 +191,14 @@ class RetainedDeliveryTests(Fixture):
         self.project.snapshots.history_index = 1
         newer = self.snapshot(publish=False)
         entered, release, published = threading.Event(), threading.Event(), threading.Event()
-        original = self.store._validate_transition
+        original = lifecycle.validate_transition
         errors = []
-        def validate(previous, record, **kwargs):
+        def validate(store, previous, record, **kwargs):
             if (record.get("delivery") or {}).get("binding_rev") == record["rev"]:
                 entered.set()
                 if not release.wait(60):
                     raise AssertionError("test synchronization timed out")
-            return original(previous, record, **kwargs)
+            return original(store, previous, record, **kwargs)
         def binding():
             try:
                 self.bind(snapshot)
@@ -210,7 +211,7 @@ class RetainedDeliveryTests(Fixture):
                 errors.append(exc)
             finally:
                 published.set()
-        with patch.object(self.store, "_validate_transition", side_effect=validate):
+        with patch.object(lifecycle, "validate_transition", side_effect=validate):
             first = threading.Thread(target=binding)
             first.start()
             self.assertTrue(entered.wait(60))

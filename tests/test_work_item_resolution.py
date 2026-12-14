@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from mizu_development import lifecycle
 from support import Fixture, ScriptDriver, bind_delivery, corrupt_history_record, history_message_path, history_record, index_items, forget_ledger
 from mizu import queue_facts, work_order
 from mizu_development import wait_resolutions as resolutions
@@ -928,7 +929,7 @@ class WaitResolutionTests(Fixture):
         next_event = {**opened, 'rev': opened['rev'] + 1, 'status': 'doing',
                       'transition': {'from': 'open', 'to': 'doing'}}
         with self.assertRaises(Denied):
-            self.store._validate_transition(opened, next_event)
+            lifecycle.validate_transition(self.store, opened, next_event)
 
     def test_superseded_publication_requires_delivery_descendant_and_exact_pinned_receipt(self):
         item = self.block(kind='publication_ci')

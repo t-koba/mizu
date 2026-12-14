@@ -147,11 +147,11 @@ class WorkItemHoldTests(Fixture):
     def test_scope_binding_and_rollback_do_not_reset_uninterrupted_age(self):
         item_id = self.item("age")
         start = "2030-01-01T00:00:00+00:00"
-        with patch("mizu.work_items.now", return_value=start):
+        with patch("mizu_development.lifecycle.now", return_value=start):
             self.change(item_id)
         snapshot = self.snapshot()
         # Wall-clock rollback affects updated_at, not the hold's start.
-        with patch("mizu.work_items.now", return_value="2029-12-31T23:00:00+00:00"):
+        with patch("mizu_development.lifecycle.now", return_value="2029-12-31T23:00:00+00:00"):
             self.change(item_id, scope="Clarified", reason="Clarify scope")
             self.change(item_id, snapshot_id=snapshot["id"])
         with patch("mizu.work_items.now", return_value="2030-01-02T00:00:00+00:00"):
@@ -160,7 +160,8 @@ class WorkItemHoldTests(Fixture):
             self.assertEqual(view["doing_age_seconds"], 86400)
             self.assertNotIn("doing_stale", view)
         self.change(item_id, "blocked", wait={"kind": "code_change"})
-        with patch("mizu.work_items.now", return_value="2030-01-03T00:00:00+00:00"):
+        with (patch("mizu_development.lifecycle.now", return_value="2030-01-03T00:00:00+00:00"),
+              patch("mizu.work_items.now", return_value="2030-01-03T00:00:00+00:00")):
             self.change(item_id)
             view = self.store.projection(item_id)
             self.assertEqual(view["doing_since"], "2030-01-03T00:00:00+00:00")
@@ -170,7 +171,7 @@ class WorkItemHoldTests(Fixture):
     def test_exact_boundary_future_start_and_timezone_offsets(self):
         item_id = self.item("boundary")
         start = "2030-01-01T09:00:00+09:00"
-        with patch("mizu.work_items.now", return_value=start):
+        with patch("mizu_development.lifecycle.now", return_value=start):
             self.change(item_id)
         for timestamp, age in (
                 ("2029-12-31T23:59:59+00:00", 0),
@@ -187,7 +188,7 @@ class WorkItemHoldTests(Fixture):
         item_id = self.store.create(idempotency_key="age", title="Age",
                                     actor="worker")["record"]["work_item"]["id"]
         start = "2030-01-01T00:00:00+00:00"
-        with patch("mizu.work_items.now", return_value=start):
+        with patch("mizu_development.lifecycle.now", return_value=start):
             self.change(item_id)
         context = self.context()
         signature = self.store.page_ready(role_name="worker")["signature"]
@@ -274,7 +275,7 @@ class WorkItemHoldTests(Fixture):
             store.transition(item_id, expected_rev=1, status="doing", actor="worker")
         store.transition(third, expected_rev=2, status="doing", actor="reviewer",
                          scope="Scope", reason="Transfer hold")
-        with patch("mizu.work_items.now", return_value="2030-01-01T00:00:00+00:00"):
+        with patch("mizu_development.lifecycle.now", return_value="2030-01-01T00:00:00+00:00"):
             store.transition(third, expected_rev=3, status="open", actor="reviewer")
             store.transition(third, expected_rev=4, status="doing", actor="reviewer")
         with patch("mizu.work_items.now", return_value="2030-01-01T00:00:01+00:00"):

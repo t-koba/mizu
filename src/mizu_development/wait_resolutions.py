@@ -190,6 +190,8 @@ def observe(store, item, *, receipt_cache=None, receipt_keys=None, published=Non
 
 def resolve_locked(store, item_id, expected_rev, actor):
     """Recheck subscription and local evidence under the host CAS locks."""
+    from .lifecycle import successor
+
     def build(current):
         if current['status'] != 'blocked' or current['holder'] != actor:
             raise Denied('Automatic resolution requires the current held waiter')
@@ -199,8 +201,8 @@ def resolve_locked(store, item_id, expected_rev, actor):
         proof = observe(store, current)
         if proof is None:
             raise Denied('Wait has no exact resolution evidence')
-        record = store._successor(current, 'open', actor, current['holder'],
-                                  'Automatically resolved recorded wait')
+        record = successor(current, 'open', actor, current['holder'],
+                           'Automatically resolved recorded wait')
         record['wait_resolution'] = {
             **proof, 'wait_rev': current['rev'],
             'wait_digest': digest(canonical(current['wait'])),

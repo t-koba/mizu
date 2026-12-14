@@ -35,7 +35,7 @@ def _legacy(record, bound):
 
 
 class Preview(WorkItems):
-    """Strict native replay over projected reads, without reattaching stores."""
+    """Strict runtime replay over projected reads, without reattaching stores."""
 
     def __init__(self, items, source):
         self.__dict__.update(vars(items))
@@ -47,7 +47,7 @@ class Preview(WorkItems):
     def _target(self, record, child):
         # object_waits.validate selects an immutable revision via history(),
         # or the projected retirement via _get(). Offer the legacy variant
-        # only on an exact digest match; native replay checks everything else.
+        # only on an exact digest match; runtime replay checks everything else.
         if record["status"] in ("done", "dropped") and record.get("delivery"):
             old = _legacy(record, child.bound)
             proof = self.raw["wait_resolution"]["evidence"]
@@ -69,13 +69,14 @@ class Preview(WorkItems):
         record = WorkItems._get(child, item_id, history_revisions=revisions)
         return self._target(record, child)
 
-    def _validate_transition(self, previous, record, **kwargs):
-        self.digests = None
-        super()._validate_transition(previous, record, **kwargs)
-        if self.digests:
-            old, new = self.digests
-            if record["wait_resolution"]["evidence"]["digest"] == old:
-                record["wait_resolution"] = _proof(record, new)
+    def _validated_revisions(self, *args):
+        # Substitute only after replay checks the old proof, before chain hashing.
+        for record in super()._validated_revisions(*args):
+            if self.digests:
+                old, new = self.digests
+                if record["wait_resolution"]["evidence"]["digest"] == old:
+                    record["wait_resolution"] = _proof(record, new)
+            yield record
 
     def _history_record(self, item_id, ordinal):
         record = self.source.read(item_id, ordinal)
@@ -95,7 +96,8 @@ class Preview(WorkItems):
                 work_item_retirement.read(raw, self.raw, self.original.hexdigest())
                 self.rehashed = True
                 return {**record, "chain_sha256": self.projected.hexdigest()}
-            return record  # Native replay requires the projected hash.
+            return record  # Runtime replay requires the projected hash.
+        self.digests = None
         self.raw = record
         return _project(record.copy() if "wait_resolution" in record else record)
 
@@ -111,7 +113,7 @@ class Preview(WorkItems):
             if previous is not None and record != self.raw:
                 self.changed += 1
             if delivery is not None:
-                # Native replay establishes the binding and exact inheritance,
+                # Runtime replay establishes the binding and exact inheritance,
                 # even when the binding revision was migrated before a crash.
                 if type(delivery["binding_rev"]) is not int:
                     raise Denied("Invalid delivery binding revision")

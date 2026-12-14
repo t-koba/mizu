@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from mizu_development import waits
+from mizu_development import lifecycle, waits
 from . import reviews
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
@@ -11,7 +11,7 @@ from .errors import Denied
 from .fs import READ_PAGE_CHARS, SCRIPT_MAX
 from .prompt_sections import WORK_CAPABILITIES
 from .work_item_seed import MAX_ORIGIN_CHARS
-from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS, STATUSES
+from .work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS
 from .kernel.queue_query import MAX_CURSOR_CHARS as QUEUE_QUERY_CURSOR_CHARS, MAX_ROWS as QUEUE_QUERY_ROWS
 from .kernel.queues import PAGE_MAX as QUEUE_PAGE_MAX
 
@@ -457,7 +457,7 @@ DEFINITIONS = {
                              "limit": {"type": "integer", "minimum": 1,
                                        "maximum": MAX_OPEN_PAGE_ROWS},
                              "closed": {"type": "boolean"},
-                             "status": {"type": "string", "enum": ["done", "dropped"]},
+                             "status": {"type": "string", "enum": list(lifecycle.TERMINALS)},
                              "origin": text(MAX_OPEN_CURSOR_CHARS),
                              "closed_after": text(64),
                              "closed_before": text(64)})),
@@ -564,7 +564,7 @@ DEFINITIONS = {
                               "enumeration."
                               + TRANSITION_REOPEN_TEXT,
                                obj({"id": text(64), "expected_rev": {"type": "integer", "minimum": 1},
-                                    "status": {"type": "string", "enum": list(STATUSES)},
+                                    "status": {"type": "string", "enum": list(lifecycle.STATUSES)},
                                     "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                                     "wait": WORK_ITEM_WAIT_SCHEMA,
                                     "scope": SCOPE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,

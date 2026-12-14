@@ -7,6 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from mizu_development import lifecycle
 from support import (Fixture, corrupt_history_body, corrupt_history_record, forget_ledger,
                      history_message, history_message_path, history_ordinals, history_record,
                      remove_history_message)
@@ -198,7 +199,7 @@ class WorkItemTests(Fixture):
                                   expected_rev=current["rev"])
 
         with patch.object(self.store.snapshots, "binding", wraps=self.store.snapshots.binding) as get, \
-                patch.object(self.store, "_validate_transition", wraps=self.store._validate_transition) as validate:
+                patch.object(lifecycle, "validate_transition", wraps=lifecycle.validate_transition) as validate:
             first = self.store.explain(self.item_id, after_rev=0, limit=1)
             self.assertEqual([row["rev"] for row in first["history"]], [1])
             get.assert_called_once_with(snapshots[2]["id"])
@@ -652,7 +653,7 @@ class WorkItemTests(Fixture):
 
 
     def test_continued_doing_sidecar_is_removed_and_exact(self):
-        with patch("mizu.work_items.now",
+        with patch("mizu_development.lifecycle.now",
                    side_effect=["2031-01-01T00:00:00+00:00",
                                 "2031-01-02T00:00:00+00:00"]):
             first = self.change("doing")
