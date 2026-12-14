@@ -85,8 +85,10 @@ class WorkItemTests(Fixture):
         self.bind(historical)
         current_snapshot = self.snapshot("valid")
         self.bind(current_snapshot, expected_rev=3)
-        with patch.object(self.store.snapshots, "get", return_value={"id": "b" * 64, "code_digest": "a" * 64}):
-            blocked = self.change("blocked", expected_rev=4, wait={"kind": "code_change"})
+        blocked = self.change("blocked", expected_rev=4, wait={"kind": "code_change"})
+        # Publish new content without mocking get(), also used by binding on Windows.
+        (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
+        self.snapshot("valid")
         readers = self.status_readers()
         with patch("mizu.work_item_waits.now", return_value="2030-01-01T00:00:00+00:00"):
             expected = [reader() for reader in readers]
