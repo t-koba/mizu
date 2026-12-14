@@ -56,6 +56,7 @@ MAX_CLOSED_PAGE_ROWS = 100
 MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 
 HISTORY_QUEUE = "work_history"
+HISTORY_UPGRADE = "work_history.upgrade"
 HISTORY_DOMAIN = "work-history-v1"
 HISTORY_RETIREMENT_ORDINAL = 257
 _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replace=(), fields={
@@ -116,6 +117,8 @@ def _queue_read_stable(root: Path, *, blocking=True):
 
 
 def _check_source(root, queues):
+    if _present(root / HISTORY_UPGRADE):
+        raise Denied("Interrupted queued history upgrade; rerun migrate_history.py --upgrade-queued")
     if _present(root / "work-items"):
         raise Denied("Legacy work-items/ directory requires stopped migration with migrate_history.py")
     if HISTORY_QUEUE in queues or _present(root / "queues" / HISTORY_QUEUE):

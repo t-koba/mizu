@@ -489,6 +489,91 @@ class MigrateScope(support.Fixture):
         self.cli("--project-root", str(linked), "--apply", fails=True)
         self.assertEqual(self.files(item), before)
 
+    def implicit(self, *, matching=True):
+        item, snapshot = self.bound(None)
+        self.transition(item, 3, "done", snapshot_id=snapshot["id"])
+        expected = self.store._history_record(item, 4)
+        message = support.corrupt_history_record(
+            self.project, item, 4, mutate=lambda rec: {k: v for k, v in rec.items()
+                                                      if k not in ("completion_policy", "completion_evidence")})
+        store = mig.QueueStore(self.project.root, self.store.queues)
+        number = store._id_pointer(history_id(item, 4))["operation"]
+        operation = store.root / store._operation_name(mig.HISTORY_QUEUE, number)
+        if matching:
+            fact = json.loads(operation.read_bytes())
+            fact["fingerprint"] = store._fingerprint(json.loads(message.read_bytes()))
+            operation.write_bytes(canonical(fact))
+        return item, message, operation, expected
+
+    def test_upgrade_queued_resumes_between_operation_and_message(self):
+        item, message, operation, expected = self.implicit()
+        root = self.store.root
+        (root / "work-items.archive").mkdir()
+        self.store.audit(repair=True)
+        old = json.loads(message.read_bytes())
+        fact = json.loads(operation.read_bytes())
+
+        def unaffected():
+            return {p: digest(p.read_bytes()) for p in (root / "queues").rglob("*")
+                    if p.is_file() and p not in (message, operation)}
+
+        before = unaffected()
+        replace = mig.os.replace
+
+        def stop(source, destination):
+            if destination == message:
+                raise OSError("interrupted")
+            replace(source, destination)
+
+        (root / mig.SCRATCH).write_bytes(mig.HEADER + b"[")  # interrupted draft
+        with patch.object(mig.os, "replace", stop):
+            self.cli("--upgrade-queued", fails=True)
+        self.assertEqual(message.read_bytes(), canonical(old))
+        self.assertNotEqual(operation.read_bytes(), canonical(fact))
+        with self.assertRaisesRegex(Denied, "Interrupted"):
+            self.store._history_record(item, 4)
+        self.project.set_control(paused=False)
+        self.assertIn("Pause", self.cli("--upgrade-queued", fails=True))
+        self.project.set_control(paused=True)
+        self.assertIn("journal", self.cli("--upgrade-queued", "--max-records", "200", fails=True))
+        self.assertEqual(message.read_bytes(), canonical(old))
+        message.write_bytes(canonical({**old, "at": "2000-01-01T00:00:00Z"}))
+        self.assertIn("destination mismatch", self.cli("--upgrade-queued", fails=True))
+        message.write_bytes(canonical(old))
+        upgraded = self.cli("--upgrade-queued")
+        self.assertEqual(upgraded["upgraded"], 1)
+        self.assertTrue(upgraded["verified"])
+        self.assertEqual(self.store._history_record(item, 4), expected)
+        new = json.loads(message.read_bytes())
+        self.assertEqual(new, {**old, "body": new["body"]})
+        fingerprint = mig.QueueStore(root, self.store.queues)._fingerprint(new)
+        self.assertEqual(operation.read_bytes(), canonical({**fact, "fingerprint": fingerprint}))
+        self.assertEqual(unaffected(), before)
+        self.assertTrue(self.store.audit()["consistent"])
+        support.forget_ledger(root)
+        self.assertEqual(self.cli("--upgrade-queued")["upgraded"], 0)
+        self.assertTrue(self.store.audit()["consistent"])
+
+    def test_upgrade_queued_rejects_mismatched_operation(self):
+        _, message, operation, _ = self.implicit(matching=False)
+        before = message.read_bytes(), operation.read_bytes()
+        self.assertIn("fingerprint", self.cli("--upgrade-queued", fails=True))
+        self.assertEqual((message.read_bytes(), operation.read_bytes()), before)
+
+    def test_upgrade_queued_refuses_live_notice_without_writes(self):
+        target, _, _, _ = self.implicit()
+        waiter, _ = self.bound()
+        self.transition(waiter, 3, "blocked", wait={"kind": "object_resolved",
+                        "subject": {"type": "work_item", "id": target}})
+        self.project.prepare_queues("worker")
+
+        def files():
+            return {p: digest(p.read_bytes()) for p in self.store.root.rglob("*") if p.is_file()}
+
+        before = files()
+        self.assertIn("live notice", self.cli("--upgrade-queued", fails=True))
+        self.assertEqual(files(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

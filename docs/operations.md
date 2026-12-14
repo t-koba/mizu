@@ -551,6 +551,29 @@ bodies for affected heads. Invalid evidence or an oversized translated event
 fails the audit. The temporary queue is discarded on exit; the audit never
 writes to the project, installs the conversion or publishes notices.
 
+To install, run `migrate_history.py --upgrade-queued` with the same project,
+configuration and limit while still stopped and paused. An existing
+`work-items.archive` is fine. An affected live notice blocks installation;
+this command does not migrate or withdraw notices. It checks the original
+operation fingerprints and changes only the affected message bodies and
+corresponding unexpired fingerprints, preserving IDs, sequence numbers,
+references, times and expiry boundaries.
+
+Reserve `work_history.upgrade` and `work_history.upgrade.partial` in the
+project root on the same filesystem as the queues. Allow additional space
+for the changed records only: the partial file stages a sequence-ordered
+JSON stream of original messages, translated bodies and original operations
+(null if absent or expired). An atomic rename commits it with a count,
+`--max-records` and SHA-256 of the pairs. The journal guards history reads
+until installation finishes. Keep it private and unmodified; the checksum
+detects damage, not malicious edits. After interruption retry unchanged.
+The command discards partial scratch, verifies the entire committed stream
+and accepts only exact original or replacement destinations before resuming
+atomic file replacements. It removes the journal after installation, replays
+installed history and repairs and checks the ledger even on a no-change retry.
+Expect `verified: true`, `implicit_done: 0` and `upgraded` equal to the number
+of journal pairs (zero if already installed).
+
 On failure keep the project stopped and resolve the inconsistency or restore
 with the previous release. Keep the archive separately until the upgrade and
 a new backup are verified; it is not a live source or part of the new backup.
