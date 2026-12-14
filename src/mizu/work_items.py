@@ -227,12 +227,6 @@ def _queue_inventory(store, *, name_limit=None):
     return found
 
 
-# One index supplies status, wait kind and holder; the hint pre-scan must
-# seek blocked and held doing CI waits instead of visiting unrelated work.
-_CI_HINT_QUERY = (
-    "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
-    " WHERE status IN ('blocked','doing') AND wait_kind IN ('ci', 'publication_ci')")
-
 _HISTORY_UNSET = object()
 _OPEN_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _CLOSED_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
@@ -653,29 +647,37 @@ class WorkItems:
             raise Denied("Work item has no immutable seed")
         return json.loads(found[0][0])
 
-    def current_items(self, *, statuses=None) -> list[dict]:
-        """Current records of every seeded item in ID order, optionally by status."""
-        query = "SELECT item FROM items"
+    def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
+                      include_unheld=False, include_blocked_since=False) -> list[dict]:
+        """Snapshot records in ID order; derived blocked starts are opt-in.
+
+        Wait selections seek the status/kind prefix, optionally for one holder
+        (plus unheld rows for visibility, never for ownership).
+        """
+        columns = "item, doing_since, blocked_since" if include_blocked_since else "item"
+        query = f"SELECT {columns} FROM items"
+        filters, params = [], []
         if statuses is not None:
+            statuses = tuple(statuses)
             if not statuses or any(status not in lifecycle.STATUSES for status in statuses):
                 raise Denied("Invalid work-item status filter")
-            query += f" WHERE status IN ({', '.join('?' * len(statuses))})"
+            filters.append(f"status IN ({','.join('?' * len(statuses))})")
+            params.extend(statuses)
+        if wait_kinds is not None:
+            kinds = tuple(wait_kinds)
+            if not statuses or not kinds or any(not isinstance(kind, str) for kind in kinds):
+                raise Denied("Invalid work-item wait selection")
+            query += " INDEXED BY items_ci_wait"
+            filters.append(f"wait_kind IN ({','.join('?' * len(kinds))})")
+            params.extend(kinds)
+        if holder is not None:
+            identifier(holder)
+            filters.append("(holder IS NULL OR holder=?)" if include_unheld else "holder=?")
+            params.append(holder)
+        if filters:
+            query += " WHERE " + " AND ".join(filters)
         with self._ledger.read("items", locked=False) as db:
-            found = _rows(db, query + " ORDER BY id", tuple(statuses or ()))
-        return [json.loads(raw) for (raw,) in found]
-
-    def blocked_candidates(self, holder: str, kinds) -> list[dict]:
-        """Read all blocked rows indexed by this holder and the selected wait kinds."""
-        kinds = tuple(kinds)
-        if not kinds or any(not isinstance(kind, str) for kind in kinds):
-            raise Denied("Invalid blocked wait kinds")
-        identifier(holder)
-        slots = ','.join('?' for _ in kinds)
-        with self._ledger.read("items", locked=False) as db:
-            found = _rows(db,
-                "SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait"
-                f" WHERE status='blocked' AND wait_kind IN ({slots}) AND holder=? ORDER BY id",
-                (*kinds, holder))
+            found = _rows(db, query + " ORDER BY id", tuple(params))
         return [self._decode(*entry)[0] for entry in found]
 
     def creators(self) -> dict:
@@ -925,28 +927,11 @@ class WorkItems:
         """
         from . import ci_waits
         hints = {}
-        sql = _CI_HINT_QUERY
-        params = ()
-        if role_name is not None:
-            sql += " AND (holder IS NULL OR holder=?)"
-            params = (role_name,)
-        sql += " ORDER BY id"
         try:
-            with self._ledger.read("items", locked=False) as db:
-                for entry in _rows(db, sql, params):
-                    item, _ = self._decode(*entry)
-                    # Defensive validation of decoded content; the SQL filter is
-                    # what bounds the pre-scan to held CI waiters.
-                    wait = item.get("wait")
-                    if (item.get("status") not in ("blocked", "doing")
-                            or not isinstance(wait, dict)
-                            or wait.get("kind") not in ("ci", "publication_ci")):
-                        continue
-                    if role_name is not None and item.get("holder") not in (None, role_name):
-                        continue
-                    reason = ci_waits.unreachable(self, item)
-                    if reason is not None:
-                        hints[waits.ci_wait_identity(item)] = reason
+            for item in ci_waits._items(self, visible_to=role_name, include_blocked_since=True):
+                reason = ci_waits.unreachable(self, item)
+                if reason is not None:
+                    hints[waits.ci_wait_identity(item)] = reason
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {}
         return hints

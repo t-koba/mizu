@@ -533,7 +533,7 @@ class WaitResolutionTests(Fixture):
         self.assertFalse(should_run(self.project, parked, role_name='worker'))
         self.assertEqual(self.store.get(item['id']), item)
         self.store.create(actor='worker', idempotency_key='unrelated', title='Unrelated work')
-        with patch.object(self.store, 'blocked_candidates', side_effect=Denied('Unavailable proof')):
+        with patch.object(self.store, 'current_items', side_effect=Denied('Unavailable proof')):
             self.assertFalse(should_run(self.project, parked, role_name='worker'))
             # Terminal work items no longer wake roles; an authorized wake now
             # arrives through a generic queue the role is woken by.
@@ -552,7 +552,7 @@ class WaitResolutionTests(Fixture):
             self.config = dataclasses.replace(self.config, queues=queues)
             self.project = Project(self.config, 'sample')
             self.store = self.project.work_items
-            with patch.object(self.store, 'blocked_candidates') as scan:
+            with patch.object(self.store, 'current_items') as scan:
                 self.assertIsNone(self.reconcile())
                 scan.assert_not_called()
         finally:
@@ -564,7 +564,7 @@ class WaitResolutionTests(Fixture):
         changes = [dict(workspace='read'), dict(event_wakes=()), dict(context_exclude=('queues',))]
         for missing in ('work_order', 'work_items_transition', 'queues'):
             changes.append(dict(capabilities=tuple(c for c in original.capabilities if c != missing)))
-        with patch.object(self.store, 'blocked_candidates', return_value=[]) as scan:
+        with patch.object(self.store, 'current_items', return_value=[]) as scan:
             for change in changes:
                 restricted = dataclasses.replace(original, **change)
                 effective = dataclasses.replace(self.config, roles={'worker': restricted})
@@ -581,7 +581,7 @@ class WaitResolutionTests(Fixture):
         from mizu import work_notices
         item = self.block()
         self.snapshot()
-        with patch.object(self.store, 'blocked_candidates') as scan:
+        with patch.object(self.store, 'current_items') as scan:
             with patch.object(self.store, 'wait_settings',
                               return_value={'work_item_wait_resolution': 'manual'}):
                 self.assertIsNone(self.reconcile())
@@ -717,14 +717,14 @@ class WaitResolutionTests(Fixture):
         # Supersession is not a terminal CI result and is absent from ready pages.
         if kind == 'publication_ci':
             self.assertNotIn(item['id'], {row['id'] for row in self.store.page_ready()['items']})
-        real_candidates = self.store.__class__.blocked_candidates
+        real_candidates = self.store.__class__.current_items
 
-        def pending_first(holder, kinds):
-            rows = real_candidates(self.store, holder, kinds)
+        def pending_first(**filters):
+            rows = real_candidates(self.store, **filters)
             rows.sort(key=lambda entry: entry['id'] not in pending_ids)
             return rows
 
-        with patch.object(self.store, 'blocked_candidates', side_effect=pending_first), \
+        with patch.object(self.store, 'current_items', side_effect=pending_first), \
                 patch.object(resolutions, 'resolve_locked', wraps=resolutions.resolve_locked) as locked:
             self.reconcile(limit=2)
             page, _ = self.store.page_open_for_order(limit=2)

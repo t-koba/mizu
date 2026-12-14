@@ -28,6 +28,7 @@ from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from .work_items import _directory, _timestamp
 
+KINDS = ("ci", "publication_ci")
 MAX_CHECK_SET_BYTES = 2048
 _RETRY_GENERATION_FILE = "generation.json"
 
@@ -384,9 +385,14 @@ def _check_names(checks):
         raise Denied("Duplicate CI wait check name")
 
 
-def _items(store):
-    for item in store.current_items(statuses=("blocked", "doing")):
-        if (item.get("wait") or {}).get("kind") in ("ci", "publication_ci"):
+def _items(store, *, visible_to=None, include_blocked_since=False):
+    statuses = ("blocked", "doing")
+    for item in store.current_items(statuses=statuses, wait_kinds=KINDS, holder=visible_to,
+                                    include_unheld=True, include_blocked_since=include_blocked_since):
+        # Recheck decoded content before using a selected row as a request.
+        wait = item.get("wait")
+        if (item.get("status") in statuses and isinstance(wait, dict) and wait.get("kind") in KINDS
+                and (visible_to is None or item.get("holder") in (None, visible_to))):
             yield item
 
 
@@ -653,7 +659,7 @@ def readiness_feed(state, store, item):
     """
     if item["status"] not in ("blocked", "doing"):
         return
-    if (item.get("wait") or {}).get("kind") not in ("ci", "publication_ci"):
+    if (item.get("wait") or {}).get("kind") not in KINDS:
         return
     if item["holder"] != state["role"]:
         return
@@ -1213,7 +1219,7 @@ class _Enrollment:
                 path.unlink()
                 continue
             if (item is None or item["status"] not in ("blocked", "doing")
-                    or (item.get("wait") or {}).get("kind") not in ("ci", "publication_ci")
+                    or (item.get("wait") or {}).get("kind") not in KINDS
                     or _evidence(store, item) is not None):
                 path.unlink()
                 continue

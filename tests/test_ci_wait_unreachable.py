@@ -5,7 +5,7 @@ import threading
 from unittest import TestCase
 from unittest.mock import patch
 
-from mizu import ci_waits, vcs, work_items
+from mizu import ci_waits, vcs
 from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
 from mizu.errors import Busy, Denied
@@ -257,6 +257,20 @@ class UnreachableCiWaitTests(CiWaitFixture):
         open_ids = {row["id"] for row in other_role["items"] if row["status"] == "open"}
         self.assertTrue(open_ids, "unrelated open work disappeared from the index")
 
+    def test_ci_requests_distinguish_visibility_from_ownership(self):
+        unheld = dict(self.item, id="wi_" + "1" * 32, holder=None)
+        other = dict(self.item, id="wi_" + "2" * 32, holder="reviewer")
+        unrelated = dict(self.item, id="wi_" + "3" * 32, status="doing", wait=None)
+        index_items(self.project.root, [unheld, other, unrelated])
+        with patch.object(self.store, "_decode", wraps=self.store._decode) as decode:
+            self.assertEqual(list(ci_waits._items(self.store)),
+                             sorted([self.item, unheld, other], key=lambda item: item["id"]))
+            self.assertEqual(decode.call_count, 3)
+        self.assertCountEqual(list(ci_waits._items(self.store, visible_to="worker")),
+                              [self.item, unheld])
+        self.assertEqual(self.store.current_items(statuses=("blocked",), wait_kinds=ci_waits.KINDS,
+                                                  holder="worker"), [self.item])
+
     def test_hint_prescan_seeks_the_blocked_ci_wait_kind(self):
         steps = {}
         for count in (256, 4096):
@@ -265,6 +279,8 @@ class UnreachableCiWaitTests(CiWaitFixture):
                 extras = [{**blocker, "id": f"wi_{index:032x}"} for index in range(1, count + 1)]
                 index_items(self.project.root, [self.item, *extras], replace=True)
                 counted = [0]
+                statements = []
+                reading = False
 
                 def tick():
                     counted[0] += 1
@@ -274,28 +290,33 @@ class UnreachableCiWaitTests(CiWaitFixture):
 
                 @contextlib.contextmanager
                 def counting(*args, **kwargs):
+                    nonlocal reading
                     with original_read(*args, **kwargs) as db:
+                        reading = True
+                        db.set_trace_callback(statements.append)
                         db.set_progress_handler(tick, 1)
                         try:
                             yield db
                         finally:
                             db.set_progress_handler(None, 1)
+                            reading = False
+                            db.set_trace_callback(None)
+
+                def answer(settings, sha):
+                    self.assertFalse(reading, "adapter called inside ledger read")
+                    return {"answer": "no", "reason": REASON}
 
                 with (patch.object(self.store._ledger, "read", counting),
-                      self.answered("no", REASON)):
+                      patch("mizu.vcs.ci_reachable", side_effect=answer)):
                     hints = self.store._ci_unreachable_hints(role_name="worker")
                 self.assertEqual(len(hints), 1)
                 self.assertEqual(next(iter(hints.values())), REASON)
                 steps[count] = counted[0]
                 with self.store._ledger.read("items", locked=False) as db:
-                    plan = db.execute(
-                        "EXPLAIN QUERY PLAN SELECT item, doing_since, blocked_since FROM items"
-                        " INDEXED BY items_ci_wait"
-                        " WHERE status IN ('blocked','doing') AND wait_kind IN ('ci', 'publication_ci')"
-                        " AND (holder IS NULL OR holder=?) ORDER BY id", ("worker",)).fetchall()
-                self.assertIn('INDEXED BY items_ci_wait',
-                              work_items._CI_HINT_QUERY)
-                self.assertTrue(any('items_ci_wait' in str(row[3]) for row in plan), plan)
+                    query, = [sql for sql in statements if "wait_kind IN" in sql]
+                    plan = db.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+                self.assertTrue(any("SEARCH items USING INDEX items_ci_wait" in row[3]
+                                    and "wait_kind=?" in row[3] for row in plan), plan)
 
         # One CI waiter is still one waiter; unrelated blocked work must not
         # turn its pre-scan into a decode-and-sort of the whole blocked index.

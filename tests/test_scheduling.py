@@ -1,7 +1,8 @@
 """Focused scheduler-policy migration slice: pure evaluator plus runtime parity."""
 import dataclasses
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from contextlib import contextmanager
 
 from support import Fixture, ScriptDriver
 from mizu.config import DEFAULT_PROGRESS_OUTCOMES
@@ -238,6 +239,20 @@ class DispatchEvaluatorTests(unittest.TestCase):
 
 
 class SchedulingParityTests(Fixture):
+    @contextmanager
+    def resolution_scan(self, *, failure=None):
+        store = self.project.work_items
+        current = store.current_items
+        scan = Mock(wraps=current, side_effect=failure)
+
+        def select(**filters):
+            if filters.get("statuses") == ("blocked",):
+                return scan(**filters)
+            return current(**filters)
+
+        with patch.object(store, "current_items", select):
+            yield scan
+
     def resolved_dependency(self):
         store = self.project.work_items
         target, waiter = [store.create(actor="worker", idempotency_key=key,
@@ -267,7 +282,7 @@ class SchedulingParityTests(Fixture):
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.assertEqual(self.project.work_items.get(waiter)["status"], "open")
         from mizu.errors import Denied
-        with patch.object(self.project.work_items, "blocked_candidates", side_effect=Denied("unavailable")) as scan:
+        with self.resolution_scan(failure=Denied("unavailable")) as scan:
             self.assertTrue(should_run(self.project, parked, role_name="worker"))
             scan.assert_called_once()
 
@@ -282,7 +297,7 @@ class SchedulingParityTests(Fixture):
         original = path.read_text()
         readonly = Project(self.config, project.name, read_only=True)
         self.assertFalse(should_run(readonly, parked, role_name="worker"))
-        with patch.object(project.work_items, "blocked_candidates") as scan:
+        with self.resolution_scan() as scan:
             path.write_text('work_item_wait_resolution = "manual"\n' + original)
             project.refresh_settings()
             self.assertFalse(should_run(project, parked, role_name="worker"))
@@ -321,8 +336,7 @@ class SchedulingParityTests(Fixture):
     def test_event_dispatch_produces_once_before_opening(self):
         waiter = self.resolved_dependency()
         driver = ScriptDriver()
-        store = self.project.work_items
-        with patch.object(store, "blocked_candidates", wraps=store.blocked_candidates) as scan:
+        with self.resolution_scan() as scan:
             Engine(self.config, driver=driver).run(self.project, "worker", event_trigger=True)
         scan.assert_called_once()
         context, prompt, _ = driver.calls[0]

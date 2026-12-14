@@ -276,7 +276,8 @@ def prepare(route, ack, project, role_name, effective, *, role):
     limit = effective.limits.work_items_prompt
     work_items.validate_open_limit(limit)
     try:
-        candidates = store.blocked_candidates(role_name, kinds)
+        candidates = store.current_items(statuses=('blocked',), wait_kinds=kinds,
+                                         holder=role_name, include_blocked_since=True)
         receipt_keys = ci_waits._receipt_keys(store)
     except _UNAVAILABLE:
         return None

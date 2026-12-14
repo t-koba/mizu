@@ -3559,7 +3559,11 @@ transition occurs. Read tools, status and prompt-only
 projections never reopen work. Preparation snapshots only blocked rows for
 that exact holder with an enabled wait kind through the host-owned
 `items_ci_wait(status, wait_kind, holder)` index, so unrelated work is never
-decoded; admission builds no open/order page. Work-order rendering captures its own
+decoded. The same ID-ordered selection supplies blocked and doing CI requests
+for polling and reachability, and the holder's CI and proposal requests for
+receipt admission. Role-specific reachability includes unheld rows; automatic
+resolution requires an exact holder. Adapter calls run after the ledger read
+closes. Admission builds no open/order page. Work-order rendering captures its own
 fresh page only when requested. `limits.work_items_prompt` bounds transition
 attempts per preparation, not rows examined. Pending or unknown evidence
 consumes no attempt. Automatic and manual transitions share
