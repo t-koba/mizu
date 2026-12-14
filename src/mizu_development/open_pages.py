@@ -7,7 +7,7 @@ import time
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
-from . import waits, work_rows
+from . import ready_index, waits, work_rows
 
 
 class ReadySelection:
@@ -19,7 +19,8 @@ class ReadySelection:
         self.snapshot = waits.current_snapshot_once(store)
         self.unknown_blocked = self.held_pending_waits = self.ready_sum = 0
 
-    def project(self, item, view):
+    def project(self, item, view=None):
+        """Observe eligibility and evidence; only display callers supply a view."""
         if not waits.visible_to_role(item, self.role):
             return None
         blocked = item["status"] == "blocked"
@@ -41,13 +42,19 @@ class ReadySelection:
                 self.held_pending_waits += 1
                 return None
 
-        leaf = b"ready-item-v1\0" + item["id"].encode()
-        if blocked and state["state"] == "terminal":
-            leaf += canonical(state["evidence"])
-        if "wait_resolution" in item:
-            leaf += b"\0wait-resolution-v1\0" + canonical(item["wait_resolution"])
-        self.ready_sum = (self.ready_sum + int(digest(leaf), 16)) % (1 << 256)
-        return work_rows.open_row(item, view, wait_liveness=state)
+        self.ready_sum = (self.ready_sum + ready_index.leaf(item, state)) % ready_index.MOD
+        return True if view is None else work_rows.open_row(item, view, wait_liveness=state)
+
+    def admission(self, db):
+        total = 0
+        for count, amount in ready_index.static(db, self.role):
+            total += count
+            self.ready_sum = (self.ready_sum + amount) % ready_index.MOD
+        for row in ready_index.dynamic(db, self.role):
+            item, _ = self.store._decode(*row)
+            if self.project(item):
+                total += 1
+        return self.finish({"total": total})
 
     def finish(self, result):
         signature = digest(canonical(["ready-set-v1", result["total"], f"{self.ready_sum:064x}"]))
@@ -135,11 +142,12 @@ class BlockedSelection:
                 "diagnostic": None if complete else "incomplete"}
 
 
-def _ready_page(project, role, work_items=None):
+def _ready_page(project, role, work_items=None, *, admission=False):
     if role is not None and "work_items_transition" not in role.capabilities:
         return None
     store = project.work_items if work_items is None else work_items
-    return store.page_ready(limit=1, **({"role_name": role.name} if role is not None else {}))
+    options = {"role_name": role.name} if role is not None else {}
+    return store.ready_admission(**options) if admission else store.page_ready(limit=1, **options)
 
 
 def _has_ready_work(project, role=None) -> bool:
@@ -165,7 +173,7 @@ def _ready_work_observation(project, record, role=None, *, work_items=None) -> t
         previous = record.get("progress")
         if previous is not None:
             validate_progress(previous)
-        page = _ready_page(project, role, work_items)
+        page = _ready_page(project, role, work_items, admission=True)
         if page is None:
             return False, False
         signature = page.get("signature")

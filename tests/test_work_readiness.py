@@ -19,9 +19,14 @@ class FakeStore:
     def __init__(self, page):
         self.page = page
         self.calls = []
+        self.admission_calls = []
 
     def page_ready(self, **kwargs):
         self.calls.append(kwargs)
+        return self.page
+
+    def ready_admission(self, **kwargs):
+        self.admission_calls.append(kwargs)
         return self.page
 
 
@@ -62,12 +67,14 @@ class WorkReadinessOwnerTests(unittest.TestCase):
 
     def test_presence_needs_only_items_while_change_needs_signature(self):
         # Presence reads items even when the change signature is absent.
+        # Admission uses the indexed aggregate, not the one-row page scan.
         project = FakeProject({'items': [{'id': 'wi_1'}]})
         self.assertTrue(policy._has_ready_work(project, FakeRole()))
         self.assertEqual(
             policy._ready_work_observation(project, {}, FakeRole()),
             (False, False))
-        self.assertEqual(len(project.work_items.calls), 2)
+        self.assertEqual(len(project.work_items.calls), 1)
+        self.assertEqual(len(project.work_items.admission_calls), 1)
 
     def test_observation_fails_closed_on_malformed_progress(self):
         project = FakeProject({'signature': 'a' * 64, 'total': 1})
@@ -82,8 +89,8 @@ class WorkReadinessOwnerTests(unittest.TestCase):
         store = FakeStore({'signature': 'b' * 64, 'total': 1})
         self.assertEqual(policy._ready_work_observation(
             object(), {'progress': progress}, FakeRole(), work_items=store), (True, True))
-        self.assertEqual(store.calls,
-                         [{'limit': 1, 'role_name': 'worker'}])
+        self.assertEqual(store.admission_calls, [{'role_name': 'worker'}])
+        self.assertEqual(store.calls, [])
 
 
 if __name__ == '__main__':

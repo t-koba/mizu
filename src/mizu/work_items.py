@@ -24,10 +24,11 @@ import hashlib
 import heapq
 import json
 import re
+import sqlite3
 import stat
 from pathlib import Path
 
-from mizu_development import completion, creation, lifecycle, notices, waits, work_rows
+from mizu_development import completion, creation, lifecycle, notices, ready_index, waits, work_rows
 from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -566,11 +567,16 @@ class WorkItems:
         creator = creation.get("actor")
         item, since, blocked_since = self._current_hold(
             item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True)
+        return self._index_row(item, creator, since, blocked_since)
+
+    @staticmethod
+    def _index_row(item, creator, since, blocked_since):
         origin = item["origin"]
+        wait = item.get("wait")
         return (item["id"], item["rev"], item["status"], item["holder"],
                 work_rows.timestamp_order(item["created_at"]), work_rows.timestamp_order(item["updated_at"]),
                 origin if origin is None or isinstance(origin, str) else canonical(origin).decode(),
-                creator, (item.get("wait") or {}).get("kind"), since, blocked_since,
+                creator, None if wait is None else wait["kind"], since, blocked_since,
                 canonical(item).decode())
 
     def ledger_entries(self, *, recover: bool = False, skip=frozenset(), strict=False, errors=None):
@@ -701,7 +707,7 @@ class WorkItems:
         """Replay every chain strictly and compare it with the index.
 
         Holds the record lock for the whole run. Reports corrupt chains and
-        index divergence (at most MAX_OPEN_PAGE_ROWS IDs each, with counts),
+        index divergence (at most MAX_OPEN_PAGE_ROWS IDs or bucket keys each, with counts),
         for work items and check jobs; ``repair`` then rebuilds a diverged
         index from the files (work items require every chain to validate).
         The audit itself never changes files.
@@ -715,12 +721,14 @@ class WorkItems:
                 files[value[0]] = value
             index = self._ledger.snapshot("items")
             if index is None:
-                state, indexed = "missing", {}
+                state, indexed, buckets = "missing", {}, {}
             else:
-                state, indexed = index
+                state, (indexed, buckets) = index
             divergent = sorted(item_id for item_id in set(files) | set(indexed)
                                if files.get(item_id) != indexed.get(item_id)
                                and item_id not in dict(errors))
+            if not errors:
+                divergent.extend(ready_index.divergence(files.values(), buckets))
             consistent = not errors and not divergent and state == "complete"
             repaired = False
             if repair and not errors and not consistent:
@@ -899,6 +907,18 @@ class WorkItems:
         so a zero total is not an exhaustive claim. Malformed ledger or
         unsafe work-item state still fails closed.
         """
+        with self._ready_selection(role_name, writer_roles) as selection:
+            return self._page_open_impl(cursor=None, limit=limit, readonly=False,
+                                        selection=selection)
+
+    def ready_admission(self, *, role_name=None, writer_roles=None) -> dict:
+        """Observe the exact ready set without building a display page."""
+        with self._ready_selection(role_name, writer_roles) as selection:
+            with self._ledger.read("items", locked=True) as db:
+                return selection.admission(db)
+
+    @contextlib.contextmanager
+    def _ready_selection(self, role_name, writer_roles):
         if role_name is not None:
             identifier(role_name)
         # The adapter is slow and owns its timeout; gather its answers while
@@ -907,11 +927,9 @@ class WorkItems:
         with lock(self.root / "locks" / "records.lock"):
             if writer_roles is None and self.writer_roles_lookup is not None:
                 writer_roles = self.writer_roles_lookup()
-            selection = ReadySelection(
+            yield ReadySelection(
                 self, role_name=role_name, writer_roles=writer_roles,
                 ci_unreachable=ci_unreachable)
-            return self._page_open_impl(cursor=None, limit=limit, readonly=False,
-                                        selection=selection)
 
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""
@@ -933,11 +951,13 @@ class WorkItems:
         from . import ci_waits
         hints = {}
         try:
-            for item in ci_waits._items(self, visible_to=role_name, include_blocked_since=True):
+            with self._ledger.read("items", locked=False) as db:
+                items = ready_index.ci_candidates(db, role_name, self._decode, ci_waits.KINDS)
+            for item in items:
                 reason = ci_waits.unreachable(self, item)
                 if reason is not None:
                     hints[waits.ci_wait_identity(item)] = reason
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError, sqlite3.DatabaseError):
             return {}
         return hints
 

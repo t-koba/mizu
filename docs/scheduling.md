@@ -120,7 +120,7 @@ observer roles retain their configured `ready_work` admission. This distinction
 is independent of role/holder filtering before page selection and counting;
 unnamed diagnostic callers retain the aggregate project view.
 
-The locked full-ledger scan computes a fixed 64-hex fingerprint of **all** eligible IDs
+The ready-set fingerprint is a fixed 64-hex hash of **all** eligible IDs
 and receipt-route terminal evidence and immutable `wait_resolution` proof
 bindings, including rows beyond the prompt
 limit. Unique domain-separated SHA-256 leaves (ID plus the terminal record
@@ -128,6 +128,19 @@ reference or resolution proof when present) are summed modulo 2**256, then hashe
 scan order, other metadata changes, prompt size and equal totals cannot substitute
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
+
+On a current index, `ready_admission(role_name=...)` reads two `ready_static`
+buckets: unheld open work and the role's held open/doing work, all without
+waits. Items schema 10 updates each count and modular sum in the same
+transaction as the row; audit compares them with replay and repair rebuilds
+them. Admission streams visible blocked rows and the holder's doing waits
+through the same eligibility and fingerprint rules as `page_ready`. The
+unnamed diagnostic folds all buckets (including unheld doing work) and
+checks blocked rows only. Each poll still costs one evaluation per selected
+dynamic row. CI reachability separately stages visible CI wait identities
+and requests outside the record lock, retaining hints for the locked read.
+
+Tool, prompt and finish pages still use the full `page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer finish records store it in progress schema 8,
 retaining the schema-3 signature; schema-4/5 resolution-delivery receipts remain readable history but new records carry no delivery fields; observer
@@ -460,10 +473,10 @@ The store's internal `page_ready(limit=..., role_name=...)` shares the
 open-page validation, recovery and locking contract. It filters before bounded selection across the
 ledger, so blocked or other-holder rows cannot hide later eligible work.
 Omitting `role_name` retains the aggregate page used by prompt diagnostics;
-the prompt page is not itself an admission grant. Admission retains at most
-one ready row; prompts retain at most
+the prompt page is not itself an admission grant. Observer admission builds
+no display rows and never falls back to a display scan. Prompts retain at most
 `[limits].work_items_prompt` rows (1–100), with the existing 8192-byte row and
-1 MiB page bounds. The scan retains O(limit) rows; scan time follows ledger
+1 MiB page bounds. The page scan retains O(limit) rows; scan time follows ledger
 size, as for `page_open`. Reads never change item status or resolve waits.
 Unsafe or malformed stores provide no ready-work wake (other explicit wakes
 keep their existing behavior); prompt construction fails closed rather than

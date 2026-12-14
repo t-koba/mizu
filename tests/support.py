@@ -191,31 +191,15 @@ def index_items(root, items, *, replace=False):
     """Put synthetic current records straight into the derived index (scale tests)."""
     import sqlite3
     from mizu.ledger import NAME
-    from mizu.work_item_index import COLUMNS
-    from mizu_development.work_rows import timestamp_order
-    rows = [(item["id"], item["rev"], item["status"], item["holder"],
-             timestamp_order(item["created_at"]), timestamp_order(item["updated_at"]),
-             item["origin"] if item["origin"] is None or isinstance(item["origin"], str)
-             else canonical(item["origin"]).decode(), None,
-             (item.get("wait") or {}).get("kind"), None, item.get("blocked_since"),
-             canonical(item).decode()) for item in items]
-    columns = (*COLUMNS, "change_seq")
+    from mizu.work_item_index import ITEMS
+    from mizu.work_items import WorkItems
     with contextlib.closing(sqlite3.connect(Path(root) / NAME)) as db, db:
-        state = db.execute("SELECT seq FROM item_changes WHERE singleton=1").fetchone()
-        if state is None:
-            raise AssertionError("work-item change index is not initialized")
-        sequence = state[0]
         if replace:
             db.execute("DELETE FROM items")
+            db.execute("DELETE FROM ready_static")
             db.execute("UPDATE item_changes SET token_key=randomblob(32), seq=0 WHERE singleton=1")
-            sequence = 0
-        indexed = []
-        for row in rows:
-            sequence += 1
-            indexed.append((*row, sequence))
-        db.executemany(f"INSERT OR REPLACE INTO items({', '.join(columns)}) "
-                       f"VALUES ({', '.join('?' * len(columns))})", indexed)
-        db.execute("UPDATE item_changes SET seq=? WHERE singleton=1", (sequence,))
+        for item in items:
+            ITEMS.put(db, ("item", WorkItems._index_row(item, None, None, item.get("blocked_since"))))
 
 
 def without_blocked_age(value):

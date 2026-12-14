@@ -5,6 +5,8 @@ import base64
 import hmac
 import struct
 
+from mizu_development import ready_index
+
 from .errors import Denied
 from .ledger import Domain, rows
 
@@ -61,6 +63,7 @@ class _Items(Domain):
                     previous[1] == value[1] and previous[2] == "dropped" and value[2] != "dropped")):
                 raise Denied("Work-item history lost an indexed revision")
             if previous != tuple(value):
+                ready_index.replace(db, previous, value)
                 db.execute("UPDATE item_changes SET seq=seq+1")
                 db.execute(_INSERT, value)
         else:
@@ -109,11 +112,12 @@ class _Items(Domain):
             payload + hmac.digest(key, b"work-items-v1" + payload, "sha256")).decode("ascii")
 
     def snapshot(self, db):
-        """Raw contents for an audit: the item rows."""
+        """Raw contents for an audit: item rows and ready buckets."""
         if db is None:
-            return {}
-        return {row[0]: tuple(row) for row in db.execute(f"SELECT {', '.join(COLUMNS)} FROM items")}
+            return {}, {}
+        items = {row[0]: tuple(row) for row in db.execute(f"SELECT {', '.join(COLUMNS)} FROM items")}
+        return items, ready_index.snapshot(db)
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-ITEMS = _Items("items", 9, _TABLES)
+ITEMS = _Items("items", 10, _TABLES + ready_index.TABLES)

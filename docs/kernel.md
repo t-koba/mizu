@@ -569,9 +569,10 @@ queue of intentions. An open item visible to the role is ready; a held doing ite
 registered wait re-enters the page only when recorded evidence makes that wait
 due, impossible, absent or terminal. Pending, unknown and receipt-bound waits
 stay held. The pending-wait count is a display fact; the change
-fingerprint tracks ready-set membership alone. Admission and the finish read
-the same role-scoped page, so a role with nothing actionable has no ready work
-to report. Ready work and an unchanged progress record are observed facts: the
+fingerprint binds ready membership and terminal or resolution evidence.
+Observer admission folds indexed static contributions and evaluates visible
+waits; the finish page uses the same role-scoped eligibility and fingerprint.
+Ready work and an unchanged progress record are observed facts: the
 kernel records them at finish and never refuses a finish because of them. It
 still refuses integrity failures — malformed or unbound evidence, a missing
 grant, an undelivered acknowledgement, a broken continuation handoff, or an
