@@ -36,13 +36,28 @@ def _lineage(project, page, first):
         raise ValueError("Publication history continues")
 
 
+def _correlated_workflows(runs, observed):
+    """Workflow results only for an exact check and run identity match."""
+    by_identity = {}
+    for entry in observed:
+        if "run_id" not in entry:
+            continue
+        by_identity.setdefault((entry["check"], entry["run_id"]), set()).add(entry["result"])
+    workflows = []
+    for run in runs[:MAX_CI_WORKFLOWS]:
+        results = by_identity.get((run["workflow"], run["run_id"]), ())
+        result = next(iter(results)) if len(results) == 1 else "unknown"
+        workflows.append({"workflow": run["workflow"], "run_id": run["run_id"], "result": result})
+    return workflows
+
+
 def publish_gap_fact(context):
     config, project = context.config, context.project
     branch = config.vcs.get("ci_branch")
     if not branch or not {"vcs_publish", "vcs_request"}.intersection(context.role.capabilities):
         return None
     fact = {"branch": branch, "head": None, "ancestor": None, "gap": None,
-            "pending": [], "workflows": [], "observed_runs": [],
+            "pending": [], "workflows": [], "observed_checks": [],
             "may_be_incomplete": True, "trust": "recorded-local-untrusted"}
 
     def page(limit):
@@ -62,25 +77,24 @@ def publish_gap_fact(context):
         cache, invalid, partial = _poll_cache(project, config, [branch])
         incomplete = invalid or partial[branch]
         store = CiRequests(project.root, config.ci_requests)
-        pending = {}
+        pending = []
         for receipt in _lineage(project, page, first):
             sha = receipt["published_sha"]
             rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
             runs = [run for row in rows for run in row["runs"]]
             observed = cache[branch].get(sha, [])
             if runs or observed:
-                pending.pop(sha, None)
-                fact.update(ancestor=revision(receipt), gap=len(pending), pending=list(pending)[:MAX_IDENTITIES],
-                            workflows=[{"workflow": run["workflow"], "run_id": run["run_id"],
-                                        "result": "unknown"} for run in runs[:MAX_CI_WORKFLOWS]],
-                            observed_runs=observed[:MAX_IDENTITIES],
+                fact.update(ancestor=revision(receipt), gap=len(pending),
+                            workflows=_correlated_workflows(runs, observed),
+                            observed_checks=observed[:MAX_IDENTITIES],
                             may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
-                                               or max(len(observed), len(pending)) > MAX_IDENTITIES))
+                                               or len(observed) > MAX_IDENTITIES
+                                               or len(pending) > MAX_IDENTITIES))
                 break
             if uncertain or incomplete:
                 break
-            pending[sha] = None
-            fact["pending"] = list(pending)[:MAX_IDENTITIES]
+            pending.append(revision(receipt))
+            fact["pending"] = pending[:MAX_IDENTITIES]
         else:
             # Complete, proved source history with no recorded run yet.
             fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)

@@ -1,8 +1,8 @@
 """Trusted host gathering of raw CI head evidence for an observation driver.
 
 The host caller assembles only evidence inputs: exact branch heads, the exact
-publication pairs and page flags at each head, receipt instants, cleaned run
-identities and validated CI request pages. A configured operator driver projects
+publication pairs and page flags at each head, receipt instants, cleaned observed checks
+(check, result and optional run identity) and validated CI request pages. A configured operator driver projects
 those inputs into bounded prompt facts through the generic host seam; this
 module never recomputes or repairs the returned rows.
 
@@ -12,7 +12,7 @@ one plain row object per configured branch with exactly
 each identity array holds at most eight unique strings. Bounds: the request
 carries at most ``MAX_CI_WAKE_BRANCHES`` configured branches, one newest-first receipt page, one
 exact-head receipt page, one shared CI request scan for all exact heads and one
-cleaned poll-cache read. Trust: refs, receipts, cache rows and driver output are
+cleaned poll-cache read (projected to bare run identities for the driver). Trust: refs, receipts, cache rows and driver output are
 untrusted evidence; the kernel-owned queue records the observation as
 external-untrusted. Retry/cancellation: one driver call, no replay. Evidence:
 the driver observation is appended to its declared queue by the host seam.
@@ -94,24 +94,27 @@ def _recordings(project, publication_ids):
 
 
 def _poll_cache(project, config, branches):
-    """Runs by ``(branch, sha)`` from the validated cache, plus incompleteness.
+    """Observed checks by ``(branch, sha)`` from the validated cache, plus incompleteness.
 
-    The cache is read once. Raw rows are checked with the same bounds the
-    writer uses; dropped or malformed rows, invalid run identities, and a
-    summary row that already admits dropped checks make the observation
-    conservatively incomplete. No result is interpreted as a verdict.
+    Each entry is ``{check, result, run_id?}`` with ``result`` ``failure`` for
+    the failures map and ``success`` for the successes map. Rows without an
+    identity are kept when the shared validation retains them; they simply
+    contribute no run identity to the driver. The cache is read once with the
+    same bounds the writer uses; dropped or malformed rows, invalid run
+    identities, and a summary row that already admits dropped checks make the
+    observation conservatively incomplete. No result is interpreted as a verdict.
     """
     global_incomplete = False
     branch_incomplete = {branch: False for branch in branches}
-    runs = {branch: {} for branch in branches}
+    observed = {branch: {} for branch in branches}
     try:
         raw = read_json(project.root / ci_observation.POLL_STATE_FILE, {})
     except Exception:
         raw = None
     if not isinstance(raw, dict):
-        return runs, True, branch_incomplete
-    for name, clean in (("failures", ci_observation._clean_ci_failures),
-                        ("successes", ci_observation._clean_ci_successes)):
+        return observed, True, branch_incomplete
+    for name, clean, result in (("failures", ci_observation._clean_ci_failures, "failure"),
+                                ("successes", ci_observation._clean_ci_successes, "success")):
         value = raw.get(name, {})
         if not isinstance(value, dict):
             global_incomplete = True
@@ -132,15 +135,10 @@ def _poll_cache(project, config, branches):
                    and _valid_ci_run(entry.get("run")) is None for entry in rows):
                 branch_incomplete[branch] = True
             for entry in kept.get(branch, []):
-                if not isinstance(entry, dict):
-                    continue
-                sha = entry.get("sha")
-                run = _valid_ci_run(entry.get("run"))
-                if not isinstance(sha, str) or not sha or run is None:
-                    continue
-                runs[branch].setdefault(sha, [])
-                if run not in runs[branch][sha]:
-                    runs[branch][sha].append(run)
+                item = {"check": entry["check"], "result": result}
+                if "run" in entry:
+                    item["run_id"] = entry["run"]
+                observed[branch].setdefault(entry["sha"], []).append(item)
     summaries = raw.get("ci_check_summaries", {})
     if not isinstance(summaries, dict):
         global_incomplete = True
@@ -153,7 +151,7 @@ def _poll_cache(project, config, branches):
             if any(isinstance(row, dict) and row.get("may_be_incomplete") is True
                    for row in rows):
                 branch_incomplete[branch] = True
-    return runs, global_incomplete, branch_incomplete
+    return observed, global_incomplete, branch_incomplete
 
 
 def _request_page(result):
@@ -175,7 +173,7 @@ def head_state_request(project, config=None):
     branches = ci_observation.effective_ci_wake_branches(config)
     if not branches or len(branches) > MAX_BRANCHES:
         return {}
-    runs, cache_incomplete, cache_branch_incomplete = _poll_cache(project, config, branches)
+    observed, cache_incomplete, cache_branch_incomplete = _poll_cache(project, config, branches)
     entries, by_branch, queries = [], {}, {}
     for branch in branches:
         head, ref_incomplete = _ref_head(project, branch)
@@ -207,7 +205,8 @@ def head_state_request(project, config=None):
                 "scan_stopped": bool(exact_stopped),
             },
             "recordings": recordings,
-            "runs": list(runs[branch].get(head, ())) if head else [],
+            "runs": list(dict.fromkeys(row["run_id"] for row in observed[branch].get(head, ())
+                                       if "run_id" in row)),
             "cache_incomplete": bool(cache_incomplete),
             "branch_incomplete": bool(cache_branch_incomplete[branch]),
             "requests": None,

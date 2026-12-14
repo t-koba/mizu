@@ -2557,12 +2557,19 @@ read-only facts projected by the declared `ci_head_state` observation driver fro
 
 Full and delta openings include `publish_gap` for `vcs_publish` or `vcs_request`
 roles with a recorded `ci_branch` publication (otherwise null). From the newest
-receipt (`head`), `gap` counts distinct published SHAs since the nearest proved
+receipt (`head`), `gap` counts publications since the nearest proved
 source snapshot with a recorded run (`ancestor`, possibly the head). `pending`
-lists newer SHAs nearest first. Before the first run, a complete history
-counts all distinct publications. Exact head runs need no snapshot binding. Validated request `workflows` have unknown results:
-job names cannot establish workflow conclusions. `observed_runs` are independent
-run IDs from the exact branch and SHA in the poll cache. Each list shows up to
+lists those newer publications nearest first as
+`{publication_id, published_sha, snapshot_id}`; two receipts at one SHA count
+twice and are never collapsed. Before the first run, a complete history
+counts every publication. Exact head runs need no snapshot binding. Validated
+request `workflows` carry `{workflow, run_id, result}` where `result` is
+`success`/`failure` only for an exact observed `{check, run_id}` match at the
+same branch and SHA, else `unknown`: an unrelated check or another attempt
+never establishes a workflow conclusion. `observed_checks` are the independent
+`{check, result, run_id?}` outcomes from the exact branch and SHA in the poll
+cache, reusing its validation and keeping rows without an identity; they are
+shown independently of the workflow correlation. Each list shows up to
 eight entries. `may_be_incomplete` flags omissions; `gap: null` means no proven
 answer, including missing seek evidence, ambiguous ancestry or an incomplete
 history page (up to 100 receipts) without a contiguous source path to a run. This local, untrusted projection never polls,

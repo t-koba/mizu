@@ -45,19 +45,33 @@ class PublishGapTests(Fixture):
         near = self.publish("b", 1)
         self.assertEqual(near["schema"], 5)
         self.dispatch(near)
-        self.publish("c", 2)
-        self.publish("c", 3)  # A second source snapshot published at the same SHA.
+        first_c = self.publish("c", 2)
+        second_c = self.publish("c", 3)  # A second source snapshot published at the same SHA.
         head = self.publish("d", 5)
         self.dispatch(self.publish("e", 6, "other"))
         write_json(self.project.root / POLL_STATE_FILE, {"successes": {
             "main": [{"sha": "b" * 40, "check": "ci", "run": "observed"}],
             "other": [{"sha": "d" * 40, "check": "ci", "run": "unrelated"}]}})
-        fact = publish_gap_fact(self.opening())
+        fact = json.loads(prompt_for(self.opening()))["publish_gap"]
         self.assertEqual(fact["ancestor"]["snapshot_id"], near["snapshot_id"])
-        self.assertEqual(fact["gap"], 2)
-        self.assertEqual(fact["pending"], ["d" * 40, "c" * 40])
-        self.assertEqual(fact["observed_runs"], ["observed"])
-        self.assertEqual(fact["workflows"][0]["result"], "unknown")
+        self.assertEqual(fact["gap"], 3)
+        self.assertEqual([row["publication_id"] for row in fact["pending"]],
+                         [r["publication_id"] for r in (head, second_c, first_c)])
+        self.assertEqual(fact["observed_checks"],
+                         [{"check": "ci", "result": "success", "run_id": "observed"}])
+        self.assertEqual(fact["workflows"][0]["result"], "unknown")  # different attempt
+        for group, check, run, result in (("successes", "ci", "run-1", "success"),
+                                          ("failures", "ci", "run-1", "failure"),
+                                          ("successes", "other", "run-1", "unknown"),
+                                          ("successes", "ci", None, "unknown")):
+            row = {"sha": "b" * 40, "check": check}
+            if run:
+                row["run"] = run
+            write_json(self.project.root / POLL_STATE_FILE, {group: {"main": [row]}})
+            fact = json.loads(prompt_delta_for(self.opening()))["publish_gap"]
+            self.assertEqual(fact["workflows"][0]["result"], result)
+            self.assertEqual(fact["observed_checks"][0]["check"], check)
+            self.assertEqual(fact["observed_checks"][0].get("run_id"), run)
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=1))
         self.assertIsNone(publish_gap_fact(self.opening())["gap"])
@@ -85,7 +99,8 @@ class PublishGapTests(Fixture):
         write_json(self.project.root / POLL_STATE_FILE, {"failures": {"main": [
             {"sha": "b" * 40, "check": "job", "run": "42"}]}})
         fact = publish_gap_fact(self.opening())
-        self.assertEqual((fact["gap"], fact["observed_runs"], fact["workflows"]), (0, ["42"], []))
+        self.assertEqual((fact["gap"], fact["observed_checks"], fact["workflows"]),
+                         (0, [{"check": "job", "result": "failure", "run_id": "42"}], []))
         self.assertTrue(fact["may_be_incomplete"])
         unbound = self.publish("c", 3, bound=False)
         self.assertIsNone(publish_gap_fact(self.opening())["gap"])
