@@ -32,7 +32,7 @@ from mizu_development.open_pages import BlockedSelection, ReadySelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
-from . import work_item_retirement, work_notices
+from . import work_notices
 from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded
 from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock, now,
@@ -509,9 +509,10 @@ class WorkItems:
             chain_hash.update(canonical(current) + b"\n")
             yield current
         chain_sha256 = chain_hash.hexdigest()
-        terminal = work_item_retirement.read(self, current, chain_sha256)
+        terminal = self._history_record(item_id, HISTORY_RETIREMENT_ORDINAL)
+        head = lifecycle.replay_retirement(current, terminal, chain_sha256)
         if retirement is not None:
-            retirement.update(chain_sha256=chain_sha256, record=terminal)
+            retirement.update(chain_sha256=chain_sha256, record=terminal, head=head)
 
     def _validated_revisions(self, item_id, history_revisions, verify_snapshots, superseded_ci):
         current = self._seed(item_id)
@@ -565,7 +566,7 @@ class WorkItems:
             if last_transition is None:
                 raise Denied("Current delivery lacks a validated transition")
             completion.validate_delivery(self, *last_transition)
-        return (work_item_retirement.project(current, terminal),
+        return (retirement["head"],
                 None if terminal else since, blocked_since)
 
     def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
@@ -809,7 +810,7 @@ class WorkItems:
                 raise Denied("Work-item history cursor is ahead of current revision")
             terminal = retirement["record"]
             completion.validate_page(self, current, last_transition, history)
-            current = work_item_retirement.project(current, terminal)
+            current = retirement["head"]
             if terminal:
                 since = None
             projection = {"item": current, **self._hold_projection(since),
@@ -1383,11 +1384,14 @@ class WorkItems:
         lifecycle.validate_transition(self, previous, record, blocked_since=blocked_since)
         if len(canonical(record)) > (MAX_EVENT_BYTES if "wait_resolution" in record else PREVIEW_BYTES):
             raise LimitExceeded("Work-item event exceeds byte bound")
+        self._append_transition(previous, record, commit, record["rev"], record)
+
+    def _append_transition(self, previous, record, commit, ordinal, message):
         notify = any(item["status"] in lifecycle.TERMINALS or "wait_resolution" in item
                      for item in (previous, record))
         notices = work_notices.committing(self, previous, record) if notify else contextlib.nullcontext()
         with notices, commit:
-            self._append_history(previous["id"], record["rev"], record)
+            self._append_history(previous["id"], ordinal, message)
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
         """Build against locked exact history, validate and append one successor."""
@@ -1401,32 +1405,41 @@ class WorkItems:
         with guard, record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
+            superseded_ci = []
+            replay = False
             if expected_rev == MAX_REVISIONS:
                 if retirement is None:
                     raise Denied("Transition requires explicit retirement")
-                return work_item_retirement.retire(
-                    self, item_id, commit=commit, expected_rev=expected_rev, **retirement)
-            blocked_waiter = {}
-            superseded_ci = []
-            current, _, blocked = self._current_hold(
-                item_id, blocked_waiter=blocked_waiter,
-                superseded_ci=superseded_ci)
-            previous = current
-            if blocked is not None:
-                current = {**current, "blocked_since": blocked}
-            if current["rev"] != expected_rev:
-                for waiter in superseded_ci:
-                    retire_waiter(self, waiter, replay=True)
-                raise Denied("Work item changed; re-read before transitioning")
-            record = build(current)
-            lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
-                                             status=record["status"], reason=record["reason"])
-            if record.get("smoke_refs") is not None:
-                require_pairs(self.root, record["smoke_refs"])
-            if record["wait"] is not None:
-                require_pairs(self.root, record["wait"].get("smoke_refs", []))
-            self._commit_transition(previous, record, commit, blocked_since=blocked)
-            retire_waiter(self, current)
+                request = retirement(expected_rev)
+                state = {}
+                for current in self._iter_chain(item_id, retirement=state, superseded_ci=superseded_ci):
+                    pass
+                message, record = lifecycle.retire(current, request, state)
+                replay = state["record"] is not None
+                if not replay:
+                    require_pairs(self.root, current.get("smoke_refs", []))
+                    self._append_transition(current, record, commit, HISTORY_RETIREMENT_ORDINAL, message)
+            else:
+                blocked_waiter = {}
+                current, _, blocked = self._current_hold(
+                    item_id, blocked_waiter=blocked_waiter,
+                    superseded_ci=superseded_ci)
+                previous = current
+                if blocked is not None:
+                    current = {**current, "blocked_since": blocked}
+                if current["rev"] != expected_rev:
+                    for waiter in superseded_ci:
+                        retire_waiter(self, waiter, replay=True)
+                    raise Denied("Work item changed; re-read before transitioning")
+                record = build(current)
+                lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
+                                                 status=record["status"], reason=record["reason"])
+                if record.get("smoke_refs") is not None:
+                    require_pairs(self.root, record["smoke_refs"])
+                if record["wait"] is not None:
+                    require_pairs(self.root, record["wait"].get("smoke_refs", []))
+                self._commit_transition(previous, record, commit, blocked_since=blocked)
+            retire_waiter(self, current, replay=replay)
             for waiter in superseded_ci:
                 retire_waiter(self, waiter, replay=True)
             return record
@@ -1455,11 +1468,10 @@ class WorkItems:
         transitions never carry wait-resolution proof; automatic reopening
         lives only in the shipped development wait policy.
         """
-        build, publication = lifecycle.manual(
+        build, publication, retirement = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
             snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs, evidence=evidence)
 
         return self._transition_cas(
             item_id, expected_rev, build, publication=publication,
-            retirement=dict(status=status, actor=actor, reason=reason, wait=wait,
-                            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs))
+            retirement=retirement)

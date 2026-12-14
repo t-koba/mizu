@@ -640,7 +640,6 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
     from .ledger import Ledger
     from .snapshot import Snapshots
-    from .work_item_retirement import project as retire_project
     from .work_items import WorkItems
 
     class ReferenceItems(WorkItems):
@@ -668,7 +667,7 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
             pass
         if item is None:
             raise Denied("Missing work-item chain")
-        item = retire_project(item, retirement.get("record"))
+        item = retirement["head"]
         refs = validate_refs(item.get("smoke_refs", []))
         wait_refs = validate_refs((item.get("wait") or {}).get("smoke_refs", []))
         if item["status"] not in ("done", "dropped"):

@@ -890,7 +890,6 @@ def _work_item_references(project: Project):
     gapped or unreadable history fails closed into ``skipped`` so reclaim
     cannot authorize a removal that hides a reference.
     """
-    from .work_item_retirement import project as project_current
     from .work_items import HISTORY_RETIREMENT_ORDINAL, history_inventory
 
     ids: set[str] = set()
@@ -929,7 +928,7 @@ def _work_item_references(project: Project):
                         raise Denied("Invalid completed snapshot reference")
                     references.add(snapshot)
                 current = record
-            current = project_current(current, retirement["record"])
+            current = retirement["head"]
             wait = current.get("wait") or {}
             if current["status"] in ("blocked", "doing") and wait.get("kind") == "publication_ci":
                 anchors = pending.setdefault(wait["branch"], set())

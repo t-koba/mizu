@@ -15,7 +15,6 @@ from mizu_development.completion import snapshot_completion
 from .errors import Denied, LimitExceeded
 from .kernel.queues import AckSource, QueueStore, allows
 from .fs import DIGEST, canonical, digest, identifier, safe_read, sync_dir, write_json
-from . import work_item_retirement
 from .smoke_refs import record_lock
 from mizu_development.creation import ITEM_ID
 
@@ -308,7 +307,7 @@ def recover_locked(store):
     for record in store._iter_chain(item_id, retirement=retirement):
         previous, current = current, record
     if retirement["record"] is not None:  # Sidecar supersedes rev 256, not 255.
-        previous, current = current, work_item_retirement.project(current, retirement["record"])
+        previous, current = current, retirement["head"]
     if digest(canonical(current)) != intent["before"]:
         plan = previous and _plan(store, previous, current)
         if not plan or plan[3] != intent:

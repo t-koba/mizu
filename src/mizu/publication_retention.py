@@ -154,7 +154,6 @@ def _work_item_refs(items, policy, candidates):
     Don't page the ledger: rebuilding it could wait for queues.lock under
     publication.lock. Direct history reads refuse pending operations.
     """
-    from .work_item_retirement import project
     pinned, anchors, remaining = set(), set(), policy.record_limit
     try:
         for item_id, _, revisions in items._iter_items(
@@ -169,7 +168,7 @@ def _work_item_refs(items, policy, candidates):
                 for value in (current.get("wait"), evidence):
                     if isinstance(value, dict) and value.get("publication_id") in candidates:
                         pinned.add(value["publication_id"])
-            live = project(current, retirement["record"])
+            live = retirement["head"]
             wait = live.get("wait") or {}
             if live["status"] in ("doing", "blocked") and wait.get("kind") == "publication_ci":
                 anchors.add((wait["branch"], wait["code_digest"], wait["snapshot_id"]))

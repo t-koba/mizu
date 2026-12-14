@@ -14,7 +14,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     import support
     import migrate_history as mig
 
-from mizu import work_item_retirement
+from mizu_development import lifecycle
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json as real_write_json
 from mizu.work_items import MAX_REVISIONS, history_id, history_inventory
@@ -308,7 +308,7 @@ class MigrateScope(support.Fixture):
         retirement = self.retirement(middle)
         real_write_json(self.directory(middle) / "retirement.json", retirement)
         last = json.loads(self.files(middle)[f"{MAX_REVISIONS}.json"])
-        legacy_proof(outer, 3, work_item_retirement.project(last, retirement))
+        legacy_proof(outer, 3, lifecycle.replay_retirement(last, retirement, retirement["chain_sha256"]))
         self.assertTrue(self.cli("--apply")["verified"])
         self.assertEqual({item: self.files(item) for item in expected}, expected)
 

@@ -212,7 +212,7 @@ occurrence. Most slices use magnitude 3 in `check_jobs.py`, `codex.py`,
 `ci_wake.py`, `selection.py`, `usage.py`,
 `config.py`, `runtime.py`, `project.py`, `services.py`, `persistent_exec.py`,
 `cli.py`, `vcs.py`, `pi_durable.py`, `platform.py`,
-`work_item_retirement.py`, `../mizu_development/waits.py`; numeric-only arithmetic
+`../mizu_development/waits.py`; numeric-only arithmetic
 operands, including bounded integer powers, are evaluated without source
 execution. The `services.py` entries pin Windows Task Scheduler's one-minute
 minimum and 31-day maximum repetition interval. Lower-threshold slices are
@@ -221,7 +221,7 @@ explicit: `admission.py` uses magnitude 2 for its two-lock ceiling;
 slices use magnitude 1 for positive revisions, schema versions, nonempty
 fields and positive page sizes, including history ordinals in `work_items.py`,
 seed fields in `mizu_development/creation.py`,
-the reopen reason in `mizu_development/lifecycle.py`,
+the reopen and retirement bounds in `mizu_development/lifecycle.py`,
 delivery and receipt schemas in `mizu_development/completion.py`
 and the timestamp check in `mizu_development/wait_resolutions.py`;
 `model_catalog.py` includes its observation-store schema version at magnitude 1.
@@ -2494,10 +2494,8 @@ COMPARISON_BOUND_ARGUMENTS = {
         '200', 'format', 'work-item seed title / follows the 1-200-character title schema'),
     ('../mizu_development/creation.py', 'validate_seed', 1, 0): (
         '1', 'format', 'work-item seed / initial persisted revision is exactly one'),
-    ('work_item_retirement.py', 'request', 1, 0): (
-        '4000', 'format', 'exhausted-item retirement reason / follows the bounded transition-reason field'),
-    ('work_item_retirement.py', 'read', 1, 0): (
-        '1', 'format', 'work-item retirement sidecar / require exact schema version one'),
+    ('../mizu_development/lifecycle.py', 'replay_retirement', 1, 0): (
+        '1', 'format', 'work-item retirement message / require exact schema version one'),
     ('../mizu_development/waits.py', '_liveness', 1, 0): (
         '1', 'format', 'wait target / current insight revision is positive'),
     ('../mizu_development/waits.py', '_liveness', 0, 0): (
@@ -2780,8 +2778,8 @@ COMPARISON_BOUND_ARGUMENTS = {
         '1', 'format', 'work-item delivery / require the exact persisted delivery schema'),
     ('../mizu_development/completion.py', 'validate_retained', 1, 0): (
         '2', 'format', 'retained acceptance evidence / schema two carries its publication binding'),
-    ('../mizu_development/lifecycle.py', '_valid_reopen_reason', 1, 0): (
-        '4000', 'format', 'work-item reopen reason / follows the 4000-character transition-reason field'),
+    ('../mizu_development/lifecycle.py', '_valid_reason', 1, 0): (
+        '4000', 'format', 'work-item reopen and retirement reasons / follow the 4000-character transition-reason field'),
     ('work_items.py', 'WorkItems.reopen', 1, 0): (
         '1', 'format', 'work-item reopen CAS / expected revision is positive'),
     ('work_items.py', 'WorkItems.explain', 0, 0): (

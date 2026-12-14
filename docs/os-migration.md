@@ -106,6 +106,8 @@ Work creation, successors and completion evidence (transferred):
 - `mizu_development.lifecycle` owns the status vocabulary, manual holder
   rules, successor format and transition replay. Manual changes, automatic
   wait resolutions and audited completion challenges share one record builder.
+  Exhaustion retirement binds the normalized drop request to the full chain;
+  replay supplies one bounded terminal projection without advancing the revision.
   The blocked-work guard matches pre-lock CI hints against the locked wait;
   replay checks the recorded transition, not current liveness.
 
@@ -116,7 +118,7 @@ Work creation, successors and completion evidence (transferred):
   holder attestations do not rely on inherited deliveries. Legacy records
   without an explicit policy retain the verified-snapshot contract.
 - `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins,
-  notices and retirement. The host supplies snapshot and receipt reads,
+  notices and CI cleanup. The host supplies snapshot and receipt reads,
   retention and effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
 

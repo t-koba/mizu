@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from support import (Fixture, corrupt_history_record, forget_ledger, history_message_path,
                      history_record, remove_history_message)
-from mizu import work_item_retirement, work_notices
+from mizu import work_notices
+from mizu_development import lifecycle
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
@@ -73,7 +74,7 @@ class RetirementTests(Fixture):
         self.assertIsNone(self.retirement())
 
     def test_retirement_reason_character_edges(self):
-        request = work_item_retirement.request
+        request = lifecycle.retirement_request
         for reason in ("x", "r" * 4000):
             record = request(self.item_id, MAX_REVISIONS, "dropped", "worker", reason)
             self.assertEqual(record["reason"], reason)

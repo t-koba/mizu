@@ -4,9 +4,8 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 import hashlib
-from types import SimpleNamespace
 
-from mizu import work_item_retirement
+from mizu_development import lifecycle
 from mizu_development.completion import snapshot_completion
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
@@ -91,9 +90,8 @@ class Preview(WorkItems):
             if (self.original.digest() != self.projected.digest()
                     and record.get("chain_sha256") == self.original.hexdigest()):
                 # Validate the old request and event bound before substituting
-                # the projected hash for native retirement validation.
-                raw = SimpleNamespace(_history_record=self.source.read)
-                work_item_retirement.read(raw, self.raw, self.original.hexdigest())
+                # the projected hash for retirement replay.
+                lifecycle.replay_retirement(self.raw, record, self.original.hexdigest())
                 self.rehashed = True
                 return {**record, "chain_sha256": self.projected.hexdigest()}
             return record  # Runtime replay requires the projected hash.

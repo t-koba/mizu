@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from mizu import queue_facts, work_item_retirement, work_notices as notices  # noqa: E402
+from mizu import queue_facts, work_notices as notices  # noqa: E402
 from mizu_development import wait_resolutions  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402
@@ -80,7 +80,7 @@ def _heads(items, receipts, selected, resolutions):
         for head in items._iter_chain(key, history_revisions=revisions, retirement=retirement):
             if not resolutions and head["status"] in notices.TERMINALS:
                 roles = receipts.pop(f"{notices.SOURCE}:{key}:{head['rev']}", ())
-        head = work_item_retirement.project(head, retirement["record"])
+        head = retirement["head"]
         if resolutions:
             if notices._has_resolution(head) and head["holder"] is not None:
                 yield head, ()
