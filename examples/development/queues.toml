@@ -93,6 +93,9 @@ item = {type = "string", max = 35, required = true}
 ordinal = {type = "integer", min = 1, max = 257, required = true}
 record = {type = "string", max = 131593, required = true}
 
+[work_tools] # Shipped contracts; see configuration.md for optional per-tool narrowing.
+source = "work_history"
+
 [queues.work_open_requests] # operator input for Stage-3 blocked-to-open
 write = ["operator"]
 read = ["role:worker", "operator", "host"]

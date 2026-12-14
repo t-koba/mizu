@@ -88,7 +88,9 @@ class QueueReplyTests(Fixture):
         with patch.object(ctx, "role", replace(ctx.role, context_exclude=("queues",))):
             with self.assertRaisesRegex(Denied, "prompt"):
                 ctx.handle("work_items_transition", args)
-        with patch.object(ctx, "config", replace(ctx.config, queues={})), self.assertRaisesRegex(Denied, "declaration"):
+        queues = dict(ctx.config.queues)
+        del queues["questions"]
+        with patch.object(ctx, "config", replace(ctx.config, queues=queues)), self.assertRaisesRegex(Denied, "declaration"):
             ctx.handle("work_items_transition", args)
         self.item = ctx.handle("work_items_transition", args)
         self.assertFalse(queue_facts.due(self.project, "worker"))

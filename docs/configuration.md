@@ -2446,6 +2446,36 @@ For a role offered the matching tool, Mizu appends the statement verbatim to its
 description after a blank line. The table defaults to empty. It only changes
 advertised descriptions, not tool availability, input schemas, or behavior.
 
+### Work tool contracts
+
+`[work_tools]` binds the development tools to the exact immutable history
+queue. Omission keeps the shipped defaults. To customize generated config,
+keep its `source` and add subtables, for example:
+
+```toml
+[work_tools]
+source = "work_history"
+
+[work_tools.work_items_create]
+help = "Create a scoped work item."
+optional = ["description", "scope"]
+required = ["scope"]
+
+[work_tools.work_items_read]
+enums.status = ["done"]
+```
+
+Use operation names without `mizu_`: `ready_work_read`, `work_order_read`,
+`work_order`, `work_items_read`, `work_items_create`, `work_items_transition`
+or `work_items_reopen`. `help` replaces the manual (nonblank, 1–1024 characters,
+no controls); `tool_effects` still appends. `optional` selects shipped optional
+fields to retain (default all), `required` promotes retained ungated fields,
+and `enums` selects nonempty subsets of retained top-level enums. Lists must
+be distinct. Unknown keys, widening and invalid source bindings fail load.
+Listings and calls share the narrowed schema. Calls reject source or contract
+mismatches before accessing work. Grants, handler semantics, retries and
+evidence requirements do not change.
+
 ## VCS (upstream sync, M1 step 5: grant-gated `sync` refresh plus daemon periodic fetch)
 
 Configures the operator-owned upstream-sync adapter. `src/mizu/vcs.py`

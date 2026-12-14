@@ -1,4 +1,7 @@
 """Shipped work tool manuals, wire schemas and inherited grants."""
+import json
+from types import MappingProxyType
+
 from mizu.prompt_sections import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
 from mizu.work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS
@@ -226,3 +229,64 @@ ORDER_TOOLS = {
                     "expected_rev": {"type": "integer", "minimum": 0},
                     "expected_generation": text(64)}, ("items", "rationale", "expected_rev", "expected_generation"))),
 }
+
+
+# Only the shipped work operations can be configured. Store compiled schemas
+# as immutable JSON so listing a tool never lends out configuration state.
+TOOLS = MappingProxyType({name: (manual, json.dumps(schema))
+                          for group in (STATE_READS, ITEM_TOOLS, ORDER_TOOLS)
+                          for name, (manual, schema) in group.items()})
+
+
+def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
+    from mizu.config import keys, strings, _prompt_statement
+    from mizu.errors import ConfigError
+    from mizu.work_items import HISTORY_QUEUE
+
+    if "work_tools" not in data:
+        return ()
+    raw = data["work_tools"]
+    keys(raw, set(TOOLS) | {"source"}, "work_tools")
+    if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
+        raise ConfigError("work_tools.source must name the declared work_history queue")
+
+    def subset(values, allowed, path):
+        names = strings(values, path)
+        if len(set(names)) != len(names) or not set(names) <= set(allowed):
+            raise ConfigError(f"{path} must select distinct supported values")
+        return list(names)
+
+    result = []
+    for name in sorted(raw.keys() - {"source"}):
+        spec, path = raw[name], f"work_tools.{name}"
+        keys(spec, {"help", "optional", "required", "enums"}, path)
+        help_text, base = definition(name)
+        if "help" in spec:
+            help_text = _prompt_statement(spec["help"], path + ".help", 1)
+            if not help_text.strip():
+                raise ConfigError(f"{path}.help must be nonblank")
+        fields, required = base["properties"], base["required"]
+        optional = fields.keys() - set(required)
+        if "optional" in spec:
+            optional = set(subset(spec["optional"], optional, path + ".optional"))
+        hidden = GRANTED_MANUALS[name][3] if name in GRANTED_MANUALS else ()
+        extra = subset(spec.get("required", []), optional.difference(hidden), path + ".required")
+        kept = {k: v for k, v in fields.items() if k in required or k in optional}
+        enums = spec.get("enums", {})
+        keys(enums, {k for k, v in kept.items() if "enum" in v}, path + ".enums")
+        for field, values in enums.items():
+            choices = subset(values, kept[field]["enum"], f"{path}.enums.{field}")
+            if not choices:
+                raise ConfigError(f"{path}.enums.{field} cannot be empty")
+            kept[field] = dict(kept[field], enum=choices)
+        schema = dict(base, properties=kept, required=required + extra)
+        result.append((name, help_text, json.dumps(schema)))
+    return tuple(result)
+
+
+def definition(name, overrides=()):
+    for operation, manual, encoded in overrides:
+        if operation == name:
+            return manual, json.loads(encoded)
+    manual, encoded = TOOLS[name]
+    return manual, json.loads(encoded)

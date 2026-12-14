@@ -22,6 +22,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         example = declarations(ROOT / "examples/development/queues.toml")
         for path in ('config/config.example.toml', 'examples/development/queues.toml'):
             document = tomllib.loads((ROOT / path).read_text(encoding='utf-8'))
+            self.assertEqual(document['work_tools'], {'source': 'work_history'})
             self.assertEqual(document['queue_consumers'], {'worker_resolutions': {
                 'source': 'work_history', 'evaluators': ['publication_ci', 'object_resolved',
                                                         'code_change', 'snapshot_identity']},

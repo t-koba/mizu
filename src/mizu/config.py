@@ -413,7 +413,7 @@ def _merge_into(base: dict, fragment: dict, origin: Path, origins: dict[str, Pat
 ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
     "services", "editor", "reaction_rules",
-    "consult_role", "delegate_role", "web", "vcs", "materialize", "tool_effects", "exclude",
+    "consult_role", "delegate_role", "web", "vcs", "materialize", "tool_effects", "work_tools", "exclude",
     "selectors", "include", "workspace_cache",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "ci_requests", "publication_evidence", "publication",
@@ -1610,6 +1610,7 @@ class Config:
     services: ServiceSettings = dataclasses.field(default_factory=ServiceSettings)
     editor: Editor = dataclasses.field(default_factory=Editor)
     completion_evidence: CompletionEvidence = dataclasses.field(default_factory=CompletionEvidence)
+    work_tools: tuple[tuple[str, str, str], ...] = ()
     tool_effects: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Bounded authoritative config input set: the root file plus every
     #: transitive `include` actually loaded. The daemon watches all of it.
@@ -2296,7 +2297,7 @@ def load(file: Path) -> Config:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
-    from mizu_development import consumers
+    from mizu_development import consumers, work_protocol
     queues = _kernel_queues(data.get("queues", {}))
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
@@ -2354,5 +2355,6 @@ def load(file: Path) -> Config:
                   services=service_settings(data.get("services", {})),
                   editor=editor_settings(data.get("editor", {}), queues),
                   completion_evidence=completion_evidence_policy(data.get("completion_evidence", {}), roles),
+                  work_tools=work_protocol.contracts(data, queues),
                   tool_effects=tool_effects,
                   input_files=input_files)

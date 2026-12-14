@@ -2,26 +2,43 @@
 from __future__ import annotations
 
 from mizu.errors import Denied
-from mizu.protocol import operation_allowed
+from mizu.protocol import grant_aware_definition, operation_allowed, validate
+from mizu.work_items import _history_decl
 
 from . import open_pages, queue_reply_waits, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 
+def check_request(context, operation, args):
+    config, project = context.config, context.project
+    if config.work_tools != project.config.work_tools:
+        raise Denied("Work tool contracts changed")
+    for source in (config, project.config, project.work_items):
+        _history_decl(source.queues)
+    _, schema = grant_aware_definition(operation, context.role.capabilities, config)
+    validate(args, schema)
+
+
 def ready(context, args: dict) -> dict:
     if not operation_allowed("ready_work_read", context.role.capabilities):
         raise Denied("Ready-work read requires a work capability")
+    check_request(context, "ready_work_read", args)
     page = context.project.work_items.page_ready(
         limit=args.get("limit", 25), role_name=context.role.name)
     # Only the opening page records the delivered ready-set signature.
     return open_pages.ready_work_projection(page)
 
 
+def _check_item(context, operation, args):
+    if not operation_allowed(operation, context.role.capabilities):
+        raise Denied(f"Role has no capability: {operation}")
+    check_request(context, operation, args)
+
+
 def read(context, args: dict) -> dict:
+    _check_item(context, "work_items_read", args)
     closed = args.get("closed", False)
-    if type(closed) is not bool:
-        raise Denied("Work-item closed selector must be a boolean")
     filters = {key: args[key] for key in _CLOSED_FILTERS if key in args}
     if "id" in args:
         if "cursor" in args:
@@ -44,6 +61,7 @@ def read(context, args: dict) -> dict:
 
 
 def create(context, args: dict) -> dict:
+    _check_item(context, "work_items_create", args)
     return context.project.work_items.create(
         idempotency_key=args["idempotency_key"], title=args["title"],
         origin=args.get("origin"), actor=context.role.name, smoke_refs=args.get("smoke_refs"),
@@ -52,6 +70,7 @@ def create(context, args: dict) -> dict:
 
 
 def transition(context, args: dict) -> dict:
+    _check_item(context, "work_items_transition", args)
     store = context.project.work_items
     wait = args.get("wait")
     if isinstance(wait, dict) and wait.get("kind") == queue_reply_waits.KIND:
@@ -69,9 +88,7 @@ def transition(context, args: dict) -> dict:
 
 
 def reopen(context, args: dict) -> dict:
-    # Also guard direct handler use; identity comes only from the runtime role.
-    if "work_items_reopen" not in context.role.capabilities:
-        raise Denied("Role has no capability: work_items_reopen")
+    _check_item(context, "work_items_reopen", args)
     if context.role.name not in context.project.config.completion_evidence.reopen_roles:
         raise Denied("Role is not allowed by completion_evidence.reopen_roles")
     return context.project.work_items.reopen(

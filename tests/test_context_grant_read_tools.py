@@ -57,7 +57,11 @@ class ContextGrantReadToolsTests(unittest.TestCase):
                 previous.assert_not_called()
 
     def test_work_order_read_reaches_its_owner_with_trusted_context(self):
+        from support import default_config_tree
+        from mizu.config import load
         context = _context()
+        context.config = context.project.config = load(default_config_tree() / "config.toml")
+        context.project.work_items.queues = context.config.queues
         with patch(f"{OWNER}.operation_allowed", return_value=True) as allowed, \
                 patch("mizu.work_order.projection_for",
                       return_value={"status": "absent"}) as order:
@@ -67,7 +71,11 @@ class ContextGrantReadToolsTests(unittest.TestCase):
         self.assertEqual(result, {"status": "absent"})
 
     def test_report_read_reaches_its_owner_with_trusted_project(self):
+        from support import default_config_tree
+        from mizu.config import load
         context = _context()
+        context.config = context.project.config = load(default_config_tree() / "config.toml")
+        context.project.work_items.queues = context.config.queues
         with patch(f"{OWNER}.operation_allowed", return_value=True) as allowed, \
                 patch(f"{OWNER}._previous_report",
                       return_value={"body": "prior"}) as previous:

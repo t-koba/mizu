@@ -1948,7 +1948,7 @@ the message it refers to.
 
 To use it in a manually authored config, include the files and add the policy
 part. A config created by `mizu configure` already declares the core queues,
-resolution consumer and CI observation queues and drivers. Replace overlapping
+`[work_tools]`, queue consumers and CI observation queues and drivers. Replace overlapping
 declarations rather than including them twice (duplicate keys are errors).
 
 ```toml

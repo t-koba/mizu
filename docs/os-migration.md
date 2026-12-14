@@ -92,6 +92,8 @@ Wait grammar, registration, validation and readiness (transferred):
   definitions in wire order, including work-order tools, inherited read
   grants, reopen guidance, CI coverage and finish wait text. Both sides
   use `mizu.tool_schema` constructors; validation stays in the host.
+  The [work tool contracts](configuration.md#work-tool-contracts) can
+  narrow those shapes without changing the history queue declaration.
 
 - The host dispatch table registers the shipped `mizu_development.work_tools`
   handlers for `work_items_read`, `work_items_create`, `work_items_transition`,

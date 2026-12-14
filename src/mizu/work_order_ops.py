@@ -11,6 +11,8 @@ from .fs import canonical, digest, write_json
 def record(context, args: dict) -> dict:
     if "work_order" not in context.role.capabilities:
         raise Denied("Work-order recording requires the work_order grant")
+    from mizu_development.work_tools import check_request
+    check_request(context, "work_order", args)
     opening = work_review.frozen_generation(context)
     if opening is None:
         raise Denied("Work-order review is unavailable; re-read before recording")

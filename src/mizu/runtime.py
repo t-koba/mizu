@@ -57,7 +57,7 @@ from .context_check_tools import ContextCheckToolsMixin
 from .context_read_tools import ContextReadToolsMixin
 from .context_role_tools import ContextRoleToolsMixin
 from .context_join_tools import ContextJoinToolsMixin
-from mizu_development import work_tools
+from mizu_development import work_protocol, work_tools
 from .context_grant_read_tools import ContextGrantReadToolsMixin
 from .context_vcs_read_tools import ContextVcsReadToolsMixin
 from .context_vcs_publish_tools import ContextVcsPublishMixin
@@ -560,7 +560,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
                         self.wrap_up_tools += 1
             if operation == DRIVER_CALL_OPERATION:
                 validate(arguments, DRIVER_CALL_SCHEMA)
-            else:
+            elif operation not in work_protocol.TOOLS:  # Work handlers also serve direct calls.
                 validate(arguments, DEFINITIONS[operation][1])
             self.operation_active.set()
             self._activity_change(lambda: setattr(self, "_activity_operation", operation),

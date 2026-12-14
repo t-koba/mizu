@@ -117,7 +117,7 @@ class ObservationDeclaration(unittest.TestCase):
             top = cfgdir / "config.toml"
             configure(top, None)
             text = without_tables(top.read_text(encoding="utf-8"),
-                                  ("queues.", "queue_consumers.", "drivers.")).replace(
+                                  ("queues.", "queue_consumers.", "work_tools", "drivers.")).replace(
                 'data_dir = "~/.local/state/mizu"',
                 "data_dir = " + repr(str(root / "data")))
             names = ("queues.toml", "outcomes.toml", "observation_queues.toml",
