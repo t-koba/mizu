@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, VIEW_SCRIPT, proof_fields, row
+from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, VIEW_SCRIPT, VERIFIED_PROOF, row
 
 from mizu.errors import Denied
 from mizu.kernel import parse_queues, queue_query as query_module
@@ -144,7 +144,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(event("transition", ITEM_A, 2, 2, status="done"))
         with self.assertRaisesRegex(catalog.ConversionError, "missing its immediate completion"):
             self.plan_existing()
-        self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
+        self.write(event("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF))
         with self.assertRaisesRegex(catalog.ConversionError, "closed work"):
             self.plan_existing()
         body = event("item", ITEM_B, 1, 4)["body"]
@@ -172,7 +172,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(candidate)
         self.assertEqual(self.write(seed), self.write(seed))
         self.write(event("transition", ITEM_B, 2, 2, status="done"))
-        completion = self.write(event("completion", ITEM_B, 2, 3, status="done", **proof_fields({})))
+        completion = self.write(event("completion", ITEM_B, 2, 3, status="done", **VERIFIED_PROOF))
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B, message_lookup=self.message)
         self.write(receipt)
         self.store.remove(receipt["refs"][0], "role:worker")
@@ -462,7 +462,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(event("transition", ITEM_A, 3, 3, status="done"))
         with self.assertRaisesRegex(catalog.ConversionError, "missing its immediate completion"):
             self.project(item=ITEM_A)
-        completion = self.write(event("completion", ITEM_A, 3, 4, status="done", **proof_fields({})))
+        completion = self.write(event("completion", ITEM_A, 3, 4, status="done", **VERIFIED_PROOF))
         closed = self.project(item=ITEM_A)
         self.assertEqual(closed["active"], [])
         stale, = closed["stale"]
@@ -516,9 +516,9 @@ class WorkCatalog(unittest.TestCase):
             ("done", "role:worker", {}, False),
             ("dropped", "host", {}, False),
             ("dropped", "role:worker", {}, True),
-            ("done", "role:worker", proof_fields({}), True),
+            ("done", "role:worker", VERIFIED_PROOF, True),
             ("done", "role:worker",
-             {**proof_fields({}), "reason": catalog.WAIT_RESOLUTION_REASON}, False),
+             {**VERIFIED_PROOF, "reason": catalog.WAIT_RESOLUTION_REASON}, False),
         ]
         for status, author, fields, accepted in cases:
             with self.subTest(status=status, author=author, fields=fields):
@@ -545,7 +545,7 @@ class WorkCatalog(unittest.TestCase):
         self.assertEqual(receipt["body"]["completion"], dropped["id"])
         stored = self.write(receipt)
         self.write(event("transition", ITEM_A, 3, 3, status="done", reason="Corrected outcome"))
-        self.write(event("completion", ITEM_A, 3, 4, status="done", **proof_fields({})))
+        self.write(event("completion", ITEM_A, 3, 4, status="done", **VERIFIED_PROOF))
         self.assertEqual(catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message), receipt)
         self.assertEqual(self.write(receipt), stored)
         self.store.remove(self.catalog["id"], "role:worker")
@@ -555,7 +555,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.catalog)
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="done"))
-        self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
+        self.write(event("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF))
         stale, = self.project(item=ITEM_A)["stale"]
         self.store.remove(stale["id"], "role:worker")
         with self.assertRaisesRegex(catalog.ConversionError, "retirement receipt is missing"):
@@ -568,7 +568,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="doing", holder="role:worker"))
         self.write(event("transition", ITEM_A, 3, 3, status="done"))
-        completion = self.write(event("completion", ITEM_A, 3, 4, status="done", **proof_fields({})))
+        completion = self.write(event("completion", ITEM_A, 3, 4, status="done", **VERIFIED_PROOF))
         receipt = self.retire(ITEM_A)
         self.assertEqual(receipt["body"]["completion"], completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
@@ -593,7 +593,7 @@ class WorkCatalog(unittest.TestCase):
                     self.write(self.catalog, now=day(0))
                     self.write(self.seed, now=day(0))
                     self.write(event("transition", ITEM_A, 2, 2, status="done"), now=day(0))
-                    self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})),
+                    self.write(event("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF),
                                now=day(0))
                     receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
                     proof = self.write(receipt, now=day(0))
@@ -628,7 +628,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.catalog)
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="done"))
-        self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
+        self.write(event("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF))
         receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_A, message_lookup=self.message)
         self.write(receipt)
         self.store.remove(self.catalog["id"], "role:worker")
@@ -664,7 +664,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(candidate)
         self.write(seed)
         self.write(event("transition", ITEM_B, 2, 10, status="done"))
-        self.write(event("completion", ITEM_B, 2, 11, status="done", **proof_fields({})))
+        self.write(event("completion", ITEM_B, 2, 11, status="done", **VERIFIED_PROOF))
         second_receipt = catalog.retirement_write(self.query, SCHEMA, ITEM_B, message_lookup=self.message)
         self.write(second_receipt)
         duplicate_body = {"kind": "retirement", "item": ITEM_B, "seed_event": second_receipt["body"]["seed_event"], "candidate": second_receipt["body"]["candidate"], "completion": second_receipt["body"]["seed_event"]}
@@ -692,7 +692,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(self.catalog)
         self.write(self.seed)
         self.write(event("transition", ITEM_A, 2, 2, status="done"))
-        first_completion = self.write(event("completion", ITEM_A, 2, 3, status="done", **proof_fields({})))
+        first_completion = self.write(event("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF))
         first_receipt = self.retire(ITEM_A)
         self.assertEqual(first_receipt["body"]["completion"], first_completion["id"])
         self.store.remove(self.catalog["id"], "role:worker")
@@ -1234,7 +1234,7 @@ class WorkCatalog(unittest.TestCase):
         self.write(candidate)
         self.write(seed)
         self.write(event("transition", ITEM_B, 2, 3, status="done", body=description))
-        self.write(event("completion", ITEM_B, 2, 4, status="done", body=description, **proof_fields({})))
+        self.write(event("completion", ITEM_B, 2, 4, status="done", body=description, **VERIFIED_PROOF))
         self.retire(ITEM_B)
         self.store.remove(candidate["id"], "role:worker")
         reopen = event("transition", ITEM_B, 3, 5, body=description, reason="Challenge completion",

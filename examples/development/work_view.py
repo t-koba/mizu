@@ -548,20 +548,12 @@ from work_records import (
     CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_EVENTS, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical, chain_event_version, chain_manifest, chain_message_id_v5,
-    chain_seal_id, declaration, declared, delivery_field, queue_scope_digest, integer, is_inventory,
+    chain_seal_id, checked_completion_policy, declaration, declared, delivery_field,
+    queue_scope_digest, integer, is_inventory,
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
-if __package__:
-    from .work_completion_evidence import (
-        HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, CompletionEvidenceError,
-        recorded_policy, validate_attestation,
-    )
-else:
-    from work_completion_evidence import (
-        HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, CompletionEvidenceError,
-        recorded_policy, validate_attestation,
-    )
+from work_completion_evidence import VERIFIED_SNAPSHOT
 from mizu_development.wait_resolutions import effective_mode
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
@@ -967,17 +959,9 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
     _, current_decoded = _parse_delivery(current)
     if bundle.get("delivery") != current_decoded:
         raise ConversionError("completion delivery does not match its transition")
-    if current.get("status") == "done":
-        try:
-            policy = recorded_policy(bundle)
-        except CompletionEvidenceError as exc:
-            raise ConversionError(str(exc)) from exc
-        if policy == VERIFIED_SNAPSHOT:
-            # Verified-snapshot done requires the carried binding; scope is
-            # descriptive and imposes no check. Attested completion follows
-            # its own contract.
-            if current_decoded is None:
-                raise ConversionError("verified completion requires a delivery binding")
+    if (current.get("status") == "done" and bundle["completion_policy"] == VERIFIED_SNAPSHOT
+            and current_decoded is None):
+        raise ConversionError("verified completion requires a delivery binding")
 
 
 def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool = False) -> None:
@@ -1299,21 +1283,7 @@ def checked_proof_bundle(body: dict) -> dict | None:
 def checked_completion_bundle(body: dict) -> dict | None:
     """Check the recorded format, without re-verifying the underlying result."""
     bundle = checked_proof_bundle(body)
-    if body["status"] != "done":
-        if bundle is not None and {"completion_policy", "completion_evidence"}.intersection(bundle):
-            raise ConversionError("only done completions carry completion policy and evidence")
-        return bundle
-    if bundle is None:
-        raise ConversionError("done completion has no digest-bound proof bundle")
-    evidence = bundle.get("completion_evidence")
-    try:
-        policy = recorded_policy(bundle)
-        if policy == HOLDER_ATTESTATION:
-            validate_attestation(evidence)
-    except CompletionEvidenceError as exc:
-        raise ConversionError(str(exc)) from exc
-    if policy == VERIFIED_SNAPSHOT and evidence is not None:
-        raise ConversionError(f"{policy}: inline evidence is not accepted")
+    checked_completion_policy(body["status"], bundle)
     return bundle
 
 

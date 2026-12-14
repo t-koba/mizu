@@ -59,8 +59,6 @@ from work_records import (
 from work_completion_evidence import (
     HOLDER_ATTESTATION,
     VERIFIED_SNAPSHOT,
-    CompletionEvidenceError,
-    validate_attestation,
 )
 import work_object_waits
 import work_open_requests
@@ -792,10 +790,6 @@ def append_completion(queue, schema: dict, *, previous: dict,
     verification = None
     verification_scope = None
     if evidence is not None:
-        try:
-            validate_attestation(evidence)
-        except CompletionEvidenceError as exc:
-            raise ConversionError(str(exc)) from None
         record.update({
             "snapshot_id": None,
             "verification": None,

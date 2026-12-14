@@ -146,6 +146,9 @@ def proof_fields(bundle):
             "proof_bundle": encoded}
 
 
+VERIFIED_PROOF = proof_fields({"completion_policy": VERIFIED_SNAPSHOT})
+
+
 def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
     bundle = {"wait_rev": 2, "wait_digest": hashlib.sha256(canonical(wait)).hexdigest(),
               "evidence": evidence}
@@ -3598,7 +3601,7 @@ outside_fact_digest = {type = "digest"}
         done = row("transition", ITEM_A, 2, 2, author="host", title="Title",
                    status="done", reason="Completed")
         completion = row("completion", ITEM_A, 2, 3, author="host", title="Title",
-                         status="done", reason="Completed", **proof_fields({}))
+                         status="done", reason="Completed", **VERIFIED_PROOF)
         reopen = row("transition", ITEM_A, 3, 4, author="host", title="Title",
                       status="open", reason=reason)
         events = [seed, done, completion, reopen]
@@ -3638,7 +3641,7 @@ outside_fact_digest = {type = "digest"}
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
         done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done")
         completion = row("completion", ITEM_A, 2, 3, author="role:worker", status="done",
-                         **proof_fields({}))
+                         **VERIFIED_PROOF)
         reopen = row("transition", ITEM_A, 3, 4, author="role:worker", status="open",
                       reason=reason)
         view = VIEW.project([seed, done, completion, reopen], SCHEMA)[0]
@@ -3690,7 +3693,7 @@ outside_fact_digest = {type = "digest"}
                                   author="role:worker", status=status, **fields))
         high_chain.append(row("completion", ITEM_A, VIEW.MAX_REOPEN_REV + 1,
                               VIEW.MAX_REOPEN_REV + 2, author="role:worker", status="done",
-                              **proof_fields({})))
+                              **VERIFIED_PROOF))
         high_chain.append(row("transition", ITEM_A, VIEW.MAX_REOPEN_REV + 2,
                               VIEW.MAX_REOPEN_REV + 3, author="role:worker", status="open",
                               reason=reason, smoke_refs=fields["smoke_refs"]))
@@ -3722,15 +3725,15 @@ outside_fact_digest = {type = "digest"}
              "immutable description"),
             ("completion title", [seed(), row("completion", ITEM_A, 1, 2,
                                                status="done", title="Renamed",
-                                               body=description, **proof_fields({}))],
+                                               body=description, **VERIFIED_PROOF)],
              "immutable title"),
             ("completion origin", [seed(), row("completion", ITEM_A, 1, 2,
                                                 status="done", origin=canonical("other").decode(),
-                                                body=description, **proof_fields({}))],
+                                                body=description, **VERIFIED_PROOF)],
              "immutable origin"),
             ("completion description", [seed(), row("completion", ITEM_A, 1, 2,
                                                      status="done", body="Changed",
-                                                     **proof_fields({}))],
+                                                     **VERIFIED_PROOF)],
              "immutable description"),
         ]
         for name, events, expected in invalid_cases:
@@ -3746,7 +3749,7 @@ outside_fact_digest = {type = "digest"}
         wait = row("wait", ITEM_A, 2, 3, status="doing", body='{"kind":"code_change"}')
         done = row("transition", ITEM_A, 3, 4, status="done", body=description)
         completion = row("completion", ITEM_A, 3, 5, status="done", body=description,
-                         **proof_fields({}))
+                         **VERIFIED_PROOF)
         view = VIEW.project([seed(), transition, wait, done, completion], SCHEMA)[0]
         self.assertEqual(view["title"], "Title")
         self.assertEqual(view["origin"], origin)
@@ -3924,7 +3927,7 @@ outside_fact_digest = {type = "digest"}
              "work wait changes transition scope"),
             ("completion changes scope", [seed(old_scope),
                                           row("completion", ITEM_A, 1, 2, status="done",
-                                              scope=new_scope, **proof_fields({}))],
+                                              scope=new_scope, **VERIFIED_PROOF)],
              "work completion changes transition scope"),
         ]
         for name, events, expected in invalid_cases:
@@ -3933,7 +3936,7 @@ outside_fact_digest = {type = "digest"}
 
         completed = row("transition", ITEM_A, 2, 2, status="done", scope=old_scope)
         completion = row("completion", ITEM_A, 2, 3, status="done", scope=old_scope,
-                         **proof_fields({}))
+                         **VERIFIED_PROOF)
         reopen = row("transition", ITEM_A, 3, 4, status="open", scope=new_scope,
                      reason="Reopen with changed scope")
         with self.assertRaisesRegex(VIEW.ConversionError,
@@ -3962,7 +3965,7 @@ outside_fact_digest = {type = "digest"}
         done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done",
                    scope="Final")
         receipt = row("completion", ITEM_A, 2, 3, author="role:worker", status="done",
-                      scope="Final", **proof_fields({}))
+                      scope="Final", **VERIFIED_PROOF)
         self.assertEqual(VIEW.project([seed, done, receipt], SCHEMA)[0]["scope"], "Final")
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, done], SCHEMA)
@@ -3986,7 +3989,7 @@ outside_fact_digest = {type = "digest"}
         corrected = row("transition", ITEM_A, 3, 3, author="role:worker", status="done",
                         reason="Correct the disposition")
         correction_proof = row("completion", ITEM_A, 3, 4, author="role:worker",
-                               status="done", **proof_fields({}))
+                               status="done", **VERIFIED_PROOF)
         view = VIEW.project([seed, dropped, corrected, correction_proof], SCHEMA)[0]
         self.assertEqual(view["status"], "done")
         self.assertEqual(view["reason"], "Correct the disposition")
@@ -4561,7 +4564,7 @@ class ReplayRules(unittest.TestCase):
     def test_object_resolution_uses_ranked_sealed_view_over_stale_inventory(self):
         sealed = sealed_archive([row("item", ITEM_B, 1, 1),
                                  row("transition", ITEM_B, 2, 2, status="done"),
-                                 row("completion", ITEM_B, 2, 3, status="done", **proof_fields({}))])
+                                 row("completion", ITEM_B, 2, 3, status="done", **VERIFIED_PROOF)])
         stale = row("item", ITEM_B, 1, 5, author="host", status="open")
         stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
         target = [*sealed, stale]
@@ -4581,7 +4584,7 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_B, 1, 1, author="role:worker")
         done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
         completion = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
-                         **proof_fields({}))
+                         **VERIFIED_PROOF)
         prefix = [seed, done, completion]
         projection = VIEW.project(prefix, SCHEMA)[0]
         proof = {"event": ITEM_B, "rev": 2, "state": "done",
@@ -4606,7 +4609,7 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_B, 1, 1, author="role:worker")
         done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
         completion = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
-                         **proof_fields({}))
+                         **VERIFIED_PROOF)
         prefix = [seed, done, completion]
         projection = VIEW.project(prefix, SCHEMA)[0]
         proof = {"event": ITEM_B, "rev": 2, "state": "done",
@@ -4667,7 +4670,7 @@ class ReplayRules(unittest.TestCase):
         b_seed = row("item", ITEM_B, 1, 1, author="role:worker")
         b_done = row("transition", ITEM_B, 2, 2, author="role:worker", status="done")
         b_comp = row("completion", ITEM_B, 2, 3, author="role:worker", status="done",
-                     **proof_fields({}))
+                     **VERIFIED_PROOF)
         b_projection = VIEW.project([b_seed, b_done, b_comp], SCHEMA)[0]
         b_digest = hashlib.sha256(canonical(b_projection)).hexdigest()
         wait_ab = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
@@ -4675,7 +4678,7 @@ class ReplayRules(unittest.TestCase):
         a_waiter = resolution_thread(wait_ab, proof_ab, seq=4, item=ITEM_A)
         a_done = row("transition", ITEM_A, 4, 8, author="role:worker", status="done")
         a_comp = row("completion", ITEM_A, 4, 9, author="role:worker", status="done",
-                     **proof_fields({}))
+                     **VERIFIED_PROOF)
         interim = sorted([b_seed, b_done, b_comp] + a_waiter + [a_done, a_comp],
                          key=lambda entry: entry["seq"])
         repaired: dict[str, list] = {}
@@ -4727,7 +4730,7 @@ class ReplayRules(unittest.TestCase):
             seed = row("item", item, 1, 1, author="role:worker")
             done = row("transition", item, 2, 2, author="role:worker", status="done")
             completion = row("completion", item, 2, 3, author="role:worker",
-                             status="done", **proof_fields({}))
+                             status="done", **VERIFIED_PROOF)
             projection = VIEW.project([seed, done, completion], SCHEMA)[0]
             return hashlib.sha256(canonical(projection)).hexdigest()
 
@@ -4738,7 +4741,7 @@ class ReplayRules(unittest.TestCase):
             seed = row("item", item, 1, seed_at, author="role:worker")
             done = row("transition", item, 2, done_at, author="role:worker", status="done")
             completion = row("completion", item, 2, comp_at, author="role:worker",
-                             status="done", **proof_fields({}))
+                             status="done", **VERIFIED_PROOF)
             reopen = row("transition", item, 3, reopen_at, author="role:worker",
                          status="open", reason=f"reopen {item[-4:]}")
             wait_obj = {"kind": "object_resolved",
@@ -5017,7 +5020,7 @@ class ReplayRules(unittest.TestCase):
         completion_fields = {"status": "done", "reason": "Accepted",
                              "snapshot": "a" * 64, "checks": ["unit"]}
         receipt = row("completion", ITEM_A, 2, 3, **completion_fields,
-                       **proof_fields({"contract": "test"}))
+                       **VERIFIED_PROOF)
         view = VIEW.project([seed, done, receipt], SCHEMA)[0]
         self.assertEqual((view["kind"], view["status"], view["reason"], view["snapshot"]),
                          ("completion", "done", "Accepted", "a" * 64))
@@ -5030,7 +5033,7 @@ class ReplayRules(unittest.TestCase):
                             ("checks", ["other"]), ("holder", "role:worker")):
             fields = {**completion_fields, name: value}
             rewritten = row("completion", ITEM_A, 2, 3, **fields,
-                            **proof_fields({"contract": "test"}))
+                            **VERIFIED_PROOF)
             with self.subTest(field=name), self.assertRaisesRegex(
                     VIEW.ConversionError, "rewrites terminal transition state"):
                 VIEW.project([seed, done, rewritten], SCHEMA)
@@ -5039,7 +5042,7 @@ class ReplayRules(unittest.TestCase):
             fields = dict(completion_fields)
             fields.pop(name)
             omitted = row("completion", ITEM_A, 2, 3, **fields,
-                          **proof_fields({"contract": "test"}))
+                          **VERIFIED_PROOF)
             with self.subTest(omitted=name), self.assertRaisesRegex(
                     VIEW.ConversionError, "omits terminal transition field"):
                 VIEW.project([seed, done, omitted], SCHEMA)
@@ -5048,7 +5051,7 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, done, delayed], SCHEMA)
         duplicate = row("completion", ITEM_A, 2, 4, **completion_fields,
-                        **proof_fields({"contract": "test"}))
+                        **VERIFIED_PROOF)
         with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
             VIEW.project([seed, done, receipt, duplicate], SCHEMA)
 
@@ -5088,7 +5091,7 @@ class ReplayRules(unittest.TestCase):
                                        body="A body", reason="Finished")
         completion_a = row("completion", ITEM_A, 3, 6, title="A", status="done",
                            body="A body", reason="Finished", snapshot="c" * 64,
-                           **proof_fields({"statement": "Attested"}))
+                           **VERIFIED_PROOF)
         pending = VIEW.project([seed_b, seed_a, transition_a, wait_a], SCHEMA)
         self.assertEqual(pending[0]["wait"], {"kind": "ci"})
         self.assertEqual(pending[0]["holder"], "role:auditor")
@@ -5101,9 +5104,9 @@ class ReplayRules(unittest.TestCase):
         self.assertNotIn("holder", items[0])
         self.assertEqual(items[0]["reason"], "Finished")
         self.assertEqual(items[0]["snapshot"], "c" * 64)
-        self.assertEqual(items[0]["proof"], proof_fields({"statement": "Attested"})["proof"])
+        self.assertEqual(items[0]["proof"], VERIFIED_PROOF["proof"])
         self.assertEqual(items[0]["proof_bundle"],
-                         canonical({"statement": "Attested"}).decode("utf-8"))
+                         VERIFIED_PROOF["proof_bundle"])
         self.assertEqual(items[0]["status"], "done")
 
     def test_transition_replaces_state_clearing_wait_and_proof_fields(self):
@@ -5124,7 +5127,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_completion_records_existing_terminal_status_only(self):
         seed = row("item", ITEM_A, 1, 1)
-        invented = row("completion", ITEM_A, 1, 2, status="done", **proof_fields({}))
+        invented = row("completion", ITEM_A, 1, 2, status="done", **VERIFIED_PROOF)
         with self.assertRaisesRegex(VIEW.ConversionError, "no terminal state transition"):
             VIEW.project([seed, invented], SCHEMA)
 
@@ -5133,7 +5136,7 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "disagrees with terminal state"):
             VIEW.project([seed, done, changed], SCHEMA)
 
-        completion = row("completion", ITEM_A, 2, 3, status="done", **proof_fields({}))
+        completion = row("completion", ITEM_A, 2, 3, status="done", **VERIFIED_PROOF)
         view = VIEW.project([seed, done, completion], SCHEMA)[0]
         self.assertEqual((view["status"], view["rev"]), ("done", 2))
 
@@ -5200,7 +5203,7 @@ class ReplayRules(unittest.TestCase):
         cases = (
             ({"completion_policy": "unknown_v1"}, "unknown completion contract"),
             ({"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": evidence}, "inline evidence"),
-            ({"completion_evidence": evidence}, "inline evidence"),
+            ({"completion_evidence": evidence}, "unknown completion contract"),
             (attested, "evidence object is required"),
             ({**attested, "completion_evidence": [evidence]}, "evidence object is required"),
             ({**attested, "completion_evidence": {"statement": " \t"}}, r"evidence\.statement is required"),
@@ -5246,7 +5249,7 @@ class ReplayRules(unittest.TestCase):
                   row("transition", ITEM_A, 2, 2, status="done", author="host"),
                   row("completion", ITEM_A, 2, 3, status="done", author="host")]
         # Replay does not need historical verification receipts or role policy.
-        for metadata in ({}, {"completion_policy": VERIFIED_SNAPSHOT},
+        for metadata in ({"completion_policy": VERIFIED_SNAPSHOT},
                          {"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}):
             with self.subTest(metadata=metadata):
                 fields = proof_fields({"verification": {"archived": True}, **metadata})
@@ -5327,7 +5330,7 @@ class ReplayRules(unittest.TestCase):
              "status is not terminal"),
             ([*terminal_chain,
               row("completion", ITEM_A, 2, 3, refs=[terminal_transition["id"]],
-                  status="done", **proof_fields({})),
+                  status="done", **VERIFIED_PROOF),
               row("completion", ITEM_A, 2, 4, refs=[f"{3:032x}"], status="dropped")],
              "duplicate work completion"),
             ([{**seed, "body": {**seed["body"], "extra": 1}}], "undeclared work fields"),
@@ -5345,7 +5348,7 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual(len(VIEW.project([*terminal_chain,
                                            row("completion", ITEM_A, 2, 3,
                                                refs=[terminal_transition["id"]],
-                                               status="done", **proof_fields({}))], SCHEMA)), 1)
+                                               status="done", **VERIFIED_PROOF)], SCHEMA)), 1)
 
 
 class ContinuationRules(unittest.TestCase):
@@ -5391,7 +5394,7 @@ class ContinuationRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, close, target], SCHEMA, queue_query=query)
         cases = [({"rev": 3}, "revision mismatch"), ({"status": "dropped"}, "disagrees"),
-                 (proof_fields({"completion_policy": VERIFIED_SNAPSHOT}), "proof fields"),
+                 (VERIFIED_PROOF, "proof fields"),
                  ({"scope": "Changed scope"}, "changes transition scope"),
                  ({"body": "Changed description"}, "immutable description")]
         for fields, error in cases:
@@ -5719,7 +5722,7 @@ class ContinuationRules(unittest.TestCase):
                 title="Merged successor", body="Merged description", reason="Finish merged work"),
             row("completion", item_e, 3, 15, author="role:worker", status="done",
                 title="Merged successor", body="Merged description", reason="Finish merged work",
-                **proof_fields({})),
+                **VERIFIED_PROOF),
         ]
         # A splits into B and C; B and the pre-existing D merge into E.
         edges = (self.edge(a[2], b[0]), self.edge(a[2], c),
@@ -5749,7 +5752,7 @@ class ContinuationRules(unittest.TestCase):
             self.assertEqual(by_item[ITEM_A]["status"], "continued")
             self.assertEqual(by_item[item_e]["status"], "done")
             self.assertEqual(by_item[item_e]["proof"], e[-1]["body"]["proof"])
-            self.assertEqual(by_item[item_e]["proof_bundle"], canonical({}).decode())
+            self.assertEqual(by_item[item_e]["proof_bundle"], VERIFIED_PROOF["proof_bundle"])
             self.assertTrue(all(view["status"] != "dropped" for view in projected))
 
             def inherited_from(final_item):

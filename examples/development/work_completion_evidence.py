@@ -1,19 +1,9 @@
-"""Development-userland work-completion evidence format.
-
-Replay-only copy of the versioned inline completion contract used by
-``work_view.py``. It mirrors ``src/mizu_development/completion.py`` semantics
-for the development replay path; the runtime and cutover paths keep using
-``mizu_development.completion``. This module depends only on the
-standard library so development replay owns its validation.
-"""
+"""Versioned completion contracts for development work queue writing and replay."""
 from __future__ import annotations
 
 import math
 
-if __package__:
-    from .work_records import canonical
-else:
-    from work_records import canonical
+from mizu.fs import canonical
 
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 HOLDER_ATTESTATION = "holder_attestation_v1"
@@ -64,7 +54,7 @@ def validate_attestation(evidence, maximum_bytes=MAX_EVIDENCE_BYTES):
 
 
 def recorded_policy(record):
-    policy = record.get("completion_policy", VERIFIED_SNAPSHOT)
+    policy = record.get("completion_policy")
     if policy not in POLICIES:
         raise CompletionEvidenceError("completion_policy: unknown completion contract")
     return policy

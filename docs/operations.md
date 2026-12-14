@@ -592,6 +592,14 @@ wait and completion events. Each event references its predecessor. Queue
 delivery bindings use the exact queue object
 `{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
 
+Every development `done` proof bundle, live or archived, must name its
+`completion_policy`. `verified_snapshot_v1` takes no inline evidence (the
+writer omits null `completion_evidence`); `holder_attestation_v1` requires a
+`completion_evidence` object with a nonblank `statement`. Replay refuses
+missing or unknown policies. Before replay, reconstruct implicit bundles
+externally from verified source evidence and recompute `proof` over the exact
+canonical `proof_bundle` bytes. Never guess the policy or fabricate evidence.
+
 **Record identities.** Message ids are the first 32 lowercase hex digits of
 SHA-256 over the indicated JSON array. Compact JSON uses UTF-8, no ASCII
 escaping of non-ASCII characters, separators `,` and `:` without spaces, and

@@ -54,7 +54,7 @@ def check_done(body, lookup, receipt, *, correction, transition=None):
         raise ValueError
     bundle = work_view.checked_completion_bundle(body)
     delivery = work_view.delivery_value(transition if transition is not None else body)
-    if bundle.get("completion_policy") == HOLDER_ATTESTATION:
+    if bundle["completion_policy"] == HOLDER_ATTESTATION:
         expected = dict(delivery_schema=1, completion_policy=HOLDER_ATTESTATION,
                         completion_evidence=bundle["completion_evidence"])
         if delivery is not None:

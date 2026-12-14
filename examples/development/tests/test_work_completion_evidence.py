@@ -7,13 +7,12 @@ from unittest.mock import patch
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+    from work_records import ConversionError, canonical, chain_body, declaration
     import work_completion_evidence as userland
     import work_view
-    from work_records import ConversionError
 
 from mizu_development import completion
 from mizu.errors import Denied
-from mizu.fs import canonical as runtime_canonical
 
 
 def _result(call):
@@ -24,21 +23,10 @@ def _result(call):
 
 
 def proof_body(bundle, *, status="done"):
-    payload = userland.canonical(bundle).decode("utf-8")
-    body = {"status": status, "proof": hashlib.sha256(
-        userland.canonical(bundle)).hexdigest(), "proof_bundle": payload}
-    return body
+    payload = canonical(bundle)
+    return {"status": status, "proof": hashlib.sha256(payload).hexdigest(),
+            "proof_bundle": payload.decode("utf-8")}
 
-
-class PolicyTests(unittest.TestCase):
-    def test_unknown_policy_refused(self):
-        for record in ({"completion_policy": "unknown"},
-                       {"completion_policy": ""},
-                       {"completion_policy": None}):
-            with self.subTest(record=record):
-                with self.assertRaisesRegex(
-                        userland.CompletionEvidenceError, "unknown completion contract"):
-                    userland.recorded_policy(record)
 
 class KernelParityTests(unittest.TestCase):
     def assert_same_result(self, userland_call, runtime_call):
@@ -67,9 +55,6 @@ class KernelParityTests(unittest.TestCase):
             {"statement": "ok", "attachment": nested_bad},
             oversized,
         ]
-        for evidence in accepted:
-            with self.subTest(evidence=repr(evidence)[:80]):
-                self.assertEqual(userland.canonical(evidence), runtime_canonical(evidence))
         for evidence in accepted + refused:
             with self.subTest(evidence=repr(evidence)[:80]):
                 self.assert_same_result(
@@ -134,10 +119,10 @@ class AttestationTests(unittest.TestCase):
         # canonical({"statement": "a" * n}) is 17 + n bytes; solve the ceiling directly.
         n = userland.MAX_EVIDENCE_BYTES - 17
         exact = {"statement": "a" * n}
-        self.assertEqual(len(userland.canonical(exact)), userland.MAX_EVIDENCE_BYTES)
+        self.assertEqual(len(canonical(exact)), userland.MAX_EVIDENCE_BYTES)
         userland.validate_attestation(exact)
         oversized = {"statement": "a" * (n + 1)}
-        self.assertGreater(len(userland.canonical(oversized)),
+        self.assertGreater(len(canonical(oversized)),
                            userland.MAX_EVIDENCE_BYTES)
         with self.assertRaisesRegex(
                 userland.CompletionEvidenceError, "exceeds maximum_evidence_bytes"):
@@ -149,34 +134,21 @@ class CompletionBundleTests(unittest.TestCase):
         bundle = {"completion_policy": userland.VERIFIED_SNAPSHOT}
         self.assertEqual(work_view.checked_completion_bundle(proof_body(bundle)), bundle)
 
-    def test_default_policy_without_evidence_accepted(self):
-        self.assertEqual(work_view.checked_completion_bundle(proof_body({})), {})
-
-    def test_verified_snapshot_rejects_inline_evidence(self):
-        evidence = {"statement": "ok"}
-        for bundle in ({"completion_policy": userland.VERIFIED_SNAPSHOT,
-                        "completion_evidence": evidence},
-                       {"completion_evidence": evidence}):
-            with self.subTest(bundle=bundle):
-                with self.assertRaisesRegex(ConversionError, "inline evidence"):
-                    work_view.checked_completion_bundle(proof_body(bundle))
-
-    def test_holder_attestation_accepted_and_refused(self):
-        good = {"completion_policy": userland.HOLDER_ATTESTATION,
-                "completion_evidence": {"statement": "holder confirms"}}
-        self.assertEqual(work_view.checked_completion_bundle(proof_body(good)), good)
-        bad = {"completion_policy": userland.HOLDER_ATTESTATION,
-               "completion_evidence": {"statement": "  "}}
-        with self.assertRaisesRegex(ConversionError, r"evidence\.statement is required"):
-            work_view.checked_completion_bundle(proof_body(bad))
-        missing = {"completion_policy": userland.HOLDER_ATTESTATION}
-        with self.assertRaisesRegex(ConversionError, "evidence object is required"):
-            work_view.checked_completion_bundle(proof_body(missing))
-
-    def test_unknown_policy_refused(self):
-        bundle = {"completion_policy": "nope"}
-        with self.assertRaisesRegex(ConversionError, "unknown completion contract"):
-            work_view.checked_completion_bundle(proof_body(bundle))
+    def test_writer_and_replay_reject_invalid_contracts(self):
+        schema = declaration()
+        cases = [({}, "unknown completion contract"),
+                 ({"completion_policy": userland.VERIFIED_SNAPSHOT,
+                   "completion_evidence": {"statement": "ok"}}, "inline evidence"),
+                 ({"completion_policy": userland.HOLDER_ATTESTATION}, "evidence object is required")]
+        for policy in (None, "", "unknown", []):
+            cases.append(({"completion_policy": policy}, "unknown completion contract"))
+        for bundle, error in cases:
+            with self.subTest(bundle=bundle), self.assertRaisesRegex(ConversionError, error):
+                work_view.checked_completion_bundle(proof_body(bundle))
+            for kind in ("transition", "completion"):
+                record = {"title": "Work", "status": "done", **bundle}
+                with self.subTest(bundle=bundle, kind=kind), self.assertRaisesRegex(ConversionError, error):
+                    chain_body(record, "wi_" + "a" * 32, 2, kind, schema)
 
     def test_non_done_with_completion_fields_refused_and_done_without_bundle_refused(self):
         bundle = {"completion_policy": userland.VERIFIED_SNAPSHOT}
