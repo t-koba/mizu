@@ -3482,10 +3482,11 @@ outside_fact_digest = {type = "digest"}
 
         for identifier in (seal_id, sealed_transition_id, sealed_seed_id):
             queue.remove(identifier, "operator", now=aged)
+        # Force a sweep that invalidates a page cursor regardless of scandir order.
         original_batch = QueueStore._batch
         stale_restarts = []
         with patch.object(QueueStore, "_batch", new=staticmethod(
-                lambda directory, budget: list(reversed(original_batch(directory, budget))))):
+                lambda directory, budget: sorted(original_batch(directory, budget), reverse=True))):
             with patch("mizu.kernel.queue_query.now", return_value=chain_retirement):
                 for _ in range(4):
                     pages = query_pages_after_retention(ctx, args, restarts=stale_restarts)
