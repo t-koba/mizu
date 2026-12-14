@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from mizu_development import lifecycle, open_pages
-from support import (Fixture, corrupt_history_body, corrupt_history_record, forget_ledger,
+from support import (Fixture, corrupt_history_body, corrupt_history_record, fill_history, forget_ledger,
                      history_message, history_message_path, history_ordinals, history_record,
                      remove_history_message)
 from support import history_write_json as write_json
@@ -541,15 +541,8 @@ class WorkItemTests(Fixture):
 
     def test_revision_bound_includes_seed(self):
         template = self.change()
-        previous = template
-        for rev in range(3, MAX_REVISIONS + 1):
-            status = "doing" if rev % 2 == 0 else "open"
-            event = {**template, "rev": rev, "status": status,
-                     "holder": "worker" if status == "doing" else None,
-                     "transition": {"from": previous["status"], "to": status}}
-            self.store._append_history(self.item_id, rev, event)
-            previous = event
-        forget_ledger(self.project.root)
+        fill_history(self.store, template, MAX_REVISIONS)
+        self.change(expected_rev=MAX_REVISIONS - 1)
         self.assertEqual(self.store.get(self.item_id)["rev"], MAX_REVISIONS)
         with self.assertRaises(Denied):
             self.change("open", expected_rev=MAX_REVISIONS)

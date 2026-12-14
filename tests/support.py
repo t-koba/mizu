@@ -90,6 +90,22 @@ def capture_main(main, argv, *, stdin=None):
             incoming.close()
 
 
+def fill_history(store, template, stop):
+    """Populate disposable middle revisions without flushing each journal write."""
+    from unittest.mock import patch
+
+    previous = template["status"]
+    with patch.object(os, "fsync", lambda fd: None):
+        for rev in range(template["rev"] + 1, stop):
+            status = "open" if previous == "doing" else "doing"
+            event = {**template, "rev": rev, "status": status,
+                     "holder": "worker" if status == "doing" else None,
+                     "transition": {"from": previous, "to": status}}
+            store._append_history(template["id"], rev, event)
+            previous = status
+    forget_ledger(store.root)
+
+
 def forget_ledger(root: Path) -> None:
     """Drop the derived work-item index after a fixture edits history directly.
 

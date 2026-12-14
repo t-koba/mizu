@@ -6,7 +6,7 @@ import hashlib
 import os
 from unittest.mock import patch
 
-from support import (Fixture, corrupt_history_record, forget_ledger, history_message_path,
+from support import (Fixture, corrupt_history_record, fill_history, forget_ledger, history_message_path,
                      history_record, remove_history_message)
 from mizu import work_notices
 from mizu_development import lifecycle, open_pages
@@ -46,15 +46,7 @@ class RetirementTests(Fixture):
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
         if smoke_refs:
             self.assertEqual(template["smoke_refs"], smoke_refs)
-        previous = template
-        for rev in range(4, MAX_REVISIONS):
-            status = "open" if rev % 2 == 0 else "doing"
-            record = {**template, "rev": rev, "status": status,
-                      "holder": "worker" if status == "doing" else None,
-                      "transition": {"from": previous["status"], "to": status}}
-            self.store._append_history(self.item_id, rev, record)
-            previous = record
-        forget_ledger(self.project.root)
+        fill_history(self.store, template, MAX_REVISIONS)
         if blocked:
             self.last = self.change("blocked", expected_rev=MAX_REVISIONS - 1,
                                     wait={"kind": "code_change"})
