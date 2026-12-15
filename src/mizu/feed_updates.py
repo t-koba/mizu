@@ -33,13 +33,12 @@ def _previous(root, name, role, feed):
     if checksum != digest(canonical(state)):
         raise Denied("Invalid feed cursor checksum")
     version = state.get("version")
-    fields = {"version", "role", "feed", "identities"}
-    if (type(version) is not int or version not in (1, 2)
-            or set(state) != (fields if version == 1 else fields | {"delivered"})
+    if (type(version) is not int or version != 2
+            or set(state) != {"version", "role", "feed", "identities", "delivered"}
             or state["role"] != role or state["feed"] != feed):
         raise Denied("Invalid feed cursor")
     sets = []
-    for keys in (state["identities"], state.get("delivered", [])):
+    for keys in (state["identities"], state["delivered"]):
         if (not isinstance(keys, list) or len(keys) > 1000
                 or any(not isinstance(key, str) or not DIGEST.fullmatch(key) for key in keys)
                 or len(set(keys)) != len(keys)):

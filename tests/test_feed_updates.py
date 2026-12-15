@@ -159,7 +159,7 @@ class FeedUpdatesTests(Fixture):
                 broken = {**state, field: keys}
                 corrupt.append(canonical({**broken, "checksum": digest(canonical(broken))}))
         for changes in ({"delivered": state["identities"]}, {"role": "reviewer"},
-                        {"feed": "f" * 64}, {"version": True}, {"version": 3}):
+                        {"feed": "f" * 64}, {"version": True}, {"version": 1}, {"version": 3}):
             broken = {**state, **changes}
             corrupt.append(canonical({**broken, "checksum": digest(canonical(broken))}))
         for content in corrupt:
@@ -223,23 +223,18 @@ class FeedUpdatesTests(Fixture):
             self.assertEqual(set(state["delivered"]), set() if final else emitted)
         self.assertEqual(self.read()["feeds"][0]["entries"], [])
 
-    def test_v1_migrates_without_consuming_unreturned_identities(self):
+    def test_v1_cursor_fails_closed(self):
         self.read()
         state = read_json(self.state_path())
         legacy = {key: state[key] for key in ("role", "feed", "identities")}
         legacy["version"] = 1
-        self.state_path().write_bytes(canonical({**legacy, "checksum": digest(canonical(legacy))}))
-        self.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits,
-                                                                                tool_response_bytes=4096))
-        self.xml[FEED] = rss(*(item(str(n), "t" * 300, "s" * 1500) for n in range(3)))
+        raw = canonical({**legacy, "checksum": digest(canonical(legacy))})
+        self.state_path().write_bytes(raw)
         result = self.read()["feeds"][0]
-        migrated = read_json(self.state_path())
+        self.assertEqual(result["errors"], ["corrupt_state"])
+        self.assertFalse(result["complete"])
         self.assertFalse(result["cursor_advanced"])
-        self.assertEqual(migrated["version"], 2)
-        self.assertEqual(migrated["identities"], legacy["identities"])
-        self.assertEqual(migrated["delivered"], [result["entries"][0]["identity"]])
-        self.assertFalse(self.read()["complete"])
-        self.assertTrue(self.read()["complete"])
+        self.assertEqual(self.state_path().read_bytes(), raw)
 
     def test_incomplete_sources_preserve_partial_state_and_complete_sources_prune_it(self):
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(self.config.limits,
