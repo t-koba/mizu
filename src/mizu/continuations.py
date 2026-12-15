@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 
 from .errors import Denied, Busy, MizuError
+from .config import outcome_effects
 from .fs import DIGEST, ID, canonical, digest, lock, publish_pointer, read_json, write_json, now, mkdir, sync_dir
 
 MAX_PENDING = 64
@@ -24,6 +25,13 @@ _FIELDS = {"role", "source_run", "snapshot", "successor", "state"}
 
 def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def continues(store, role, outcome):
+    config = store.config
+    owner = getattr(config, "roles", {}).get(role)
+    return (owner is not None and owner.workspace == "write" and "finish" in owner.capabilities
+            and outcome in owner.finish_outcomes and outcome in outcome_effects(config, owner).continuation)
 
 
 def _successor(role, source_run, snapshot):
@@ -96,7 +104,7 @@ def _with_entries(pointer, rows):
     return {**pointer, "continuations": {"version": 1, "entries": rows}}
 
 
-def publication_metadata(pointer, snapshot):
+def publication_metadata(store, pointer, snapshot):
     """Called only inside Snapshots.publish's publication transaction.
 
     Commit proof travels in the SAME atomic pointer replacement as the seal,
@@ -106,7 +114,7 @@ def publication_metadata(pointer, snapshot):
     rows = entries(pointer)
     for row in rows:
         if row["snapshot"] == snapshot["id"]:
-            if snapshot.get("run") != row["source_run"] or snapshot.get("outcome") != "continue":
+            if snapshot.get("run") != row["source_run"] or not continues(store, row["role"], snapshot.get("outcome")):
                 raise Denied("Continuation seal binding mismatch")
             if row["state"] == "prepared":
                 row["state"] = "committed"
@@ -144,9 +152,10 @@ def _failed_source_seal(store, row):
         return None
     finish = result.get("finish")
     seal = store.get(row["snapshot"])
-    if (not isinstance(finish, dict) or finish.get("outcome") != "continue"
+    if (not isinstance(finish, dict)
             or not isinstance(finish.get("summary"), str) or not isinstance(finish.get("state"), str)
-            or seal.get("run") != row["source_run"] or seal.get("outcome") != "continue"
+            or seal.get("run") != row["source_run"] or not continues(store, row["role"], seal.get("outcome"))
+            or finish.get("outcome") != seal.get("outcome")
             or seal.get("parent") != started["snapshot"]):
         return None
     return error
@@ -204,7 +213,7 @@ def prepare(store, *, role, source_run, snapshot):
 
     Caller must own the writer's role/workspace exclusions (the future yield
     integration point). Lock order is execution exclusions -> publication.
-    The exact immutable snapshot must be a new `continue` seal of that run,
+    The exact immutable snapshot must be a new continuation seal of that run,
     based on the current head and on its started.json input. Failed/CAS-losing
     publication leaves a prepared intent, never an admissible continuation.
     Repeated preparation of the same intent is a no-op, including after commit.
@@ -244,10 +253,10 @@ def prepare(store, *, role, source_run, snapshot):
         history = store._history_ids()
         current = history[-1] if history else None
         if (not current or snapshot == current or record.get("parent") != current
-                or record.get("run") != source_run or record.get("outcome") != "continue"
+                or record.get("run") != source_run or not continues(store, role, record.get("outcome"))
                 or not isinstance(started, dict) or started.get("run") != source_run
                 or started.get("role") != role or started.get("snapshot") != current):
-            raise Denied("Continuation requires a new writer continue seal")
+            raise Denied("Continuation requires a new writer continuation seal")
         updated = _with_entries(pointer, [*rows, wanted])
         entries(updated)
         publish_pointer(store.root, updated, name="current.json")
@@ -300,7 +309,7 @@ def reservation(engine, project, role_name, *, wait=False, enqueue=False,
                 descriptor = None
             else:
                 seal = store.get(row["snapshot"])
-                if seal.get("run") != row["source_run"] or seal.get("outcome") != "continue":
+                if seal.get("run") != row["source_run"] or not continues(store, row["role"], seal.get("outcome")):
                     raise Denied("Continuation seal binding mismatch")
                 current = store.get()
                 # Validate the current history generation as well as manifest.

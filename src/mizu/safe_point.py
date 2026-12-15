@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from . import continuations
-from .config import ALLOWED_PROGRESS_OUTCOMES
+from .config import BOUND_OUTCOME, is_outcome_name
 from .errors import Denied
 from .fs import DIGEST, ID, lock, publish_pointer, read_json, sync_dir, write_json
 
@@ -62,11 +62,13 @@ def _target(store, row):
                        max_bytes=continuations.RUN_BYTES)
     if (not isinstance(started, dict) or started.get('run') != row['run']
             or started.get('role') != row['role'] or started.get('snapshot') != row['base']
-            or not isinstance(finish, dict) or finish.get('outcome') not in ALLOWED_PROGRESS_OUTCOMES
+            or not isinstance(finish, dict) or not is_outcome_name(finish.get('outcome'))
+            or ('bound' in finish and (finish['outcome'] != BOUND_OUTCOME
+                                      or not is_outcome_name(finish['bound'])))
             or target.get('run') != row['run'] or target.get('parent') != row['base']
             or any(target.get(k) != finish.get(k) for k in ('outcome', 'summary', 'state'))):
         raise Denied('Safe-point seal binding mismatch')
-    return target
+    return target, 'bound' in finish
 
 
 def _inspect(store, row, pointer):
@@ -79,9 +81,9 @@ def _inspect(store, row, pointer):
             raise Denied('Safe-point source execution is unconfirmed')
     rows = continuations.entries(pointer)
     if row['snapshot'] == current['id']:
-        target = _target(store, row)
+        target, bounded = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
-        if target['outcome'] == 'continue':
+        if not bounded and continuations.continues(store, row['role'], target['outcome']):
             if (len(matching) != 1 or matching[0]['role'] != row['role']
                     or matching[0]['snapshot'] != target['id'] or matching[0]['state'] != 'committed'):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
@@ -102,8 +104,9 @@ def _inspect(store, row, pointer):
 def guard(store, role):
     """After FIFO/execution admission, reconcile or block before workspace use.
 
-    Only an exact current publication plus its durable seal and (for continue)
-    atomic committed continuation can retire a marker left after publication.
+    Only an exact current publication plus its durable seal and (for a
+    configured continuation outcome) atomic committed continuation can
+    retire a marker left after publication.
     No history-only or result-sidecar claim is publication proof.
     """
     with lock(store.root / 'locks/publication.lock'):

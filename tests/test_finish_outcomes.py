@@ -6,7 +6,8 @@ from mizu.errors import ConfigError, Denied
 from mizu.protocol import (DEFINITIONS, _writer_continuation_contract,
                            finish_definition, tool_definitions)
 from mizu.unit_prompts import prompt_delta_for, prompt_for
-from support import Fixture
+from support import Fixture, ScriptDriver
+from mizu.runtime import Engine
 
 DONE_WAKE_FACT = (
     "done closes this objective: a continuation, changed goal, operator wake, "
@@ -149,7 +150,7 @@ class FinishOutcomeTests(Fixture):
     def test_done_only_description_has_no_parking_or_continuation(self):
         role = self.configure(["done"])
         text, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
-        self.assertIn("done=[]", text)
+        self.assertIn("done=[terminal]", text)
         self.assertIn(DONE_WAKE_FACT, text)
         self.assertNotIn("done is terminal; only an operator can reopen.", text)
         self.assertNotIn("Writable units accept done only after configured verification passes.", text)
@@ -157,13 +158,13 @@ class FinishOutcomeTests(Fixture):
 
     def test_blocked_only_description_omits_continuation(self):
         description, _ = finish_definition(("blocked",))
-        self.assertIn("blocked=[no_progress, waiting]", description)
+        self.assertIn("blocked=[no_progress]", description)
         self.assertNotIn("continuation=[", description)
         self.assertNotIn("next_step", description)
 
     def test_invalid_outcomes_fail_configuration(self):
         original = self.file.read_text()
-        for value in ([], ["wait", "wait"], ["blocked", "bounded"], "done", [4]):
+        for value in ([], ["wait", "wait"], ["a" * 64], ["Bad Name!"], [""], "done", [4]):
             with self.subTest(value=value):
                 self.file.write_text(original)
                 with self.assertRaisesRegex(ConfigError, r"roles\.consult\.finish_outcomes"):
@@ -174,9 +175,92 @@ class FinishOutcomeTests(Fixture):
         ctx = self.context("consult")
         for outcome in ("wait", "done"):
             with self.subTest(outcome=outcome):
-                with self.assertRaisesRegex(Denied, f"does not allow finish outcome '{outcome}'"):
+                with self.assertRaises(Denied):
                     ctx.handle("finish", {"outcome": outcome, "summary": "Work complete"})
                 self.assertIsNone(ctx.finished)
                 self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
         self.assertEqual(ctx.handle("finish", {"outcome": "blocked", "summary": "Work complete"}),
                          {"sealed": True})
+
+    def test_custom_vocabulary_selects_effects_without_name_checks(self):
+        """Genuine noncoding vocabulary: fetch_next/parked/shipped, not aliases."""
+        import re
+        original = self.file.read_text()
+        text = original.replace("[roles.consult]\n",
+            "[roles.consult]\nfinish_outcomes = [\"fetch_next\", \"parked\", \"shipped\"]\n", 1)
+        text, count = re.subn(r"(?m)^#?\s*progress_outcomes\s*=.*$",
+            'progress_outcomes = ["fetch_next"]', text, count=1)
+        self.assertTrue(count)
+        text += "\n[limits.outcome_effects]\n" + (
+            'continuation = ["fetch_next"]\n'
+            'terminal = ["shipped"]\n'
+            'waiting = ["parked"]\n'
+            'no_progress = ["fetch_next", "parked"]\n'
+            'idle = ["fetch_next"]\n')
+        text = text.replace("[roles.worker]\n",
+            '[roles.worker]\nfinish_outcomes = ["fetch_next", "parked", "shipped"]\n', 1)
+        self.file.write_text(text)
+        self.config = self.project.config = load(self.file)
+        role = self.config.roles["consult"]
+        self.assertEqual(role.finish_outcomes, ("fetch_next", "parked", "shipped"))
+        from mizu.config import outcome_effects
+        effects = outcome_effects(self.config, role)
+        self.assertEqual(effects.continuation, ("fetch_next",))
+        self.assertEqual(effects.waiting, ("parked",))
+        self.assertEqual(effects.terminal, ("shipped",))
+        [finish] = [item for item in tool_definitions(("finish",), role=role, config=self.config)
+                    if item["operation"] == "finish"]
+        fields = finish["inputSchema"]["properties"]
+        self.assertEqual(fields["outcome"]["enum"], ["fetch_next", "parked", "shipped"])
+        self.assertIn("wait_for_check", fields)
+        self.assertIn("wait_seconds", fields)
+        description = finish["description"]
+        self.assertIn("fetch_next=[progress, no_progress, continuation, idle]", description)
+        self.assertIn("parked=[no_progress]", description)
+        self.assertIn("shipped=[terminal]", description)
+        self.assertIn("shipped closes this objective", description)
+        self.assertNotIn("Writable units accept shipped", description)
+        writer = self.config.roles["worker"]
+        wdescription, _ = finish_definition(writer.finish_outcomes, role=writer, config=self.config)
+        self.assertIn("fetch_next=[progress, no_progress, continuation, idle]", wdescription)
+        self.assertIn("parked=[no_progress, waiting]", wdescription)
+        self.assertIn("next_step carries the continuation handoff", wdescription)
+        self.assertIn("Writable units accept shipped only after configured verification passes.", wdescription)
+        self.assertIn("Waiting outcomes park", wdescription)
+        # Writer verification gate follows terminal effects, not the name done.
+        ctx = self.context("worker")
+        ctx.verification = {"passed": False}
+        with self.assertRaisesRegex(Denied, "Completion requires passing"):
+            ctx.handle("finish", {"outcome": "shipped", "summary": "Custom terminal", "state": "s"})
+        self.file.write_text(original)
+
+    def test_role_can_reassign_defaults_and_seal_inert_outcome(self):
+        self.file.write_text(self.file.read_text().replace('[roles.worker]\n', '[roles.worker]\n'
+            'finish_outcomes = ["done", "bounded", "other"]\n'
+            'outcome_effects = {terminal = ["bounded"], continuation = ["done"], no_progress = []}\n'
+            'progress_outcomes = ["done"]\n'))
+        self.config = self.project.config = load(self.file)
+        ctx = self.context("worker")
+        args = {"outcome": "other", "summary": "saved", "state": "updated"}
+        with self.assertRaises(Denied):
+            ctx.handle("finish", {**args, "outcome": "done"})
+        ctx.bound_hit = "tools"
+        with self.assertRaisesRegex(Denied, "Completion requires passing"):
+            ctx._op_finish(args)
+        ctx.bound_hit = None
+        self.assertEqual(ctx.handle("finish", args), {"sealed": True})
+
+    def test_engine_rechecks_role_terminal_at_final_capture(self):
+        role = replace(self.config.roles["worker"], finish_outcomes=("shipped",),
+                       outcome_effects={"terminal": ("shipped",)})
+        config = self.project.config = replace(self.config, roles={**self.config.roles, "worker": role})
+        before = self.project.snapshots.get()
+
+        def work(ctx, *_):
+            ctx.verification = {"passed": True, "code_digest": before["code_digest"]}
+            ctx.handle("finish", {"outcome": "shipped", "summary": "verified", "state": "saved"})
+            (ctx.workspace / "app.py").write_text("changed after seal")
+
+        with self.assertRaisesRegex(Denied, "Code changed after verification"):
+            Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(self.project.snapshots.get()["id"], before["id"])

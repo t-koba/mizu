@@ -23,6 +23,7 @@ _FINISH_EFFECTS = (
     ("continuation", "admits another unit through handoff or allowance"),
     ("idle", "is eligible for the idle-with-open-work diagnostic"),
     ("waiting", "parks this unit"),
+    ("terminal", "closes the objective"),
 )
 #: Parking is a scheduler fact for writers only; a read-only unit cannot park.
 _WRITER_ONLY_EFFECTS = frozenset({"waiting"})
@@ -77,8 +78,7 @@ def _next_step_carries_handoff(outcomes: tuple[str, ...], config: Config | None 
     """True only when this unit can actually hand off through next_step."""
     writer = role is None or getattr(role, "workspace", None) == "write"
     continuation = outcome_effects(config, role).continuation
-    return writer and any(outcome in continuation
-                          for outcome in FINISH_OUTCOMES if outcome in outcomes)
+    return writer and any(outcome in continuation for outcome in outcomes)
 
 
 def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | None = None,
@@ -86,49 +86,38 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
     """State the resolved scheduler effects of the available finish outcomes."""
     effects = outcome_effects(config, role)
     writer = role is None or getattr(role, "workspace", None) == "write"
-    positive = {
-        "progress": effects.progress,
-        "no_progress": effects.no_progress,
-        "continuation": effects.continuation,
-        "idle": effects.idle,
-        "waiting": effects.waiting,
-    }
+    positive = {name: getattr(effects, name) for name, _ in _FINISH_EFFECTS}
     if not writer:
         for name in _WRITER_ONLY_EFFECTS:
             positive[name] = ()
-    selected = tuple(outcome for outcome in FINISH_OUTCOMES if outcome in outcomes)
     parts = ["Finish effects: " + "; ".join(
         f"{outcome}=[{', '.join(name for name, _ in _FINISH_EFFECTS if outcome in positive[name])}]"
-        for outcome in selected) + "."]
+        for outcome in outcomes) + "."]
     used = {name for name, names in positive.items()
-            if any(outcome in names for outcome in selected)}
+            if any(outcome in names for outcome in outcomes)}
     if used:
         parts.append("; ".join(f"{name}: {meaning}" for name, meaning in _FINISH_EFFECTS
                                if name in used) + ".")
-    if "done" in selected:
-        parts.append("done closes this objective: a continuation, changed goal, operator wake, "
+    terminal = [outcome for outcome in outcomes if outcome in effects.terminal]
+    if terminal:
+        names = ", ".join(terminal)
+        parts.append(f"{names} close{'s' if len(terminal) == 1 else ''} this objective: a continuation, changed goal, operator wake, "
                      "observer ready-work change, check result or receipt-pinned wait, or pending queue "
                      "message can still admit another unit; otherwise it ignores ordinary routed "
                      "events, general checks, wait deadlines and progress.")
         if writer:
-            parts.append("Writable units accept done only after configured verification passes.")
+            parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
-        sources = ["messages"]
-        if "wait" in selected:
-            sources += ["check results", "a deadline"]
-        sources.append("an operator wake")
-        parts.append("Waiting outcomes park until a wake from "
-                     + ", ".join(sources[:-1]) + ", or " + sources[-1] + ".")
-    if "wait" in selected:
+        parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
+    if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):
             parts.append("wait_for_check selects a check job owned by this unit.")
-    if any(outcome in positive["continuation"] for outcome in selected):
+    if "continuation" in used:
         parts.append("next_step carries the continuation handoff."
-                     if _next_step_carries_handoff(selected, config, role)
+                     if _next_step_carries_handoff(outcomes, config, role)
                      else "next_step is recorded but applies no handoff here.")
-    if writer and any(outcome in selected and outcome in positive["continuation"]
-                      for outcome in ("continue", "bounded")):
+    if writer and "continuation" in used:
         parts.append("An immediate writer handoff requires a configured continuation "
                      "outcome and a structurally valid next_step; progress signals and "
                      "repeating the same step do not gate it. Automatic self-continuations "
@@ -223,7 +212,8 @@ EVIDENCE_READ_FIELDS = {"run": text(32), "evidence_id": text(32),
 def finish_definition(outcomes: tuple[str, ...], *, review_verdict: bool = True,
                       config: Config | None = None, role: Role | None = None) -> tuple[str, dict]:
     """Describe finish; the typed verdict is advertised only to its holders."""
-    can_wait = "wait" in outcomes
+    waiting = outcome_effects(config, role).waiting
+    can_wait = any(outcome in waiting for outcome in outcomes)
     description = (
         "End this work unit and release its model slot and workspace lock. A successful seal ends tool access.\n\n"
         + _writer_continuation_contract(outcomes, config, role)
@@ -336,8 +326,8 @@ DEFINITIONS = {
                   "Use action=list to find your jobs, joinable shared checks and batch names; join "
                   "with id to subscribe without rerunning a check. Use result with id to collect "
                   "and acknowledge completion; it reads the current state immediately, never "
-                  "waits or holds the model slot. To pause, use the returned wait recipe and "
-                  "finish with outcome=wait, wait_for_check=<id>; completion wakes the role "
+                  "waits or holds the model slot. To pause, use the wait recipe when offered; "
+                  "completion wakes the role "
                   "without polling. Passing acceptance is imported only if source and "
                   "environment still match. Queued or failed jobs do not pass. Use cancel with id "
                   "to request cancellation of your subscription; other subscribers act "
@@ -668,6 +658,9 @@ GRANTED_MANUALS = {
 
 def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict]:
     """Describe an operation using only options the receiving grants permit."""
+    if name == "finish" and role is not None:
+        can_review = config is not None and reviews.authorized(config, role)
+        return finish_definition(role.finish_outcomes, review_verdict=can_review, config=config, role=role)
     if name in work_protocol.TOOLS:
         description, schema = work_protocol.definition(name, config, role)
     else:
@@ -701,14 +694,7 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
                    if name not in granted and operation_allowed(name, granted)]
     tools = []
     for name in operations:
-        if name == "finish" and role is not None:
-            # An unbound listing keeps the full manual; a bound role sees the
-            # seal only when the host authorizes it as an independent reviewer.
-            can_review = config is not None and reviews.authorized(config, role)
-            description, schema = finish_definition(role.finish_outcomes, review_verdict=can_review,
-                                        config=config, role=role)
-        else:
-            description, schema = grant_aware_definition(name, granted, config, role)
+        description, schema = grant_aware_definition(name, granted, config, role)
         if config is not None and (statement := config.tool_effects.get(name)):
             description += "\n\n" + statement
         tools.append({"name": "mizu_" + name, "operation": name,

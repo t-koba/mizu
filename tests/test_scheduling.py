@@ -379,3 +379,25 @@ class SchedulingParityTests(Fixture):
         self.assertEqual(admissions.get("reviewer"), "change")
         self.assertEqual(admissions.get("searcher"), "schedule")
 
+    def test_role_effects_control_writer_dispatch_and_wakes(self):
+        role = dataclasses.replace(self.config.roles["worker"], progress_outcomes=(),
+            finish_outcomes=("resume", "later", "closed", "done"),
+            outcome_effects={"continuation": ("resume",), "terminal": ("closed",), "waiting": ("later",)})
+        config = self.project.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role})
+
+        def seal(ctx, *_):
+            ctx.handle("finish", {"outcome": "later", "summary": "pending", "state": "saved", "wait_seconds": 60})
+
+        engine = Engine(config, driver=ScriptDriver(seal))
+        engine.run(self.project, "worker")
+        snap = self.project.snapshots.get()
+        deadline = snap["wake_at"]
+        self.assertFalse(should_run(self.project, snap, deadline - 1, "worker"))
+        self.assertTrue(should_run(self.project, snap, deadline, "worker"))
+        with patch("mizu.engine_dispatch.time.time", return_value=deadline):
+            self.assertTrue(engine._dispatch_state(self.project, "worker", role, event_trigger=False)["prior_wait_expired"])
+        handoff = dict(snap, outcome="resume", next_step="collect")
+        self.assertTrue(should_run(self.project, handoff, role_name="worker"))
+        with patch("mizu.role_admission._role_events_due", return_value=True):
+            self.assertFalse(should_run(self.project, dict(snap, outcome="closed"), role_name="worker"))
+            self.assertTrue(should_run(self.project, dict(snap, outcome="done"), role_name="worker"))

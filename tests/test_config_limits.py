@@ -259,7 +259,7 @@ class ProgressOutcomesConfigTests(Fixture):
 
     def test_limits_reject_duplicate_unsupported_and_wrong_type(self):
         for line in ('progress_outcomes = ["wait", "wait"]',
-                     'progress_outcomes = ["unknown"]',
+                     'progress_outcomes = ["Bad Name!"]',
                      'progress_outcomes = "wait"'):
             with self.subTest(line=line):
                 with self.assertRaisesRegex(ConfigError, "limits.progress_outcomes"):
@@ -267,13 +267,13 @@ class ProgressOutcomesConfigTests(Fixture):
 
     def test_role_override_loads_and_invalid_override_fails(self):
         self.assertIsNone(self.config.roles["worker"].progress_outcomes)
-        config = self._reload_with("roles.worker", 'progress_outcomes = ["blocked", "done"]')
-        self.assertEqual(config.roles["worker"].progress_outcomes, ("blocked", "done"))
+        config = self._reload_with("roles.worker", 'progress_outcomes = ["blocked", "custom"]')
+        self.assertEqual(config.roles["worker"].progress_outcomes, ("blocked", "custom"))
         self.assertIsNone(config.roles["searcher"].progress_outcomes)
         empty = self._reload_with("roles.worker", "progress_outcomes = []")
         self.assertEqual(empty.roles["worker"].progress_outcomes, ())
         for line in ('progress_outcomes = ["wait", "wait"]',
-                     'progress_outcomes = ["unknown"]',
+                     'progress_outcomes = ["Bad Name!"]',
                      'progress_outcomes = "wait"'):
             with self.subTest(line=line):
                 with self.assertRaisesRegex(ConfigError, r"roles\.worker\.progress_outcomes"):
@@ -286,8 +286,8 @@ class ProgressOutcomesConfigTests(Fixture):
         self.assertEqual(role_progress_outcomes(project, project.roles["worker"]), ("wait",))
         override = dataclasses.replace(role, progress_outcomes=("blocked",))
         self.assertEqual(role_progress_outcomes(self.config, override), ("blocked",))
-        self.assertEqual(role_progress_outcomes(self.config, dataclasses.replace(role, progress_outcomes=("done",))),
-                         ())
+        reassigned = dataclasses.replace(role, progress_outcomes=("done",), outcome_effects={"terminal": ()})
+        self.assertEqual(role_progress_outcomes(self.config, reassigned), ("done",))
         self.assertEqual(role_progress_outcomes(self.config, dataclasses.replace(role, progress_outcomes=())), ())
         self.assertEqual(role_progress_outcomes(None, role), DEFAULT_PROGRESS_OUTCOMES)
         self.assertEqual(role_progress_outcomes(self.config, None), DEFAULT_PROGRESS_OUTCOMES)
@@ -310,20 +310,20 @@ class OutcomeEffectsConfigTests(Fixture):
         finally:
             self.file.write_text(raw)
 
-    def test_effects_resolve_defaults_project_role_and_done_veto(self):
+    def test_effects_resolve_defaults_project_role_and_terminal(self):
         self.assertEqual(outcome_effects(self.config).no_progress,
                          ("continue", "bounded", "wait", "blocked"))
         self.assertEqual(outcome_effects(self.config).continuation, ("continue", "bounded"))
-        self.assertEqual(outcome_effects(self.config).waiting, ("wait", "blocked"))
+        self.assertEqual(outcome_effects(self.config).waiting, ("wait",))
         # accepts_ready survives only for configuration compatibility; no
         # finish is gated by ready work or by the obsolete ready_check effect.
         self.assertEqual(outcome_effects(self.config).accepts_ready, ("wait", "blocked"))
         self.assertEqual(outcome_effects(self.config).ready_check, ())
         project = self._reload_with(
-            "limits", 'outcome_effects = {idle = ["bounded"], no_progress = ["done", "wait"]}')
+            "limits", 'outcome_effects = {idle = ["bounded"], no_progress = ["wait"]}')
         worker = project.roles["worker"]
         self.assertEqual(project.limits.outcome_effects,
-                         {"idle": ("bounded",), "no_progress": ("done", "wait")})
+                         {"idle": ("bounded",), "no_progress": ("wait",)})
         self.assertEqual(outcome_effects(project, worker).idle, ("bounded",))
         self.assertEqual(outcome_effects(project, worker).no_progress, ("wait",))
         override = dataclasses.replace(worker, outcome_effects={"idle": (), "waiting": ("wait",)})
@@ -332,9 +332,17 @@ class OutcomeEffectsConfigTests(Fixture):
         self.assertEqual(resolved.waiting, ("wait",))
         self.assertEqual(resolved.no_progress, ("wait",))
 
+    def test_terminal_conflicts_rejected_after_inheritance(self):
+        for section in ("limits", "roles.worker"):
+            for line in ('progress_outcomes = ["done"]', 'outcome_effects = {terminal = ["continue"]}',
+                         'outcome_effects = {waiting = ["done"]}',
+                         'outcome_effects = {terminal = ["shipped"], idle = ["shipped"]}'):
+                with self.subTest(section=section, line=line), self.assertRaisesRegex(ConfigError, "terminal conflicts"):
+                    self._reload_with(section, line)
+
     def test_malformed_effects_fail_closed_at_runtime(self):
         limits = dataclasses.replace(self.config.limits,
-                                     outcome_effects={"idle": ("unknown",), "waiting": ("wait",)})
+                                     outcome_effects={"idle": ("wait", "wait"), "waiting": ("wait",)})
         project = dataclasses.replace(self.config, limits=limits)
         self.assertEqual(outcome_effects(project).idle, ("wait", "continue"))
         self.assertEqual(outcome_effects(project).waiting, ("wait",))
@@ -344,14 +352,14 @@ class OutcomeEffectsConfigTests(Fixture):
     def test_load_refuses_unknown_effect_duplicate_and_unsupported_outcome(self):
         for line in ('outcome_effects = {unknown = ["wait"]}',
                      'outcome_effects = {idle = ["wait", "wait"]}',
-                     'outcome_effects = {idle = ["unknown"]}',
+                     'outcome_effects = {idle = ["Bad Name!"]}',
                      'outcome_effects = {progress = ["wait"]}',
                      'outcome_effects = "wait"'):
             with self.subTest(line=line):
                 with self.assertRaisesRegex(ConfigError, "limits.outcome_effects"):
                     self._reload_with("limits", line)
         for line in ('outcome_effects = {unknown = ["wait"]}',
-                     'outcome_effects = {idle = ["unknown"]}'):
+                     'outcome_effects = {idle = ["Bad Name!"]}'):
             with self.subTest(line=line):
                 with self.assertRaisesRegex(ConfigError, r"roles\.worker\.outcome_effects"):
                     self._reload_with("roles.worker", line)

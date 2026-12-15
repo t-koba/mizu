@@ -110,13 +110,13 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertEqual(idle["reason"], "outcome_not_applicable")
         self.assertIs(idle["ready_work"], True)
 
-    def test_done_never_marks_idle(self):
+    def test_only_configured_idle_marks_idle(self):
         snap = self.park("done", has_progress=False, ready_work=True)
         configured = dataclasses.replace(
             self.config,
             limits=dataclasses.replace(self.config.limits,
-                                       outcome_effects={"idle": ("done",)}))
-        self.assertFalse(idle_with_open_work(snap, configured, "worker")["active"])
+                                       outcome_effects={"terminal": (), "idle": ("done",)}))
+        self.assertTrue(idle_with_open_work(snap, configured, "worker")["active"])
         idle = idle_with_open_work(snap)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "outcome_not_applicable")

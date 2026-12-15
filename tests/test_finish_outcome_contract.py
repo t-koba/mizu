@@ -10,9 +10,9 @@ from mizu.protocol import (MAX_FINISH_EFFECT_CONTRACT_CHARS,
 from mizu.unit_prompts import prompt_delta_for, prompt_for
 from support import Fixture
 
-EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting")
+EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting", "terminal")
 WRITER_ONLY = ("waiting",)
-ROWS = re.compile(r"\b(continue|wait|blocked|done)=\[([^\]]*)\]")
+ROWS = re.compile(r"\b([a-z0-9][a-z0-9_-]{0,62})=\[([^\]]*)\]")
 ADVICE = ("Use outcome=", "ordinary finish", "naming a new proposed follow-up",
           "to pause until", "to report what prevents", "to mark the work complete",
           "requires successful verification", "New work can wake you sooner",
@@ -122,12 +122,12 @@ class FinishOutcomeContractTests(Fixture):
     def test_role_override_changes_described_effects(self):
         role = self.configure(
             role_effects=('progress_outcomes = ["blocked"]\n'
-                          'outcome_effects = { no_progress = ["done"], '
-                          'continuation = ["blocked", "done"], idle = ["blocked"], '
+                          'outcome_effects = { no_progress = [], '
+                          'continuation = ["blocked"], idle = ["blocked"], '
                           'waiting = ["wait"] }\n'))
         text = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         self.assert_resolved(text, self.config, role)
-        self.assertEqual(described(text)["done"], set())
+        self.assertEqual(described(text)["done"], {"terminal"})
         self.assertNotIn("47 seconds", text)
         self.assertIn("no wake deadline for a read-only unit", text)
         self.assertIn(str(Limits().default_wait_seconds), text)

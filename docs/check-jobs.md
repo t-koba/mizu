@@ -643,17 +643,13 @@ already frees.
 
 For `check_job` action `logs`, omitting `evidence_id` returns an index of up to 32 available recorded command IDs and ready-to-use `logs` requests for that same owned subscription. It lists only regular, nonsymlink UUID command records in the physical job's evidence directory, including when the subscription shares execution. No completion, acknowledgement or passing acceptance is inferred. Supplying an ID retains the existing paged, content-pinned evidence read and ownership checks.
 
-Queued/running job responses include a `wait` continuation recipe: the `finish`
-operation and its `outcome=wait, wait_for_check=<owned id>` arguments, plus the
-summary/state fields the caller must supply. It neither seals a unit nor claims
-success. Continue independent work when available; invoking that finish returns
-the model slot and workspace lock and resumes on completion or new input. The
-recipe disappears on terminal results. The recipe is offered only when the
-job's owning role currently has `wait` among its configured `finish_outcomes`.
-The gate is resolved from live config at projection time, so a config reload
-that removes `wait` removes the recipe rather than leaving one the role would
-refuse. A job whose owner role is no longer configured keeps the historical
-continuation. Normal ownership and finish validation still apply.
+Owned queued/running jobs offer a `wait` recipe only if the role still has both
+`finish` and `check_job` and declares a `waiting` outcome. The recipe uses
+the first such outcome in role order (default `wait`) and `wait_for_check`
+with the owned ID. Supply the listed fields, including `next_step` for a
+writer if the outcome also carries a handoff. The recipe is projected from
+live configuration, disappears on completion, and grants no authority.
+Using it releases the slot and workspace lock until completion or new input.
 
 ## Retained acceptance evidence — IMPLEMENTED SLICE
 

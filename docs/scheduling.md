@@ -361,12 +361,18 @@ Positive outcome names are deployment policy, not runtime vocabulary. One
 resolution in `mizu.config.outcome_effects` combines the built-in fallbacks
 with `[limits] outcome_effects` and a role's `outcome_effects`; the existing
 `progress_outcomes` setting (and its role override) owns the daemon
-self-admission effect. The resolver fails closed on malformed values and
-never marks `done` positive, even when configured. `no_progress` selects the
+self-admission effect. The declared `roles.<name>.finish_outcomes` vocabulary
+owns the available names. `terminal` (default `done`) closes the objective
+and requires passing verification from writers, including at final capture.
+It cannot overlap any other active effect. Outcomes with no effects remain
+nonterminal and can still respond to ordinary events. The host seals a run
+bound as `bounded` regardless of the role vocabulary. A bound is not a fresh
+verdict or a safe-point handoff. `no_progress` selects the
 outcomes subject to unchanged-input continuation and recovery, `continuation`
 selects writer handoff and read-only allowance, `idle` selects the
-idle-with-open-work diagnostic, and `waiting` selects wait-style finishes that
-park the unit. `accepts_ready` is an obsolete compatibility key: ready work is
+idle-with-open-work diagnostic, and `waiting` selects outcomes with writer
+deadlines and eligibility for owned check waits. By default only `wait`
+has this effect: `blocked` needs a separate wake, with no timer. `accepts_ready` is an obsolete compatibility key: ready work is
 recorded for every finish and never gates one. The `ready_check` API property
 is always empty; it is not a configuration setting. Ready work and progress
 are observed facts, not kernel verdicts,
@@ -621,7 +627,7 @@ check mechanically counts runs or closes a hypothesis.
 recorded ready-work observation, not a live admission decision. It is active
 only when the published snapshot's outcome has the configured `idle` effect
 (`wait` and `continue` by default), `has_progress` is false, and `ready_work`
-is true. `done` never qualifies. Visible open work counts as ready regardless of
+is true. Terminal outcomes never qualify. Visible open work counts as ready regardless of
 other holds; held doing and blocked items count when their releaser is due,
 absent, or confidently impossible.
 

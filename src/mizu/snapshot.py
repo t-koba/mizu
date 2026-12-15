@@ -75,13 +75,14 @@ def open_store(root: Path, config, *, create_dirs: bool = True) -> "Snapshots":
     limits = config.limits
     return Snapshots(root, excludes=config.exclude, max_file=limits.file_bytes,
                      max_bytes=limits.snapshot_bytes, max_files=limits.snapshot_files,
-                     history_index=limits.history_index, create_dirs=create_dirs)
+                     history_index=limits.history_index, create_dirs=create_dirs, config=config)
 
 
 class Snapshots:
     def __init__(self, root: Path, *, excludes: tuple[str, ...], max_file: int,
                  max_bytes: int, max_files: int, history_index: int = 128,
-                 create_dirs: bool = True):
+                 create_dirs: bool = True, config=None):
+        self.config = config
         self.root = root
         self.excludes = excludes
         self.max_file, self.max_bytes, self.max_files = max_file, max_bytes, max_files
@@ -453,7 +454,7 @@ class Snapshots:
             from .continuations import pointer_at, publication_metadata
             pointer = pointer_at(self.root)
             record = self.get(snapshot["id"])
-            metadata = publication_metadata(pointer, record)
+            metadata = publication_metadata(self, pointer, record)
             history = self._history_ids()
             current = history[-1] if history else None
             if current == record["id"]:

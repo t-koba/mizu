@@ -268,7 +268,7 @@ class EngineCollaborationMixin:
                 raise Denied("Delegation did not finish")
             result = {"run": run_dir.name, "parent_run": parent.run_dir.name,
                       "role": role.name,
-                      "status": "bounded" if ctx.finished["outcome"] == "bounded" else "completed",
+                      "status": "bounded" if "bound" in ctx.finished else "completed",
                       **({"bound": ctx.finished["bound"]} if "bound" in ctx.finished else {}),
                       "finished_at": now(), "profile": profile, "snapshot": snap["id"],
                       "answer": ctx.finished["summary"], "model": model,

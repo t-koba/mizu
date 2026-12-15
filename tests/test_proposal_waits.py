@@ -376,7 +376,7 @@ class ProposalWaitTests(Fixture):
         ctx = self.context(limit=2)
         self.assertEqual(ctx.wait_events, before)
         token = ctx.wait_events[0]["ack_token"]
-        for flags in ({"outcome": "bounded"}, {"wait_for_check": "queued-check"}):
+        for flags in ({"outcome": "bounded", "bound": "requests"}, {"wait_for_check": "queued-check"}):
             proposal_waits.complete(ctx, {"ack_events": [token], **flags})
             self.assertEqual(proposal_waits.pending(self.store, "worker", limit=2), before)
         ctx.bound_hit = "requests"

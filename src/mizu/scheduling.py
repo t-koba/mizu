@@ -52,6 +52,7 @@ class DaemonFacts:
     progress_admits: bool | None = None
     # Supplied from configuration by the caller; gates progress self-admission.
     progress_outcomes: tuple[str, ...] = outcome_effects(None).progress
+    terminal_outcomes: tuple[str, ...] = outcome_effects(None).terminal
 
 
 @dataclasses.dataclass(frozen=True)
@@ -154,7 +155,7 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=True, reason="queue")
     if facts.outcome is None:
         return DaemonDecision(ready=None, reason="collecting", needed="outcome")
-    if facts.outcome == "done":
+    if facts.outcome in facts.terminal_outcomes:
         # A completed objective ignores ordinary events/CI/wait/progress.
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:

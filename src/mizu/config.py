@@ -120,17 +120,17 @@ DEFAULT_PROGRESS_SIGNALS = ("tool", "code", "message", "input")
 #: Snapshot/cursor outcome values that may count as progress for daemon
 #: readiness; configuration may narrow the set per project or role.
 DEFAULT_PROGRESS_OUTCOMES = ("continue", "bounded", "wait")
-ALLOWED_PROGRESS_OUTCOMES = frozenset({"continue", "bounded", "wait", "blocked", "done"})
-#: Every positive outcome effect, with its documented built-in fallback. A
-#: deployment owns the values in `[limits] outcome_effects` / role overrides;
-#: `progress` keeps its own existing `progress_outcomes` setting. `done` is
-#: never positive and is removed by the resolver even when configured.
+#: Default role vocabulary; deployments may use any bounded ID.
+FINISH_OUTCOMES = ("continue", "wait", "blocked", "done")
+#: Wire outcome written by the harness along with a bound reason.
+BOUND_OUTCOME = "bounded"
 DEFAULT_OUTCOME_EFFECTS = {
     "progress": DEFAULT_PROGRESS_OUTCOMES,
     "no_progress": ("continue", "bounded", "wait", "blocked"),
     "continuation": ("continue", "bounded"),
     "idle": ("wait", "continue"),
-    "waiting": ("wait", "blocked"),
+    "waiting": ("wait",),
+    "terminal": ("done",),
     # Obsolete configuration compatibility only: ready facts are recorded for
     # every finish, so this value no longer gates or changes any outcome.
     "accepts_ready": ("wait", "blocked"),
@@ -146,6 +146,7 @@ class OutcomeEffects:
     continuation: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["continuation"]
     idle: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["idle"]
     waiting: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["waiting"]
+    terminal: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["terminal"]
     # Obsolete, retained only so existing configuration tables still parse.
     # Ready work is recorded as a fact at finish, never judged or gated.
     accepts_ready: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["accepts_ready"]
@@ -476,6 +477,11 @@ def trusted_command(data: dict, key: str, default: str) -> tuple[str, ...]:
     return command
 
 
+def is_outcome_name(value) -> bool:
+    """Whether a finish outcome name is a bounded deployment vocabulary word."""
+    return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
 def outcome_effects_table(value, name: str) -> dict[str, tuple[str, ...]]:
     """Validate a configured table of positive outcome effects at load."""
     if not isinstance(value, dict):
@@ -486,11 +492,16 @@ def outcome_effects_table(value, name: str) -> dict[str, tuple[str, ...]]:
             raise ConfigError(f"{name} names an unsupported effect")
         if effect == "progress":
             raise ConfigError(f"{name}.progress is configured through progress_outcomes")
-        values = strings(raw, f"{name}.{effect}")
-        if len(values) != len(set(values)) or any(v not in ALLOWED_PROGRESS_OUTCOMES for v in values):
-            raise ConfigError(f"{name}.{effect} must contain unique supported outcome names")
-        result[effect] = values
+        result[effect] = _outcome_names(raw, f"{name}.{effect}")
     return result
+
+
+def _outcome_names(value, name: str, *, required=False) -> tuple[str, ...]:
+    names = _outcome_list(strings(value, name))
+    if names is None or (required and not names):
+        raise ConfigError(f"{name} must contain unique bounded outcome names" +
+                          (" and cannot be empty" if required else ""))
+    return names
 
 
 @dataclasses.dataclass(frozen=True)
@@ -856,7 +867,6 @@ EVENT_WAKE_KINDS = ("queue", "wait", "ci",
 #: role with ``held_fact_wake = false``.
 DEFAULT_EVENT_WAKE_KINDS = tuple(k for k in EVENT_WAKE_KINDS if k != "unit_failure")
 
-FINISH_OUTCOMES = ("continue", "wait", "blocked", "done")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1114,41 +1124,18 @@ def role_progress_signals(config, role):
 
 
 def _outcome_list(value) -> tuple[str, ...] | None:
-    """Validated unique outcome names, or None for a malformed value."""
     if (isinstance(value, (tuple, list))
-            and all(isinstance(v, str) and v in ALLOWED_PROGRESS_OUTCOMES for v in value)
+            and all(is_outcome_name(v) for v in value)
             and len(value) == len(set(value))):
-        return tuple(v for v in value if v != "done")
+        return tuple(value)
     return None
 
 
-def _configured_progress_outcomes(config, role) -> tuple[str, ...]:
-    try:
-        value = getattr(role, "progress_outcomes", None)
-    except Exception:
-        value = None
-    if value is not None:
-        valid = _outcome_list(value)
-        return DEFAULT_PROGRESS_OUTCOMES if valid is None else valid
-    try:
-        values = tuple(config.limits.progress_outcomes)
-    except Exception:
-        return DEFAULT_PROGRESS_OUTCOMES
-    valid = _outcome_list(values)
-    return DEFAULT_PROGRESS_OUTCOMES if valid is None else valid
-
-
 def outcome_effects(config, role=None) -> OutcomeEffects:
-    """Resolve every positive outcome effect from configuration.
-
-    Schema: built-in fallbacks, project `[limits] outcome_effects`, then a
-    role's `outcome_effects`; `progress` comes from the existing
-    `progress_outcomes` setting. Trust: configuration. Failure: never raises;
-    a malformed effect reads as its built-in fallback (load already refuses
-    malformed values fail-closed). `done` is never a positive effect.
-    """
+    """Resolve defaults, limits and role overrides, in that order."""
+    limits = getattr(config, "limits", None)
     values = dict(DEFAULT_OUTCOME_EFFECTS)
-    sources = (getattr(getattr(config, "limits", None), "outcome_effects", None),
+    sources = (getattr(limits, "outcome_effects", None),
                getattr(role, "outcome_effects", None))
     for source in sources:
         if source is None:
@@ -1160,7 +1147,11 @@ def outcome_effects(config, role=None) -> OutcomeEffects:
             if effect in values:
                 valid = _outcome_list(value)
                 values[effect] = DEFAULT_OUTCOME_EFFECTS[effect] if valid is None else valid
-    values["progress"] = _configured_progress_outcomes(config, role)
+    progress = getattr(role, "progress_outcomes", None)
+    if progress is None:
+        progress = getattr(limits, "progress_outcomes", None)
+    valid = _outcome_list(progress)
+    values["progress"] = DEFAULT_PROGRESS_OUTCOMES if valid is None else valid
     return OutcomeEffects(**values)
 
 
@@ -1770,7 +1761,6 @@ def load(file: Path) -> Config:
     lim = data.get("limits", {})
     keys(lim, {f.name for f in dataclasses.fields(Limits)}, "limits")
     allowed_progress_signals = ALLOWED_PROGRESS_SIGNALS
-    allowed_progress_outcomes = ALLOWED_PROGRESS_OUTCOMES
     for k, v in lim.items():
         if k == "session_delta_details":
             if not isinstance(v, str) or v not in ("full", "elide"):
@@ -1783,10 +1773,7 @@ def load(file: Path) -> Config:
             lim[k] = values
             continue
         if k == "progress_outcomes":
-            values = strings(v, "limits.progress_outcomes")
-            if len(values) != len(set(values)) or any(value not in allowed_progress_outcomes for value in values):
-                raise ConfigError("limits.progress_outcomes must contain unique supported outcome names")
-            lim[k] = values
+            lim[k] = _outcome_names(v, "limits.progress_outcomes")
             continue
         if k == "outcome_effects":
             lim[k] = outcome_effects_table(v, "limits.outcome_effects")
@@ -2085,13 +2072,8 @@ def load(file: Path) -> Config:
                                     f"roles.{name}.check_result_wake")
         held_fact_wake = boolean(role.get("held_fact_wake", True),
                                  f"roles.{name}.held_fact_wake")
-        finish_outcomes = strings(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
-                                  f"roles.{name}.finish_outcomes")
-        selected_outcomes = set(finish_outcomes)
-        if (not finish_outcomes or len(selected_outcomes) != len(finish_outcomes)
-                or not selected_outcomes.issubset(FINISH_OUTCOMES)):
-            raise ConfigError(f"roles.{name}.finish_outcomes must be a nonempty array of unique values from "
-                              + ", ".join(FINISH_OUTCOMES))
+        finish_outcomes = _outcome_names(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
+                                         f"roles.{name}.finish_outcomes", required=True)
         persistent_exec = boolean(role.get("persistent_exec", False), f"roles.{name}.persistent_exec")
         if persistent_exec and "exec" not in caps:
             raise ConfigError(f"roles.{name}.persistent_exec requires the exec capability")
@@ -2130,12 +2112,7 @@ def load(file: Path) -> Config:
             role_progress = None
         role_outcomes = role.get("progress_outcomes")
         if role_outcomes is not None:
-            values = strings(role_outcomes, f"roles.{name}.progress_outcomes")
-            if len(values) != len(set(values)) or any(value not in ALLOWED_PROGRESS_OUTCOMES for value in values):
-                raise ConfigError(f"roles.{name}.progress_outcomes must contain unique supported outcome names")
-            role_outcomes = values
-        else:
-            role_outcomes = None
+            role_outcomes = _outcome_names(role_outcomes, f"roles.{name}.progress_outcomes")
         role_effects = role.get("outcome_effects")
         if role_effects is not None:
             role_effects = outcome_effects_table(role_effects, f"roles.{name}.outcome_effects")
@@ -2377,7 +2354,7 @@ def load(file: Path) -> Config:
         if not isinstance(name, str) or not name:
             raise ConfigError("tool_effects keys must be nonempty strings")
         _prompt_statement(statement, f"tool_effects[{name!r}]", 1)
-    return Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
+    config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
                   profiles, roles, consult_role, delegate_role, timezone, web, vcs, mat,
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
@@ -2403,3 +2380,11 @@ def load(file: Path) -> Config:
                   work_tools=work_protocol.contracts(data, queues),
                   tool_effects=tool_effects,
                   input_files=input_files)
+    for role in (None, *roles.values()):
+        effects = outcome_effects(config, role)
+        for effect in ("progress", "no_progress", "continuation", "idle", "waiting"):
+            overlap = set(effects.terminal).intersection(getattr(effects, effect))
+            if overlap:
+                scope = f"roles.{role.name}" if role else "limits"
+                raise ConfigError(f"{scope}.outcome_effects.terminal conflicts with {effect}: {sorted(overlap)}")
+    return config

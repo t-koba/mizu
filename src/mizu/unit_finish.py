@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, reviews)
-from .config import FINISH_OUTCOMES, outcome_effects
+from .config import BOUND_OUTCOME, outcome_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
 from .protocol import _writer_continuation_contract
@@ -94,7 +94,7 @@ class ContextFinishMixin:
         roles = getattr(config, "roles", None)
         role = roles.get(self.role.name) if isinstance(roles, dict) else None
         role = role or self.role
-        outcomes = tuple(name for name in FINISH_OUTCOMES if name in role.finish_outcomes)
+        outcomes = tuple(role.finish_outcomes)
         return (f"Next-step handoff unavailable: {reason}. "
                 + _writer_continuation_contract(outcomes, config, role))
 
@@ -112,8 +112,7 @@ class ContextFinishMixin:
     def _validate_writer_handoff(self, finished, role):
         """Require a readable parent and typed step only for a continuation."""
         outcome = finished["outcome"]
-        if (outcome not in outcome_effects(self.config, role).continuation
-                or (outcome == "bounded" and self.bound_hit is not None)):
+        if "bound" in finished or outcome not in outcome_effects(self.config, role).continuation:
             return
         try:
             self.project.snapshots.get(self.snapshot["id"])
@@ -133,8 +132,11 @@ class ContextFinishMixin:
             raise Denied(f"Role {self.role.name} does not allow finish outcome {args['outcome']!r}")
         if not args["summary"].strip():
             raise Denied("A nonempty work summary is required")
+        effects = outcome_effects(self.config, self.role)
+        seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
         if ("next_step" in args
-                or (self.role.workspace == "write" and args["outcome"] == "continue")):
+                or (self.role.workspace == "write"
+                    and args["outcome"] in effects.continuation)):
             validate_next_step(args.get("next_step"))
         review = reviews.finish(self, args["review_verdict"]) if "review_verdict" in args else None
         raw_handles = args.get("ack_events", [])
@@ -163,8 +165,8 @@ class ContextFinishMixin:
                 held_fact_events.acknowledgement_payload(
                     self.role.name, held_facts[token])
         if args.get('wait_for_check'):
-            if 'check_job' not in self.role.capabilities or args['outcome'] != 'wait':
-                raise Denied('Check wait requires check_job and outcome=wait')
+            if 'check_job' not in self.role.capabilities or args['outcome'] not in effects.waiting:
+                raise Denied('Check wait requires check_job and a configured waiting outcome')
             job = check_jobs.read(self.project, args['wait_for_check'])
             if self.role.name != job['role']:
                 raise Denied('Check wait belongs to another role')
@@ -189,7 +191,8 @@ class ContextFinishMixin:
         if self.role.workspace == "write":
             if not args.get("state", "").strip():
                 raise Denied("Writable roles must provide the updated short state")
-            if args["outcome"] == "done" and not (self.verification and self.verification["passed"]):
+            if (args["outcome"] in effects.terminal or seal in effects.terminal) and not (
+                    self.verification and self.verification["passed"]):
                 raise Denied("Completion requires passing the configured acceptance commands")
             # The final snapshot must be representable. Check it here, while
             # the writer can still remove or ignore the offending file: a
@@ -207,21 +210,18 @@ class ContextFinishMixin:
         wait = min(args.get("wait_seconds", self.config.limits.default_wait_seconds),
                    self.config.limits.maximum_wait_seconds)
         if self.bound_hit is not None:
-            # A seal after any harness per-run bound is a bounded end, never
-            # a fresh verdict: the unit saved what it could and runs again.
-            args = {**args, "outcome": "bounded"}
+            args = {**args, "outcome": seal, "bound": self.bound_hit}
         if self.role.workspace == "write":
             from mizu_development import open_pages
             self._record_writer_finish_facts(args)
-            if args["outcome"] == "wait":
+            if args["outcome"] in effects.waiting:
                 args["wait_liveness"] = open_pages._writer_wait_liveness(
                     self.project, self.role, releases=releases)
         self.close_exec()
         # State is optional for readers; persist its protocol default so run
         # lifecycle records and immutable review snapshots agree.
-        finished = {"state": "", **args, "wait_seconds": wait, "recorded_at": now(),
-                    **({"bound": self.bound_hit} if self.bound_hit is not None else {})}
-        if review is not None and finished["outcome"] != "bounded":
+        finished = {"state": "", **args, "wait_seconds": wait, "recorded_at": now()}
+        if review is not None and self.bound_hit is None:
             finished["review"] = review
         write_json(self.run_dir / "finish-intent.json", finished)
         self.finished = finished

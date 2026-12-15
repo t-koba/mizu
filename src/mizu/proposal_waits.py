@@ -336,7 +336,7 @@ def validate_selection(context, tokens):
 def complete(context, finished):
     """Apply explicitly selected frozen proposal-wait receipts after success."""
     if (not context.proposal_wait_manifest or finished.get("wait_for_check")
-            or finished.get("outcome") == "bounded" or context.bound_hit):
+            or finished.get("bound") or context.bound_hit):
         return
     tokens = set(finished.get("ack_events", []))
     selected = [entry.ack_token for entry in context.proposal_wait_manifest

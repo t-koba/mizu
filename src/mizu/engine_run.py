@@ -25,8 +25,8 @@ from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
 from .ci_wake import wake_facts_cover_due, write_ci_wake
-from .config import (failure_reaction, role_cooldown_seconds,
-                     role_policy_bytes, role_progress_signals)
+from .config import (failure_reaction, outcome_effects,
+                     role_cooldown_seconds, role_policy_bytes, role_progress_signals)
 from .context_lifecycle import WRAP_UP_OPS
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from .errors import (AuthorityGrantMismatch, Busy, Cancelled, ConfigError, Denied,
@@ -980,19 +980,23 @@ class EngineRunMixin:
                     verification = context.verification
                     if verification and (verification["code_digest"] != captured["code_digest"] or captured["skipped"]):
                         verification = {**verification, "passed": False, "invalidated": "code changed or final snapshot is unrepresentable"}
-                    if finished["outcome"] == "done" and not (verification and verification["passed"]):
+                    effects = outcome_effects(self.config, role)
+                    if finished["outcome"] in effects.terminal and not (
+                            verification and verification["passed"]):
                         raise Denied("Code changed after verification; completion refused")
                     progress = finish_progress(context, context.snapshot, finished, captured=captured)
                     snapshot = project.snapshots.create(
                         captured, goal=context.goal, state=finished["state"], run=run_id,
                         outcome=finished["outcome"], summary=finished["summary"], verification=verification,
-                        wake_at=time.time() + finished["wait_seconds"] if finished["outcome"] == "wait" else None,
+                        wake_at=(time.time() + finished["wait_seconds"]
+                                 if finished["outcome"] in effects.waiting else None),
                         wake_generation=context.wake_generation, progress=progress,
                         next_step=finished.get("next_step"), author=role.name,
                         parent=context.snapshot["id"])
                     if context.safe_point_yield_requested:
                         safe_point.target(project.snapshots, run_id, snapshot["id"])
-                    if (context.safe_point_yield_requested and finished["outcome"] == "continue"):
+                    if (context.safe_point_yield_requested and "bound" not in finished
+                            and finished["outcome"] in effects.continuation):
                         continuations.prepare(project.snapshots, role=role_name, source_run=run_id,
                                               snapshot=snapshot["id"])
                 review_snapshot = reviews.record(context, finished)
@@ -1059,7 +1063,7 @@ class EngineRunMixin:
                 if getattr(context, "wrap_up_attempted", False):
                     result["wrap_up"] = {"bound": context.bound_hit}
                 write_json(run_dir / "result.json", result)
-                if finished.get("outcome") != "bounded" and not context.bound_hit:
+                if "bound" not in finished and not context.bound_hit:
                     released = set(finished.get("release_checks", []))
                     for job_id in released:
                         check_jobs.cancel(context, job_id)

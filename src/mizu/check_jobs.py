@@ -19,7 +19,7 @@ import time
 import math
 from pathlib import Path
 from .admission import check_slot_exclusion
-from .config import MAX_CHECK_INPUT_BOUND, MEBIBYTE_BYTES
+from .config import MAX_CHECK_INPUT_BOUND, MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, SCRIPT_MAX
 from .ledger import generation as _domain_generation
@@ -592,7 +592,7 @@ def available(context, *, validate=True, discovery=None):
             candidates = [j for j in candidates if env is not None and j['environment'] == env
                           and cache_matches(context.project, j, current)]
     return [
-        {**summary(job, context.project), 'requires_input_check': not validate}
+        {**summary(job, context.project, viewer=context.role.name), 'requires_input_check': not validate}
         for job in candidates[:MAX_CHECK_JOB_PROJECTION_ROWS]
     ]
 
@@ -611,7 +611,7 @@ def join(context, job_id):
             return _subscribe(context, original)
 
 
-def _delivered_summary(project, job_id, owner):
+def _delivered_summary(context, job_id, owner):
     """Return the summary, durably acknowledging a synchronously delivered success.
 
     A completed, passed result returned synchronously in this response must
@@ -620,6 +620,7 @@ def _delivered_summary(project, job_id, owner):
     normal result-read path, and ownership, execution and evidence are kept.
     The caller holds check-jobs.lock, so the mark is written directly.
     """
+    project = context.project
     job = read(project, job_id)
     if (job.get('role') == owner and job.get('status') == 'completed'
             and job.get('passed') is True and not job.get('acknowledged')):
@@ -628,7 +629,7 @@ def _delivered_summary(project, job_id, owner):
             raw['acknowledged'] = True
             write_job(project, job_id, raw)
             job = read(project, job_id)
-    return summary(job, project)
+    return summary(job, project, viewer=context.role.name)
 
 
 def _subscribe(context, original, *, purpose=None, request=None, request_id=None,
@@ -638,11 +639,11 @@ def _subscribe(context, original, *, purpose=None, request=None, request_id=None
     if receiver is not None and 'check_job' not in receiver.capabilities:
         raise Denied('Delegated checks require check_job on the receiving parent')
     if request_id is None and original['run'] == context.run_dir.name and original['role'] == owner:
-        return _delivered_summary(context.project, original['id'], owner)
+        return _delivered_summary(context, original['id'], owner)
     job_id = request_id or digest(canonical({'shared_job': original['id'], 'run': context.run_dir.name, 'role': owner}))
     path = root(context.project) / job_id / 'job.json'
     if path.exists():
-        return _delivered_summary(context.project, job_id, owner)
+        return _delivered_summary(context, job_id, owner)
     # A terminal reusable result is returned synchronously in this response;
     # recording a second unread completion would manufacture a later wake.
     # Queued/running subscriptions remain unread until the normal result path.
@@ -671,7 +672,7 @@ def _subscribe(context, original, *, purpose=None, request=None, request_id=None
         job['purpose'] = purpose
     write_job(context.project, job_id, job)
     os.utime(root(context.project), None)
-    return summary(read(context.project, job_id), context.project)
+    return summary(read(context.project, job_id), context.project, viewer=context.role.name)
 
 
 def _release_locked(project, ids, *, protect=frozenset()):
@@ -953,7 +954,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 if exists:
                     _state_purpose(project, pending_id, purpose)
                     _retire_superseded(project, owner, purpose, keep={pending_id}, replaced_by=pending_id)
-                    return _delivered_summary(project, pending_id, owner)
+                    return _delivered_summary(context, pending_id, owner)
         current = cache_input(project) if not custom and not pending_binding else None
         if cache_configured and not pending_binding and current is None:
             pending_binding = True
@@ -984,7 +985,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 if exists:
                     _state_purpose(project, pending_id, purpose)
                     _retire_superseded(project, owner, purpose, keep={pending_id}, replaced_by=pending_id)
-                    return _delivered_summary(project, pending_id, owner)
+                    return _delivered_summary(context, pending_id, owner)
                 # Every configured-cache submission has its own durable
                 # request identity. Cache-specific execution and sharing
                 # identity is bound separately below, under cache ownership.
@@ -997,7 +998,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 # purpose and retire the role's other demand for that purpose.
                 _state_purpose(project, job_id, purpose)
                 _retire_superseded(project, owner, purpose, keep={job_id}, replaced_by=job_id)
-                return _delivered_summary(project, job_id, owner)
+                return _delivered_summary(context, job_id, owner)
             if shared_key is not None and not fresh:
                 other = _shared_candidate(project, shared_key)
                 if other is not None:
@@ -1064,7 +1065,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 raise
             for record in superseded:
                 _withdraw_locked(project, record['id'], role=owner, replaced_by=job_id)
-        return summary(job, project)
+        return summary(job, project, viewer=context.role.name)
 
 
 def _withdrawable(project, job):
@@ -1082,34 +1083,27 @@ def _retire_superseded(project, role, purpose, *, keep=frozenset(), replaced_by=
         _withdraw_locked(project, record['id'], role=role, replaced_by=replaced_by)
 
 
-def _wait_outcome_allowed(job, project):
-    """Whether the job owner can currently use the ``wait`` finish outcome.
-
-    Only the owner can consume the recipe (unit_finish enforces this), so the
-    gate is resolved from that role's live configured outcomes at projection
-    time: a config reload that drops ``wait`` removes the recipe instead of
-    leaving one the role would refuse. A job whose owner role is no longer
-    configured keeps the historical offer; malformed configured outcomes fail
-    closed.
-    """
-    owner = project.config.roles.get(job.get('role'))
-    if owner is None:
-        return True  # legacy record / owner role removed from config
-    outcomes = getattr(owner, 'finish_outcomes', None)
-    return isinstance(outcomes, (list, tuple)) and 'wait' in outcomes
-
-
-def summary(job, project):
+def summary(job, project, *, viewer=None):
     if 'cache_diagnostics' in job:
         from .acceptance import valid_cache_diagnostics
         if not valid_cache_diagnostics(job['cache_diagnostics']):
             raise Denied('Malformed check cache diagnostics')
-    continuation = ({'wait': {'operation': 'finish',
-                             'arguments': {'outcome': 'wait', 'wait_for_check': job['id']},
-                             'supply': ['summary', 'state'],
-                             'resumes_on': 'check completion or new input'}}
-                    if _wait_outcome_allowed(job, project) and job.get('status') in ('queued', 'running')
-                    else {})
+    continuation = {}
+    owner = project.config.roles.get(job.get('role'))
+    if (job.get('status') in ('queued', 'running') and owner is not None
+            and (viewer is None or viewer == owner.name)
+            and {'finish', 'check_job'}.issubset(owner.capabilities)
+            and isinstance(owner.finish_outcomes, (list, tuple))):
+        effects = outcome_effects(project.config, owner)
+        for outcome in owner.finish_outcomes:
+            if outcome in effects.waiting:
+                supply = ['summary', 'state']
+                if owner.workspace == 'write' and outcome in effects.continuation:
+                    supply.append('next_step')
+                continuation['wait'] = {
+                    'operation': 'finish', 'arguments': {'outcome': outcome, 'wait_for_check': job['id']},
+                    'supply': supply, 'resumes_on': 'check completion or new input'}
+                break
     return {
         **continuation,
         **({'accepted_for_current_source': False}
@@ -1306,7 +1300,7 @@ def result(context, job_id):
         job = read(project, job_id)
     if context.role.name not in (job['role'], job.get('producer_role')):
         raise Denied('Check job belongs to another role')
-    output = summary(job, project)
+    output = summary(job, project, viewer=context.role.name)
     if job['status'] not in ('completed', 'interrupted', 'refused', 'cancelled', 'cleanup_failed'):
         return output
     owner = _evidence_owner(job, job_id)

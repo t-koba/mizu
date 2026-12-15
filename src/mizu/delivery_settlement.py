@@ -357,7 +357,7 @@ def _owned(context):
 
 
 def begin(context, finished):
-    eligible = not (finished.get('wait_for_check') or finished.get('outcome') == 'bounded'
+    eligible = not (finished.get('wait_for_check') or finished.get('bound')
                     or getattr(context, 'bound_hit', None))
     entries = []
     if eligible:
@@ -392,7 +392,7 @@ def begin(context, finished):
             elif family == 'ci':
                 if finished.get('wait_for_check'):
                     effects[token] = 'check-join'
-                elif finished.get('outcome') == 'bounded' or getattr(context, 'bound_hit', None):
+                elif finished.get('bound') or getattr(context, 'bound_hit', None):
                     effects[token] = 'bounded'
     if entries:
         if 'messages' in row['manifests']:

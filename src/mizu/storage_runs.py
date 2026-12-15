@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .config import MAX_STORAGE_RUN_ENTRIES
+from .config import MAX_STORAGE_RUN_ENTRIES, is_outcome_name
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, loads_finite, safe_read, sync_dir, write_json
 
@@ -25,7 +25,6 @@ RECORD_BYTES = 1024 * 1024
 PREVIEW_ROWS = 100
 MAX_DEPTH = 8
 RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
-OUTCOMES = {"done", "continue", "wait", "blocked", "bounded"}
 
 
 def _directory(path):
@@ -170,7 +169,7 @@ def _terminal(run, started, records, clock):
                     if (not isinstance(record.get("snapshot"), str)
                             or not DIGEST.fullmatch(record["snapshot"])):
                         return False
-                    if (not isinstance(finish, dict) or finish.get("outcome") not in OUTCOMES
+                    if (not isinstance(finish, dict) or not is_outcome_name(finish.get("outcome"))
                             or not isinstance(finish.get("summary"), str)
                             or not isinstance(finish.get("state"), str)):
                         return False

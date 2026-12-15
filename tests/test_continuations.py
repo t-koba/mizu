@@ -121,6 +121,18 @@ class ContinuationTests(ContinuationFixture):
         with c.reservation(self.engine, self.project, "worker") as reserved:
             self.assertIsNone(reserved)
 
+    def test_continuation_requires_declared_role_effect(self):
+        role = dataclasses.replace(self.config.roles["worker"], finish_outcomes=("again", "pause"),
+                                   outcome_effects={"continuation": ("again", "hidden")})
+        self.store.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role})
+        for name in ("continue", "pause", "hidden"):
+            with self.subTest(name=name), self.assertRaises(Denied):
+                self.prepare(*self.seal(name))
+        source, snapshot = self.seal("again")
+        self.prepare(source, snapshot)
+        self.store.publish(snapshot)
+        self.assertEqual(c.ready(self.store, "worker")["source_run"], source)
+
     def test_non_continue_seals_cannot_prepare(self):
         for outcome in ("done", "wait", "blocked", "bounded", "cancel", "final"):
             with self.subTest(outcome=outcome):
@@ -438,6 +450,8 @@ class PreparedReconciliationTests(ContinuationFixture):
 
     def test_positive_cleanup_preserves_unrelated_rows_workspace_and_failure(self):
         row, _, directory = self.failed_preparation()
+        reporter = dataclasses.replace(self.config.roles["worker"], name="reporter")
+        self.store.config = dataclasses.replace(self.config, roles={**self.config.roles, "reporter": reporter})
         other_source, other_seal = self.seal(role="reporter")
         other = self.prepare(other_source, other_seal, role="reporter")
         pointer = c.pointer_at(self.store.root)

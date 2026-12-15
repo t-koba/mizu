@@ -59,11 +59,28 @@ class JobTests(Fixture):
         # Restoring wait in live config restores the recipe with no job rewrite.
         self._set_live_outcomes('worker', ("continue", "wait", "blocked", "done"))
         self.assertIn('wait', check_jobs.summary(raw, self.project))
-        # An owner role absent from config keeps the historical continuation.
+        role = self.config.roles["worker"]
+        for grant in ("finish", "check_job"):
+            restricted = dataclasses.replace(role, capabilities=tuple(c for c in role.capabilities if c != grant))
+            self.project.config = dataclasses.replace(self.config, roles={"worker": restricted})
+            self.assertNotIn("wait", check_jobs.summary(raw, self.project))
         roles = {k: v for k, v in self.config.roles.items() if k != 'worker'}
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
-        self.assertIn('wait', check_jobs.summary(raw, self.project))
+        self.assertNotIn('wait', check_jobs.summary(raw, self.project))
+
+    def test_custom_recipe_cannot_overwrite_status(self):
+        _, job = self.submit()
+        role = dataclasses.replace(self.config.roles["worker"], finish_outcomes=("status",),
+                                   outcome_effects={"waiting": ("status",), "continuation": ("status",)})
+        self.config = self.project.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role})
+        ctx = self.context()
+        result = check_jobs.result(ctx, job["id"])
+        self.assertEqual(result["status"], "queued")
+        recipe = result["wait"]
+        self.assertIn("next_step", recipe["supply"])
+        ctx.handle("finish", {**recipe["arguments"], "summary": "job", "state": "pending", "next_step": "collect"})
+        self.assertEqual(ctx.finished["outcome"], "status")
 
     def test_submit_does_not_record_outcomes(self):
         ctx, job = self.submit()
@@ -102,7 +119,10 @@ class JobTests(Fixture):
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
         self.project.config = self.config
         ctx, queued = self.submit()
-        subscription = check_jobs.join(self.context(name), queued['id'])
+        subscriber = self.context(name)
+        [candidate] = check_jobs.available(subscriber)
+        self.assertNotIn("wait", candidate)
+        subscription = check_jobs.join(subscriber, queued["id"])
         self.assertEqual(subscription['status'], 'queued')
         self.assertNotIn('wait', subscription)
         raw = check_jobs.read(self.project, subscription['id'])

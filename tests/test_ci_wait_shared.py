@@ -458,7 +458,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.poll()
         context = self.context()
         tokens = [context.wait_events[0]["ack_token"]]
-        self.complete(context, tokens, outcome="bounded")
+        self.complete(context, tokens, outcome="bounded", bound="requests")
         context.bound_hit = "requests"
         self.complete(context, tokens)
         context.bound_hit = None

@@ -185,7 +185,7 @@ class UnitFinishTests(Fixture):
         message = str(caught.exception)
         self.assertEqual(message.count("Finish effects:"), 1)
         self.assertIn("Finish effects: continue=[", message)
-        self.assertIn("blocked=[no_progress, waiting]", message)
+        self.assertIn("blocked=[no_progress]", message)
         self.assertNotIn("bounded=[", message)
         self.assertNotIn("wait=[", message)
         self.assertNotIn("done=[", message)

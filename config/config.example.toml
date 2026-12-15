@@ -354,10 +354,11 @@ idle_seconds = 15
 cooldown_seconds = 5
 progress_signals = ["tool", "code", "message", "input"] # Signals record progress; writer handoffs use next_step and declared spacing. Empty disables progress qualification.
 # progress_outcomes = ["continue", "bounded", "wait"] # Read-only on_change outcomes eligible for self-admission on progress evidence; writer handoff is separate.
-# Positive outcome names for the other progress effects (inline table; unset keeps
-# the built-in no_progress/continuation/idle/waiting/accepts_ready values). `done` is never positive.
+# Outcome names are unique bounded IDs. Terminal names require verification for
+# writers and cannot share another active effect. Unassigned names are not terminal.
 # accepts_ready is obsolete: ready facts are recorded at every finish and gate nothing.
-# outcome_effects = {no_progress = ["continue", "bounded", "wait", "blocked"], continuation = ["continue", "bounded"], idle = ["wait", "continue"], waiting = ["wait", "blocked"], accepts_ready = ["wait", "blocked"]}
+# outcome_effects = {no_progress = ["continue", "bounded", "wait", "blocked"], continuation = ["continue", "bounded"], idle = ["wait", "continue"], waiting = ["wait"], terminal = ["done"], accepts_ready = ["wait", "blocked"]}
+# Custom example: outcome_effects = {continuation = ["fetch_next"], waiting = ["parked"], terminal = ["shipped"], no_progress = ["fetch_next", "parked"], idle = ["fetch_next"]} with progress_outcomes = ["fetch_next"] and finish_outcomes = ["fetch_next", "parked", "shipped"].
 no_progress_continuations = 0 # Read-only no-progress self-admissions (0-100).
 no_progress_recovery_after = 2 # Consecutive unchanged-input no-progress wait, blocked, continue or bounded writer snapshots before next persistent-session dispatch starts fresh (1-100).
 no_progress_backoff_seconds = 0 # Read-only on-change timer default; writers use daemon spacing for handoffs.
@@ -698,13 +699,17 @@ daemon = true
 # as [limits].progress_signals; unset inherits the project list, explicit []
 # disables qualification for this role).
 # progress_signals = ["tool", "code", "message", "input"]
-# Per-role progress-outcome override (optional, same unique supported outcome
+# Per-role progress-outcome override (optional, same unique bounded outcome
 # names as [limits].progress_outcomes; unset inherits the project list,
 # explicit [] disables progress self-admission for this role).
 # progress_outcomes = ["continue", "bounded", "wait"]
 # Per-effect positive outcome overrides (optional inline table; same supported
-# effects and unique outcome names as [limits].outcome_effects).
+# effects and unique bounded outcome names as [limits].outcome_effects).
 # outcome_effects = {idle = ["wait", "continue"]}
+# Per-role finish vocabulary (optional, nonempty unique bounded ID names;
+# shipped default ["continue", "wait", "blocked", "done"]). Custom names allowed;
+# a host bound seals "bounded" independently of this list.
+# finish_outcomes = ["fetch_next", "parked", "shipped"]
 # Per-role event recovery poll override (optional, 60-2678400 seconds,
 # default 60). Applies to unscheduled watched service recovery on all platforms
 # and to fixed-path polling only when a daemon's native watcher is unavailable

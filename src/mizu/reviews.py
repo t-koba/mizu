@@ -67,16 +67,17 @@ def record(context, finished):
     observed cursor commits it only after finalization succeeds.
     """
     review = finished.get("review")
-    if review is None or finished["outcome"] == "bounded":
+    if review is None or finished.get("bound"):
         return None
     check(review)
     source = context.snapshot
     captured = {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")}
+    waiting = config.outcome_effects(context.config, context.role).waiting
     receipt = context.project.snapshots.create(
         captured, goal=context.goal, state=finished.get("state", ""),
         run=context.run_dir.name, outcome=finished["outcome"], summary=finished["summary"],
         wake_at=(time.time() + finished["wait_seconds"]
-                 if finished["outcome"] == "wait" else None),
+                 if finished["outcome"] in waiting else None),
         wake_generation=context.wake_generation,
         next_step=finished.get("next_step"), parent=source["id"], review=review,
         author=context.role.name)
