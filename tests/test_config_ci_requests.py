@@ -29,7 +29,6 @@ class CiRequestEvidenceConfigTests(Fixture):
     def test_unknown_keys_non_table_and_include(self):
         original = self.file.read_text()
         for text in (original + '\n[ci_requests]\nfile = 1\n',
-                     original + '\n[ci_requests]\nunknown_after_seconds = 120\n',
                      'ci_requests = 1\n' + original,
                      'ci_requests = []\n' + original):
             with self.subTest(text=text[-40:]):

@@ -79,9 +79,6 @@ class ContextVcsRequestToolsMixin:
             for marker in markers:
                 activity(marker)
 
-        if len(workflows) > 1:
-            requests.require_unused_batch_key(batch)
-
         pending_batch = requests.pending_batch(publication)
         if pending_batch is not None and pending_batch != batch:
             raise Denied("A different CI workflow reservation is still pending")
@@ -90,8 +87,6 @@ class ContextVcsRequestToolsMixin:
         rows = requests.indexed_dispatches(publication) if pending_batch is None else {}
         replay = _replay_owner(rows, sha, workflows, attempt, batch)
         owner = replay or batch
-        if owner != batch:
-            requests.require_unused_batch_key(owner)
         calls, markers, records = [], {}, {}
         for workflow in workflows:
             singleton = ci_request_id(publication, sha, [workflow], attempt)

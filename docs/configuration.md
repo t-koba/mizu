@@ -3223,9 +3223,11 @@ These counters describe observations, not distinct executions.
 
 The validated request scan is shared with `ci_requests` and uses
 `[ci_requests].name_processing_limit` and `record_limit` (defaults 10,000 names
-and 1,000 unique candidate records). The reader materializes and sorts the
-complete `os.listdir` result before applying them, so they bound subsequent
-name processing and record-validation work, not directory-listing memory. `total`
+and 1,000 unique candidate records). It enumerates the directory but retains
+only the bounded lexical prefix plus one overflow name, excluding the real
+`seek/` directory. Only `<64 lowercase hex>.dispatch.json` and matching
+`.request.json` names are admitted. Unexpected names or overflow set
+`scan_stopped` and prevent quiet certification. `total`
 counts validated dispatches and is only a lower bound when `scan_stopped`. Rows
 are ordered by UTC dispatch date then request ID. `next_offset` is null at the
 scanned end; `truncated` also flags omitted earlier rows. Pagination is
@@ -3469,8 +3471,8 @@ repeats the marker fields with `requested_at` instead of `dispatched_at`
 and either one validated run in `runs` with no `outcome` field, or
 `runs: []`, `outcome: not_dispatched`, `reason_code` and optional
 `diagnostic`. Both records require explicit `attempt` and `covered`.
-For retired forms and exact ID mapping see
-[CI evidence migration](operations.md#ci-evidence-migration).
+Unexpected fields are invalid. For exact ID mapping and offline preparation
+see [CI evidence before installation](operations.md#ci-evidence-before-installation).
 
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,
 and a deterministic aggregate `request_id` for the submitted set. `covered`

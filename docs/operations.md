@@ -470,8 +470,8 @@ mizu storage demo --apply                   # 未参照マニフェストと孤�
 
 Role-to-role information belongs in declared [queues](kernel.md#queues).
 There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
-inventory or `reconcile-legacy` option. Translate flat shared records and
-legacy resolution sidecars externally before installation.
+inventory or `reconcile-legacy` option. Translate flat shared records externally
+before installation. Prepare [CI evidence](#ci-evidence-before-installation) offline.
 
 ### Check-job request migration
 
@@ -540,13 +540,14 @@ membership, byte offset, shared and per-scope totals against source evidence
 and sidecars. Only after all days verify, install the staged state without
 old day files or markers and restart writers. Keep the backup for rollback.
 
-### CI evidence migration
+### CI evidence before installation
 
-Before installation stop all writers, back up the project, and inventory
-**all** of `evidence/ci-requests/` externally. Indexed reads are not a
-migration check. Mizu refuses encountered retired records with
-`ObsoleteCiRecord` naming the form; it does not convert them, interpret
-sidecars, or contact a provider to settle them.
+Stop writers, back up the project and inventory **all** of
+`evidence/ci-requests/` offline. Rewrite the live tree externally to the
+[current schema](configuration.md#vcs-ci-requests-exact-publication) before
+starting Mizu. Exact reads trust receipt-owned proofs for discovery; they
+neither inventory the ledger nor look for other paths. Startup and successful
+queries do not establish that the rewrite is complete.
 
 For each receipt and exact SHA, let `H` be lowercase SHA-256 of canonical
 JSON (UTF-8, sorted keys, compact separators, non-ASCII unescaped, one final
@@ -557,57 +558,30 @@ actual workflow set and `K` for `[workflow]` at the **same** attempt.
 
 * A standalone action keeps `K` as filename stem and `request_id` on marker
   and outcome, with no `batch_id` or `provider_request_id`.
-* Former grouped singleton files used stem and `request_id` `K` with
-  `batch_id: B`. Older aggregate files used `B` and multiple `workflows`.
-  For each grouped workflow use `M = H({"batch":B,"singleton":K})` as
-  filename stem and `request_id` on both `<M>.dispatch.json` and any
-  `<M>.request.json`. Set `workflows` to `[workflow]` and `batch_id` to `B`.
-  Preserve the key actually sent as `provider_request_id` on both records:
-  `K` for individual wire calls, `B` for aggregate wire calls. Omit it only
-  when the provider key is already `M`. Do not infer wire keys from a
-  derived filename. Verify any `batch_dispatch_digest`, `batch_outcome_digest`
-  and `batch_resolution_digest` against the corresponding canonical batch
-  records before removing these fields and consolidating derived copies.
-  Keep separate actions separate even at the same attempt; never renumber,
-  merge by workflow alone, or overwrite a standalone action. Preserve
-  publication, SHA, timestamps, coverage, provider run IDs and spend risk.
-* A verified pre-call `seek/<P>.reserve.json` keeps its version, publication,
-  SHA, batch and attempt. Re-key the complete `markers` array and any written
-  prefix together as above, without provider overrides: it has not been sent.
-* Old `<id>.request.json` with `outcome: unknown`, empty `runs`,
-  `reason_code: dispatch_outcome_timeout`, `dispatch_digest` and positive
-  `unknown_after_seconds` is not a terminal result. A `<id>.resolution.json`
-  sidecar carried a nested `outcome` and `dispatch_digest` and
-  `legacy_outcome_digest` binding it to the marker and timeout record.
-  Verify these externally before retaining a terminal result. Map only
-  proven exact runs or positive no-dispatch evidence to the corresponding
-  [singleton terminal records](configuration.md#vcs-ci-requests-exact-publication),
-  splitting batch results by workflow. Preserve unresolved siblings as
-  markers only; neither elapsed time nor missing results prove no spend.
-* On both markers and terminal records, make `attempt` and `covered`
-  explicit. Restore omitted defaults (`1` and `[]`) only after verifying
-  the request ID and absence of coverage. Match the marker exactly on
-  both fields. Remove `outcome: dispatched` from verified run records;
-  preserve `outcome: not_dispatched` on refusals.
-  Earlier readers accepted partial coverage entries with just `id` and
-  `rev`. Each now also needs `kind: ci`, the marker’s `publication_id` and
-  `sha`, the receipt’s `branch` and the original `checks` list. Recover
-  missing fields only from verified wait evidence; never guess checks.
-* Remove superseded batch records, timeout records and sidecars from the
-  live tree. For each retained receipt, rebuild its `seek/<publication_id>.json`
-  proof externally from all singleton markers, including any verified
-  reservation entries. Version 1 had `version`, `publication_id` and `entries`
-  of `request_id` and UTC dispatch `date` (`YYYY-MM-DD`). Use `version: 2`,
-  re-key entries as above, sort by date then ID and add `entries_digest`
-  equal to `H(entries)` even for `[]`. Respect `record_limit` and 64 KiB;
-  the old tree's lazy-certified or missing proofs are not converted in place.
-  A proof that cannot be rebuilt exactly is left absent to fail closed: reads
-  never rebuild it and retention never deletes its receipt. There is no
-  automatic migration. Invalidate cached quiet observations
-  by refreshing `evidence/ci-request-activity.json` with a fresh 32-character
-  lowercase hex token. Never fabricate or delete a pending reservation to
-  clear a block. If identities, bindings, reservations or outcomes conflict
-  or cannot be verified, keep the project stopped and resolve externally.
+* Each grouped member uses `M = H({"batch":B,"singleton":K})` as filename
+  stem and `request_id` on both records, `workflows: [workflow]` and
+  `batch_id: B`. Preserve the **actual key sent to the provider** on both:
+  set `provider_request_id` to `K` or `B` if sent under that key, and omit it
+  for `M`. Verify against dispatch evidence, not filenames. Never merge
+  separate actions at the same attempt or overwrite a standalone action.
+* Preserve exact publication, SHA, attempt, timestamps, full wait coverage,
+  spend risk and provider run IDs. Write a terminal record only for a proven
+  run or positive no-dispatch result for that member. Keep unresolved members
+  as markers only. Elapsed time and missing results cannot establish no spend.
+* Preserve any verified pre-call `seek/<P>.reserve.json` and its written
+  prefix together, with the complete marker set bound to the same batch and
+  no provider overrides. Never fabricate or delete a pending reservation.
+* Leave only singleton dispatch and terminal files beside `seek/`. Rebuild
+  `seek/<P>.json` for each retained receipt with `version: 2`, `publication_id`,
+  `entries` and `entries_digest: H(entries)`. Include every marker and any
+  reserved proof entries, once each, as `request_id` and UTC dispatch `date`
+  (`YYYY-MM-DD`), sorted by date then ID. Even `[]` needs its digest. Respect
+  `record_limit` and 64 KiB. Refresh `evidence/ci-request-activity.json` with
+  a fresh 32-character lowercase hex token to invalidate quiet observations.
+
+If identities, evidence or proofs cannot be established exactly, keep the
+project stopped and resolve externally. Never substitute an empty proof for
+uncertain history.
 
 ### Queue state before installation
 

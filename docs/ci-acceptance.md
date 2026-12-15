@@ -72,11 +72,11 @@ replay with complete markers and no journal only reconciles, never
 redispatches. A corrupt, over-bound or ambiguous journal never authorizes
 spend.
 
-Retired evidence is different from a provider's `unknown` answer. Encountering
-an aggregate dispatch marker, unbound grouped or digest-bound singleton, stored timeout outcome
-or resolution sidecar raises `ObsoleteCiRecord` naming the old form. It cannot
-authorize dispatch or reconciliation. Reads remain scoped to the requested
-records, not an upgrade inventory. See the [external migration procedure](operations.md#ci-evidence-migration).
+A provider's `unknown` answer leaves the marker unresolved. A malformed
+indexed marker or outcome makes exact state uncertain, not evidence that a
+workflow was never requested. Invalid evidence cannot authorize retry.
+Exact reads use the receipt proof, not a ledger scan; prepare
+[CI evidence offline](operations.md#ci-evidence-before-installation).
 
 `possibly_duplicate_spend` records risk at dispatch time, not permission to
 retry. Only validated no-spend outcomes for every earlier exact attempt clear
