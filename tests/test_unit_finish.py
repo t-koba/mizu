@@ -218,12 +218,16 @@ class UnitFinishTests(Fixture):
     def test_writer_without_seal_facts_uses_only_a_presence_probe(self):
         ctx = self.context()
         store = self.project.work_items
-        with patch.object(open_pages, "page_ready", return_value={"items": [{}]}) as probe:
-            progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
-                                       captured=ctx.snapshot)
-        probe.assert_called_once_with(store, limit=1, role_name="worker")
-        self.assertIs(progress["ready_work"], True)
-        self.assertEqual(progress["schema"], 3)
+        for items in ([], [{}]):
+            with patch.object(open_pages, "page_ready", return_value={"items": items}) as probe:
+                progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
+                                           captured=ctx.snapshot)
+            probe.assert_called_once_with(store, limit=1, role_name="worker")
+            self.assertIs(progress["ready_work"], bool(items))
+            self.assertEqual(progress["schema"], 8)
+            self.assertEqual(progress["ready_inventory"], {"status": "unknown"})
+            self.assertIsNone(progress["parked_with_undelivered_facts"])
+            validate_progress(progress, writer=True)
 
     def test_malformed_page_bounds_leave_inventory_unknown(self):
         store = self.project.work_items

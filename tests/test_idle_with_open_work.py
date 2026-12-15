@@ -8,7 +8,7 @@ from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.runtime import Engine
 from mizu_development import open_pages
-from mizu_development.finish import finish_facts, idle_with_open_work, progress_record as _progress_record
+from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
 from mizu_development.progress import ObsoleteProgressRecord, PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
@@ -193,13 +193,6 @@ class IdleWithOpenWorkTests(Fixture):
         self.assertIsNone(progress_projection(None))
         self.assertNotIn("obligations_digest", projected)
         self.assertIsNone(projected["parked_with_undelivered_facts"])
-
-    def test_unsealed_writer_probe_does_not_invent_a_held_fact_count(self):
-        context = self.context("worker")
-        facts = finish_facts(context)
-        self.assertIs(facts["ready_work"], False)
-        self.assertEqual(facts["ready_inventory"], {"status": "unknown"})
-        self.assertIsNone(facts["parked_with_undelivered_facts"])
 
     def test_retired_delivery_fields_are_refused(self):
         current = self.park("wait", has_progress=False, ready_work=True)["progress"]
