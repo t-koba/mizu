@@ -81,7 +81,7 @@ def snapshot_roots(project, manifests, waits, resolutions):
     from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
     observation = ReceiptKeyObservation(project.root, project.config.publication_evidence,
                                         all_receipts=True)
-    roots, proof_reads, checkers = set(), set(), {}
+    roots, proof_reads, checkers, stretches = set(), set(), {}, {}
     def load(sid):
         if sid not in manifests:
             raise Denied("Missing publication ancestry manifest")
@@ -101,7 +101,7 @@ def snapshot_roots(project, manifests, waits, resolutions):
                 try:
                     checker(sid)
                 except SnapshotProofWindow:
-                    ci_ancestry.retention(project.snapshots, checker, load, anchor, sid)
+                    ci_ancestry.retention(project.snapshots, checker, load, anchor, sid, stretches)
             except SnapshotNotDescendant:
                 continue
     return roots, proof_reads

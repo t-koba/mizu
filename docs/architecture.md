@@ -305,6 +305,9 @@ Generation age uses immutable file mtime; manifest age uses validated
 also retains up to `history_index` parent edges for merge, using a cycle-safe,
 nonrecursive traversal. Dependency-only ancestors do not restart the bound;
 missing/invalid required parents refuse deletion, never count as protected.
+Within one GC pass, publication proofs reuse validated single-entry lift runs.
+Each anchor still determines where to try the indexed suffix, so only manifests
+needed by the original proof paths are marked.
 Observed/session delta cursors are not retention roots. Objects survive while any retained
 manifest uses them. Manual storage accounting/reclaim keeps its preview schema,
 all-history roots and pause requirement.

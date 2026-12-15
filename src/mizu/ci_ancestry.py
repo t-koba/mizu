@@ -52,17 +52,39 @@ def _suffix(source, remaining, previous, window, prove):
     return True
 
 
-def retention(snapshots, checker, load, anchor_id, sid):
+def retention(snapshots, checker, load, anchor_id, sid, stretches):
     """Mark future proof dependencies after the initial window ran out."""
     anchor, source = load(anchor_id), load(sid)
     previous = remaining = _delta(anchor, source)
-    while not _suffix(source, remaining, previous, snapshots.history_index, checker):
-        sid, edges = _jump(source, remaining, low=remaining.bit_length() <= snapshots.history_index)
+    window = snapshots.history_index
+    run = []
+    while not _suffix(source, remaining, previous, window, checker):
+        low = remaining.bit_length() <= window
+        if sid in stretches:
+            # Only validated one-entry hops. Stop at bit-window entry,
+            # then at the guaranteed parent suffix; a wider table ends
+            # the run and must make its own exact-lift decision.
+            targets, start = stretches[sid]
+            stop = window if low else (1 << window) - 1
+            end = min(len(targets), start + remaining - stop)
+            source = targets[end - 1]
+            sid = source['id']
+            remaining -= end - start
+            previous = remaining + 1
+            run = []
+            continue
+        origin = source
+        sid, edges = _jump(source, remaining, low=low)
         previous = remaining
         source = load(sid)
         remaining = _delta(anchor, source)
         if remaining != previous - edges:
             raise Denied('Publication ancestry lift depth mismatch')
+        if len(origin['ancestry']['up']) == 1:
+            stretches[origin['id']] = run, len(run)
+            run.append(source)
+        else:
+            run = []
 
 
 def _binding(item, receipt_id, snapshot_id):
