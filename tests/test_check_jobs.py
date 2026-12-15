@@ -1168,7 +1168,7 @@ class JobTests(CheckJobFixture):
             check_jobs.logs(ctx, job['id'], evidence_id=evidence_id)
 
 
-class RetainedReadTests(Fixture):
+class RetainedReadTests(CheckJobFixture):
     def submit(self):
         role = self.config.roles['worker']
         self.config = dataclasses.replace(self.config, roles={
@@ -2010,19 +2010,12 @@ class SharingTests(CheckJobFixture):
             self.assertNotEqual(before,after)
 
 
-class SweepProtectionTests(Fixture):
+class SweepProtectionTests(CheckJobFixture):
     """A sweep never removes the container of a running check job.
 
     The container runtime is mocked, so no container is created, listed or
     removed on the host; only the argv the sweep would issue is observed.
     """
-
-    def setUp(self):
-        super().setUp()
-        roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, "check_job")) for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        FakeSandbox.calls = []
 
     def _runtime(self, calls):
         def fake(argv, **_):
@@ -2140,19 +2133,16 @@ class SweepProtectionTests(Fixture):
         self.assertEqual(self._exclusions(), [])
 
 
-class CacheInputTests(Fixture):
+class CacheInputTests(CheckJobFixture):
     """Bounded fake execution of preserved inputs, independent of dependencies."""
     def setUp(self):
         super().setUp()
-        roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, 'check_job'))
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles,
+        self.config = dataclasses.replace(self.config,
             exclude=(*self.config.exclude, 'target'),
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True, check_cache_paths=('target',)))
         self.project.config = self.config
         self.project.snapshots.excludes = self.config.exclude
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
-        FakeSandbox.calls = []
 
     def fingerprint(self):
         with check_jobs.cache_guard(self.project):
@@ -3375,14 +3365,12 @@ class CacheInputTests(Fixture):
         self.assertEqual(len(calls), 2)
 
 
-class ExplicitWaitWakeTests(Fixture):
+class ExplicitWaitWakeTests(CheckJobFixture):
     """Opting out of automatic wakes preserves exact explicit-wait behavior."""
 
     def setUp(self):
         super().setUp()
-        FakeSandbox.calls = []
-        roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, "check_job"),
-                                        check_result_wake=False)
+        roles = {k: dataclasses.replace(v, check_result_wake=False)
                  for k, v in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
@@ -3471,14 +3459,7 @@ class ExplicitWaitWakeTests(Fixture):
         self.assertFalse(self.due())
 
 
-class TerminalResultWakeTests(Fixture):
-    def setUp(self):
-        super().setUp()
-        self.config = dataclasses.replace(self.config, roles={
-            name: dataclasses.replace(role, capabilities=(*role.capabilities, 'check_job'))
-            for name, role in self.config.roles.items()})
-        self.project.config = self.config
-
+class TerminalResultWakeTests(CheckJobFixture):
     def submit(self, script='printf first', role='worker'):
         return check_jobs.submit(self.context(role), script, kind='experiment')
 
@@ -3710,15 +3691,8 @@ class TerminalResultWakeTests(Fixture):
                 self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
 
 
-class ResultDeliveryLifecycleTests(Fixture):
+class ResultDeliveryLifecycleTests(CheckJobFixture):
     """Opening delivery and supersession end of life, without sustained load."""
-
-    def setUp(self):
-        super().setUp()
-        self.config = dataclasses.replace(self.config, roles={
-            name: dataclasses.replace(role, capabilities=(*role.capabilities, 'check_job'))
-            for name, role in self.config.roles.items()})
-        self.project.config = self.config
 
     def submit(self, script='printf first'):
         return check_jobs.submit(self.context(), script, kind='experiment')
@@ -3897,7 +3871,7 @@ class ResultDeliveryLifecycleTests(Fixture):
         self.assertIn(job['id'], shown({**stale, 'created_at': '2026-01-01T00:00:00'}))
 
 
-class CheckResultWakeConfigTests(Fixture):
+class CheckResultWakeConfigTests(CheckJobFixture):
     def test_default_opt_out_and_boolean_validation(self):
         from mizu.config import load
         from mizu.errors import ConfigError
