@@ -424,26 +424,21 @@ class ExternalPublicationTests(Fixture):
         value = json.loads(original)
         stale = dict(value, stamp=[value["stamp"][0] + 1, value["stamp"][1]])
         incomplete = dict(value, incomplete=True)
-        legacy = dict(value, schema=publication.KEY_INDEX_LEGACY_SCHEMA)
         value["entries"][-1]["published_sha"] = "%040x" % 9
         mismatched = value
-        variants = (b"{}", canonical(stale), canonical(incomplete),
-                    canonical(legacy), canonical(mismatched))
+        variants = (canonical({"schema": 3}), canonical(stale), canonical(incomplete),
+                    canonical(mismatched))
         for bad in variants:
             with self.subTest(index=bad[:40]):
                 path.write_bytes(bad)
                 with patch.object(Publication, "_build_key_index",
                                   side_effect=AssertionError("index rebuilt")):
                     page = Publication.list_receipts(self.root, limit=1, policy=policy)
-                # The bounded scan, not the unusable index, answers: its count
-                # is a lower bound and it is never mistaken for absence.
+                # The bounded scan, not the unusable current index, answers:
+                # its count is a lower bound and it is never mistaken for
+                # absence.
                 self.assertTrue(page["scan_stopped"])
                 self.assertLess(page["total"], 3)
-        path.unlink()
-        with patch.object(Publication, "_build_key_index",
-                          side_effect=AssertionError("index rebuilt")):
-            page = Publication.list_receipts(self.root, limit=1, policy=policy)
-        self.assertTrue(page["scan_stopped"])
         path.write_bytes(original)
         self.assertFalse(Publication.list_receipts(
             self.root, limit=1, policy=policy)["scan_stopped"])
@@ -881,6 +876,7 @@ class ExternalLineageTests(Fixture):
 
     def test_legacy_schema2_record_stays_readable_and_immutable(self):
         from mizu.fs import canonical, digest, write_json
+        Publication.record_external(self.root, **self.base_args())
         code_digest = DIGEST
         identity = {"op": "external", "branch": "legacy-ext", "published_sha": "b" * 40,
                     "code_digest": code_digest}
@@ -1573,7 +1569,7 @@ class ReceiptWriteCapacityTests(Fixture):
     def test_serialized_index_capacity_is_checked_before_the_receipt_is_committed(self):
         first = self.record()
         original = self.index_path.read_bytes()
-        tight = len(original) - 1
+        tight = len(original)  # The current inventory fits, the append cannot.
         with patch.object(publication, "KEY_INDEX_BYTES", tight):
             with self.assertRaisesRegex(Denied, "capacity"):
                 self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST)

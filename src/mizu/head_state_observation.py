@@ -29,7 +29,7 @@ from .ci_observation import MAX_CI_WAKE_BRANCHES, _valid_ci_run
 from .ci_requests import CiRequests
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
-from .publication import Publication
+from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import REF_STORE_NAME, read_ref
 
 #: Matches the example driver's projection and response bounds.
@@ -54,6 +54,8 @@ def _receipts(project_root, branch, limit, *, published_sha=None):
     try:
         page = Publication.list_receipts(project_root, branch=branch,
                                          published_sha=published_sha, limit=limit)
+    except ObsoletePublicationKeyIndex:
+        raise
     except Exception:
         return [], False, True
     if not isinstance(page, dict) or not isinstance(page.get("publications"), list):

@@ -99,35 +99,50 @@ class ReceiptKeyLookupTests(Fixture):
         return patch.object(Publication, "_build_key_index",
                             side_effect=counted), rebuilds
 
-    def test_write_onto_a_legacy_index_rebuilds_it_before_appending(self):
-        old = self.record()
-        legacy = self.index()
-        self.assertEqual(legacy["schema"], publication.KEY_INDEX_SCHEMA)
-        legacy["schema"] = publication.KEY_INDEX_LEGACY_SCHEMA
-        for entry in legacy["entries"]:
+    def test_only_current_receipt_trees_can_be_read_or_written(self):
+        self.record()
+        old = self.index()
+        old["schema"] = 2
+        for entry in old["entries"]:
             for field in ("order", "branch", "code_digest", "published_sha"):
-                entry.pop(field)
-        self.index_path.write_bytes(canonical(legacy))
-        # The legacy index is still valid for keyed resolution on its own.
-        self.assertEqual(self.lookup(), old["publication_id"])
+                del entry[field]
+        for value in (old, {"schema": 2}, {"schema": 4}, {"schema": 3.0}, {}, None):
+            if value is None:
+                self.index_path.unlink()
+            else:
+                self.index_path.write_bytes(canonical(value))
+            with self.subTest(index=value), patch("mizu.publication_retention.collect",
+                    side_effect=AssertionError("collection started")):
+                for operation in (self.lookup, lambda: Publication.list_receipts(self.root),
+                                  lambda: Publication.list_receipts(self.root, strict=True),
+                                  self.record, lambda: self.record(code_digest=OTHER_DIGEST)):
+                    with self.assertRaisesRegex(publication.ObsoletePublicationKeyIndex,
+                                                "receipt-key-index.json"):
+                        operation()
+                self.assertEqual(self.index() if self.index_path.exists() else None, value)
 
-        newer = self.record(code_digest=OTHER_DIGEST)
-        rebuilt = self.index()
-        self.assertEqual(rebuilt["schema"], publication.KEY_INDEX_SCHEMA)
-        fields = {"publication_id", "kind", "sha256", "order", "branch",
-                  "code_digest", "published_sha"}
-        self.assertEqual(len(rebuilt["entries"]), 2)
-        self.assertTrue(all(set(entry) == fields for entry in rebuilt["entries"]))
-        # Both the pre-existing and the new key still resolve.
-        self.assertEqual(self.lookup(), old["publication_id"])
-        self.assertEqual(self.lookup(code_digest=OTHER_DIGEST),
-                         newer["publication_id"])
-        # Listing also runs from the rebuilt index, not the scan fallback.
-        page = Publication.list_receipts(self.root, limit=1)
-        self.assertFalse(page["scan_stopped"])
-        self.assertEqual(page["total"], 2)
+    def test_interrupted_first_append_has_a_current_inventory_and_pending_proof(self):
+        write = Publication._write_key_index
 
-    def test_sequential_writer_calls_only_rebuild_once(self):
+        def interrupt(store, index):
+            if index["entries"]:
+                raise OSError("index commit interrupted")
+            write(store, index)
+
+        with patch.object(Publication, "_write_key_index", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.record()
+        pending = self.index_path.parent / "create-pending.json"
+        first = json.loads(pending.read_bytes())
+        self.assertEqual(self.index()["entries"], [])
+        self.assertEqual(Publication.list_receipts(self.root)["total"], 1)
+        with self.assertRaises(Denied):
+            self.lookup()
+        self.record(code_digest=OTHER_DIGEST)
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.lookup(), first)
+
+    def test_sequential_writer_calls_need_no_rebuild(self):
         # Product intent and dispatch files precede the first build; the
         # later receipt they authorize is the writer's own file.
         product = Publication(self.root, "e" * 40, "f" * 64, BRANCH, "push",
@@ -140,7 +155,7 @@ class ReceiptKeyLookupTests(Fixture):
             second = self.record(code_digest=OTHER_DIGEST)
             replay = self.record()  # An identical replay writes no receipt.
             product.complete(intent, "1" * 40)
-        self.assertEqual(len(rebuilds), 1)
+        self.assertEqual(len(rebuilds), 0)
         self.assertEqual(replay, first)
         self.assertEqual(len(self.index()["entries"]), 3)
         # The appended index carries a current stamp, so warmed lookups work.
@@ -190,7 +205,7 @@ class ReceiptKeyLookupTests(Fixture):
         self.assertEqual(entry["sha256"], digest(original))
         # Only a fresh writer rebuild clears the denial.
         path.write_bytes(original)
-        self.index_path.write_bytes(b"{}")
+        self.index_path.write_bytes(canonical({"schema": 3}))
         builds, rebuilds = self.counted_rebuilds()
         with builds:
             self.record(code_digest="f" * 64)
@@ -225,23 +240,6 @@ class ReceiptKeyLookupTests(Fixture):
         self.assertEqual(self.lookup(), receipt["publication_id"])
         self.assertEqual(self.lookup(code_digest=OTHER_DIGEST),
                          newer["publication_id"])
-
-    def test_missing_index_and_corrupt_receipt_does_not_block_first_write(self):
-        self.directory.mkdir(parents=True, exist_ok=True)
-        corrupt = self.directory / ("0" * 64 + ".external.json")
-        corrupt.write_text("{}", encoding="utf-8")
-        self.assertIsNone(self.lookup())
-        receipt = self.record()
-        index = self.index()
-        self.assertTrue(index["incomplete"])
-        self.assertEqual([row["publication_id"] for row in index["entries"]],
-                         [receipt["publication_id"]])
-        with self.assertRaises(Denied):
-            self.lookup()
-        corrupt.unlink()
-        self.record()
-        self.assertFalse(self.index()["incomplete"])
-        self.assertEqual(self.lookup(), receipt["publication_id"])
 
     def test_oversized_candidate_is_tolerated_by_writer_and_denies_lookup(self):
         receipt = self.record()
@@ -294,28 +292,6 @@ class ReceiptKeyLookupTests(Fixture):
         index.write_bytes(canonical(value))
         with self.assertRaises(Denied):
             self.lookup()
-
-    def test_unindexed_legacy_file_is_not_used_as_keyed_evidence(self):
-        legacy = self.record()
-        path = self.directory / (legacy["publication_id"] + ".external.json")
-        path.unlink()
-        index = self.root / "evidence" / publication.KEY_INDEX_DIR / publication.KEY_INDEX_FILE
-        index.unlink()
-        path.write_bytes(canonical(legacy))
-        # Ordinary listing still sees the legacy file, but keyed resolution
-        # has no writer-built index and therefore cannot claim completeness.
-        page = Publication.list_receipts(self.root, code_digest=DIGEST, branch=BRANCH)
-        self.assertEqual(page["total"], 1)
-        with patch.object(Publication, "_receipt_names",
-                          side_effect=AssertionError("directory enumerated")) as names, \
-                patch.object(Publication, "_build_key_index",
-                             side_effect=AssertionError("index rebuilt")) as builds:
-            self.assertIsNone(self.lookup())
-        self.assertEqual(names.call_count, 0)
-        self.assertEqual(builds.call_count, 0)
-        newer = self.record(code_digest=OTHER_DIGEST)
-        self.assertEqual(self.lookup(code_digest=OTHER_DIGEST), newer["publication_id"])
-        self.assertEqual(self.lookup(), legacy["publication_id"])
 
     def test_same_name_corruption_of_an_unrelated_receipt_fails_closed(self):
         matching = self.record()

@@ -2,7 +2,7 @@
 from .ci_requests import CiRequests
 from .errors import MizuError
 from .head_state_observation import MAX_IDENTITIES, _poll_cache
-from .publication import Publication, _check_snapshot_binding
+from .publication import ObsoletePublicationKeyIndex, Publication, _check_snapshot_binding
 from .vcs import MAX_CI_WORKFLOWS
 
 
@@ -98,6 +98,8 @@ def publish_gap_fact(context):
         else:
             # Complete, proved source history with no recorded run yet.
             fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)
+    except ObsoletePublicationKeyIndex:
+        raise
     except (MizuError, OSError, ValueError, KeyError, RecursionError):
         # Missing bindings or unavailable proof cannot establish a gap.
         pass

@@ -2839,18 +2839,20 @@ recorded evidence, not permission to publish or the status of a dispatch:
 Keyed receipt resolution for exact-snapshot waits reads a writer-owned index
 in `evidence/publication-keys`, not a receipt-directory scan. The index records
 a content digest for every receipt, a stamp of the publications directory and
-an `incomplete` flag. A missing index resolves no key; a stamp or content
+an `incomplete` flag. Only schema 3 is accepted. With no index, a bounded
+name probe must establish that no receipts exist; otherwise see
+[offline preparation](operations.md#publication-key-index). A stamp or content
 mismatch, a corrupt index or an incomplete rebuild raises `Denied`, never
 treating changed evidence as absence. One CI poll loads that inventory, stamp
 and indexed receipt bytes once for all its distinct keys and reuses only that
 call-local observation; the next poll builds a fresh one. The observation keeps
 the candidate validation and SHA checks of a single-key lookup, and never
-enumerates receipt names.
+enumerates receipt names when the index exists.
 
 Every receipt write compares the index with the directory as observed before
 the writer's own file was written (for an identical replay, before the replay
 read). A changed stamp, an extra or missing receipt-like name, or an unusable
-or incomplete index forces a bounded rebuild from directory names; only an
+or incomplete schema-3 index forces a bounded rebuild from directory names; only an
 unchanged view is appended to, and the written stamp is observed after the
 write. Neither check can be satisfied by refreshing the old index stamp, so an
 out-of-band name change can never be hidden. A rebuild keeps the valid receipts
@@ -2860,7 +2862,7 @@ configured scan bounds refuse the rebuild and the write. A valid writer call
 therefore still records and indexes its receipt while an unrelated corrupt file
 is present, but keyed lookups stay `Denied` until that file is removed. Removal
 alone leaves a stale stamp; the next writer call rebuilds cleanly, clears
-`incomplete` and restores keyed resolution. Receipts copied directly into the
+`incomplete` and restores keyed resolution. Receipts copied into an already indexed
 store remain visible to ordinary listings but gain keyed resolution only
 through such a writer rebuild.
 
@@ -2973,8 +2975,8 @@ CI request naming the publication, no retained CI acceptance object or declared
 queue citation, no retained work-item history dependency, no pending work-item
 CI, publication CI or proposal merge wait, no lineage observation bound to the configured
 promotion target, and never the newest receipt of a branch or the incoming
-receipt. Retirement is driven by references, not by index occupancy; a write
-refuses only when its name scan exceeds `name_processing_limit` or the index
+receipt. Retirement is driven by references, not by index occupancy. Within
+a current inventory, a write hits a capacity bound when its name scan exceeds `name_processing_limit` or the index
 exceeds the `KEY_INDEX_BYTES` capacity, naming that bound. Reference discovery
 is bounded by `record_limit`; any uncertain or corrupt evidence pins candidates
 instead of deleting them. There is no age or count lifetime rule. These settings
@@ -2987,10 +2989,9 @@ fields, so one bounded fixed-path read supplies the order, filters and match
 count while only that page's receipts are revalidated from bytes and checked
 against the same metadata; continuations therefore reach every indexed receipt
 even when a directory scan would stop early, with a wider request yielding a
-budget-capped page and a real continuation cursor. A missing, stale, incomplete,
-legacy-schema or mismatched index, or a strict reader, falls back to the bounded
-scan with its `scan_stopped` semantics. Index metadata never becomes a caller-visible row without that
-revalidation.
+budget-capped page and a real continuation cursor. Strict listings and stale,
+incomplete or mismatched current inventories use the bounded scan with its
+`scan_stopped` semantics.
 
 The top-level `[publication]` section owns the local Git HEAD command timeout:
 

@@ -1238,10 +1238,28 @@ unvalidated. A listing is capped by both `[publication_evidence]` budgets and
 reads the writer-owned key index as a complete inventory: a wider request gets
 a shorter page and a real continuation, so continuations and exact filters
 reach every indexed receipt even when a directory scan would stop early; only
-that page's receipts are revalidated before being returned. A missing, stale,
-incomplete or mismatched index or a strict reader
-uses the bounded scan, where `scan_stopped` still means the count is a lower
-bound.
+that page's receipts are revalidated before being returned. Strict listings
+and stale, incomplete or mismatched current inventories use the bounded scan;
+`scan_stopped` means the count is a lower bound.
+
+#### Publication key index
+
+`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 3`.
+Both schemas 2 and 3 have `schema`, `stamp` (publication directory mtime in
+nanoseconds and size, or null for an absent directory), `entries`, `keys`
+(`branch`, `code_digest`, `publication_ids`) and boolean `incomplete`.
+Schema 2 entries had only `publication_id`, `kind` and
+`sha256` of receipt bytes. Schema 3 adds `order` (UTC microseconds since year
+1, zero for unstamped receipts), `branch`, `code_digest` and `published_sha`.
+Receipt schemas are independent.
+
+For an unsupported index or receipts without an index, stop all writers and
+back up the evidence. Before restart, externally prepare and atomically install
+a complete schema-3 inventory from validated immutable receipts. Verify its
+hashes, metadata, key membership and directory stamp against the final tree;
+keep pending creation and CI proofs intact. Mizu neither converts old indexes
+nor accepts an indexless receipt tree. It installs an empty current index before
+the first receipt so interrupted writes can recover from a stale stamp.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained

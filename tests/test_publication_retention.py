@@ -999,8 +999,9 @@ class FailureTests(RetentionFixture):
         self.assertNotIn(first["publication_id"] + ".json", self.seek_ids())
         self.assertEqual(self.seek_ids(), {record["publication_id"] + ".json"
                                            for record in (second, third, fourth)})
-        # The aborted write left a stale index stamp; the next clean write
-        # repairs it, and the one after that collects the surviving receipts.
+        # A partial collection cannot stamp a vanished receipt back into the index.
+        self.assertEqual({entry["publication_id"] for entry in self.index()["entries"]},
+                         self.ids())
         fifth = self.record(5)
         self.assertNotIn(first["publication_id"] + ".json", self.seek_ids())
         sixth = self.record(6)

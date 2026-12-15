@@ -948,8 +948,9 @@ fixed-path read supplies the page order, filters and match count, and only that
 page's receipts are revalidated from bytes and checked against the metadata,
 so continuations and exact filters reach receipts beyond a stopped scan. A
 wider request is capped by both budgets and returns a shorter page with a real
-cursor. A missing, stale, incomplete, legacy or mismatched index or a strict
-reader uses the bounded directory scan and its `scan_stopped` semantics.
+cursor. Strict listings and stale, incomplete or mismatched schema-3
+inventories use the bounded scan. An unsupported index or receipts without
+an index require [offline preparation](operations.md#publication-key-index).
 The same validation path lets an exact-SHA CI wait pin a `publication_id` to
 either receipt shape.
 

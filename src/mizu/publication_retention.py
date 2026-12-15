@@ -11,8 +11,7 @@ on an exact receipt, a lineage observation bound to the configured promotion
 target, and the newest receipt of each branch.
 The incoming receipt is always in that reference set.
 
-Schema: the writer index keeps schema 3 (``entries``/``keys``/``stamp``/
-``incomplete``); collection removes indexed entries and key IDs and refreshes
+Collection removes indexed entries and key IDs and refreshes
 the stamp after an fsync'd unlink, so no format or generation changes. A
 retired receipt retires its creation-time CI seek proof as the receipt is
 unlinked, and an aborted collection retires the proofs of the receipts it
@@ -23,7 +22,8 @@ no-follow bound and its saved SHA-256 and listing metadata are checked before
 unlink. Trust: only local durable evidence is read; branch heads are never
 inferred or polled. Retry/cancellation: collection runs under the writer's key
 index lock; an incomplete discovery, missing/corrupt/busy evidence, a changed
-index or a failed unlink pins all candidates and commits no removals. A crash
+current index or a failed unlink stops further removals.
+An obsolete index raises instead of pinning. A crash
 between unlink and index commit leaves a stale stamp; the next writer rebuilds
 the index from the directory, never deletes on that basis alone.
 """
@@ -326,7 +326,7 @@ def _references(store, policy, candidates):
     return pinned
 
 
-def _remove(entries, keys, removed):
+def without_receipts(entries, keys, removed):
     """Project entry/key removals, preserving the existing index key order."""
     remaining = [entry for entry in entries if entry["publication_id"] not in removed]
     projected = []
@@ -343,7 +343,7 @@ def collect(store, policy, index, entries, keys, incoming):
     ``store`` is the writer store holding the key index lock; ``index`` is the
     coherent current index view, ``entries``/``keys`` the prospective append
     and ``incoming`` the receipt being written (``record``, ``kind``, ``raw``).
-    The caller removes the returned entries/keys from its append. Nothing is
+    The caller removes the returned IDs from its append. Nothing is
     deleted unless the remaining index fits the byte capacity and every
     victim still matches its indexed witness.
     """
@@ -402,7 +402,7 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
     # references, not by an age or count rule, and removing the whole proven
     # set keeps a later write from repeating the same bounded discovery.
     removed = {candidate["id"] for candidate in victims}
-    remaining_entries, remaining_keys = _remove(entries, keys, removed)
+    remaining_entries, remaining_keys = without_receipts(entries, keys, removed)
     value = {"schema": module.KEY_INDEX_SCHEMA, "stamp": index["stamp"],
              "entries": remaining_entries, "keys": remaining_keys,
              "incomplete": index["incomplete"]}
@@ -412,6 +412,7 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
         return None
     # The index and directory must still describe exactly the witnesses used
     # above; another writer or an out-of-band name change invalidates them.
+    # An obsolete index raises instead of pinning.
     try:
         current = module.Publication._read_key_index(store, policy)
     except UNCERTAIN:
@@ -446,23 +447,15 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
         try:
             (Path(store.root) / candidate["name"]).unlink()
         except OSError:
-            # Discovery proved no retired receipt has a CI request, so an
-            # already-unlinked proof is stale. Retire it before rebuilding the
-            # index: the rebuild cannot name a receipt that is already gone.
-            for publication_id in unlinked:
-                ci._seek_retire(publication_id)
-            # An interrupted collection leaves the old index pointing at names
-            # that no longer exist; the next writer's stamp check rebuilds it.
-            try:
-                rebuilt = module.Publication._build_key_index(store, policy)
-                module.Publication._write_key_index(store, rebuilt)
-            except UNCERTAIN:
-                pass
-            return None
+            # Keep the append and any capacity refusal consistent with the
+            # removals already made. Their proofs were retired at unlink.
+            break
         unlinked.add(candidate["id"])
         # Retire the proof at the unlink, not in a later sweep: an interruption
         # before the index commit must not orphan it. Surviving receipts keep
         # their proofs and first-lookup path. _seek_retire is best effort.
         ci._seek_retire(candidate["id"])
+    if not unlinked:
+        return None
     sync_dir(store.root)
-    return _remove(entries, keys, removed)
+    return unlinked

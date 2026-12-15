@@ -28,18 +28,17 @@ readable and are never rewritten. Schema 5 binds an exact snapshot; unbound
 external callers retain schemas 3 and 4.
 
 The writer-owned key index (``publication-keys/receipt-key-index.json``) also
-serves as the complete receipt inventory of a non-strict listing. Schema-3
-index entries carry the ordering instant and exact filter fields of a validated
-receipt, so one bounded fixed-path read can order, filter and count a page
-while only that page's receipts are revalidated from bytes and cross-checked
-against their metadata. A requested page is capped by both configured bounds:
-a wider request receives a shorter page and a real continuation cursor. An
-absent, stale, incomplete, legacy or mismatched index is never served: the
-listing falls back to the bounded directory scan and keeps reporting its scan
-bound, as do strict readers. At a record or byte bound the writer collects
-only receipts proven unreferenced (see ``mizu.publication_retention``);
-a full index is not an incomplete scan. Both writers take the deployment's
-queue declarations as ``queues``; omission means no configured queue roots.
+serves as the complete receipt inventory of a non-strict listing. Only the
+current schema-3 index is read: its entries carry the ordering instant and
+exact filter fields of a validated receipt, so one bounded fixed-path read
+can order, filter and count a page while only that page's receipts are
+revalidated from bytes and cross-checked against their metadata. A requested
+page is capped by both configured bounds: a wider request receives a shorter
+page and a real continuation cursor. Strict listings and stale, incomplete or
+mismatched current inventories use the bounded directory scan. Unsupported
+indexes and receipt trees without an index require offline preparation.
+Both writers take the deployment's queue declarations as ``queues``; omission
+means no configured queue roots.
 """
 from __future__ import annotations
 
@@ -55,7 +54,7 @@ from pathlib import Path
 
 from . import lineage, process
 from .config import PublicationEvidence
-from .errors import (Denied, LimitExceeded, MissingPublicationPrerequisite,
+from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
 from .fs import (DIGEST, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, now, safe_read, sync_dir, write_json)
@@ -182,11 +181,18 @@ MALFORMED_RECEIPT_NAME = re.compile(r"(?:external|receipt)\.json")
 KEY_INDEX_DIR = "publication-keys"
 KEY_INDEX_FILE = "receipt-key-index.json"
 KEY_INDEX_LOCK = "receipt-key-index.lock"
-#: Schema 2 entries carry only identity and a byte digest; schema 3 adds the
-#: listing order/filter metadata. Legacy schema-2 indexes are read-only.
 KEY_INDEX_SCHEMA = 3
-KEY_INDEX_LEGACY_SCHEMA = 2
 KEY_INDEX_BYTES = 1 << 20
+
+
+class ObsoletePublicationKeyIndex(MizuError):
+    """Offline preparation required; not a recoverable receipt denial."""
+
+
+class _InvalidCurrentIndex(Denied):
+    """Only known-current metadata is eligible for a bounded rescan."""
+
+
 #: Maximum characters of an operator approval or run reference.
 REFERENCE_CHARS = 256
 
@@ -873,43 +879,46 @@ class Publication:
         return store
 
     @classmethod
-    def _read_key_index(cls, store, policy, *, for_listing=False):
-        """Read and structurally validate the writer-owned key index.
-
-        ``for_listing`` reads the same fixed-path artifact as a complete
-        receipt inventory. It checks the schema-3 ordering/filter metadata
-        structurally but applies no receipt-count policy bound here: this
-        reader validates no receipt bytes, and the fixed ``KEY_INDEX_BYTES``
-        read bounds the metadata it may inspect. The caller's bounds instead
-        cap the receipts a listing page validates. Keyed observation reads the
-        same one bounded index artifact -- whose byte capacity bounds the whole
-        live inventory -- and validates every indexed receipt, but applies no
-        record-count bound either. Legacy schema-2 indexes have no listing
-        metadata and are refused there (the caller falls back to the bounded
-        scan), while keyed observation can still use their witnessed bytes.
-        Failure: ``Denied`` for any invalid index.
-        """
+    def _read_key_index(cls, store, policy):
+        """Read one bounded inventory. Only a receipt-free store may lack it."""
         _, path, _ = _key_index_paths(store)
         try:
             path.lstat()
         except FileNotFoundError:
+            # Intent and dispatch records can predate the first receipt.
+            try:
+                with os.scandir(store.root) as names:
+                    for count, entry in enumerate(names, 1):
+                        if count > policy.name_processing_limit:
+                            raise Denied("publication_evidence.name_processing_limit exceeded")
+                        if MALFORMED_RECEIPT_NAME.search(entry.name):
+                            raise ObsoletePublicationKeyIndex(
+                                f"Missing publication key index: {path.name}")
+            except FileNotFoundError:
+                pass
             return None
         try:
             raw = safe_read(path.parent, path.name, KEY_INDEX_BYTES)
         except LimitExceeded as exc:
-            raise Denied("Invalid publication key index") from exc
+            raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity") from exc
         try:
             value = loads_finite(raw)
         except (ValueError, UnicodeError, RecursionError) as exc:
             raise Denied("Invalid publication key index") from exc
-        if (not isinstance(value, dict)
-                or set(value) != {"schema", "stamp", "entries", "keys", "incomplete"}
-                or type(value["schema"]) is not int
-                or value["schema"] not in (KEY_INDEX_LEGACY_SCHEMA, KEY_INDEX_SCHEMA)
-                or (for_listing and value["schema"] != KEY_INDEX_SCHEMA)
+        if (not isinstance(value, dict) or type(value.get("schema")) is not int
+                or value["schema"] != KEY_INDEX_SCHEMA):
+            raise ObsoletePublicationKeyIndex(
+                f"Unsupported publication key index schema: {path.name}")
+        try:
+            return cls._validate_key_index(value)
+        except Denied as exc:
+            raise _InvalidCurrentIndex(str(exc)) from exc
+
+    @staticmethod
+    def _validate_key_index(value):
+        if (set(value) != {"schema", "stamp", "entries", "keys", "incomplete"}
                 or type(value["incomplete"]) is not bool):
             raise Denied("Invalid publication key index")
-        legacy = value["schema"] == KEY_INDEX_LEGACY_SCHEMA
         entries, keys, stamp = value["entries"], value["keys"], value["stamp"]
         if not isinstance(entries, list) or not isinstance(keys, list):
             raise Denied("Invalid publication key index")
@@ -917,9 +926,8 @@ class Publication:
                                   or any(type(part) is not int for part in stamp)):
             raise Denied("Invalid publication key index")
         from .vcs import check_branch
-        fields = ({"publication_id", "kind", "sha256"} if legacy else
-                  {"publication_id", "kind", "sha256", "order", "branch",
-                   "code_digest", "published_sha"})
+        fields = {"publication_id", "kind", "sha256", "order", "branch",
+                  "code_digest", "published_sha"}
         entry_ids = set()
         for entry in entries:
             if (not isinstance(entry, dict)
@@ -932,16 +940,15 @@ class Publication:
                     or not DIGEST.fullmatch(entry["sha256"])):
                 raise Denied("Invalid publication key index")
             entry_ids.add(entry["publication_id"])
-            if not legacy:
-                order = entry["order"]
-                # A cursor must be able to name every stored order exactly.
-                if (type(order) is not int or order < 0 or order >= 10 ** 18
-                        or not isinstance(entry["code_digest"], str)
-                        or not DIGEST.fullmatch(entry["code_digest"])
-                        or not isinstance(entry["published_sha"], str)
-                        or not SHA.fullmatch(entry["published_sha"])):
-                    raise Denied("Invalid publication key index")
-                check_branch(entry["branch"])
+            order = entry["order"]
+            # A cursor must be able to name every stored order exactly.
+            if (type(order) is not int or order < 0 or order >= 10 ** 18
+                    or not isinstance(entry["code_digest"], str)
+                    or not DIGEST.fullmatch(entry["code_digest"])
+                    or not isinstance(entry["published_sha"], str)
+                    or not SHA.fullmatch(entry["published_sha"])):
+                raise Denied("Invalid publication key index")
+            check_branch(entry["branch"])
         indexed_ids = set()
         for key in keys:
             if not isinstance(key, dict):
@@ -967,11 +974,9 @@ class Publication:
     def _build_key_index(cls, store, policy):
         """Rebuild the key index from directory names at write time.
 
-        This is the one bounded scan, owned by the receipt writer. A lookup
-        never calls it: without a writer-built index, keyed resolution stays
-        unavailable and ordinary listing remains the only reader. An
-        unreadable, oversized or invalid individual receipt is not indexed and
-        marks the result incomplete, so keyed lookups fail closed without
+        Only writers repair current metadata. An unreadable, oversized or
+        invalid receipt is not indexed and marks the result incomplete,
+        so keyed lookups fail closed without
         blocking the writer that is recording a new receipt. Duplicate
         identities, malformed receipt names and the name-processing bound still
         refuse the whole rebuild.
@@ -1023,25 +1028,25 @@ class Publication:
         writes only the current index view with a refreshed stamp and commits
         no receipt. ``before_stamp`` is the directory stamp observed before
         the writer's own receipt write (or, for a replay, around its read). A
-        changed stamp, a receipt-like name the index does not imply, a legacy
-        schema or an incomplete/corrupt index forces a bounded rebuild from
-        current directory names; only a current, unchanged view is ever
-        appended to, so a schema-3 entry never mixes with legacy entries. An
-        append never clears incompleteness -- only a fresh rebuild can.
+        changed stamp, a receipt-like name the index does not imply, or an
+        incomplete/corrupt current index forces a bounded rebuild from current
+        directory names; only a current, unchanged view is ever appended to.
+        An append never clears incompleteness -- only a fresh rebuild can. A
+        first write durably establishes an empty inventory before exposure.
         """
         try:
             index = cls._read_key_index(store, policy)
-        except (Denied, LimitExceeded, OSError):
-            # The writer owns this file: replace an unusable index with a
-            # rebuilt one instead of blocking every later receipt write.
-            index = None
-        previous = index
-        if (index is None or index["incomplete"]
-                or index["schema"] != KEY_INDEX_SCHEMA
-                or index["stamp"] != before_stamp
-                or _receipt_names_differ(store, policy, index)):
+        except _InvalidCurrentIndex:
             index = cls._build_key_index(store, policy)
-            if previous is not None:
+        else:
+            if index is None:
+                index = {"schema": KEY_INDEX_SCHEMA, "entries": [], "keys": [],
+                         "incomplete": False}
+                cls._write_key_index(store, index)
+            elif (index["incomplete"] or index["stamp"] != before_stamp
+                  or _receipt_names_differ(store, policy, index)):
+                previous = index
+                index = cls._build_key_index(store, policy)
                 cls._retire_vanished_seeks(store, previous, index)
         publication_id = record["publication_id"]
         entry = {"publication_id": publication_id, "kind": kind,
@@ -1072,43 +1077,20 @@ class Publication:
         # collects receipts nothing references under the writer's lock, with
         # each discovery scan bounded by the configured publication evidence
         # policy. A refusal still names the bound actually exceeded.
-        sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
-        # A refusal writes the index as it stands on disk, never the uncommitted
-        # incoming receipt. A successful collection has already unlinked its
-        # victims, so those names must not survive in a refusal either.
-        refusal = index
-        from .publication_retention import collect
+        from .publication_retention import collect, without_receipts
         collected = collect(store, policy, index, entries, keys,
                             {"record": record, "kind": kind, "raw": raw})
         if collected is not None:
-            entries, keys = collected
+            entries, keys = without_receipts(entries, keys, collected)
             value = {**value, "entries": entries, "keys": keys}
-            sized = canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})
-            kept = [item for item in entries
-                    if not (item["publication_id"] == publication_id
-                            and item["kind"] == kind)]
-            kept_keys = []
-            for key in keys:
-                ids = [value for value in key["publication_ids"]
-                       if value != publication_id]
-                if ids:
-                    kept_keys.append({**key, "publication_ids": ids})
-            refusal = {**value, "entries": kept, "keys": kept_keys}
-        else:
-            # An interrupted collection may have repaired its own index.
-            try:
-                refreshed = cls._read_key_index(store, policy)
-            except (Denied, LimitExceeded, OSError):
-                refreshed = None
-            if refreshed is not None:
-                refusal = refreshed
-        reason = None
-        if len(sized) > KEY_INDEX_BYTES:
-            reason = "publication key index exceeds KEY_INDEX_BYTES capacity"
-        if reason is not None:
-            cls._write_key_index(store, {**value, "entries": refusal["entries"],
-                                         "keys": refusal["keys"]})
-            raise Denied(reason)
+        if len(canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})) > KEY_INDEX_BYTES:
+            # Never refresh a stale stamp over the pre-repair inventory. The
+            # incoming receipt is already on disk only in the replay case.
+            if collected is not None:
+                kept, groups = without_receipts(index["entries"], index["keys"], collected)
+                index = {**index, "entries": kept, "keys": groups}
+            cls._write_key_index(store, index)
+            raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity")
         return value
 
     @classmethod
@@ -1155,6 +1137,9 @@ class Publication:
 
         The key-index lock admits just one pending creation. Resolve it before
         starting another, even if the interrupted writer used a different ID.
+        The exact ``create-pending.json`` proof covers receipt exposure and
+        the index commit: it is cleared only after the new index is published,
+        while the initial empty index makes a crashed first append recoverable.
         """
         from .ci_requests import CiRequests
         directory, _, lock_path = _key_index_paths(store)
@@ -1189,9 +1174,12 @@ class Publication:
                 except Exception:
                     recover(publication_id)
                     raise
+                # Publish the index while the exact pending proof still
+                # exists; only then clear it. A crash before the clear leaves
+                # the proof for the next writer to resolve.
+                cls._write_key_index(store, value)
                 pending.unlink()
                 sync_dir(directory)
-            cls._write_key_index(store, value)
 
     @classmethod
     def _receipt_names(cls, project_root) -> list[str]:
@@ -1242,7 +1230,7 @@ class Publication:
         return records, scan_stopped
 
     @classmethod
-    def _index_page(cls, project_root, *, limit, policy, code_digest, branch,
+    def _index_page(cls, project_root, store, index, *, limit, policy, code_digest, branch,
                     published_sha, cursor_key):
         """Build one page from the writer's complete receipt index, or None.
 
@@ -1254,15 +1242,9 @@ class Publication:
         schema-3 metadata supplies the inventory, order, filters and count.
         Every page row is revalidated from its no-follow bounded receipt bytes
         and checked against that metadata; any disagreement, unreadable
-        receipt or unusable index falls back to the bounded scan, which is
-        the only path a strict reader takes. Failure: ``None`` means "use the
-        scan", never "no receipt exists".
+        receipt or unusable current index falls back to the bounded scan,
+        which is the only path a strict reader takes.
         """
-        try:
-            store = cls._receipt_store(project_root)
-            index = cls._read_key_index(store, policy, for_listing=True)
-        except (Denied, LimitExceeded, OSError):
-            return None
         if (index is None or index["incomplete"]
                 or index["stamp"] != _directory_stamp(store.root)):
             return None
@@ -1332,12 +1314,11 @@ class Publication:
         invalid record is skipped rather than returned unvalidated, and it
         never denies the valid records beside it. Index metadata is
         structurally checked, pinned to the current directory stamp and
-        cross-checked against each revalidated page receipt; an unusable index
-        falls back to the scan rather than serving unvalidated rows. Failure:
-        ``Denied`` on invalid arguments or cursor; a missing publications
-        directory lists nothing. Internal ``strict`` consumers refuse any
-        unreadable candidate rather than treating skipped corrupt evidence as
-        proof of uniqueness.
+        cross-checked against each revalidated page receipt; an unusable
+        current index falls back to the scan rather than serving unvalidated
+        rows. Unsupported inventories are rejected even by strict readers.
+        Strict consumers refuse any unreadable candidate rather than
+        treating skipped corrupt evidence as proof of uniqueness.
         """
         policy = policy if policy is not None else PublicationEvidence()
         cursor_key = _listing_cursor_key(cursor)
@@ -1352,9 +1333,17 @@ class Publication:
         if branch is not None:
             from .vcs import check_branch
             check_branch(branch)
+        store = cls._receipt_store(project_root)
+        try:
+            index = cls._read_key_index(store, policy)
+            if index is None:  # The missing-index probe already proved emptiness.
+                return {"publications": [], "total": 0, "truncated": False,
+                        "scan_stopped": False, "next_cursor": None}
+        except _InvalidCurrentIndex:
+            index = None
         if not strict:
             page = cls._index_page(
-                project_root, limit=limit, policy=policy, code_digest=code_digest,
+                project_root, store, index, limit=limit, policy=policy, code_digest=code_digest,
                 branch=branch, published_sha=published_sha, cursor_key=cursor_key)
             if page is not None:
                 return page
@@ -1405,16 +1394,11 @@ class Publication:
         fixed-path read; every indexed receipt is read once with its create-only
         bound and the receipt directory stamp is compared before any key is
         resolved. A supplied observation answers all its keys from those
-        reads. There is no directory enumeration. The byte read checked against
+        reads. The byte read checked against
         the index digest is passed to receipt validation, whose process-local
         reuse is keyed by those exact bytes; no metadata witness authorizes
         validation reuse.
-        Trust: the index is written only by the receipt writer. A missing index
-        means completeness cannot be established and resolves nothing. A stamp
-        or content mismatch, an incomplete rebuild, a corrupt index or a
-        corrupt candidate is Denied, never treated as absence. An out-of-band
-        receipt name change fails closed until the writer rebuilds the index.
-        Failure: ``Denied`` for invalid arguments or invalid evidence.
+        A stale, incomplete or corrupt inventory is not proof of absence.
         """
         policy = policy if policy is not None else PublicationEvidence()
         from .vcs import check_branch
@@ -1456,16 +1440,17 @@ class Publication:
 class ReceiptKeyObservation:
     """One bounded, call-local answer set for writer-indexed receipt keys.
 
-    The first answer reads the index once, pins its directory stamp and checks
-    the SHA-256 of every indexed receipt against one bounded no-follow read of
-    its bytes. Later answers resolve distinct (branch, code_digest) keys from
-    those same bytes with the ordinary candidate validation. Only the bytes of
-    unambiguous candidates are retained during discovery; GC requests the
-    complete inventory, including ambiguous keys. Bounds are the one ``KEY_INDEX_BYTES`` index artifact, whose
-    byte capacity bounds the receipt inventory, and ``RECORD_BYTES`` per
-    receipt; no record-count bound is applied. No receipt-directory
-    enumeration, long-lived process cache or cross-poll reuse is introduced:
-    the observation dies with the call that owns it.
+    The first answer reads the current schema-3 index once, pins its
+    directory stamp and checks the SHA-256 of every indexed receipt against
+    one bounded no-follow read of its bytes. Later answers resolve distinct
+    (branch, code_digest) keys from those same bytes with the ordinary
+    candidate validation. Only the bytes of unambiguous candidates are
+    retained during discovery; GC requests the complete inventory, including
+    ambiguous keys. Bounds are the one ``KEY_INDEX_BYTES`` index artifact,
+    whose byte capacity bounds the receipt
+    inventory, and ``RECORD_BYTES`` per receipt; no record-count bound is
+    applied. Only a missing index requires a bounded name probe. The
+    observation dies with the call that owns it.
     """
 
     def __init__(self, project_root, policy, *, all_receipts=False):
@@ -1484,7 +1469,7 @@ class ReceiptKeyObservation:
         if not self._loaded:
             try:
                 self._read_inventory()
-            except (Denied, LimitExceeded, OSError, ValueError) as exc:
+            except (MizuError, OSError, ValueError) as exc:
                 self._error = exc.with_traceback(None)
             self._loaded = True
         if self._error is not None:
@@ -1518,8 +1503,6 @@ class ReceiptKeyObservation:
                     raise Denied("Publication evidence changed")
                 if entry["publication_id"] in candidates:
                     self._observed[entry["publication_id"]] = {entry["kind"]: (raw, sha)}
-        elif self._all_receipts and _directory_stamp(store.root) is not None:
-            raise Denied("Missing publication key index")
 
     def generation(self):
         """Head of the validated key index; ``None`` means no index exists."""
