@@ -184,8 +184,8 @@ class PublishGapTests(Fixture):
                 patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index:
             fact = publish_gap_fact(context)
         index.assert_not_called()
-        # Branch-heads view plus one shared raw key-index read.
-        self.assertEqual(inventory.call_count, 2)
+        # Only the branch-heads view; per-branch histories need no key-index read.
+        self.assertEqual(inventory.call_count, 1)
         self.assertEqual(by_branch(fact, "other")["gap"], 1)
         self.dispatch(other)
         context = self.opening()
@@ -271,7 +271,8 @@ class PublishGapTests(Fixture):
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=2))
         with patch.object(Publication, "_validate_entries",
-                          wraps=Publication._validate_entries) as validated:
+                          wraps=Publication._validate_entries) as validated, \
+                patch("mizu.publication.safe_read", wraps=safe_read) as reads:
             fact = by_branch(publish_gap_fact(self.opening()), "main")
         total = sum(len(call.args[0]) for call in validated.call_args_list)
         self.assertEqual(fact["gap"], 1)
@@ -280,3 +281,5 @@ class PublishGapTests(Fixture):
             [row["publication_id"] for row in fact["pending"]],
             [head["publication_id"]])
         self.assertLessEqual(total, 4)
+        self.assertNotIn("receipt-key-index.json",
+                         [call.args[1] for call in reads.call_args_list])

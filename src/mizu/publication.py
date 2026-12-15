@@ -47,7 +47,7 @@ import re
 import stat
 import sys
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from copy import deepcopy
 from pathlib import Path
 
@@ -55,7 +55,7 @@ from . import lineage, process
 from .config import PublicationEvidence
 from .errors import (Denied, MizuError, LimitExceeded, MissingPublicationPrerequisite,
                      MissingPublicationReceipt)
-from .fs import (DIGEST, canonical, digest, identifier, loads_finite,
+from .fs import (DIGEST, atomic_write, canonical, digest, identifier, loads_finite,
                  lock as kernel_lock, mkdir, now, safe_read, sync_dir, write_json)
 
 SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
@@ -227,6 +227,123 @@ def _branch_heads(entries):
         if branch not in heads or _entry_order(entry) > _entry_order(heads[branch]):
             heads[branch] = entry
     return heads
+
+
+#: Backward tail chunk of a per-branch history file.
+_HISTORY_TAIL_CHUNK = 64 * 1024
+
+
+def _history_file_name(branch):
+    return digest(canonical({"branch": branch})) + ".jsonl"
+
+
+def _tail_branch_history(path, size):
+    """Read the newest ``size + 1`` history lines, newest first.
+
+    The file holds one canonical entry per line in ascending
+    :func:`_entry_order`. Only the tail is read, backwards in 64 KiB
+    chunks, so cost stays proportional to the page. Malformed lines
+    deny the page.
+    """
+    want = size + 1
+    try:
+        stream = open(path, "rb")
+    except OSError as exc:
+        raise Denied("Unavailable publication history") from exc
+    with stream:
+        try:
+            stream.seek(0, os.SEEK_END)
+            file_size = stream.tell()
+            buf = b""
+            pos = file_size
+            while True:
+                if pos == 0:
+                    valid = buf.count(b"\n")
+                    if buf and not buf.endswith(b"\n"):
+                        valid += 1
+                else:
+                    valid = buf.count(b"\n") - 1 if buf else 0
+                    if valid < 0:
+                        valid = 0
+                if valid >= want or pos == 0:
+                    break
+                step = _HISTORY_TAIL_CHUNK if pos >= _HISTORY_TAIL_CHUNK else pos
+                pos -= step
+                stream.seek(pos)
+                buf = stream.read(step) + buf
+            parts = buf.split(b"\n")
+            if buf.endswith(b"\n"):
+                parts = parts[:-1]
+            elif not buf:
+                parts = []
+            if pos > 0:
+                parts = parts[1:]
+            lines = parts[-want:] if want and len(parts) > want else parts
+            truncated = len(lines) == want or pos > 0
+            entries = []
+            for raw in lines[::-1]:
+                try:
+                    entry = loads_finite(raw)
+                except (ValueError, UnicodeError, RecursionError) as exc:
+                    raise Denied("Invalid publication history") from exc
+                if not isinstance(entry, dict):
+                    raise Denied("Invalid publication history")
+                entries.append(entry)
+            return entries, truncated
+        except OSError as exc:
+            raise Denied("Unavailable publication history") from exc
+
+
+class _OffPage:
+    """Lazy off-page snapshot-ID witness of one branch history file."""
+
+    def __init__(self, path, skip, truncated, expected_stat):
+        self._path = Path(path)
+        self._skip = skip
+        self._truncated = truncated
+        self._expected_stat = expected_stat
+        self._ids = None
+
+    def __bool__(self):
+        return self._truncated
+
+    def __contains__(self, item):
+        if self._ids is None:
+            self._ids = self._load()
+        return item in self._ids
+
+    def _load(self):
+        try:
+            current = _index_stat(self._path)
+        except OSError as exc:
+            raise Denied("Unavailable publication history") from exc
+        if current != self._expected_stat:
+            raise Denied("Incomplete or changed publication history")
+        skip = self._skip
+        window = deque(maxlen=skip) if skip > 0 else None
+        off = set()
+        try:
+            with open(self._path, "rb") as stream:
+                for raw in stream:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = loads_finite(line)
+                    except (ValueError, UnicodeError, RecursionError) as exc:
+                        raise Denied("Invalid publication history") from exc
+                    snapshot_id = entry.get("snapshot_id") if isinstance(entry, dict) else None
+                    if not isinstance(snapshot_id, str) and snapshot_id is not None:
+                        snapshot_id = None
+                    if window is None:
+                        off.add(snapshot_id)
+                    else:
+                        if len(window) == skip:
+                            off.add(window[0])
+                        window.append(snapshot_id)
+        except OSError as exc:
+            raise Denied("Unavailable publication history") from exc
+        return off
 
 
 def _receipt_file_name(publication_id, kind):
@@ -1097,11 +1214,45 @@ class Publication:
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
         write_json(index_path, value)
+        branches_dir = directory / "branches"
+        mkdir(branches_dir)
+        grouped = {}
+        for entry in value["entries"]:
+            grouped.setdefault(entry["branch"], []).append(entry)
+        histories = {}
+        expected = set()
+        for branch, branch_entries in grouped.items():
+            name = _history_file_name(branch)
+            expected.add(name)
+            branch_entries.sort(key=_entry_order)
+            atomic_write(branches_dir / name,
+                         b"".join(canonical(entry) for entry in branch_entries))
+            histories[branch] = {"stat": _index_stat(branches_dir / name),
+                                 "count": len(branch_entries)}
+        try:
+            names = os.listdir(branches_dir)
+        except FileNotFoundError:
+            names = []
+        for name in names:
+            if not name.endswith(".jsonl") or name in expected:
+                continue
+            stale = branches_dir / name
+            try:
+                if not stat.S_ISREG(stale.lstat().st_mode):
+                    continue
+            except OSError:
+                continue
+            try:
+                stale.unlink()
+            except OSError:
+                pass
         # A subset of entries without the (larger) key groups fits the same bound.
         heads = {"schema": KEY_INDEX_SCHEMA, "stamp": value["stamp"],
                  "index_stat": _index_stat(index_path), "incomplete": value["incomplete"],
-                 "entries": list(_branch_heads(value["entries"]).values())}
+                 "entries": list(_branch_heads(value["entries"]).values()),
+                 "histories": histories}
         write_json(directory / BRANCH_HEADS_FILE, {**heads, "checksum": digest(canonical(heads))})
+        sync_dir(branches_dir)
         sync_dir(directory)
 
     @classmethod
@@ -1291,7 +1442,7 @@ class Publication:
         if view is None:
             return {}, False
         checksum = view.pop("checksum", None)
-        if (set(view) != {"schema", "stamp", "index_stat", "entries", "incomplete"}
+        if (set(view) != {"schema", "stamp", "index_stat", "entries", "histories", "incomplete"}
                 or checksum != digest(canonical(view)) or view["incomplete"] is not False
                 or view["stamp"] != _directory_stamp(store.root)
                 or view["index_stat"] != _index_stat(path)):
@@ -1300,33 +1451,19 @@ class Publication:
         heads = {entry["branch"]: entry for entry in view["entries"]}
         if len(heads) != len(view["entries"]):
             raise Denied("Duplicate publication branch head")
+        histories = view["histories"]
+        if not isinstance(histories, dict) or set(histories) != set(heads):
+            raise Denied("Invalid publication branch history")
+        for branch, info in histories.items():
+            if not isinstance(info, dict) or set(info) != {"stat", "count"}:
+                raise Denied("Invalid publication branch history")
+            stat_value, count = info["stat"], info["count"]
+            if (not isinstance(stat_value, list) or len(stat_value) != 4
+                    or any(type(part) is not int for part in stat_value)):
+                raise Denied("Invalid publication branch history")
+            if type(count) is not int or count < 1:
+                raise Denied("Invalid publication branch history")
 
-        def history():
-            index = cls._read_inventory(path, store, policy)
-            if (not isinstance(index, dict)
-                    or not isinstance(index.get("entries"), list)
-                    or index.get("incomplete") is not False
-                    or index.get("stamp") != view["stamp"]
-                    or index.get("stamp") != _directory_stamp(store.root)
-                    or view["index_stat"] != _index_stat(path)):
-                raise Denied("Incomplete or changed publication inventory")
-            groups = {}
-            computed = {}
-            for entry in index["entries"]:
-                if (not isinstance(entry, dict)
-                        or not isinstance(entry.get("branch"), str)
-                        or type(entry.get("order")) is not int
-                        or not isinstance(entry.get("publication_id"), str)):
-                    raise Denied("Invalid publication key index")
-                groups.setdefault(entry["branch"], []).append(entry)
-                branch = entry["branch"]
-                if branch not in computed or _entry_order(entry) > _entry_order(computed[branch]):
-                    computed[branch] = entry
-            if computed != heads:
-                raise Denied("Incomplete or changed publication inventory")
-            return groups
-
-        groups = None
         limit = min(policy.name_processing_limit, policy.record_limit)
         branches = sorted(heads)[:limit]
         remaining = limit - len(branches)
@@ -1338,24 +1475,22 @@ class Publication:
                 yield cls._indexed_summary(project_root, entry)
 
         def page(branch):
-            nonlocal groups
             yield cls._indexed_summary(project_root, heads[branch])
-            if groups is None:
-                groups = {}  # A failed read must not trigger retries for later branches.
-                groups = history()
-            if not groups:
-                raise Denied("Unavailable publication history")
-            entries = groups[branch]
-            entries.sort(key=_entry_order, reverse=True)
-            size = min(len(entries), LIST_PAGE_LIMIT, remaining + 1)
+            info = histories[branch]
+            count = info["count"]
+            size = min(count, LIST_PAGE_LIMIT, remaining + 1)
+            hist_path = directory / "branches" / _history_file_name(branch)
+            try:
+                current_stat = _index_stat(hist_path)
+            except OSError as exc:
+                raise Denied("Unavailable publication history") from exc
+            if current_stat != info["stat"]:
+                raise Denied("Incomplete or changed publication history")
+            entries, truncated = _tail_branch_history(hist_path, size)
+            if not entries or entries[0] != heads[branch]:
+                raise Denied("Incomplete or changed publication history")
             cls._validate_entries(entries[1:size])
-            off_page = set()
-            for entry in entries[size:]:
-                snapshot_id = entry.get("snapshot_id") if isinstance(entry, dict) else None
-                if not isinstance(snapshot_id, str) and snapshot_id is not None:
-                    snapshot_id = None
-                off_page.add(snapshot_id)
-            yield (older(entries[1:size]), off_page)
+            yield (older(entries[1:size]), _OffPage(hist_path, size, truncated, info["stat"]))
 
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 
