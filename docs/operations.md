@@ -485,17 +485,28 @@ For each receipt and exact SHA, let `H` be lowercase SHA-256 of canonical
 JSON (UTF-8, sorted keys, compact separators, non-ASCII unescaped, one final
 LF). The attempt-one ID is `H({"publication_id":P,"sha":S,"workflows":W})`
 for sorted workflow names `W`; attempt `N > 1` uses
-`H({"attempt":N,"request_id":attempt_one_id})`. The old batch key uses the
-whole set; each current key uses `[workflow]`.
+`H({"attempt":N,"request_id":attempt_one_id})`. Call this key `B` for the
+actual workflow set and `K` for `[workflow]` at the **same** attempt.
 
-* Split each multi-workflow `<batch>.dispatch.json` into one
-  `<singleton>.dispatch.json` per workflow, retaining the batch key as
-  `batch_id`, replacing `request_id` and `workflows`, and preserving the
-  receipt, SHA, attempt, dispatch timestamp, coverage and spend risk. Merge
-  any existing singleton evidence only after verifying its old
-  `batch_dispatch_digest` and any `batch_outcome_digest` or
-  `batch_resolution_digest` against the corresponding canonical batch
-  records. Remove those bindings from markers and outcomes.
+* A standalone action keeps `K` as filename stem and `request_id` on marker
+  and outcome, with no `batch_id` or `provider_request_id`.
+* Former grouped singleton files used stem and `request_id` `K` with
+  `batch_id: B`. Older aggregate files used `B` and multiple `workflows`.
+  For each grouped workflow use `M = H({"batch":B,"singleton":K})` as
+  filename stem and `request_id` on both `<M>.dispatch.json` and any
+  `<M>.request.json`. Set `workflows` to `[workflow]` and `batch_id` to `B`.
+  Preserve the key actually sent as `provider_request_id` on both records:
+  `K` for individual wire calls, `B` for aggregate wire calls. Omit it only
+  when the provider key is already `M`. Do not infer wire keys from a
+  derived filename. Verify any `batch_dispatch_digest`, `batch_outcome_digest`
+  and `batch_resolution_digest` against the corresponding canonical batch
+  records before removing these fields and consolidating derived copies.
+  Keep separate actions separate even at the same attempt; never renumber,
+  merge by workflow alone, or overwrite a standalone action. Preserve
+  publication, SHA, timestamps, coverage, provider run IDs and spend risk.
+* A verified pre-call `seek/<P>.reserve.json` keeps its version, publication,
+  SHA, batch and attempt. Re-key the complete `markers` array and any written
+  prefix together as above, without provider overrides: it has not been sent.
 * Old `<id>.request.json` with `outcome: unknown`, empty `runs`,
   `reason_code: dispatch_outcome_timeout`, `dispatch_digest` and positive
   `unknown_after_seconds` is not a terminal result. A `<id>.resolution.json`
@@ -517,9 +528,11 @@ whole set; each current key uses `[workflow]`.
   missing fields only from verified wait evidence; never guess checks.
 * Remove superseded batch records, timeout records and sidecars from the
   live tree. For each retained receipt, rebuild its `seek/<publication_id>.json`
-  proof externally from all of its singleton markers (version 1,
-  `publication_id`, `entries` of `request_id` and UTC dispatch `date`,
-  ordered by date then ID) within its `record_limit` and 64 KiB format bound;
+  proof externally from all singleton markers, including any verified
+  reservation entries. Version 1 had `version`, `publication_id` and `entries`
+  of `request_id` and UTC dispatch `date` (`YYYY-MM-DD`). Use `version: 2`,
+  re-key entries as above, sort by date then ID and add `entries_digest`
+  equal to `H(entries)` even for `[]`. Respect `record_limit` and 64 KiB;
   the old tree's lazy-certified or missing proofs are not converted in place.
   A proof that cannot be rebuilt exactly is left absent to fail closed: reads
   never rebuild it and retention never deletes its receipt. There is no

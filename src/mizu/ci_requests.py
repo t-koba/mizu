@@ -1,7 +1,7 @@
 """Durable CI workflow attempts at exact published commits.
 
-Singleton request keys bind one publication, SHA, workflow and attempt even
-when dispatched together. One complete per-publication reservation precedes
+Dispatch keys bind publication, SHA, workflow, attempt and (for grouped
+requests) batch. One complete per-publication reservation precedes
 per-workflow markers and is removed immediately before the adapter call;
 immutable terminal outcomes follow it. A marker without validated terminal
 evidence is unresolved and cannot authorize a retry. Reconciliation observes
@@ -12,7 +12,7 @@ outcome (a run omits outcome, a no-dispatch refusal is typed not_dispatched).
 Obsolete formats are refused, never converted.
 Records live in the project's evidence tree, outside the workspace.
 Every retained receipt owns a writer-built ``seek/<publication_id>.json``
-version 1 proof (empty when it has no requests); reads never create or
+version 2 proof (empty when it has no requests); reads never create or
 repair proofs and never fall back to a shared scan.
 """
 from __future__ import annotations
@@ -48,8 +48,9 @@ _MATCHING_KEY = object()
 #: files cannot crowd attempt markers out of a bounded scandir window. A
 #: single directory entry cannot displace attempt markers.
 SEEK_DIR = "seek"
-SEEK_VERSION = 1
-#: Version 1 proof format bound, independent of the configured entry limit.
+SEEK_VERSION = 2
+RETIRE_VERSION = 1
+#: Seek proof format bound, independent of the configured entry limit.
 SEEK_BYTES = 65536
 #: Pending retirements live *inside* seek/, never at the ledger root: strict
 #: row scans admit only attempt markers beside the
@@ -79,14 +80,20 @@ def request_id(publication_id: str, sha: str, workflows: list[str], attempt: int
 
     Attempt one uses the receipt/SHA/name-set hash, and later attempts extend
     it. A singleton key names one workflow; the batch id names the sorted
-    workflow set. Only a singleton key can prove retry permission; the batch
-    id never has a dispatch record.
+    workflow set. A multi-workflow batch owns no dispatch record directly.
     """
     if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
         raise Denied("Invalid CI request attempt")
     base = digest(canonical({"publication_id": publication_id, "sha": sha,
                              "workflows": sorted(workflows)}))
     return base if attempt == 1 else digest(canonical({"request_id": base, "attempt": attempt}))
+
+
+def member_id(singleton: str, batch: str) -> str:
+    """A workflow sent alone keeps its exact attempt key."""
+    if singleton == batch:
+        return singleton
+    return digest(canonical({"batch": batch, "singleton": singleton}))
 
 
 class ObsoleteCiRecord(Denied):
@@ -188,36 +195,35 @@ class CiRequests:
         return self.attempt_records(identity)[1]
 
     def prior_spend_possible(self, publication_id: str, sha: str,
-                             workflow: str, attempt: int) -> bool:
-        """Conservative risk at dispatch time, not permission to retry.
-
-        Only validated no-spend outcomes for *every* earlier exact attempt
-        establish no prior spend. Ignore their historical risk flags: a later
-        exact reconciliation can now prove that the whole chain spent nothing.
-        Missing, unreadable or over-budget history cannot prove that. Read at
-        most policy.record_limit attempts, without scanning unrelated evidence.
-        """
+                             workflow: str, attempt: int, *, rows=None) -> bool:
+        """Every earlier number must exist and every action must prove no spend."""
         if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
             raise Denied("Invalid CI request attempt")
         if attempt - 1 > self.policy.record_limit:
             return True
-        for prior in range(1, attempt):
-            identity = request_id(publication_id, sha, [workflow], prior)
-            try:
+        seen = set()
+        try:
+            if rows is None:
+                rows = self.indexed_dispatches(publication_id)
+            for identity, row in rows.items():
+                if (row["sha"] != sha or workflow not in row["workflows"]
+                        or row["attempt"] >= attempt):
+                    continue
                 outcome = self.outcome(identity)
-            except ObsoleteCiRecord:
-                raise
-            except (Denied, LimitExceeded, OSError, ValueError, TypeError):
-                return True
-            if outcome is None or outcome.get("outcome") != "not_dispatched":
-                return True
-        return False
+                if not outcome or outcome.get("outcome") != "not_dispatched":
+                    return True
+                seen.add(row["attempt"])
+        except ObsoleteCiRecord:
+            raise
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+            return True
+        return len(seen) != attempt - 1
 
     def require_all_prior_not_dispatched(self, publication_id: str, sha: str,
-                                         workflow: str, attempt: int) -> None:
+                                         workflow: str, attempt: int, *, rows=None) -> None:
         if attempt == 1:
             raise Denied("Invalid CI request attempt")
-        if self.prior_spend_possible(publication_id, sha, workflow, attempt):
+        if self.prior_spend_possible(publication_id, sha, workflow, attempt, rows=rows):
             raise Denied(f"CI workflow {workflow!r} requires its preceding attempt's "
                          "durable no-dispatch outcome")
 
@@ -300,7 +306,7 @@ class CiRequests:
         except (ValueError, TypeError):
             return None, True
         try:
-            batch, _, owner = self._validate_batch(record["markers"])
+            batch, owner = self._validate_batch(record["markers"])
         except ObsoleteCiRecord:
             raise
         except (Denied, LimitExceeded, ValueError, TypeError):
@@ -310,7 +316,7 @@ class CiRequests:
         return record, False
 
     @staticmethod
-    def _validate_batch(markers) -> tuple[str, set[str], tuple[str, str, int]]:
+    def _validate_batch(markers) -> tuple[str, tuple[str, str, int]]:
         """Use the same singleton and owner checks for reservation, read and recovery."""
         if not isinstance(markers, list) or not markers:
             raise Denied("Invalid CI dispatch marker")
@@ -322,7 +328,7 @@ class CiRequests:
             _require_current(marker, identity)
             if len(canonical(marker)) > RECORD_BYTES:
                 raise LimitExceeded(f"CI dispatch record exceeds {RECORD_BYTES} bytes")
-            if _unresolved_summary(marker, identity) is None:
+            if "provider_request_id" in marker or _unresolved_summary(marker, identity) is None:
                 raise Denied("Invalid CI dispatch marker")
             binding = marker["publication_id"], marker["sha"], marker["attempt"]
             if not names:
@@ -335,7 +341,7 @@ class CiRequests:
         batch = request_id(publication, sha, names, attempt)
         if any(marker.get("batch_id", marker["request_id"]) != batch for marker in markers):
             raise Denied("Invalid CI dispatch marker")
-        return batch, set(names), owner
+        return batch, owner
 
     def _reserve_commit_locked(self, publication_id: str, batch: str) -> None:
         """Remove a validated pre-dispatch intent; caller holds the ledger lock."""
@@ -366,7 +372,7 @@ class CiRequests:
         overlapping batches. Removing the intent is the durable point of no
         return immediately before the provider call.
         """
-        expected_batch, _, (publication, sha, attempt) = self._validate_batch(template)
+        expected_batch, (publication, sha, attempt) = self._validate_batch(template)
         if expected_batch != batch:
             raise Denied("Invalid CI dispatch marker")
         with lock(self.lock):
@@ -420,7 +426,7 @@ class CiRequests:
         caller records activity before the intent is removed; that durable
         removal is the point of no return immediately before provider call.
         """
-        batch, workflows, (publication, sha, attempt) = self._validate_batch(markers)
+        batch, (publication, sha, attempt) = self._validate_batch(markers)
         with lock(self.lock):
             if self.pending_batch(publication) is not None:
                 raise Denied("An earlier CI workflow reservation is still pending")
@@ -431,9 +437,6 @@ class CiRequests:
                        for kind in ("dispatch", "request")):
                     raise Denied("A CI workflow attempt is already recorded; replay it separately")
             rows = self.indexed_dispatches(publication)
-            if any(row["sha"] == sha and workflows.intersection(row["workflows"])
-                   and row["attempt"] >= attempt for row in rows.values()):
-                raise Denied("An overlapping CI workflow attempt may already have spent a run")
             proof = self._batch_proof(publication, rows, markers)
             intent = {"version": RESERVE_VERSION, "batch": batch,
                       "publication_id": publication, "sha": sha, "attempt": attempt,
@@ -494,7 +497,7 @@ class CiRequests:
             return None, True
         if (not isinstance(record, dict)
                 or set(record) != {"version", "pending"}
-                or type(record["version"]) is not int or record["version"] != SEEK_VERSION
+                or type(record["version"]) is not int or record["version"] != RETIRE_VERSION
                 or not isinstance(record["pending"], list)
                 or len(record["pending"]) > self.policy.record_limit
                 or len(canonical(record)) > SEEK_BYTES):
@@ -508,7 +511,7 @@ class CiRequests:
 
     def _write_seek_pending(self, pending: list[str]) -> None:
         """Publish a complete witness, bounded before any bytes are written."""
-        record = {"version": SEEK_VERSION, "pending": sorted(pending)}
+        record = {"version": RETIRE_VERSION, "pending": sorted(pending)}
         if len(canonical(record)) > SEEK_BYTES:
             return
         mkdir(self.root / SEEK_DIR)
@@ -625,7 +628,7 @@ class CiRequests:
         except (ValueError, UnicodeError, RecursionError):
             return None, True
         if (not isinstance(record, dict)
-                or set(record) != {"version", "publication_id", "entries"}
+                or set(record) != {"version", "publication_id", "entries", "entries_digest"}
                 or type(record["version"]) is not int or record["version"] != SEEK_VERSION
                 or record["publication_id"] != publication_id
                 or not isinstance(record["entries"], list)
@@ -645,7 +648,8 @@ class CiRequests:
             if date.isoformat() != entry["date"]:
                 return None, True
             entries.append((entry["request_id"], entry["date"]))
-        if (entries != sorted(entries, key=lambda pair: (pair[1], pair[0]))
+        if (record["entries_digest"] != digest(canonical(record["entries"]))
+                or entries != sorted(entries, key=lambda pair: (pair[1], pair[0]))
                 or len({identity for identity, _ in entries}) != len(entries)):
             return None, True
         return entries, False
@@ -660,6 +664,9 @@ class CiRequests:
 
     def indexed_dispatches(self, publication, journal=None):
         """Validate proof bindings before spending or reconciling a run."""
+        retiring, invalid = self._seek_pending_read()
+        if invalid or (retiring and publication in retiring):
+            raise Denied("Invalid CI request seek index")
         rows = {}
         for identity, date in self.require_proof(publication):
             self._require_no_resolution(identity)
@@ -668,12 +675,26 @@ class CiRequests:
                 marker = journal.get(identity)
             row = _unresolved_summary(marker, identity) if marker else None
             if row is None or row["publication_id"] != publication or row["date"] != date:
-                raise Denied("Invalid indexed CI dispatch marker")
+                raise Denied("Invalid indexed CI dispatch marker; cannot verify preceding attempts")
+            row["owner"] = marker.get("batch_id", identity)
+            row["provider"] = marker.get("provider_request_id", identity)
             rows[identity] = row
         return rows
 
     def _batch_proof(self, publication_id, rows, markers):
         """Preflight one complete proof before reservation or recovery writes."""
+        # Both fresh spend and journal recovery pass this gate under lock.
+        # Only the validated journal's own prefix can already be indexed.
+        own = {marker["request_id"] for marker in markers}
+        sha, attempt = markers[0]["sha"], markers[0]["attempt"]
+        names = {marker["workflows"][0] for marker in markers}
+        for identity, row in rows.items():
+            if (identity not in own and row["sha"] == sha and row["attempt"] >= attempt
+                    and row["workflows"][0] in names):
+                raise Denied("An overlapping CI workflow attempt may already have spent a run")
+        if attempt > 1:
+            for name in names:
+                self.require_all_prior_not_dispatched(publication_id, sha, name, attempt, rows=rows)
         entries = {key: row["date"] for key, row in rows.items()}
         for marker in markers:
             identity = marker["request_id"]
@@ -687,6 +708,7 @@ class CiRequests:
         index = {"version": SEEK_VERSION, "publication_id": publication_id,
                  "entries": [{"request_id": value, "date": date}
                              for value, date in prospective]}
+        index["entries_digest"] = digest(canonical(index["entries"]))
         if len(prospective) > self.policy.record_limit:
             raise Denied("CI request seek proof exceeds record limit")
         if len(canonical(index)) > SEEK_BYTES:
@@ -723,9 +745,7 @@ class CiRequests:
         if entries is not None:
             return
         mkdir(self.root / SEEK_DIR)
-        write_json(self._seek_path(publication_id), {
-            "version": SEEK_VERSION, "publication_id": publication_id, "entries": []},
-            exclusive=True)
+        write_json(self._seek_path(publication_id), self._seek_preflight(publication_id, []), exclusive=True)
         sync_dir(self.root)
         sync_dir(self.root.parent)
 
@@ -1112,13 +1132,13 @@ class CiRequests:
 def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     """Bind the final outcome to an already validated singleton marker."""
     if (record.get("covered") != marker["covered"]
-            or ("batch_id" in record) != ("batch_id" in marker)
-            or record.get("batch_id") != marker.get("batch_id")
+            or any((key in record) != (key in marker) or record.get(key) != marker.get(key)
+                   for key in ("batch_id", "provider_request_id"))
             or record.get("possibly_duplicate_spend", False) is not row["possibly_duplicate_spend"]):
         return None
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
     not_dispatched = record.get("outcome") == "not_dispatched"
-    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "batch_id", "runs"}
+    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "batch_id", "provider_request_id", "runs"}
     if not_dispatched:
         fields |= {"outcome", "reason_code", "diagnostic"}
         if (not isinstance(record.get("reason_code"), str)
@@ -1164,7 +1184,7 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
               "attempt", "covered"}
     if (not fields <= set(record)
-            or set(record) - (fields | {"possibly_duplicate_spend", "batch_id"})):
+            or set(record) - (fields | {"possibly_duplicate_spend", "batch_id", "provider_request_id"})):
         return None
     if record["request_id"] != identity:
         return None
@@ -1199,12 +1219,21 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
         expected = request_id(record["publication_id"], record["sha"], workflows, attempt)
     except Denied:
         return None
-    if expected != identity:
-        return None
     if len(workflows) != 1:
         return None
-    if "batch_id" in record and (not isinstance(record["batch_id"], str)
-                                 or not _HEX64.fullmatch(record["batch_id"])):
+    if "batch_id" in record:
+        batch = record["batch_id"]
+        if not isinstance(batch, str) or not _HEX64.fullmatch(batch) or batch == expected:
+            return None
+        if identity == expected:
+            raise ObsoleteCiRecord(f"Obsolete CI unbound grouped singleton: {identity}")
+        if ("provider_request_id" in record
+                and record["provider_request_id"] not in (expected, batch)):
+            return None
+        expected = member_id(expected, batch)
+    elif "provider_request_id" in record:
+        return None
+    if expected != identity:
         return None
     covered = record["covered"]
     if not isinstance(covered, list) or len(covered) > 16:

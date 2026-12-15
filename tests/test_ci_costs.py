@@ -18,7 +18,7 @@ _SPEC = importlib.util.spec_from_file_location("ci_costs_driver", DRIVER)
 ci_costs_driver = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ci_costs_driver)
 observed_costs = ci_costs_driver.observed_costs
-from mizu.ci_requests import CiRequests, request_id
+from mizu.ci_requests import CiRequests, member_id, request_id
 from mizu.config import CiRequestEvidence
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
@@ -301,7 +301,7 @@ class CostReadTests(Fixture):
                 self.store._establish_empty_locked(pub)
         batch = request_id(pub, SHA, list(workflows))
         for workflow in workflows:
-            identity = request_id(pub, SHA, [workflow])
+            identity = member_id(request_id(pub, SHA, [workflow]), batch)
             base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": [workflow],
                     "attempt": 1, "covered": []}
             if len(workflows) > 1:

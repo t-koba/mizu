@@ -2,13 +2,47 @@
 from __future__ import annotations
 
 from . import vcs as _vcs
-from .ci_requests import CiRequests, request_id as ci_request_id
+from .ci_requests import CiRequests, member_id, request_id as ci_request_id
 from .errors import Denied, LimitExceeded
 from .fs import canonical, now, write_json
 from .publication import Publication
 
 #: Bounded serialized size of the work items a CI request covers.
 MAX_COVERED_BYTES = 2048
+
+
+def _replay_owner(rows, sha, workflows, attempt, batch):
+    """Prefer an exact action; otherwise require a unique covering action."""
+    owners = {}
+    for row in rows.values():
+        name, = row["workflows"]
+        if row["sha"] == sha and row["attempt"] == attempt and name in workflows:
+            owners.setdefault(row["owner"], set()).add(name)
+    if not owners:
+        return None
+    candidates = [owner for owner, names in owners.items() if len(names) == len(workflows)]
+    if batch in candidates:
+        return batch
+    if batch in owners or len(candidates) != 1:
+        raise Denied("Replay recorded CI workflow attempts separately from other workflows")
+    return candidates[0]
+
+
+def _reconcile(settings, publication, sha, pending, rows, cancel):
+    """Query actual provider keys; return results under durable ledger IDs."""
+    wire, identities = [], {}
+    for call in pending:
+        name, identity = call["workflow"], call["request_id"]
+        key = rows[identity]["provider"]
+        if sum(row["provider"] == key and name in row["workflows"] for row in rows.values()) != 1:
+            raise Denied("Ambiguous CI provider identity")
+        wire.append({**call, "request_id": key})
+        identities[name] = identity
+    # Historical aggregate keys can repeat; each query requires distinct IDs.
+    groups = [wire] if len({item["request_id"] for item in wire}) == len(wire) else [[item] for item in wire]
+    for group in groups:
+        for row in _vcs.reconcile_runs_via(settings, publication, sha, group, cancel=cancel):
+            yield {**row, "request_id": identities[row["workflow"]]}
 
 
 class ContextVcsRequestToolsMixin:
@@ -48,15 +82,28 @@ class ContextVcsRequestToolsMixin:
         if len(workflows) > 1:
             requests.require_unused_batch_key(batch)
 
-        calls = [{"workflow": workflow, "attempt": attempt,
-                  "request_id": ci_request_id(publication, sha, [workflow], attempt)}
-                 for workflow in workflows]
-        markers, records = {}, {}
-        for call in calls:
-            identity = call["request_id"]
+        pending_batch = requests.pending_batch(publication)
+        if pending_batch is not None and pending_batch != batch:
+            raise Denied("A different CI workflow reservation is still pending")
+        # A pending prefix can include dangling proof entries. Only recovery
+        # can validate those against the complete intent, under lock.
+        rows = requests.indexed_dispatches(publication) if pending_batch is None else {}
+        replay = _replay_owner(rows, sha, workflows, attempt, batch)
+        owner = replay or batch
+        if owner != batch:
+            requests.require_unused_batch_key(owner)
+        calls, markers, records = [], {}, {}
+        for workflow in workflows:
+            singleton = ci_request_id(publication, sha, [workflow], attempt)
+            identity = member_id(singleton, owner)
+            calls.append({"workflow": workflow, "attempt": attempt, "request_id": identity})
             marker, records[identity] = requests.attempt_records(identity)
-            if marker is not None:
+            if replay:
+                if marker is None or identity not in rows:
+                    raise Denied("Missing indexed CI workflow attempt")
                 markers[identity] = marker
+            elif marker is not None and pending_batch is None:
+                raise Denied("CI request seek proof omits a recorded workflow")
 
         def _build_template():
             dispatched_at = now()
@@ -64,9 +111,9 @@ class ContextVcsRequestToolsMixin:
             template: dict = {}
             for call in calls:
                 workflow, identity = call["workflow"], call["request_id"]
-                if attempt > 1:
+                if attempt > 1 and pending_batch is None:
                     requests.require_all_prior_not_dispatched(
-                        publication, sha, workflow, attempt)
+                        publication, sha, workflow, attempt, rows=rows)
                 marker = {"request_id": identity, "publication_id": publication, "sha": sha,
                           "workflows": [workflow], "dispatched_at": dispatched_at, "attempt": attempt,
                           "covered": covered_records}
@@ -75,27 +122,15 @@ class ContextVcsRequestToolsMixin:
                 template[identity] = marker
             return template
 
-        # A prefix of an uncommitted reservation is not a replayable attempt.
-        pending_batch = requests.pending_batch(publication)
-        replayed = bool(markers) and pending_batch != batch
+        replayed = replay is not None
         if replayed:
-            owners = {marker.get("batch_id", identity) for identity, marker in markers.items()}
-            if pending_batch in owners:
-                raise Denied("A different CI workflow reservation is still pending")
-            if len(markers) != len(calls) or len(owners) != 1:
-                raise Denied("Replay recorded CI workflow attempts separately from other workflows")
-            owner, = owners
-            if owner != batch:
-                requests.require_unused_batch_key(owner)
+            # A reservation could have started during the unlocked proof read.
+            if requests.pending_batch(publication) == owner:
+                raise Denied("A CI workflow reservation is still pending")
             pending = [call for call in calls if records[call["request_id"]] is None]
-            if not markers.keys() <= requests.indexed_dispatches(publication).keys():
-                raise Denied("CI request seek proof omits a recorded workflow")
-            response = (_vcs.reconcile_runs_via(self.config.vcs, publication, sha, pending,
-                                                cancel=self.tools_cancelled) if pending else [])
+            response = (_reconcile(self.config.vcs, publication, sha, pending, rows, self.tools_cancelled)
+                        if pending else [])
         else:
-            if pending_batch is not None and pending_batch != batch:
-                raise Denied("A different CI workflow reservation is still pending")
-            owner = batch
             markers = _build_template()
             self._coverage_state(covered, owner, register=False)
 
@@ -111,7 +146,6 @@ class ContextVcsRequestToolsMixin:
                                              cancel=self.tools_cancelled, before_invoke=before_invoke)
 
         observed = {}
-        requested_at = now() if response else None
         for row in response:
             identity = row["request_id"]
             observed[identity] = row
@@ -119,7 +153,7 @@ class ContextVcsRequestToolsMixin:
                 continue  # The marker durably represents the unresolved attempt.
             marker = markers[identity]
             record = {key: value for key, value in marker.items() if key != "dispatched_at"}
-            record.update(requested_at=requested_at, runs=[row["run"]] if "run" in row else [])
+            record.update(requested_at=now(), runs=[row["run"]] if "run" in row else [])
             if row["outcome"] == "not_dispatched":
                 record.update({key: row[key] for key in ("outcome", "reason_code", "diagnostic")
                                if key in row})

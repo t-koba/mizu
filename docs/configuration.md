@@ -2954,9 +2954,11 @@ spending a run.
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or
-removing them. The current layout is `{"version": 1, "publication_id":
+removing them. The current layout is `{"version": 2, "publication_id":
 "<64-hex>", "entries": [{"request_id": "<64-hex>", "date": "YYYY-MM-DD"},
-...]}` with unique request IDs sorted by UTC dispatch date then ID, bounded by
+...], "entries_digest": "<64-hex>"}` with unique request IDs sorted by UTC
+dispatch date then ID. The digest covers the canonical entries array, including
+when empty, to detect lost or changed entries. The proof remains bounded by
 the configured `record_limit` and the 64 KiB format bound (kept separate).
 Indexed reads revalidate only their own proof's markers and outcomes
 (publication, SHA, identity, date, attempt and spend flags), without listing
@@ -3378,13 +3380,12 @@ operator must enable `[vcs].request_grant`. The adapter receives:
 {"op":"request_runs","publication_id":"…","sha":"…","workflows":[{"workflow":"unit","request_id":"…","attempt":1}]}
 ```
 
-The SHA comes from the publication receipt, never a branch head. Each
-singleton `request_id` binds the publication, exact SHA, one workflow name
-and attempt; it is unchanged if that workflow is sent alone or with siblings.
-The aggregate batch id binds the sorted workflow set for the same receipt,
-SHA and attempt. Mizu writes a create-only singleton marker for each workflow
-before invoking the adapter; a multi-workflow request is that set of markers
-sharing the batch id, and the batch id itself never has a dispatch record.
+The SHA comes from the publication receipt, never a branch head. An attempt
+key binds publication, exact SHA, sorted workflow set and attempt number.
+For one workflow this is its `request_id`. For several, the set key is the
+batch ID; each member's `request_id` binds its individual attempt key and
+that batch ID. Before dispatch Mizu writes one create-only marker per member,
+never an aggregate marker. New dispatches use the durable member ID on the wire.
 `reconcile_runs` uses the same singleton request shape for already-marked
 unresolved workflows and must only observe, never dispatch. Outcomes stay
 keyed by `(request_id, workflow, attempt)` so siblings reconcile
@@ -3405,7 +3406,10 @@ preserves validated outcomes and reports omitted workflows as `unknown`. Missing
 failed, oversized or timed-out calls leave markers unresolved. Adapter bounds
 and cancellation still apply. A call with any requested workflow lacking every
 earlier exact attempt's durable `not_dispatched` proof cannot start a new
-numbered attempt. Request just the eligible subset; other workflows are not
+numbered attempt. This includes **all** recorded actions at each earlier
+number, even if a workflow appeared alone and in a batch at that number.
+Replay prefers the exact set; a subset must identify one covering action
+unambiguously. Request just the eligible subset; other workflows are not
 resent. Replay after commit never sends a dispatch and does not combine recorded and new
 workflows. A complete per-publication reservation stays present while markers,
 index entries and run activity are written; another batch is refused until the
@@ -3419,7 +3423,12 @@ for ledger and risk handling.
 Under `evidence/ci-requests/`, `<request_id>.dispatch.json` stores
 `request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`,
 `dispatched_at`, `covered` (`[]` for none), and `batch_id` for grouped
-requests. Preserve any historical `possibly_duplicate_spend` flag (default
+requests. If a grouped member was sent under a different key, its marker
+and outcome must also carry `provider_request_id` (exact singleton or batch
+key). Reconciliation sends this original key, splitting shared batch keys
+into separate queries and refusing ambiguous same-workflow correlations.
+Tool outcome rows and ledger references always use durable member IDs.
+Preserve any historical `possibly_duplicate_spend` flag (default
 false). The pre-call journal is `seek/<publication_id>.reserve.json`.
 An unresolved attempt has no terminal record. `<request_id>.request.json`
 repeats the marker fields with `requested_at` instead of `dispatched_at`

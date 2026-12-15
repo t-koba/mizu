@@ -143,7 +143,7 @@ class RetryGateTests(unittest.TestCase):
         # attempt; a refusal must precede any adapter call or reservation.
         context = Mock()
         context._covered_waits.return_value = []
-        def require(publication_id, sha, workflow, attempt):
+        def require(publication_id, sha, workflow, attempt, *, rows):
             if workflow == fail_workflow:
                 raise Denied(
                     f"CI workflow {workflow!r} requires its preceding attempt's "
@@ -152,6 +152,7 @@ class RetryGateTests(unittest.TestCase):
         store.require_all_prior_not_dispatched.side_effect = require
         store.attempt_records.return_value = (None, None)
         store.pending_batch.return_value = None
+        store.indexed_dispatches.return_value = {}
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.CiRequests", return_value=store) as requests_cls, \
                 patch(f"{OWNER}._vcs.request_runs_via") as dispatch:
@@ -160,7 +161,7 @@ class RetryGateTests(unittest.TestCase):
                 HANDLER(context, {"publication_id": PUB, "workflows": ["ci", "lint"],
                                   "attempt": 2})
             publication.read_receipt.assert_called_once_with(context.project.root, PUB)
-            store.require_all_prior_not_dispatched.assert_any_call(PUB, SHA, "lint", 2)
+            store.require_all_prior_not_dispatched.assert_any_call(PUB, SHA, "lint", 2, rows={})
             requests_cls.assert_called_once()
             dispatch.assert_not_called()
             store.mark_workflows.assert_not_called()
@@ -183,7 +184,8 @@ class RetryGateTests(unittest.TestCase):
                 store = Mock()
                 store.attempt_records.return_value = (None, None)
                 store.pending_batch.return_value = None
-                def require(publication_id, sha, workflow, attempt):
+                store.indexed_dispatches.return_value = {}
+                def require(publication_id, sha, workflow, attempt, *, rows):
                     assert (publication_id, sha, workflow, attempt) == (PUB, SHA, "ci", 3)
                     raise Denied(
                         f"CI workflow {workflow!r} requires its preceding attempt's "
@@ -198,7 +200,7 @@ class RetryGateTests(unittest.TestCase):
                         HANDLER(context, {"publication_id": PUB, "workflows": ["ci"],
                                           "attempt": 3})
                     store.require_all_prior_not_dispatched.assert_called_once_with(
-                        PUB, SHA, "ci", 3)
+                        PUB, SHA, "ci", 3, rows={})
                     dispatch.assert_not_called()
                     reconcile.assert_not_called()
                     store.mark_workflows.assert_not_called()

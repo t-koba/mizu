@@ -376,7 +376,7 @@ class CollectionTests(RetentionFixture):
         self.assertEqual(json.loads(pending.read_bytes()), crashed)
         ci = CiRequests(self.root)
         unrelated = ci._seek_path("0" * 64)
-        mizu.fs.write_json(unrelated, {"version": 1, "publication_id": "0" * 64, "entries": []})
+        mizu.fs.write_json(unrelated, ci._seek_preflight("0" * 64, []))
         real_listdir = os.listdir
 
         def check_dir(path):
@@ -922,8 +922,7 @@ class FailureTests(RetentionFixture):
         for raw in [*raw_cases, over_bound]:
             with self.subTest(raw=raw[:40]):
                 witness.write_bytes(raw)
-                mizu.fs.write_json(proof, {"version": 1, "publication_id": target,
-                                           "entries": []})
+                mizu.fs.write_json(proof, store._seek_preflight(target, []))
                 with patch.object(Path, "unlink", unlink):
                     store._seek_retire(target)
                 self.assertEqual(witness.read_bytes(), raw)
@@ -938,7 +937,7 @@ class FailureTests(RetentionFixture):
         mizu.fs.mkdir(store.root / ci_requests.SEEK_DIR)
         for value in (good, bad):
             mizu.fs.write_json(store._seek_path(value),
-                               {"version": 1, "publication_id": value, "entries": []})
+                               store._seek_preflight(value, []))
         mizu.fs.write_json(store._seek_pending_path(),
                            {"version": 1, "pending": [good, bad]})
         real_unlink = Path.unlink

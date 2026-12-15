@@ -8,8 +8,9 @@ CI waits, mutate another project's ledger, or satisfy a smoke/promotion gate.
 
 ## CI dispatch uncertainty (independent of acceptance)
 
-A CI workflow attempt is keyed by publication receipt, exact SHA, workflow
-name and attempt number, independent of the other workflows in the call. The
+Dispatch evidence distinguishes the exact workflow set as well as publication
+receipt, SHA, workflow name and attempt number. Spend protection spans sets:
+changing siblings never authorizes another dispatch of that attempt. The
 ledger records one immutable `*.dispatch.json` marker per workflow before the
 adapter starts and one create-only `*.request.json` for each validated terminal
 outcome. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
@@ -73,7 +74,7 @@ redispatches. A corrupt, over-bound or ambiguous journal never authorizes
 spend.
 
 Retired evidence is different from a provider's `unknown` answer. Encountering
-an aggregate dispatch marker, digest-bound singleton, stored timeout outcome
+an aggregate dispatch marker, unbound grouped or digest-bound singleton, stored timeout outcome
 or resolution sidecar raises `ObsoleteCiRecord` naming the old form. It cannot
 authorize dispatch or reconciliation. Reads remain scoped to the requested
 records, not an upgrade inventory. See the [external migration procedure](operations.md#ci-evidence-migration).

@@ -1651,7 +1651,9 @@ class PublicationCiWaitTests(CiWaitFixture):
             outcomes = []
             for row in request["workflows"]:
                 workflow, attempt = row["workflow"], row["attempt"]
-                self.assertEqual(row["request_id"], ci_requests.request_id(publication, SHA, [workflow], attempt))
+                single = ci_requests.request_id(publication, SHA, [workflow], attempt)
+                batch = ci_requests.request_id(publication, SHA, [w["workflow"] for w in request["workflows"]], attempt)
+                self.assertEqual(row["request_id"], ci_requests.member_id(single, batch))
                 self.assertIsNotNone(ledger.dispatched(row["request_id"]))
                 self.assertIsNone(ledger.outcome(row["request_id"]))
                 if workflow == "package" and attempt == 1:
