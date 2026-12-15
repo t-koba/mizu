@@ -11,7 +11,7 @@ one plain row object per configured branch with exactly
 ``{subject, revision, runs, requests, no_head, no_evidence, may_be_incomplete}``;
 each identity array holds at most eight unique strings. Bounds: the request
 carries at most ``MAX_CI_WAKE_BRANCHES`` configured branches, one newest-first receipt page, one
-exact-head receipt page, one shared CI request scan for all exact heads and one
+exact-head receipt page, one proof-bound CI request lookup for all exact heads and one
 cleaned poll-cache read (projected to bare run identities for the driver). Trust: refs, receipts, cache rows and driver output are
 untrusted evidence; the kernel-owned queue records the observation as
 external-untrusted. Retry/cancellation: one driver call, no replay. Evidence:
@@ -155,7 +155,7 @@ def _poll_cache(project, config, branches):
 
 
 def _request_page(result):
-    """Validate one shared-scan page: request identities plus incompleteness."""
+    """Validate one proof-bound page: request identities plus incompleteness."""
     if not isinstance(result, dict):
         return {"items": [], "incomplete": True}
     items, incomplete = result.get("items"), result.get("incomplete")

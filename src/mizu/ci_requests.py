@@ -11,6 +11,9 @@ an outcome stays unresolved; a request record holds only the final typed
 outcome (a run omits outcome, a no-dispatch refusal is typed not_dispatched).
 Obsolete formats are refused, never converted.
 Records live in the project's evidence tree, outside the workspace.
+Every retained receipt owns a writer-built ``seek/<publication_id>.json``
+version 1 proof (empty when it has no requests); reads never create or
+repair proofs and never fall back to a shared scan.
 """
 from __future__ import annotations
 
@@ -39,16 +42,17 @@ MAX_CI_DIAGNOSTIC_BYTES = ADAPTER_DIAGNOSTIC_BYTES_MAX + 128
 ATTEMPT_FILE = re.compile(r"([0-9a-f]{64})\.(?:dispatch|request)\.json\Z")
 ACTIVITY = "evidence/ci-request-activity.json"
 _ACTIVITY_TOKEN = re.compile(r"[0-9a-f]{32}\Z")
-#: Single-key sentinel used when ``matching()`` delegates to the shared scan.
+#: Single-key sentinel used when ``matching()`` delegates to matching_many.
 _MATCHING_KEY = object()
 #: Seek indexes live in a dedicated subdirectory beside the ledger, so index
 #: files cannot crowd attempt markers out of a bounded scandir window. A
 #: single directory entry cannot displace attempt markers.
 SEEK_DIR = "seek"
 SEEK_VERSION = 1
-SEEK_BYTES = CI_DIAGNOSTIC_RECORD_BYTES
-#: Pending retirements live *inside* seek/, never at the ledger root: root
-#: certification and strict row scans admit only attempt markers beside the
+#: Version 1 proof format bound, independent of the configured entry limit.
+SEEK_BYTES = 65536
+#: Pending retirements live *inside* seek/, never at the ledger root: strict
+#: row scans admit only attempt markers beside the
 #: single seek directory, while no seek reader enumerates the directory.
 SEEK_RETIRE = "retire-pending.json"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -240,8 +244,9 @@ class CiRequests:
     def mark_dispatch(self, identity: str, record: dict) -> None:
         """Write the point of no return before the provider is called.
 
-        A publication certified free of dispatch markers gets a bounded seek
-        index, updated in the same lock generation as its dispatch marker.
+        The publication's writer-owned seek proof must already exist; a
+        missing or invalid proof fails closed without spending a run. The
+        proof grows in the same lock generation as its dispatch marker.
         """
         _require_current(record, identity)
         self._require_no_resolution(identity)
@@ -392,14 +397,13 @@ class CiRequests:
                     missing.add(identity)
                 elif canonical(existing) != canonical(marker):
                     raise Denied("Replay recorded CI workflow attempts separately from other workflows")
-            _, invalid_index = self._seek_read(publication)
-            if invalid_index:
-                raise Denied("Invalid CI request seek index")
-            mkdir(self.root)
+            # Only this journal can supply a missing marker for a proof entry.
+            rows = self.indexed_dispatches(publication, by_id)
+            proof = self._batch_proof(publication, rows, stored)
             write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
+            write_json(self._seek_path(publication), proof)
             for marker in stored:
                 identity = marker["request_id"]
-                self._seek_update(identity, marker)
                 if identity in missing:
                     write_json(self._path(identity, "dispatch"), marker, exclusive=True)
             if before_commit is not None:
@@ -426,39 +430,21 @@ class CiRequests:
                 if any(self._read(identity, kind) is not None
                        for kind in ("dispatch", "request")):
                     raise Denied("A CI workflow attempt is already recorded; replay it separately")
-            entries, invalid = self._seek_read(publication)
-            if invalid:
-                raise Denied("Invalid CI request seek index")
-            if entries is None:
-                rows, stopped = self._rows(strict=True)
-                if stopped:
-                    raise Denied("CI request scan cannot certify dispatch safety")
-                rows = [row for row in rows if row["publication_id"] == publication]
-            else:
-                rows = []
-                for identity, date in entries:
-                    self._require_no_resolution(identity)
-                    marker = self._read(identity, "dispatch")
-                    row = _unresolved_summary(marker, identity) if marker else None
-                    if row is None or row["publication_id"] != publication or row["date"] != date:
-                        raise Denied("Invalid indexed CI dispatch marker")
-                    rows.append(row)
+            rows = self.indexed_dispatches(publication)
             if any(row["sha"] == sha and workflows.intersection(row["workflows"])
-                   and row["attempt"] >= attempt
-                   for row in rows):
+                   and row["attempt"] >= attempt for row in rows.values()):
                 raise Denied("An overlapping CI workflow attempt may already have spent a run")
-            mkdir(self.root)
-            write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
-            mkdir(self.root / SEEK_DIR)
+            proof = self._batch_proof(publication, rows, markers)
             intent = {"version": RESERVE_VERSION, "batch": batch,
                       "publication_id": publication, "sha": sha, "attempt": attempt,
                       "markers": list(markers)}
             if len(canonical(intent)) > RESERVE_BYTES:
                 raise LimitExceeded("CI reservation journal exceeds its byte limit")
+            write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
             write_json(self._reserve_path(publication), intent, exclusive=True)
+            write_json(self._seek_path(publication), proof)
             for marker in markers:
                 identity = marker["request_id"]
-                self._seek_update(identity, marker)
                 write_json(self._path(identity, "dispatch"), marker, exclusive=True)
             if before_commit is not None:
                 before_commit(list(markers))
@@ -528,16 +514,40 @@ class CiRequests:
         mkdir(self.root / SEEK_DIR)
         write_json(self._seek_pending_path(), record)
 
+    def _unlink_unowned_locked(self, publication_id: str) -> bool:
+        """Recheck ownership under the dispatch lock, including on retry."""
+        from .publication import Publication
+        store = Publication._receipt_store_for_id(self.project_root, publication_id)
+        for kind in ("receipt", "external"):
+            try:
+                store.path(kind).lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        entries, invalid = self._seek_read(publication_id)
+        if invalid:
+            raise Denied("Invalid CI request seek index")
+        if entries or self.pending_batch(publication_id) is not None:
+            return False
+        path = self._seek_path(publication_id)
+        if entries == []:
+            path.unlink()
+        # Also finish a previous unlink whose directory sync failed.
+        try:
+            sync_dir(path.parent)
+        except FileNotFoundError:
+            if entries is not None:
+                raise
+        return True
+
     def _seek_retire_locked(self, publication_id: str) -> None:
         """Retire one proof with ``lock(self.lock)`` already held."""
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
             raise Denied("Invalid publication id for seek retirement")
         try:
-            self._seek_path(publication_id).unlink()
+            self._unlink_unowned_locked(publication_id)
             return
-        except FileNotFoundError:
-            return
-        except OSError:
+        except (Denied, OSError):
             pass
         # A transient unlink failure must not deny the caller and must not
         # lose the retirement: leave a bounded witness for the next writer.
@@ -584,15 +594,12 @@ class CiRequests:
                     pass
                 return 0
             remaining, retired = [], 0
-            for publication_id in pending[:self.policy.record_limit]:
+            for publication_id in pending:
                 try:
-                    self._seek_path(publication_id).unlink()
-                    retired += 1
-                except FileNotFoundError:
-                    retired += 1
-                except OSError:
+                    retired += self._unlink_unowned_locked(publication_id)
+                except (Denied, OSError):
                     remaining.append(publication_id)
-            if retired:
+            if remaining != pending:
                 if remaining:
                     self._write_seek_pending(remaining)
                 else:
@@ -606,9 +613,8 @@ class CiRequests:
         """Validated (identity, UTC date) pairs, or (None, invalid)."""
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
             return None, False  # No index can exist for this filter value.
-        if not self._seek_path(publication_id).is_file():
-            return None, False
         try:
+            self._seek_path(publication_id).lstat()
             raw = safe_read(self.root, f"{SEEK_DIR}/{publication_id}.json", SEEK_BYTES)
         except FileNotFoundError:
             return None, False
@@ -644,239 +650,84 @@ class CiRequests:
             return None, True
         return entries, False
 
-    def _seek_certifiable(self, publication_id: str) -> bool:
-        """Under the writer lock, certify that no dispatch marker can hide here."""
-        empty = self._seek_certifiable_many((publication_id,))
-        return empty is not None and publication_id in empty
+    def require_proof(self, publication: str) -> list:
+        entries, invalid = self._seek_read(publication)
+        if invalid:
+            raise Denied("Invalid CI request seek index")
+        if entries is None:
+            raise Denied("Missing CI request seek proof")
+        return entries
 
-    def _seek_marker_row(self, identity: str) -> dict | None:
-        """Read and validate the dispatch marker for one indexed candidate."""
-        marker = loads_finite(safe_read(
-            self.root, f"{identity}.dispatch.json", RECORD_BYTES))
-        if not isinstance(marker, dict):
-            return None
-        _require_current(marker, identity)
-        return _unresolved_summary(marker, identity)
+    def indexed_dispatches(self, publication, journal=None):
+        """Validate proof bindings before spending or reconciling a run."""
+        rows = {}
+        for identity, date in self.require_proof(publication):
+            self._require_no_resolution(identity)
+            marker = self._read(identity, "dispatch")
+            if marker is None and journal is not None:
+                marker = journal.get(identity)
+            row = _unresolved_summary(marker, identity) if marker else None
+            if row is None or row["publication_id"] != publication or row["date"] != date:
+                raise Denied("Invalid indexed CI dispatch marker")
+            rows[identity] = row
+        return rows
 
-    def _seek_certifiable_many(self, publication_ids) -> set[str] | None:
-        """Certify empty indexes for candidates with no dispatch markers in one pass."""
-        candidates = {publication_id for publication_id in publication_ids
-                      if isinstance(publication_id, str)
-                      and _HEX64.fullmatch(publication_id)}
-        if not candidates:
-            return set()
-        maximum = self.policy.name_processing_limit
-        empty = set(candidates)
-        try:
-            names = list(self._ledger_names(strict=True))
-            if len(names) > maximum:
-                return None
-            for name in names:
-                match = ATTEMPT_FILE.fullmatch(name)
-                if match is None:
-                    return None
-                identity = match.group(1)
-                try:
-                    row = self._seek_marker_row(identity)
-                except FileNotFoundError:
-                    continue
-                if row is None:
-                    return None
-                empty.discard(row["publication_id"])
-                if not empty:
-                    return set()
-        except ObsoleteCiRecord:
-            raise
-        except (OSError, Denied, LimitExceeded, ValueError, TypeError):
-            return None
-        return empty
+    def _batch_proof(self, publication_id, rows, markers):
+        """Preflight one complete proof before reservation or recovery writes."""
+        entries = {key: row["date"] for key, row in rows.items()}
+        for marker in markers:
+            identity = marker["request_id"]
+            date = _unresolved_summary(marker, identity)["date"]  # validated batch
+            if entries.setdefault(identity, date) != date:
+                raise Denied("Conflicting CI request seek entry")
+        return self._seek_preflight(publication_id, list(entries.items()))
 
-    def _seek_index_entries_many(self, publication_ids) -> dict[str, list | None] | None:
-        """Read every bounded dispatch marker and collect complete candidate indexes.
-
-        The caller holds the CI writer lock, so no supported request write can
-        race this scan or the create-only indexes that follow. Any unreadable,
-        malformed evidence remains on the conservative shared path; an
-        over-budget candidate alone is left uncertified.
-        """
-        candidates = {publication_id for publication_id in publication_ids
-                      if isinstance(publication_id, str)
-                      and _HEX64.fullmatch(publication_id)}
-        if not candidates:
-            return {}
-        entries = {publication_id: [] for publication_id in candidates}
-        seen = set()
-        maximum = self.policy.name_processing_limit
-        try:
-            names = list(self._ledger_names(strict=True))
-            if len(names) > maximum:
-                return None
-            for name in names:
-                match = ATTEMPT_FILE.fullmatch(name)
-                if match is None:
-                    return None
-                identity = match.group(1)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                row = self._seek_marker_row(identity)
-                if row is None:
-                    return None
-                if row["publication_id"] in candidates:
-                    entries[row["publication_id"]].append((identity, row["date"]))
-        except ObsoleteCiRecord:
-            raise
-        except (OSError, Denied, LimitExceeded, ValueError, TypeError, RecursionError):
-            return None
-        certified = {}
-        for publication_id, values in entries.items():
-            values.sort(key=lambda pair: (pair[1], pair[0]))
-            index = {"version": SEEK_VERSION, "publication_id": publication_id,
-                     "entries": [{"request_id": identity, "date": date}
-                                 for identity, date in values]}
-            certified[publication_id] = (
-                values if len(values) <= self.policy.record_limit
-                and len(canonical(index)) <= SEEK_BYTES else None)
-        return certified
+    def _seek_preflight(self, publication_id: str, entries: list) -> dict:
+        prospective = sorted(entries, key=lambda pair: (pair[1], pair[0]))
+        index = {"version": SEEK_VERSION, "publication_id": publication_id,
+                 "entries": [{"request_id": value, "date": date}
+                             for value, date in prospective]}
+        if len(prospective) > self.policy.record_limit:
+            raise Denied("CI request seek proof exceeds record limit")
+        if len(canonical(index)) > SEEK_BYTES:
+            raise LimitExceeded("CI request seek proof exceeds its byte bound")
+        return index
 
     def _seek_update(self, identity: str, marker: dict) -> None:
-        """Update one publication's index inside the dispatch lock."""
+        """Grow one publication's writer-owned proof inside the dispatch lock.
+
+        The proof must already exist and be valid; a missing or invalid proof
+        fails closed without spending a run. Over-budget growth is refused
+        before any byte is written, so no partial proof is left behind.
+        """
         row = _unresolved_summary(marker, identity)
         if row is None:
             raise Denied("Invalid CI dispatch marker")
         publication = row["publication_id"]
-        entries, invalid = self._seek_read(publication)
-        if invalid:
-            self._seek_retire_locked(publication)
-            entries = None
-        if entries is None:
-            if not self._seek_certifiable(publication):
-                return
-            entries = []
+        entries = self.require_proof(publication)
         if any(value == identity for value, _ in entries):
             if (identity, row["date"]) not in entries:
                 raise Denied("Conflicting CI request seek entry")
             return
-        entries = sorted([*entries, (identity, row["date"])],
-                         key=lambda pair: (pair[1], pair[0]))
-        index = {"version": SEEK_VERSION, "publication_id": publication,
-                 "entries": [{"request_id": value, "date": date} for value, date in entries]}
-        if len(entries) > self.policy.record_limit or len(canonical(index)) > SEEK_BYTES:
-            # The index cannot describe this ledger within the read budget;
-            # retire it rather than leave an incomplete index behind.
-            self._seek_retire_locked(publication)
-            return
+        index = self._seek_preflight(publication, [*entries, (identity, row["date"])])
         mkdir(self.root / SEEK_DIR)
         write_json(self._seek_path(publication), index)
 
-    def _establish_empty_locked(self, publication_id: str) -> bool:
-        """Create an empty seek proof; the caller MUST hold ``lock(self.lock)``.
-
-        The publication writer keeps that lock from before its receipt is
-        committed through this call, so a dispatch cannot commit a marker in
-        the window between receipt visibility and proof creation. Create-only
-        and idempotent: a proof that already grew entries is never touched.
-        """
+    def _establish_empty_locked(self, publication_id: str) -> None:
+        """Durably create the proof before exposing the receipt; never reset it."""
         if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
-            return False
-        if self._seek_path(publication_id).exists():
-            return True
+            raise Denied("Invalid publication ID")
+        entries, invalid = self._seek_read(publication_id)
+        if invalid:
+            raise Denied("Invalid CI request seek index")
+        if entries is not None:
+            return
         mkdir(self.root / SEEK_DIR)
         write_json(self._seek_path(publication_id), {
             "version": SEEK_VERSION, "publication_id": publication_id, "entries": []},
             exclusive=True)
-        return True
-
-    def establish_empty_at_creation(self, publication_id: str) -> bool:
-        """Create a durable empty seek index for a brand-new publication.
-
-        The publication writer holds the CI writer lock from before the
-        receipt is committed through this call, so a dispatch cannot commit a
-        marker before the empty proof exists. A request that sees the receipt
-        waits for that lock and then grows the proof rather than hiding behind
-        it. Direct callers take the same lock. Emptiness needs no ledger scan
-        and no global activity token here, and unrelated request writes cannot
-        revoke it. Create-only and idempotent: an existing index is never
-        touched, so a dispatch that has already grown it cannot lose its
-        entries. A failed creation never hides the receipt; readers certify a
-        missing proof and fall back to the bounded shared scan. Publications
-        without an index keep that conservative lookup path.
-        """
-        with lock(self.lock):
-            return self._establish_empty_locked(publication_id)
-
-    def establish_publication_empty(self, publication_id: str) -> list | None:
-        """Serve a publication's durable seek index, creating it if certifiable.
-
-        Return existing entries or certify an empty index under the writer
-        lock. Uncertain proofs return ``None`` for the shared scan.
-        """
-        if not isinstance(publication_id, str) or not _HEX64.fullmatch(publication_id):
-            return None
-        with lock(self.lock):
-            entries, invalid = self._seek_read(publication_id)
-            if invalid:
-                return None
-            if entries is not None:
-                return entries
-            if not self._seek_certifiable(publication_id):
-                return None
-            mkdir(self.root / SEEK_DIR)
-            write_json(self._seek_path(publication_id), {
-                "version": SEEK_VERSION, "publication_id": publication_id, "entries": []})
-            return []
-
-    def establish_publications(self, publication_ids) -> dict:
-        """Batch positive and empty seek-index checks under one writer lock.
-
-        Existing indexes are reused. Missing candidates receive a complete
-        positive index or an empty proof only after one bounded marker scan;
-        uncertain or over-budget candidates remain ``None`` for the shared
-        conservative reader.
-        """
-        try:
-            requested = tuple(dict.fromkeys(publication_ids))
-        except TypeError:
-            return {}
-        result = {publication_id: None for publication_id in requested}
-        valid = [publication_id for publication_id in requested
-                 if isinstance(publication_id, str) and _HEX64.fullmatch(publication_id)]
-        if not valid:
-            return result
-        with lock(self.lock):
-            missing = []
-            for publication_id in valid:
-                try:
-                    entries, invalid = self._seek_read(publication_id)
-                except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
-                    continue
-                if invalid:
-                    continue
-                if entries is not None:
-                    result[publication_id] = entries
-                else:
-                    missing.append(publication_id)
-            if not missing:
-                return result
-            certified = self._seek_index_entries_many(missing)
-            if certified is None:
-                return result
-            try:
-                mkdir(self.root / SEEK_DIR)
-            except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
-                return result
-            for publication_id, entries in sorted(certified.items()):
-                if entries is None:
-                    continue
-                index = {"version": SEEK_VERSION, "publication_id": publication_id,
-                         "entries": [{"request_id": identity, "date": date}
-                                     for identity, date in entries]}
-                try:
-                    write_json(self._seek_path(publication_id), index, exclusive=True)
-                except (OSError, Denied, LimitExceeded, ValueError, TypeError, MizuError):
-                    continue
-                result[publication_id] = entries
-        return result
+        sync_dir(self.root)
+        sync_dir(self.root.parent)
 
     def _indexed_rows(self, publication_id: str, entries: list, *, sha=None) -> tuple[list, bool]:
         """Revalidate indexed markers and outcomes; exact SHA reads are newest first."""
@@ -910,9 +761,9 @@ class CiRequests:
     def activity(self) -> str:
         """Cheap local identity, not proof the ledger was read or is quiet.
 
-        A ledger seeded by a receipt's empty seek index has no activity token
-        until the first request; like legacy records, it uses the absent-token
-        generation. The directory identity still changes on every request write.
+        A ledger with only receipt-owned empty proofs has no activity token
+        until the first request; it uses the absent-token generation. The
+        directory identity still changes on every request write.
         """
         try:
             info = self.root.lstat()
@@ -1005,35 +856,24 @@ class CiRequests:
                 "scan_stopped": scan_stopped}
 
     def matching_many(self, queries) -> dict:
-        """Validated request identities for several publication windows in one scan.
+        """Validated request identities for several publication windows.
 
         Schema: ``queries`` maps opaque keys to ``(publication_ids, not_before)``
         pairs; the result maps the same keys to
         ``{"items": [request_id, ...], "incomplete": bool}`` pages, newest first.
         Each page holds the identities of requests whose ``publication_id`` is
         in that query's set and whose dispatch day is on or after its UTC
-        ``not_before`` date. Bounds: a publication with a validated seek index
-        is read only through that index and its own markers/outcomes; only
-        publications without an index share one newest-first scan of the
-        validated rows that stops at the earliest window across all queries.
-        The shared reader's configured name and candidate limits apply before
-        date filtering, so a candidate cap reached before that window makes
-        only pages naming a scanned publication incomplete instead of proving
-        absence. Missing indexes in a query batch are rechecked together under
-        the writer lock; one complete bounded marker pass builds positive
-        indexes and certifies empty indexes for the missing candidates. The
-        shared scan remains only for missing candidates whose evidence is
-        uncertain or over budget. This avoids repeated full marker scans while preserving
-        scan-free creation-time empty proofs. A query naming both indexed and
-        unindexed publications receives the indexed items plus the conservative
-        shared result.
+        ``not_before`` date. Bounds: every publication is read only through
+        its own writer-owned seek proof and that proof's markers/outcomes
+        (at most ``policy.record_limit`` entries); the configured read limits
+        bound what each proof may describe, while the ``SEEK_BYTES`` format
+        bound caps the proof artifact itself. A missing or invalid proof
+        fails closed with ``incomplete`` true and no inferred absence; there
+        is no shared scan and no index creation or repair on this path.
         Trust: locally recorded evidence; a dispatch that cannot be validated
-        is not an identity and is not returned. Index entries are observed under
-        the writer lock and revalidated against their own markers and outcomes.
-        An unestablished index falls back to the shared scan, while a malformed, stale or
-        ambiguous index or candidate makes only pages naming that publication
-        incomplete; a stopped shared scan makes only pages naming a scanned
-        publication incomplete. Invalid dates or filters raise ``Denied``.
+        is not an identity and is not returned. A malformed, stale or
+        ambiguous proof or candidate makes only pages naming that publication
+        incomplete. Invalid dates or filters raise ``Denied``.
         """
         prepared = {}
         for key, query in queries.items():
@@ -1058,81 +898,28 @@ class CiRequests:
             prepared[key] = (wanted, cutoff.isoformat())
         if not prepared:
             return {}
-        earliest = min(cutoff for _, cutoff in prepared.values())
-        publications = frozenset(publication_id for wanted, _ in prepared.values()
-                                  for publication_id in wanted)
-        indexed, invalid_publications, legacy, missing = {}, set(), set(), set()
-        for publication_id in publications:
-            entries, invalid = self._seek_read(publication_id)
-            if invalid:
-                invalid_publications.add(publication_id)
-            elif entries is not None:
-                indexed[publication_id] = entries
-            elif _HEX64.fullmatch(publication_id):
-                missing.add(publication_id)
-            else:
-                legacy.add(publication_id)
-        if missing:
-            established = {}
-            try:
-                established = self.establish_publications(missing)
-            except ObsoleteCiRecord:
-                raise
-            except (OSError, LimitExceeded, ValueError, TypeError, MizuError):
-                established = {}
-            if not isinstance(established, dict):
-                established = {}
-            for publication_id in missing:
-                entries = established.get(publication_id)
-                if entries is None:
-                    legacy.add(publication_id)
-                else:
-                    indexed[publication_id] = entries
-        indexed_rows: list = []
-        for publication_id, entries in indexed.items():
-            found, invalid = self._indexed_rows(publication_id, entries)
-            indexed_rows.extend(found)
-            if invalid:
-                invalid_publications.add(publication_id)
-        shared_rows: list = []
-        shared_stopped = False
-        if legacy:
-            dropped: list = []
-            try:
-                rows, stopped = self._rows(dropped=dropped)
-                shared_stopped = bool(stopped or dropped)
-                shared_rows = [row for row in rows if row["publication_id"] in legacy]
-            except ObsoleteCiRecord:
-                raise
-            except Exception:
-                shared_rows = []
-                shared_stopped = True
-        combined = indexed_rows + shared_rows
-        combined.sort(key=lambda row: (row["date"], row["request_id"]))
-        return self._pages(combined, prepared, earliest, invalid_publications,
-                           shared_stopped, publications, legacy)
-
-    @staticmethod
-    def _pages(rows, prepared, earliest, invalid_publications, stopped=False,
-               served_publications=frozenset(), scanned_publications=None):
-        items = {key: [] for key in prepared}
-        for row in reversed(rows):
-            if row["date"] < earliest:
-                break
-            for key, (wanted, cutoff) in prepared.items():
-                if row["date"] >= cutoff and row["publication_id"] in wanted:
-                    items[key].append(row["request_id"])
-
-        def _incomplete(wanted) -> bool:
-            if wanted & invalid_publications:
-                return True
-            uncertain = (served_publications if scanned_publications is None
-                         else served_publications & scanned_publications)
-            return bool(stopped and (wanted & uncertain))
-
-        return {key: {"items": page,
-                      "incomplete": _incomplete(prepared[key][0])}
-                for key, page in items.items()}
+        # Read each proof once, then merge only the publications each page
+        # requested (retention asks for many disjoint singleton pages).
+        indexed = {}
+        for wanted, _ in prepared.values():
+            for publication in wanted:
+                if publication in indexed:
+                    continue
+                try:
+                    entries = self.require_proof(publication)
+                    indexed[publication] = self._indexed_rows(publication, entries)
+                except ObsoleteCiRecord:
+                    raise
+                except (Denied, LimitExceeded, OSError, ValueError):
+                    indexed[publication] = ([], True)
+        pages = {}
+        for key, (wanted, cutoff) in prepared.items():
+            matches = sorted(((row["date"], row["request_id"])
+                              for publication in wanted for row in indexed[publication][0]
+                              if row["date"] >= cutoff), reverse=True)
+            pages[key] = {"items": [identity for _, identity in matches],
+                          "incomplete": any(indexed[pub][1] for pub in wanted)}
+        return pages
 
     def matching(self, publication_ids, *, not_before: dt.date) -> dict:
         """Validated request identities for exact publication IDs, newest first.
@@ -1140,21 +927,17 @@ class CiRequests:
         Schema: ``{"items": [request_id, ...], "incomplete": bool}``. Items are
         the identities of requests whose ``publication_id`` is in
         ``publication_ids`` and whose dispatch day is on or after the UTC
-        ``not_before`` date. Validly indexed publications are served from
-        their own seek index; publications without an index use the validated
-        shared rows. Bounds: the shared reader's configured name and candidate
-        limits apply before date filtering to scanned publications; if they
-        end the scan before the window, only pages naming a scanned
-        publication are incomplete rather than evidence of absence. A
-        publication whose ledger is locally certified empty may get a durable
-        empty seek index under the writer lock; a failed certification or write
-        leaves the read answer on the conservative scan. No new policy is
-        added, and ``daily()`` keeps its own page and order.
+        ``not_before`` date. Every publication is served only from its own
+        writer-owned seek proof; a missing or invalid proof returns no items
+        with ``incomplete`` true. There is no shared scan and no index
+        creation or repair on this path. Bounds: each proof holds at most
+        ``policy.record_limit`` entries within the ``SEEK_BYTES`` format
+        bound.
         Trust: locally recorded evidence; a dispatch that cannot be validated
-        is not an identity and is not returned. Failure: unreadable evidence,
-        an unreadable dispatch marker, or a stopped scan returns no items with
-        ``incomplete`` true, because any of them could hide a match; invalid
-        arguments raise ``Denied``.
+        is not an identity and is not returned. Failure: unreadable evidence
+        or an unreadable dispatch marker returns no items with ``incomplete``
+        true, because either could hide a match; invalid arguments raise
+        ``Denied``.
         """
         return self.matching_many({_MATCHING_KEY: (publication_ids, not_before)})[_MATCHING_KEY]
 
@@ -1221,11 +1004,7 @@ class CiRequests:
             entries, invalid = self._seek_read(publication_id)
         except Exception:
             return [], True
-        if invalid:
-            return [], True
-        if entries is None:
-            # No durable index: proving absence would need the unbounded
-            # shared scan, so report unknown and never establish here.
+        if invalid or entries is None:
             return [], True
         rows, invalid = self._indexed_rows(publication_id, entries, sha=sha)
         return rows, journal_uncertain or invalid
@@ -1266,13 +1045,11 @@ class CiRequests:
                         pass  # Count as an unknown name; strict scans reject it.
                 yield name
 
-    def _rows(self, *, strict=False, dropped=None) -> tuple[list, bool]:
+    def _rows(self, *, strict=False) -> tuple[list, bool]:
         """Bound name retention and validation; strict consumers cannot skip ambiguity.
 
         Non-strict reads enumerate the directory to choose a stable lexical
         prefix, but retain at most the configured name limit plus one sentinel.
-        A caller that must fail closed can pass ``dropped``; identities of
-        records whose dispatch marker cannot be read are appended to it.
         """
         maximum = self.policy.name_processing_limit
         try:
@@ -1324,13 +1101,6 @@ class CiRequests:
             if marker_row is None:
                 if strict:
                     return [], True
-                # Without a valid dispatch marker there is no evidence that a
-                # CI run may have been spent, and no instant to date the
-                # request by, so the request is not listed at all. A caller
-                # answering an exact-head question must still know that an
-                # attempt may exist here.
-                if dropped is not None:
-                    dropped.append(identity)
                 continue
             # A damaged or missing outcome cannot hide a potentially spent run.
             row = _validated_outcome(record, marker, marker_row) if record is not None else None

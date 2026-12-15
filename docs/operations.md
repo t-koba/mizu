@@ -516,10 +516,14 @@ whole set; each current key uses `[workflow]`.
   `sha`, the receipt’s `branch` and the original `checks` list. Recover
   missing fields only from verified wait evidence; never guess checks.
 * Remove superseded batch records, timeout records and sidecars from the
-  live tree. Rebuild affected `seek/<publication_id>.json` indexes from all
-  singleton markers (version 1, `publication_id`, `entries` of `request_id`
-  and UTC dispatch `date`, ordered by date then ID), or remove those derived
-  indexes for bounded re-establishment. Invalidate cached quiet observations
+  live tree. For each retained receipt, rebuild its `seek/<publication_id>.json`
+  proof externally from all of its singleton markers (version 1,
+  `publication_id`, `entries` of `request_id` and UTC dispatch `date`,
+  ordered by date then ID) within its `record_limit` and 64 KiB format bound;
+  the old tree's lazy-certified or missing proofs are not converted in place.
+  A proof that cannot be rebuilt exactly is left absent to fail closed: reads
+  never rebuild it and retention never deletes its receipt. There is no
+  automatic migration. Invalidate cached quiet observations
   by refreshing `evidence/ci-request-activity.json` with a fresh 32-character
   lowercase hex token. Never fabricate or delete a pending reservation to
   clear a block. If identities, bindings, reservations or outcomes conflict

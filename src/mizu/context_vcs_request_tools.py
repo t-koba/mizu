@@ -88,6 +88,8 @@ class ContextVcsRequestToolsMixin:
             if owner != batch:
                 requests.require_unused_batch_key(owner)
             pending = [call for call in calls if records[call["request_id"]] is None]
+            if not markers.keys() <= requests.indexed_dispatches(publication).keys():
+                raise Denied("CI request seek proof omits a recorded workflow")
             response = (_vcs.reconcile_runs_via(self.config.vcs, publication, sha, pending,
                                                 cancel=self.tools_cancelled) if pending else [])
         else:

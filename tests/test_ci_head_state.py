@@ -53,24 +53,6 @@ class CiHeadStateTests(Fixture):
                 code_digest=code_digest, approval="approval", source_commit=SOURCE,
                 projection=public_source_identity({}))
 
-    def make_legacy_head(self, receipt):
-        """Model a publication written before creation-time emptiness certification.
-
-        Its empty seek index is removed so matching_many falls through to the
-        conservative shared scan, which is what these fail-closed tests target.
-        """
-        path = CiRequests(self.project.root)._seek_path(receipt["publication_id"])
-        self.assertTrue(path.exists())
-        path.unlink()
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
-        try:
-            path.parent.parent.rmdir()
-        except OSError:
-            pass
-
     def request(self, sha, receipt, *, dispatched_at="2026-10-20T00:00:00+00:00"):
         identity = request_id(receipt["publication_id"], sha, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, {
@@ -183,11 +165,6 @@ class CiHeadStateTests(Fixture):
         self.inject_ref(OLDER)
         self.assertEqual(self.facts(), [driver._row("main", OLDER)])
 
-    def test_request_from_an_unreceipted_publication_is_not_attributed(self):
-        self.receipt(SHA)
-        self.request(SHA, {"publication_id": "f" * 64})
-        self.assertEqual(self.facts(), [driver._row("main", SHA)])
-
     def test_reviewer_repro_a_older_release_head_does_not_inherit_main_request(self):
         self.receipt(OLDER, branch="release", code_digest="1" * 64)
         self.receipt(LATER, branch="release", code_digest="2" * 64)
@@ -243,29 +220,6 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(rows["release"], driver._row(
             "release", SHA, requests=[release_request]))
 
-    def test_two_legacy_publications_share_one_bounded_index_build(self):
-        main_receipt = self.receipt(SHA, branch="main", code_digest="1" * 64)
-        release_receipt = self.receipt(SHA, branch="release", code_digest="2" * 64)
-        main_request = self.request(SHA, main_receipt)
-        release_request = self.request(SHA, release_receipt)
-        ledger = self.project.root / "evidence" / "ci-requests"
-        seek_dir = ledger / "seek"
-        if seek_dir.is_dir():
-            for path in seek_dir.glob("*.json"):
-                path.unlink()
-        real_index = CiRequests._seek_index_entries_many
-        with patch.object(CiRequests, "_rows", autospec=True,
-                          side_effect=AssertionError("conservative request scan used")), \
-                patch.object(CiRequests, "_seek_index_entries_many", autospec=True,
-                             side_effect=lambda store, ids: real_index(store, ids)) as build:
-            rows = {row["subject"]: row for row in self.facts(self.two_branches())}
-        self.assertEqual(build.call_count, 1)
-        self.assertEqual(set(build.call_args.args[1]), {
-            main_receipt["publication_id"], release_receipt["publication_id"]})
-        self.assertEqual(rows["main"], driver._row("main", SHA, requests=[main_request]))
-        self.assertEqual(rows["release"], driver._row(
-            "release", SHA, requests=[release_request]))
-
     def test_one_bounded_row_per_configured_branch_sorted(self):
         self.receipt(SHA)
         self.receipt(OLDER, branch="release")
@@ -296,7 +250,6 @@ class CiHeadStateTests(Fixture):
 
     def test_unreadable_or_truncated_evidence_is_incomplete_not_success(self):
         head = self.receipt(SHA)
-        self.make_legacy_head(head)
         write_json(self.project.root / "vcs-poll.json", "[")
         row = self.facts()[0]
         self.assertEqual(row["revision"], SHA)
@@ -304,8 +257,6 @@ class CiHeadStateTests(Fixture):
         self.assertTrue(row["may_be_incomplete"])
 
         self.cache()
-        with patch("mizu.ci_requests.CiRequests._rows", return_value=([], True)):
-            self.assertTrue(self.facts()[0]["may_be_incomplete"])
         self.inject_ref(SHA)
         with patch("mizu.head_state_observation.read_ref", side_effect=OSError("unreadable")):
             self.assertTrue(self.facts()[0]["may_be_incomplete"])
@@ -316,9 +267,11 @@ class CiHeadStateTests(Fixture):
             self.assertTrue(self.facts()[0]["may_be_incomplete"])
 
     def test_large_history_reports_the_new_head_without_incompleteness(self):
-        older = [self.receipt(OLDER, code_digest=f"{index:064x}") for index in range(101)]
-        for receipt in older:
+        older = []
+        for index in range(101):
+            receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
             self.request(OLDER, receipt)
+            older.append(receipt)
         head = self.receipt(SHA)
         row = self.facts()[0]
         self.assertEqual(row, driver._row("main", SHA))
@@ -332,9 +285,11 @@ class CiHeadStateTests(Fixture):
 
     def test_long_history_before_the_head_window_still_reports_the_head_request(self):
         self.base_time = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
-        older = [self.receipt(OLDER, code_digest=f"{index:064x}") for index in range(101)]
-        for receipt in older:
+        older = []
+        for index in range(101):
+            receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
             self.request(OLDER, receipt, dispatched_at="2026-09-02T00:00:00+00:00")
+            older.append(receipt)
         self.base_time = dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)
         head = self.receipt(SHA)
         identity = self.request(SHA, head, dispatched_at="2026-10-02T00:00:00+00:00")
@@ -345,9 +300,11 @@ class CiHeadStateTests(Fixture):
 
     def test_fresh_head_with_long_history_passes_exact_instant_and_skips_scan(self):
         self.base_time = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
-        older = [self.receipt(OLDER, code_digest=f"{index:064x}") for index in range(101)]
-        for receipt in older:
+        older = []
+        for index in range(101):
+            receipt = self.receipt(OLDER, code_digest=f"{index:064x}")
             self.request(OLDER, receipt, dispatched_at="2026-09-02T00:00:00+00:00")
+            older.append(receipt)
         self.base_time = dt.datetime(2036, 10, 1, tzinfo=dt.timezone.utc)
         head = self.receipt(SHA)
         recorded = dt.datetime.fromisoformat(head["recorded_at"])
@@ -366,13 +323,15 @@ class CiHeadStateTests(Fixture):
         self.assertIsInstance(observed["query"][1], dt.datetime)
         self.assertEqual(observed["query"][1], recorded)
 
-    def test_stopped_or_unreadable_head_request_scan_is_incomplete(self):
-        self.make_legacy_head(self.receipt(SHA))
-        with patch("mizu.ci_requests.CiRequests._rows", return_value=([], True)):
-            row = self.facts()[0]
-        self.assertTrue(row["no_evidence"])
-        self.assertTrue(row["may_be_incomplete"])
-        with patch("mizu.ci_requests.CiRequests._rows", side_effect=OSError("unreadable")):
+    def test_unreceipted_request_is_not_attributed_and_missing_proof_is_incomplete(self):
+        head = self.receipt(SHA)
+        other = self.receipt(SHA, branch="release", code_digest="1" * 64)
+        self.request(SHA, other)
+        store = Publication._receipt_store_for_id(self.project.root, other["publication_id"])
+        store.path("external").unlink()
+        with patch.object(CiRequests, "_rows", side_effect=AssertionError("shared scan")):
+            self.assertEqual(self.facts(), [driver._row("main", SHA)])
+            CiRequests(self.project.root)._seek_path(head["publication_id"]).unlink()
             row = self.facts()[0]
         self.assertTrue(row["no_evidence"])
         self.assertTrue(row["may_be_incomplete"])

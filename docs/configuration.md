@@ -2906,30 +2906,35 @@ prefix, so it does **not** bound directory-listing memory. `scan_stopped` flags
 omitted names or candidates; `total` counts validated dispatches, a lower bound
 when scanning stops.
 
-A brand-new publication gets a bounded per-publication seek index,
-`evidence/ci-requests/seek/<publication_id>.json`, at receipt-creation time:
-the publication writer holds the CI writer lock from before the receipt is
-committed through proof creation, so no dispatch can commit a marker in
-between. This empty proof needs no ledger scan or certification and is written
-even when the shared scan budget is exhausted. Later dispatches grow the same
-index under that lock. Without an index, dispatch must first certify the
-absence of dispatch markers for that publication and write the index.
+Every retained receipt owns a bounded writer-built seek proof,
+`evidence/ci-requests/seek/<publication_id>.json`, including empty ones: the
+publication writer creates the empty proof before the receipt is exposed,
+under the existing publication, key-index and CI writer locks, so no dispatch
+can commit a marker in between and no read ever certifies or rebuilds a
+proof. Before creation the writer durably records one JSON publication ID in
+`evidence/publication-keys/create-pending.json`. A failed write or the next
+new receipt after interruption checks only that ID. It removes an empty proof
+only if neither receipt nor reservation exists, never resets a grown proof,
+and clears the journal after cleanup or receipt commit. Invalid journal data
+or a sync failure stops the write. Later dispatches grow the same
+proof under that lock after preflighting the full batch within `record_limit`
+and 64 KiB; an over-budget batch is refused without partial proof, marker
+loss or adapter spend. A missing or invalid proof fails closed without
+spending a run.
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or
-removing them. Both layouts use `{"version": 1, "publication_id": "<64-hex>",
-"entries": [{"request_id": "<64-hex>", "date": "YYYY-MM-DD"}, ...]}` with
-unique request IDs sorted by UTC dispatch date then ID, bounded by
-`record_limit` and 64 KiB.
-
-Queries can rebuild missing indexes (including empty ones) from one bounded
-marker pass under the writer lock. Candidates that cannot be certified share
-one conservative scan. Indexed reads revalidate only their own markers and
-outcomes (publication, SHA, identity, date, attempt and spend flags), without
-listing unrelated files. A malformed, stale or
-ambiguous index or candidate marks only the affected publication's pages
-incomplete, and a stopped shared scan marks only pages naming a scanned
-publication incomplete, never a complete absence or an unvalidated identity.
+removing them. The current layout is `{"version": 1, "publication_id":
+"<64-hex>", "entries": [{"request_id": "<64-hex>", "date": "YYYY-MM-DD"},
+...]}` with unique request IDs sorted by UTC dispatch date then ID, bounded by
+the configured `record_limit` and the 64 KiB format bound (kept separate).
+Indexed reads revalidate only their own proof's markers and outcomes
+(publication, SHA, identity, date, attempt and spend flags), without listing
+unrelated files and without any shared scan or index creation or repair. A
+missing, malformed, stale or ambiguous proof or candidate marks only the
+affected publication's pages `incomplete`, never a complete absence or an
+unvalidated identity. Global day and cost listings and CI wait quiescence
+checks still use the bounded ledger, not publication filters.
 
 Every request write first rotates the durable activity token at
 `evidence/ci-request-activity.json` under the writer lock, before any dispatch,

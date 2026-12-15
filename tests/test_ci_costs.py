@@ -22,7 +22,7 @@ from mizu.ci_requests import CiRequests, request_id
 from mizu.config import CiRequestEvidence
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
-from mizu.fs import read_json
+from mizu.fs import lock, read_json
 from mizu.publication import Publication
 from mizu.runtime import Context
 
@@ -296,6 +296,9 @@ class CostReadTests(Fixture):
 
     def dispatch(self, workflows=("ci",), publication=None, resolved=True):
         pub = publication or self.receipt["publication_id"]
+        if publication is not None:
+            with lock(self.store.lock):
+                self.store._establish_empty_locked(pub)
         batch = request_id(pub, SHA, list(workflows))
         for workflow in workflows:
             identity = request_id(pub, SHA, [workflow])

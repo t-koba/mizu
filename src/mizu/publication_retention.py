@@ -141,7 +141,7 @@ def _ci_requests(project_root: Path, policy, publication_ids):
             page = pages.get(publication_id)
             if not isinstance(page, dict) or page.get("incomplete"):
                 raise Uncertain
-            if page.get("items"):
+            if page.get("items") or ci.pending_batch(publication_id) is not None:
                 referenced.add(publication_id)
         return referenced
     except UNCERTAIN as exc:
@@ -267,8 +267,12 @@ def _references(store, policy, candidates):
     digests = _snapshot_digests(snapshots, policy)
     pinned.update(candidate["id"] for candidate in candidates
                   if candidate["entry"]["code_digest"] in digests)
+    # The incoming receipt is already pinned and its proof is created only
+    # after discovery (before exposure under the same locks); a brand-new ID
+    # cannot have CI requests yet, so its missing proof must not pin others.
     pinned.update(_ci_requests(project_root, policy,
-                               [candidate["id"] for candidate in candidates]))
+                               [candidate["id"] for candidate in candidates
+                                if not candidate["incoming"]]))
 
     history_candidates = {candidate["id"] for candidate in candidates} - pinned
     if not history_candidates:

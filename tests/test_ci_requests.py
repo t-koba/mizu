@@ -118,6 +118,43 @@ class CiRequestTests(Fixture):
         store.mark_dispatch(identity, marker)
         return store, identity, marker
 
+    def test_missing_or_invalid_proof_blocks_dispatch_and_reconciliation(self):
+        store, identity, _ = self.pending_marker()
+        ctx = self.context(runs())
+        pub = self.receipt["publication_id"]
+        path = store._seek_path(pub)
+        path.unlink()
+        with patch.object(CiRequests, "_rows", side_effect=AssertionError("shared scan")), \
+                patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+            for damaged in (False, True):
+                if damaged:
+                    path.write_bytes(b"{}")
+                for workflow in ("lint", "ci"):
+                    with self.assertRaisesRegex(Denied, "CI request seek"):
+                        self.request(ctx, [workflow])
+                self.assertEqual(store.matching([pub], not_before=dt.date.min),
+                                 {"items": [], "incomplete": True})
+                self.assertEqual(store.exact_request_state(pub, SHA)["state"], "unknown")
+                self.assertIsNone(store.pending_batch(pub))
+                self.assertIsNone(store.outcome(identity))
+                self.assertEqual(path.exists(), damaged)
+
+    def test_batch_capacity_is_checked_before_reservation(self):
+        ctx = self.context(runs())
+        store = CiRequests(self.project.root)
+        pub = self.receipt["publication_id"]
+        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+            with patch.object(ctx, "config", dataclasses.replace(
+                    ctx.config, ci_requests=CiRequestEvidence(record_limit=1))):
+                with self.assertRaisesRegex(Denied, "record limit"):
+                    self.request(ctx, ["ci", "lint"])
+            with patch.object(ci_requests, "SEEK_BYTES", store._seek_path(pub).stat().st_size):
+                with self.assertRaisesRegex(LimitExceeded, "byte bound"):
+                    self.request(ctx, ["ci", "lint"])
+        self.assertEqual(store._seek_read(pub), ([], False))
+        self.assertIsNone(store.pending_batch(pub))
+        self.assertEqual(list(store.root.glob("*.dispatch.json")), [])
+
     def test_reconciliation_binds_runs_without_dispatch_and_replays(self):
         store, identity, marker = self.pending_marker()
         ctx = self.context({**runs(), "request_id": identity, "attempt": 1})
@@ -135,6 +172,9 @@ class CiRequestTests(Fixture):
             self.assertEqual(self.request(ctx), result)
             with self.assertRaisesRegex(Denied, "preceding"):
                 self.request(ctx, attempt=2)
+            store._seek_path(self.receipt["publication_id"]).unlink()
+            with self.assertRaisesRegex(Denied, "seek proof"):
+                self.request(ctx)
         invoke.assert_not_called()
 
     def test_reconciliation_unknown_malformed_or_lost_never_authorizes_dispatch(self):
@@ -708,6 +748,16 @@ class CiRequestTests(Fixture):
         entries, invalid = store._seek_read(publication)
         self.assertFalse(invalid)
         self.assertEqual({identity for identity, _ in entries}, {ci_id, lint_id})
+        # An interrupted reservation cannot replace a lost proof on replay.
+        proof = store._seek_path(publication)
+        saved = proof.read_bytes()
+        proof.unlink()
+        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+            with self.assertRaisesRegex(Denied, "Missing CI request seek proof"):
+                self.request(self.context({}), workflows=workflows)
+        self.assertEqual(read_json(journal_path), journal)
+        self.assertFalse(proof.exists())
+        proof.write_bytes(saved)
         # The exact batch repairs the marker and dispatches after commit.
         result = self.request(self.context({"runs": [ci_run, lint_run]}),
                               workflows=workflows)
@@ -1373,8 +1423,13 @@ class CiRequestTests(Fixture):
             {"request_id": first, "date": "2026-10-20"},
             {"request_id": second, "date": "2026-10-21"}])
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            self.assertEqual(store.matching([publication], not_before=dt.date(2026, 10, 20)),
-                             {"items": [second, first], "incomplete": False})
+            with patch.object(store, "_seek_read", wraps=store._seek_read) as read:
+                pages = store.matching_many({
+                    "both": ([publication], dt.date(2026, 10, 20)),
+                    "latest": ([publication], dt.datetime.fromisoformat("2026-10-20T23:30:00-01:00"))})
+            read.assert_called_once_with(publication)
+            self.assertEqual(pages, {"both": {"items": [second, first], "incomplete": False},
+                                     "latest": {"items": [second], "incomplete": False}})
 
     def test_seek_matching_at_default_cap_with_older_unrelated_markers(self):
         store = CiRequests(self.project.root, CiRequestEvidence())
@@ -1399,18 +1454,6 @@ class CiRequestTests(Fixture):
             pages = store.matching_many({"head": ([publication], dt.date(2026, 10, 1))})
         self.assertEqual(pages, {"head": {"items": [fresh], "incomplete": False}})
 
-    def make_legacy_publication(self, publication_id):
-        """Model a receipt written before creation-time certification existed."""
-        path = CiRequests(self.project.root)._seek_path(publication_id)
-        self.assertTrue(path.exists())
-        path.unlink()
-        # Leave no empty ledger behind either: a legacy publication predates
-        # both the index directory and its creation-time certification.
-        with contextlib.suppress(OSError):
-            path.parent.rmdir()
-        with contextlib.suppress(OSError):
-            path.parent.parent.rmdir()
-
     def write_activity(self):
         path = self.project.root / ACTIVITY
         mkdir(path.parent)
@@ -1423,64 +1466,6 @@ class CiRequestTests(Fixture):
                 self.project.root, branch="main", published_sha=SHA,
                 code_digest="1" * 64, approval="approval", source_commit="d" * 40,
                 projection=public_source_identity({}))
-
-    def unrelated_marker(self, store, sha, publication="f" * 64):
-        identity = request_id(publication, sha, ["ci"])
-        mkdir(store.root)
-        write_json(store.root / f"{identity}.dispatch.json", {
-            "request_id": identity, "publication_id": publication, "sha": sha,
-            "workflows": ["ci"], "dispatched_at": "2026-01-01T00:00:00+00:00",
-            "attempt": 1, "covered": []})
-        return identity
-
-    def test_fresh_publication_without_index_needs_no_shared_scan(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        receipt = self.fresh_receipt()
-        publication = receipt["publication_id"]
-        self.make_legacy_publication(publication)
-        for number in range(3):
-            self.unrelated_marker(store, f"{number:040x}")
-        # A controlled over-cap name list proves the shared reader would be
-        # stopped and capped here without fabricating 1000 real markers.
-        names = [f"{request_id('f' * 64, f'{number:040x}', ['ci'])}.dispatch.json"
-                 for number in range(1001)]
-
-        class Entry:
-            def __init__(self, name):
-                self.name = name
-
-            @staticmethod
-            def is_symlink():
-                return False
-
-            @staticmethod
-            def is_dir(*, follow_symlinks=True):
-                return False
-
-        class Scandir:
-            def __enter__(self):
-                return (Entry(name) for name in names)
-
-            @staticmethod
-            def __exit__(*args):
-                return False
-
-        with patch("mizu.ci_requests.os.scandir", return_value=Scandir()):
-            self.assertTrue(store._rows()[1])
-        instant = dt.datetime.fromisoformat(receipt["recorded_at"])
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")) as scan, \
-                patch.object(store, "_read", side_effect=AssertionError("dispatch read used")) as read:
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-        scan.assert_not_called()
-        read.assert_not_called()
-        # Date-based callers use midnight UTC; a non-UTC instant converts to it.
-        for window in (instant.date(), instant.astimezone(dt.timezone(dt.timedelta(hours=9)))):
-            with self.subTest(window=window), \
-                    patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-                self.assertEqual(store.matching([publication], not_before=window),
-                                 {"items": [], "incomplete": False})
 
     def test_first_dispatch_is_found_from_its_index_without_a_scan(self):
         store = CiRequests(self.project.root, CiRequestEvidence())
@@ -1497,340 +1482,6 @@ class CiRequestTests(Fixture):
             pages = store.matching_many({
                 "head": ([publication], dt.datetime.fromisoformat(receipt["recorded_at"]))})
         self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
-
-    def test_unrelated_dispatch_does_not_revoke_known_empty(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        mkdir(store.root)
-        publication = self.fresh_receipt()["publication_id"]
-        self.make_legacy_publication(publication)
-        instant = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-        self.assertTrue(store._seek_path(publication).exists())
-        self.assertEqual(store._seek_read(publication), ([], False))
-        # A valid dispatch for a different publication cannot revoke this
-        # publication's local proof, even though it rotates the global token.
-        other = "e" * 64
-        identity = request_id(other, SHA, ["ci"])
-        store.mark_dispatch(identity, {
-            "request_id": identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-
-    def test_established_empty_index_grows_on_first_dispatch(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        mkdir(store.root)
-        publication = self.fresh_receipt()["publication_id"]
-        self.make_legacy_publication(publication)
-        instant = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-        self.assertEqual(store._seek_read(publication), ([], False))
-        identity = request_id(publication, SHA, ["ci"])
-        store.mark_dispatch(identity, {
-            "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
-        self.assertEqual(store._seek_read(publication), ([(identity, "2026-06-02")], False))
-
-    def test_first_lookup_after_unrelated_dispatch_is_publication_local(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        receipt = self.fresh_receipt()
-        publication = receipt["publication_id"]
-        self.make_legacy_publication(publication)
-        instant = dt.datetime.fromisoformat(receipt["recorded_at"])
-        other = "f" * 64
-        other_identity = request_id(other, SHA, ["ci"])
-        store.mark_dispatch(other_identity, {
-            "request_id": other_identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertFalse(store._seek_path(publication).exists())
-        # An unrelated write cannot deny this publication its local proof.
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")) as scan, \
-                patch.object(store, "_read", side_effect=AssertionError("dispatch read used")) as read:
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-        scan.assert_not_called()
-        read.assert_not_called()
-        self.assertEqual(store._seek_read(publication), ([], False))
-
-    def test_first_lookup_indexes_a_positive_legacy_binding(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        publication = "f" * 64
-        identity = self.unrelated_marker(store, SHA, publication)
-        instant = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
-        self.assertFalse(store._seek_certifiable(publication))
-        with patch.object(store, "_rows",
-                          side_effect=AssertionError("shared marker scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
-        self.assertEqual(store._seek_read(publication), ([(identity, "2026-01-01")], False))
-
-    def test_stale_unlocked_seek_miss_cannot_hide_an_existing_index(self):
-        """A first miss before the lock must not serve a real entry as empty."""
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        publication = "f" * 64
-        identity = request_id(publication, SHA, ["ci"])
-        store.mark_dispatch(identity, {
-            "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-06-02T00:00:00+00:00", "attempt": 1, "covered": []})
-        real_seek_read = store._seek_read
-        calls = 0
-
-        def seek_read(publication_id):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                return None, False  # Stale observation taken before the lock.
-            return real_seek_read(publication_id)
-
-        window = dt.date(2026, 1, 1)
-        with patch.object(store, "_seek_read", side_effect=seek_read), \
-                patch.object(store, "_rows",
-                             side_effect=AssertionError("shared scan used")) as scan:
-            pages = store.matching_many({"head": ([publication], window)})
-        scan.assert_not_called()
-        self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
-
-    def test_established_empty_index_grows_after_unrelated_dispatch(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        mkdir(store.root)  # An empty ledger can be certified locally.
-        receipt = self.fresh_receipt()
-        publication = receipt["publication_id"]
-        self.make_legacy_publication(publication)
-        instant = dt.datetime.fromisoformat(receipt["recorded_at"])
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [], "incomplete": False}})
-        self.assertEqual(store._seek_read(publication), ([], False))
-        # An unrelated dispatch cannot revoke the established empty index.
-        other = "f" * 64
-        other_identity = request_id(other, SHA, ["ci"])
-        store.mark_dispatch(other_identity, {
-            "request_id": other_identity, "publication_id": other, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
-        identity = request_id(publication, SHA, ["ci"])
-        store.mark_dispatch(identity, {
-            "request_id": identity, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2036-10-23T00:00:00+00:00", "attempt": 1, "covered": []})
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            pages = store.matching_many({"head": ([publication], instant)})
-        self.assertEqual(pages, {"head": {"items": [identity], "incomplete": False}})
-        self.assertEqual(store._seek_read(publication), ([(identity, "2036-10-23")], False))
-
-    def test_matching_many_batches_legacy_marker_scans(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        mkdir(store.root)
-        publications = [f"{number:064x}" for number in range(1, 9)]
-        identities = {}
-        for publication in publications:
-            identity = request_id(publication, SHA, ["ci"])
-            identities[publication] = identity
-            write_json(store.root / f"{identity}.dispatch.json", {
-                "request_id": identity, "publication_id": publication, "sha": SHA,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
-
-        reads = []
-        real_safe_read = ci_requests.safe_read
-
-        def count_dispatch_reads(root, name, *args, **kwargs):
-            if name.endswith(".dispatch.json"):
-                reads.append(name)
-            return real_safe_read(root, name, *args, **kwargs)
-
-        with patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
-                patch.object(store, "_seek_certifiable", \
-                             side_effect=AssertionError("per-publication scan used")), \
-                patch.object(store, "_seek_index_entries_many", \
-                             wraps=store._seek_index_entries_many) as certify, \
-                patch.object(store, "_rows", \
-                             side_effect=AssertionError("shared marker scan used")):
-            pages = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
-
-        self.assertEqual(pages, {"all": {"items": sorted(identities.values(), reverse=True),
-                                           "incomplete": False}})
-        certify.assert_called_once()
-        # One complete marker pass builds the indexes; subsequent per-request
-        # reads revalidate only the indexed markers, not the shared ledger.
-        markers = [f"{identity}.dispatch.json" for identity in identities.values()]
-        self.assertCountEqual(reads, markers * 2)
-        for publication in publications:
-            self.assertEqual(store._seek_read(publication),
-                             ([(identities[publication], "2026-10-20")], False))
-
-        # Later calls reuse publication-local positive indexes; they do not
-        # replay the full ledger, only revalidating each exact marker.
-        reads.clear()
-        with patch.object(ci_requests, "safe_read", side_effect=count_dispatch_reads), \
-                patch.object(store, "_rows",
-                             side_effect=AssertionError("shared marker scan repeated")), \
-                patch.object(store, "_seek_index_entries_many",
-                             side_effect=AssertionError("index certification repeated")):
-            repeated = store.matching_many({"all": (publications, dt.date(2026, 10, 1))})
-        self.assertEqual(repeated, pages)
-        self.assertCountEqual(reads, markers)
-
-    def test_matching_many_keeps_empty_proofs_beside_referenced_legacy_rows(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        mkdir(store.root)
-        present, empty = "a" * 64, "b" * 64
-        identity = request_id(present, SHA, ["ci"])
-        write_json(store.root / f"{identity}.dispatch.json", {
-            "request_id": identity, "publication_id": present, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
-        window = dt.date(2026, 10, 1)
-
-        with patch.object(store, "_rows",
-                          side_effect=AssertionError("shared marker scan used")):
-            pages = store.matching_many({
-                "present": ([present], window), "empty": ([empty], window),
-                "both": ([present, empty], window)})
-
-        self.assertEqual(pages, {
-            "present": {"items": [identity], "incomplete": False},
-            "empty": {"items": [], "incomplete": False},
-            "both": {"items": [identity], "incomplete": False}})
-        self.assertEqual(store._seek_read(empty), ([], False))
-        self.assertEqual(store._seek_read(present), ([(identity, "2026-10-20")], False))
-
-    def test_batch_empty_certification_falls_back_for_unknown_ledger(self):
-        for case in ("malformed", "over_budget"):
-            with self.subTest(case=case):
-                policy = dataclasses.replace(
-                    self.config.ci_requests,
-                    name_processing_limit=2 if case == "over_budget" else 100)
-                store = CiRequests(self.project.root / case, policy)
-                mkdir(store.root)
-                publication = "f" * 64
-                if case == "malformed":
-                    identity = request_id("e" * 64, SHA, ["ci"])
-                    (store.root / f"{identity}.dispatch.json").write_bytes(b"not JSON")
-                else:
-                    for number in range(3):
-                        other = f"{number + 1:064x}"
-                        identity = request_id(other, SHA, ["ci"])
-                        write_json(store.root / f"{identity}.dispatch.json", {
-                            "request_id": identity, "publication_id": other, "sha": SHA,
-                            "workflows": ["ci"],
-                            "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
-
-                with patch.object(store, "_rows", return_value=([], True)) as scan:
-                    page = store.matching([publication], not_before=dt.date(2026, 10, 1))
-
-                scan.assert_called_once()
-                self.assertEqual(page, {"items": [], "incomplete": True})
-                self.assertFalse(store._seek_path(publication).exists())
-
-    def test_activity_boundary_uses_the_exact_instant_not_its_date(self):
-        """A fresh-looking token cannot replace a publication-local proof."""
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        publication = self.fresh_receipt()["publication_id"]
-        self.make_legacy_publication(publication)
-        instant = dt.datetime.fromisoformat("2036-10-22T12:00:00+00:00")
-        with patch.object(store, "establish_publications", return_value=None):
-            for window in (instant, instant + dt.timedelta(microseconds=1)):
-                with self.subTest(window=window), \
-                        patch.object(store, "_rows", return_value=([], True)) as scan:
-                    page = store.matching([publication], not_before=window)
-                scan.assert_called_once()
-                self.assertEqual(page, {"items": [], "incomplete": True})
-
-    def test_backdated_activity_token_cannot_hide_in_window_dispatch(self):
-        """A backdated token observation must not serve a real request as empty."""
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        publication = self.fresh_receipt()["publication_id"]
-        self.make_legacy_publication(publication)
-        token = self.project.root / ACTIVITY
-        day_ns = 86_400 * 1_000_000_000
-        # Coarse-tick/backward-jump case: mtime predates the window and ctime
-        # is only as old as the observation, so both look "fresh" to a query.
-        observed = token.stat().st_ctime_ns
-        os.utime(token, ns=(observed - 2 * day_ns, observed - 2 * day_ns))
-        ctime_ns = token.stat().st_ctime_ns
-        instant = dt.datetime.fromtimestamp(ctime_ns / 1_000_000_000,
-                                            dt.timezone.utc) + dt.timedelta(days=1)
-        marker = request_id(publication, SHA, ["ci"])
-        mkdir(store.root)
-        dispatched = instant.date() + dt.timedelta(days=1)
-        write_json(store.root / f"{marker}.dispatch.json", {
-            "request_id": marker, "publication_id": publication, "sha": SHA,
-            "workflows": ["ci"],
-            "dispatched_at": f"{dispatched.isoformat()}T00:00:00+00:00",
-            "attempt": 1, "covered": []})
-        with patch.object(store, "_rows",
-                          side_effect=AssertionError("shared marker scan used")):
-            page = store.matching([publication], not_before=instant)
-        self.assertIn(marker, page["items"])
-        self.assertEqual(store._seek_read(publication),
-                         ([(marker, dispatched.isoformat())], False))
-
-    def test_uncertain_publication_proof_stays_on_the_conservative_scan(self):
-        """A failed or unavailable local proof never certifies emptiness."""
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        publication = "f" * 64
-        marker = self.unrelated_marker(store, SHA, publication)
-        self.write_activity()
-        window = dt.date(2026, 1, 1)
-        for failure in (None, Denied("proof unavailable"), OSError("unreadable")):
-            with self.subTest(failure=failure):
-                proof = (patch.object(store, "establish_publications",
-                                      return_value=None) if failure is None else
-                         patch.object(store, "establish_publications",
-                                      side_effect=failure))
-                with proof, patch.object(store, "_rows", wraps=store._rows) as scan:
-                    page = store.matching([publication], not_before=window)
-                scan.assert_called_once()
-                self.assertIn(marker, page["items"])
-                self.assertFalse(page["incomplete"])
-
-    def test_activity_token_content_cannot_hide_a_marker(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        publication = "f" * 64
-        marker = self.unrelated_marker(store, SHA, publication)
-        window = dt.date(2026, 1, 1)
-        valid = json.dumps(uuid.uuid4().hex).encode("utf-8")
-        for case, content in (("valid", valid), ("not-json", b"not JSON"),
-                              ("wrong-hex", b'"' + b"z" * 32 + b'"'),
-                              ("integer", b"123"), ("null", b"null")):
-            with self.subTest(case=case):
-                self.write_activity().write_bytes(content)
-                with patch.object(store, "_rows",
-                                  side_effect=AssertionError("shared marker scan used")):
-                    page = store.matching([publication], not_before=window)
-                self.assertIn(marker, page["items"])
-
-    def test_known_empty_page_is_not_marked_incomplete_by_an_unrelated_scan(self):
-        store = CiRequests(self.project.root, CiRequestEvidence())
-        self.write_activity()
-        fresh = self.fresh_receipt()["publication_id"]
-        legacy = "not-a-publication-id"  # No index or freshness proof is possible.
-        window = dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc)
-        rows = [{"date": "2036-01-02", "request_id": "legacy-request",
-                 "publication_id": legacy}]
-        with patch.object(store, "_rows", return_value=(rows, True)) as scan:
-            pages = store.matching_many({
-                "fresh": ([fresh], window), "legacy": ([legacy], window),
-                "both": ([fresh, legacy], window)})
-        self.assertEqual(scan.call_count, 1)
-        self.assertEqual(pages["fresh"], {"items": [], "incomplete": False})
-        self.assertEqual(pages["legacy"], {"items": ["legacy-request"],
-                                           "incomplete": True})
-        self.assertEqual(pages["both"], {"items": ["legacy-request"],
-                                         "incomplete": True})
 
     def test_malformed_index_or_candidate_fails_closed(self):
         store = CiRequests(self.project.root, self.config.ci_requests)
@@ -1861,6 +1512,8 @@ class CiRequestTests(Fixture):
     def test_malformed_index_marks_only_affected_pages_incomplete(self):
         store = CiRequests(self.project.root, self.config.ci_requests)
         first, second = self.receipt["publication_id"], "f" * 64
+        with kernel_lock(store.lock):
+            store._establish_empty_locked(second)
         for publication, sha in ((first, SHA), (second, OTHER_SHA)):
             identity = request_id(publication, sha, ["ci"])
             store.mark_dispatch(identity, {
@@ -1874,48 +1527,13 @@ class CiRequestTests(Fixture):
         self.assertTrue(pages["both"]["incomplete"])
         self.assertFalse(pages["two"]["incomplete"])
 
-    def test_many_seek_indexes_do_not_crowd_legacy_marker(self):
-        policy = dataclasses.replace(self.config.ci_requests,
-                                     name_processing_limit=100, record_limit=100)
-        store = CiRequests(self.project.root, policy)
-        target = self.receipt["publication_id"]
-        self.make_legacy_publication(target)
-        legacy_identity = request_id(target, OTHER_SHA, ["ci"])
-        mkdir(store.root)
-        write_json(store.root / f"{legacy_identity}.dispatch.json", {
-            "request_id": legacy_identity, "publication_id": target,
-            "sha": OTHER_SHA, "workflows": ["ci"],
-            "dispatched_at": "2026-09-01T00:00:00+00:00", "attempt": 1, "covered": []})
-        for number in range(20):
-            other = f"{number:064x}"
-            if other == target:
-                continue
-            identity = request_id(other, SHA, ["ci"])
-            store.mark_dispatch(identity, {
-                "request_id": identity, "publication_id": other, "sha": SHA,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertTrue((store.root / ci_requests.SEEK_DIR).is_dir())
-        self.assertEqual(store._seek_path(target).parent.name, ci_requests.SEEK_DIR)
-        ledger_names = sorted(path.name for path in store.root.iterdir())
-        self.assertIn(ci_requests.SEEK_DIR, ledger_names)
-        self.assertFalse(any(name.startswith("seek-") for name in ledger_names))
-        self.assertFalse(store._seek_certifiable(target))
-        fresh = request_id(target, SHA, ["ci"])
-        store.mark_dispatch(fresh, {
-            "request_id": fresh, "publication_id": target, "sha": SHA,
-            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertFalse(store._seek_path(target).exists())
-        found = store.matching([target], not_before=dt.date(2026, 9, 1))
-        self.assertIn(legacy_identity, found["items"])
-        self.assertIn(fresh, found["items"])
-        rows, _ = store._rows(strict=True)
-        self.assertIn(legacy_identity, {row["request_id"] for row in rows})
-
     def test_malformed_index_does_not_force_indexed_pages_onto_capped_scan(self):
         policy = dataclasses.replace(self.config.ci_requests,
                                      name_processing_limit=100, record_limit=5)
         store = CiRequests(self.project.root, policy)
         good, bad, legacy_pub = self.receipt["publication_id"], "f" * 64, "e" * 64
+        with kernel_lock(store.lock):
+            store._establish_empty_locked(bad)
         good_identity = request_id(good, SHA, ["ci"])
         store.mark_dispatch(good_identity, {
             "request_id": good_identity, "publication_id": good, "sha": SHA,
@@ -1945,29 +1563,6 @@ class CiRequestTests(Fixture):
         self.assertIn(good_identity, pages["mixed"]["items"])
         self.assertTrue(pages["mixed"]["incomplete"])
 
-    def test_legacy_publication_without_index_stays_on_the_conservative_scan(self):
-        policy = dataclasses.replace(self.config.ci_requests, record_limit=1)
-        store = CiRequests(self.project.root, policy)
-        publication = self.receipt["publication_id"]
-        self.make_legacy_publication(publication)
-        mkdir(store.root)
-        for sha in (SHA, OTHER_SHA):
-            identity = request_id(publication, sha, ["ci"])
-            write_json(store.root / f"{identity}.dispatch.json", {
-                "request_id": identity, "publication_id": publication, "sha": sha,
-                "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertFalse(store._seek_path(publication).exists())
-        with patch.object(store, "_rows", wraps=store._rows) as scan:
-            found = store.matching([publication], not_before=dt.date(2026, 10, 1))
-        self.assertEqual(scan.call_count, 1)
-        self.assertEqual(set(scan.call_args.kwargs), {"dropped"})
-        self.assertTrue(found["incomplete"])
-        third = request_id(publication, "c" * 40, ["ci"])
-        store.mark_dispatch(third, {
-            "request_id": third, "publication_id": publication, "sha": "c" * 40,
-            "workflows": ["ci"], "dispatched_at": "2026-10-21T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertFalse(store._seek_path(publication).exists())
-
     def test_quiet_certification_accepts_a_never_created_ledger(self):
         store = CiRequests(self.project.root / "never-dispatched", self.config.ci_requests)
         self.assertFalse(store.root.exists())
@@ -1984,9 +1579,11 @@ class CiRequestTests(Fixture):
             store.quiet_activity()
         with self.assertRaises(Denied):
             store.daily()
-        with self.assertRaises(Denied):
-            store.matching([fresh], not_before=dt.date(2026, 10, 1))
-        with self.assertRaises(Denied):
+        # A missing proof fails closed without a shared scan: no items and
+        # incomplete, never an inferred absence.
+        self.assertEqual(store.matching([fresh], not_before=dt.date(2026, 10, 1)),
+                         {"items": [], "incomplete": True})
+        with self.assertRaisesRegex(Denied, "Missing CI request seek proof"):
             store.mark_dispatch(key, dict(marker, publication_id=fresh, request_id=key))
         self.assertTrue(flat.exists())
         self.assertFalse(store._seek_path(fresh).exists())
@@ -2097,91 +1694,6 @@ class CiRequestTests(Fixture):
                 store.mark_dispatch(second, marker)
         self.assertIsNone(store.dispatched(second))
         self.assertEqual(read_json(store._seek_path(publication)), index)
-
-    def test_matching_scans_newest_first_and_stops_at_the_window(self):
-        store = CiRequests(self.project.root)
-        publication_id = self.receipt["publication_id"]
-        self.make_legacy_publication(publication_id)
-        other = "f" * 64
-        rows = [
-            {"date": "2026-09-30", "request_id": "older-match", "publication_id": publication_id},
-            {"date": "2026-10-01", "request_id": "window-match", "publication_id": publication_id},
-            {"date": "2026-10-02", "request_id": "newer-match", "publication_id": publication_id},
-            {"date": "2026-10-03", "request_id": "newer-other", "publication_id": other},
-        ]
-        with patch.object(store, "_rows", return_value=(rows, False)):
-            found = store.matching([publication_id], not_before=dt.date(2026, 10, 1))
-        self.assertEqual(found, {"items": ["newer-match", "window-match"],
-                                 "incomplete": False})
-
-    def test_matching_many_filters_distinct_windows_in_one_scan(self):
-        store = CiRequests(self.project.root)
-        publication_id = self.receipt["publication_id"]
-        self.make_legacy_publication(publication_id)
-        other = "f" * 64
-        rows = [
-            {"date": "2026-09-30", "request_id": "older-match", "publication_id": publication_id},
-            {"date": "2026-10-01", "request_id": "window-match", "publication_id": publication_id},
-            {"date": "2026-10-02", "request_id": "other-match", "publication_id": other},
-            {"date": "2026-10-03", "request_id": "newer-other", "publication_id": other},
-        ]
-        queries = {"head": ([publication_id], dt.date(2026, 10, 1)),
-                   "later": ([other], dt.date(2026, 10, 3))}
-        with patch.object(store, "_rows", return_value=(rows, False)) as scan:
-            pages = store.matching_many(queries)
-        self.assertEqual(scan.call_count, 1)
-        self.assertEqual(pages, {
-            "head": {"items": ["window-match"], "incomplete": False},
-            "later": {"items": ["newer-other"], "incomplete": False}})
-        with patch.object(store, "_rows", side_effect=OSError("unreadable")):
-            self.assertEqual(store.matching_many(queries), {
-                key: {"items": [], "incomplete": True} for key in queries})
-
-    def test_matching_fails_closed_on_stopped_or_unreadable_scan(self):
-        store = CiRequests(self.project.root)
-        publication_id = self.receipt["publication_id"]
-        self.make_legacy_publication(publication_id)
-        rows = [{"date": "2026-10-02", "request_id": "match",
-                 "publication_id": publication_id}]
-        with patch.object(store, "_rows", return_value=(rows, True)):
-            self.assertEqual(store.matching([publication_id], not_before=dt.date(2026, 10, 1)),
-                             {"items": ["match"], "incomplete": True})
-        with patch.object(store, "_rows", side_effect=OSError("unreadable")):
-            self.assertEqual(store.matching([publication_id], not_before=dt.date(2026, 10, 1)),
-                             {"items": [], "incomplete": True})
-        with self.assertRaises(Denied):
-            store.matching([publication_id], not_before=dt.datetime(2026, 10, 1))
-        # A filter value that cannot name an index is not malformed evidence.
-        opaque = "not-a-publication-id"
-        with patch.object(store, "_rows", return_value=(
-                [{"date": "2026-10-02", "request_id": "match", "publication_id": opaque}],
-                False)):
-            self.assertEqual(store.matching([opaque], not_before=dt.date(2026, 10, 1)),
-                             {"items": ["match"], "incomplete": False})
-
-    def test_matching_distinguishes_missing_ledger_from_unreadable_path(self):
-        store = CiRequests(self.project.root)
-        publication_id = self.receipt["publication_id"]
-        window = dt.date(2026, 10, 1)
-        missing = CiRequests(self.project.root / "absent-project")
-        self.assertEqual(missing.matching([publication_id], not_before=window),
-                         {"items": [], "incomplete": False})
-        mkdir(store.root.parent)
-        if store.root.exists():
-            shutil.rmtree(store.root)
-        store.root.write_text("not a directory")
-        self.assertEqual(store.matching([publication_id], not_before=window),
-                         {"items": [], "incomplete": True})
-
-    def test_matching_fails_closed_for_unreadable_dispatch_marker(self):
-        store = CiRequests(self.project.root)
-        publication_id = self.receipt["publication_id"]
-        self.make_legacy_publication(publication_id)
-        identity = request_id(publication_id, SHA, ["ci"])
-        mkdir(store.root)
-        store._path(identity, "dispatch").write_text("{not-valid-json")
-        found = store.matching([publication_id], not_before=dt.date(2026, 10, 1))
-        self.assertEqual(found, {"items": [], "incomplete": True})
 
     def test_persisted_covered_revisions_require_positive_integer(self):
         publication_id = self.receipt["publication_id"]
@@ -2609,8 +2121,6 @@ class CiRequestTests(Fixture):
         # The operator's fixed check: no_evidence=true / may_be_incomplete=false.
         # The ci_requests page is the offline source of truth for that shape.
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")), \
-                patch.object(store, "_seek_certifiable",
-                             side_effect=AssertionError("ledger certification used")), \
                 patch.object(store, "_read", side_effect=AssertionError("dispatch read used")):
             page = store.matching_many({"head": ([publication], instant)})["head"]
         self.assertEqual(page, {"items": [], "incomplete": False})
@@ -2628,10 +2138,8 @@ class CiRequestTests(Fixture):
         publication_id = "c" * 64
         instant = dt.datetime(2026, 10, 22, tzinfo=dt.timezone.utc)
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")), \
-                patch.object(store, "_seek_certifiable",
-                             side_effect=AssertionError("ledger certification used")), \
                 patch.object(store, "_read", side_effect=AssertionError("dispatch read used")):
-            self.assertTrue(store.establish_empty_at_creation(publication_id))
+            store._establish_empty_locked(publication_id)
             self.assertEqual(read_json(store._seek_path(publication_id)), {
                 "version": ci_requests.SEEK_VERSION, "publication_id": publication_id,
                 "entries": []})
@@ -2651,28 +2159,15 @@ class CiRequestTests(Fixture):
         entry = {"request_id": identity, "date": "2026-10-20"}
         self.assertEqual(read_json(store._seek_path(publication))["entries"], [entry])
         # A replay of creation is create-only: it cannot clobber a grown index.
-        self.assertTrue(store.establish_empty_at_creation(publication))
+        with kernel_lock(store.lock):
+            store._establish_empty_locked(publication)
         self.assertEqual(read_json(store._seek_path(publication))["entries"], [entry])
-        self.assertFalse(store.establish_empty_at_creation("not-a-publication-id"))
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")), \
-                patch.object(store, "_seek_certifiable",
-                             side_effect=AssertionError("ledger certification used")):
+        with self.assertRaises(Denied):
+            store._establish_empty_locked("not-a-publication-id")
+        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             page = store.matching_many(
                 {"head": ([publication], dt.date(2026, 10, 20))})["head"]
         self.assertEqual(page, {"items": [identity], "incomplete": False})
-
-    def test_indexless_legacy_publication_stays_incomplete_over_cap(self):
-        policy = dataclasses.replace(self.config.ci_requests,
-                                     name_processing_limit=100, record_limit=100)
-        store = CiRequests(self.project.root, policy)
-        self.over_cap_ledger(store)
-        legacy = "9" * 64  # No creation-time index: a pre-mechanism publication.
-        self.assertFalse(store._seek_path(legacy).exists())
-        with patch.object(store, "_rows", wraps=store._rows) as scan:
-            page = store.matching_many({"head": ([legacy], dt.date(2026, 1, 1))})["head"]
-        scan.assert_called_once()
-        self.assertEqual(page, {"items": [], "incomplete": True})
-        self.assertFalse(store._seek_path(legacy).exists())
 
     def test_a_publication_seeded_ledger_has_a_stable_activity_identity(self):
         # Creation seeds the ledger directory but no request token exists yet.
@@ -2691,10 +2186,9 @@ class CiRequestTests(Fixture):
         self.assertNotEqual(store.activity(), before)
 
     def test_dispatch_racing_the_receipt_write_grows_the_empty_proof(self):
-        # The receipt becomes readable before the empty proof is written. A
-        # dispatch in that window must wait for the CI writer lock and grow
-        # the proof, never be hidden by it. The over-cap ledger makes a
-        # dispatch unindexable if it commits before the proof exists.
+        # The empty proof is created before the receipt is exposed. A dispatch
+        # in that window must wait for the CI writer lock and grow the proof,
+        # never be hidden by it, even when the shared scan budget is exhausted.
         policy = dataclasses.replace(self.config.ci_requests,
                                      name_processing_limit=100, record_limit=100)
         store = CiRequests(self.project.root, policy)
@@ -2713,8 +2207,8 @@ class CiRequestTests(Fixture):
         def write_with_race(publication_store, kind, record):
             result = real_write(publication_store, kind, record)
             if kind == "receipt" and publication_store.id == publication_id:
-                if store._seek_path(publication_id).exists():
-                    problems.append("proof existed before the receipt was committed")
+                if not store._seek_path(publication_id).exists():
+                    problems.append("proof missing before the receipt was committed")
                 try:
                     Publication.read_receipt(self.project.root, publication_id)
                 except Denied:

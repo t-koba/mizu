@@ -327,7 +327,7 @@ class CollectionTests(RetentionFixture):
             page = store.matching([clean["publication_id"]], not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [], "incomplete": False})
 
-    def test_committed_receipt_stays_readable_without_seek_proof_after_write_failure(self):
+    def test_committed_receipt_keeps_its_proof_after_write_failure(self):
         real_write = Publication._write
 
         def commit_then_fail(store, kind, record):
@@ -338,21 +338,21 @@ class CollectionTests(RetentionFixture):
             with self.assertRaisesRegex(OSError, "directory sync refused"):
                 self.record(1)
         committed = next(iter(self.ids()))
-        # The proof is no longer created before the receipt, so a failure
-        # after the receipt landed leaves a readable receipt and no proof at
-        # all -- not a proof without a receipt. That is the equivalent
-        # guarantee: nothing orphaned, and no evidence lost.
-        self.assertEqual(self.seek_ids(), set())
+        # Proof-before-receipt with a receipt that landed keeps both: every
+        # retained receipt owns a valid proof and no orphan is left behind.
+        self.assertEqual(self.seek_ids(), {committed + ".json"})
+        self.assertEqual(CiRequests(self.root)._seek_read(committed), ([], False))
         self.assertEqual(Publication.read_receipt(
             self.root, committed)["publication_id"], committed)
         clean = self.record(2)
-        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
+        self.assertEqual(self.seek_ids(),
+                         {committed + ".json", clean["publication_id"] + ".json"})
         listing = Publication.list_receipts(self.root, policy=self.policy)
         self.assertEqual(listing["total"], 2)
         self.assertEqual({row["publication_id"] for row in listing["publications"]},
                          {committed, clean["publication_id"]})
 
-    def test_hard_stop_at_receipt_write_leaves_no_orphan_seek_proof(self):
+    def test_hard_stop_reclaims_only_the_pending_creation_without_listing(self):
         crashed = _publication_id(1)
         tests = str(Path(__file__).resolve().parent)
         env = dict(os.environ)
@@ -367,39 +367,56 @@ class CollectionTests(RetentionFixture):
             cwd=str(Path(tests).parent), check=False)
         self.assertEqual(child.returncode, 73, child.stderr)
         self.assertEqual(self.ids(), set())
-        self.assertEqual(self.seek_ids(), set())
+        # Proof-before-receipt leaves one bounded orphan on a hard stop: the
+        # empty proof without a receipt. It must not accumulate.
+        self.assertEqual(self.seek_ids(), {crashed + ".json"})
+        self.assertEqual(CiRequests(self.root)._seek_read(crashed), ([], False))
 
-        clean = self.record(2)
+        pending = self.index_path.parent / "create-pending.json"
+        self.assertEqual(json.loads(pending.read_bytes()), crashed)
+        ci = CiRequests(self.root)
+        unrelated = ci._seek_path("0" * 64)
+        mizu.fs.write_json(unrelated, {"version": 1, "publication_id": "0" * 64, "entries": []})
+        real_listdir = os.listdir
+
+        def check_dir(path):
+            self.assertNotEqual(path, unrelated.parent)
+            return real_listdir(path)
+
+        with patch("os.listdir", check_dir):
+            clean = self.record(2)
+        self.assertFalse(pending.exists())
         self.assertEqual(self.ids(), {clean["publication_id"]})
-        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
-        self.assertNotIn(crashed + ".json", self.seek_ids())
-        self.assertEqual(CiRequests(self.root)._seek_read(crashed), (None, False))
+        self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json", unrelated.name})
 
-    def test_seek_sync_failure_keeps_committed_receipt_without_orphan_proof(self):
+    def test_seek_sync_failure_prevents_receipt_exposure(self):
         real_sync = mizu.fs.sync_dir
-        refused = []
 
         def refuse_seek_sync(path):
             if Path(path).name == "seek":
-                refused.append(path)
                 raise OSError("seek directory sync refused")
             return real_sync(path)
 
         with patch("mizu.fs.sync_dir", side_effect=refuse_seek_sync):
-            first = self.record(1)
-        self.assertTrue(refused)
-        committed = first["publication_id"]
-        self.assertIn(committed, self.ids())
-        store = CiRequests(self.root)
-        self.assertEqual(store._seek_read(committed), ([], False))
-        with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
-            page = store.matching([committed], not_before=dt.date(2026, 3, 1))
-        self.assertEqual(page, {"items": [], "incomplete": False})
-
-        clean = self.record(2)
-        self.assertEqual(self.ids(), {clean["publication_id"]})
+            with self.assertRaisesRegex(OSError, "seek directory sync refused"):
+                self.record(1)
+        self.assertEqual(self.ids(), set())
+        self.assertEqual(self.seek_ids(), set())
+        clean = self.record(1)
         self.assertEqual(self.seek_ids(), {clean["publication_id"] + ".json"})
-        self.assertEqual(store._seek_read(committed), (None, False))
+
+    def test_missing_and_invalid_proofs_prevent_collection_without_scan(self):
+        first = self.record(1)["publication_id"]
+        proof = CiRequests(self.root)._seek_path(first)
+        proof.unlink()
+        with patch.object(CiRequests, "_rows", side_effect=AssertionError("shared scan")):
+            second = self.record(2)["publication_id"]
+            self.assertEqual(self.ids(), {first, second})
+            self.assertFalse(proof.exists())
+            proof.write_bytes(b"{}")
+            third = self.record(3)["publication_id"]
+            self.assertEqual(self.ids(), {first, second, third})
+            self.assertEqual(proof.read_bytes(), b"{}")
 
     def test_successful_publication_establishes_empty_proof_without_scan(self):
         record = self.record(1)
@@ -851,7 +868,7 @@ class FailureTests(RetentionFixture):
                                   not_before=dt.date(2026, 3, 1))
         self.assertEqual(page, {"items": [], "incomplete": False})
 
-    def test_pending_witness_lives_inside_seek_and_preserves_root_certification(self):
+    def test_pending_witness_does_not_interfere_with_strict_listing(self):
         first = self.record(1)
         store = CiRequests(self.root)
         seek = store._seek_path(first["publication_id"])
@@ -870,14 +887,14 @@ class FailureTests(RetentionFixture):
                          {path.name for path in store.root.iterdir()})
         target = "9" * 64
         identity = request_id(target, "a" * 40, ["ci"])
-        store.mark_dispatch(identity, {
-            "request_id": identity, "publication_id": target, "sha": "a" * 40,
-            "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
-        self.assertTrue(store._seek_certifiable("8" * 64))
-        self.assertFalse(store._seek_certifiable(target))
+        with self.assertRaisesRegex(Denied, "Missing CI request seek proof"):
+            store.mark_dispatch(identity, {
+                "request_id": identity, "publication_id": target, "sha": "a" * 40,
+                "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00",
+                "attempt": 1, "covered": []})
         rows, incomplete = store._rows(strict=True)
         self.assertFalse(incomplete)
-        self.assertEqual({row["request_id"] for row in rows}, {identity})
+        self.assertEqual({row["request_id"] for row in rows}, set())
 
     def test_malformed_and_over_bound_witnesses_are_never_overwritten_or_claimed(self):
         store = CiRequests(self.root, policy=CiRequestEvidence(record_limit=2))

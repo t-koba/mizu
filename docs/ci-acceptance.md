@@ -56,12 +56,12 @@ Neither status absence, a green status nor elapsed time proves no-spend.
 An explicit attempt N+1 requires every earlier exact attempt's durable
 `not_dispatched` result for that workflow. Any run, unknown, missing, corrupt
 or over-budget history refuses spend. Under the ledger lock Mizu checks for
-existing markers and same-attempt overlaps using the bounded publication index
-or a conservative scan; if that check cannot establish safety, no adapter
-dispatch occurs. Each reservation first writes one complete per-publication journal
+existing markers and same-attempt overlaps using only the bounded publication
+proof. A missing or invalid proof blocks dispatch and reconciliation without
+a shared scan. Each reservation first writes one complete per-publication journal
 (`seek/<publication>.reserve.json`) naming the exact batch and all workflows.
 While it exists, another batch for that publication cannot reserve an
-overlapping or unrelated workflow set. Per-workflow markers, index entries and
+overlapping or unrelated workflow set. The full proof, per-workflow markers and
 run-activity facts are written while the journal remains present. Process
 termination or an I/O failure before commit leaves that intent and any partial
 prefix for exact replay to complete; it does not make a partial marker look

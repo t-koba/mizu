@@ -1132,24 +1132,6 @@ class Publication:
                 store, cls._prepare_key_index(store, record, kind, policy,
                                               before_stamp, raw))
 
-    @staticmethod
-    def _retire_empty_seek(project_root, publication_id):
-        """Retire a creation-time seek proof only while it holds no requests.
-
-        A proof that has grown entries may describe a real CI request, so it
-        is never removed here: readers keep its first-lookup index and the
-        conservative scan stays available. An absent or invalid proof needs
-        no action.
-        """
-        from .ci_requests import CiRequests
-        ci = CiRequests(project_root)
-        try:
-            entries, invalid = ci._seek_read(publication_id)
-        except OSError:
-            return
-        if entries == [] and not invalid:
-            ci._seek_retire(publication_id)
-
     @classmethod
     def _retire_vanished_seeks(cls, store, previous, current):
         """Retire proofs of indexed receipts that vanished out of band.
@@ -1160,34 +1142,19 @@ class Publication:
         an unlink and its index commit without scanning the CI ledger. An
         unreadable receipt is left pinned rather than assumed absent.
         """
+        from .ci_requests import CiRequests
+        ci = CiRequests(store.root.parent.parent)
         current_ids = {entry["publication_id"] for entry in current["entries"]}
         for entry in previous["entries"]:
-            publication_id = entry["publication_id"]
-            if publication_id in current_ids:
-                continue
-            try:
-                (store.root / _receipt_file_name(publication_id, entry["kind"])).lstat()
-                continue
-            except FileNotFoundError:
-                pass
-            except OSError:
-                continue
-            cls._retire_empty_seek(store.root.parent.parent, publication_id)
+            if entry["publication_id"] not in current_ids:
+                ci._seek_retire(entry["publication_id"])
 
     @classmethod
     def _write_with_key_index(cls, store, record, kind, policy, before_stamp):
-        """Commit a new receipt and its index as one lock-scoped operation.
+        """Serialize proof creation, receipt exposure and dispatch.
 
-        The receipt write and the publication's empty CI seek proof are one
-        serialization: the writer holds the CI writer lock from before the
-        receipt is committed through proof establishment, so no dispatch can
-        interleave a marker into the window between them. A request that
-        reads the new receipt waits for that lock and then grows the proof;
-        creation is create-only, so its entries survive. A missing proof is an
-        already-supported legacy state -- readers certify it or use the
-        bounded shared scan -- so neither a hard stop nor a proof failure can
-        leave an orphan proof or hide a committed receipt. Replays return
-        through ``_update_key_index`` and never reach this method.
+        The key-index lock admits just one pending creation. Resolve it before
+        starting another, even if the interrupted writer used a different ID.
         """
         from .ci_requests import CiRequests
         directory, _, lock_path = _key_index_paths(store)
@@ -1197,14 +1164,33 @@ class Publication:
                                            before_stamp, canonical(record))
             ci = CiRequests(store.root.parent.parent)
             with kernel_lock(ci.lock):
-                store._write(kind, record)
+                pending = directory / "create-pending.json"
+
+                def recover(publication_id):
+                    if not ci._unlink_unowned_locked(publication_id):
+                        # A receipt rename may have landed before a failed sync.
+                        sync_dir(store.root)
+                    pending.unlink()
+                    sync_dir(directory)
+
                 try:
-                    ci._establish_empty_locked(record["publication_id"])
-                except Exception:
-                    # Only the fast first lookup is at stake. The receipt is
-                    # durable and readable, so a proof failure never fails or
-                    # unwrites it; lookup reconstructs the proof when certifiable.
+                    pending.lstat()
+                except FileNotFoundError:
                     pass
+                else:
+                    recover(loads_finite(safe_read(directory, pending.name, RECORD_BYTES)))
+
+                publication_id = record["publication_id"]
+                write_json(pending, publication_id, exclusive=True)
+                sync_dir(directory.parent)
+                try:
+                    ci._establish_empty_locked(publication_id)
+                    store._write(kind, record)
+                except Exception:
+                    recover(publication_id)
+                    raise
+                pending.unlink()
+                sync_dir(directory)
             cls._write_key_index(store, value)
 
     @classmethod
