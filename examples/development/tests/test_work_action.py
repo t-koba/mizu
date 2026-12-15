@@ -24,7 +24,6 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_transitions
     import work_view
     import work_writer
-    from work_completion_evidence import CompletionEvidenceError
 
 from mizu_development import wait_resolutions
 from mizu import acceptance, host_records, proposal_waits, vcs
@@ -860,6 +859,47 @@ class WorkAction(DevelopmentWorkFixture):
         snapshots.publish(verified)
         return first, verified, proof
 
+    def test_custom_done_unbound_snapshot_and_retired_policy_retry(self):
+        self.install()
+        original = self.file.read_text()
+        self.file.write_text(original.replace('# reporter = "holder_attestation_v1"', 'worker = "review"') + """
+[completion_evidence.policies.review.ordinary]
+require_holder = true
+require_reason = true
+required_keys = ["summary", "review"]
+require_delivery = false
+require_snapshot = true
+require_retained = false
+[completion_evidence.policies.review.dropped]
+require_holder = false
+require_reason = false
+required_keys = []
+require_delivery = false
+require_snapshot = false
+require_retained = false
+""")
+        self.config = load(self.file)
+        item = self.apply(**CREATE)["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        _, verified, _ = self.publish_verified()
+        done = dict(action="done", item=item, expected_rev=2, reason="ready", snapshot_id=verified["id"],
+                    evidence=dict(summary="complete", review="ok", details=[True]))
+        for key in ("evidence", "snapshot_id", "reason"):
+            with self.subTest(key=key), self.assertRaises(work_records.ConversionError):
+                self.apply(**{k: v for k, v in done.items() if k != key})
+        with patch.object(self.project.snapshots, "_history_ids", return_value=set()):
+            with self.assertRaisesRegex(work_records.ConversionError, "retained published history"):
+                self.apply(**done)
+        closed = self.call(**done)
+        other = self.apply(**dict(CREATE, idempotency_key="correction"))["item"]
+        self.apply(action="dropped", item=other, expected_rev=1, reason="obsolete")
+        self.assertEqual(self.apply(action="done", item=other, expected_rev=2)["status"], "done")
+        self.file.write_text(original)
+        self.assertEqual(self.call(action="read", item=item)["completion_policy"], "review")
+        self.assertEqual(self.call(**done), closed)
+        with self.assertRaises(Denied):
+            self.call(**dict(done, evidence=dict(done["evidence"], details=[1])))
+
     def test_verified_done(self):
         self.install()
         snapshots = self.project.snapshots
@@ -869,12 +909,14 @@ class WorkAction(DevelopmentWorkFixture):
         item = seed["item"]
         done = dict(action="done", item=item, expected_rev=3, snapshot_id=verified["id"], reason="ready")
         self.apply(action="doing", item=item, expected_rev=1)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(work_records.ConversionError, "prior exact snapshot"):
             self.apply(**dict(done, expected_rev=2))
         self.apply(**dict(done, action="bind", expected_rev=2))
         before = self.messages()
+        with self.assertRaisesRegex(work_records.ConversionError, "inline evidence"):
+            self.apply(**dict(done, evidence="ok"))
         for bad in (dict(snapshot_id=first["id"]), dict(scope="original"), dict(expected_rev=2),
-                    dict(evidence="ok"), dict(verification=proof)):
+                    dict(verification=proof)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.apply(**dict(done, **bad))
         config = self.file.read_text()
@@ -928,7 +970,7 @@ class WorkAction(DevelopmentWorkFixture):
         for bad, error in ((dict(reason=None), work_records.ConversionError),
                            (dict(reason=" "), work_records.ConversionError),
                            (dict(expected_rev=1), ValueError),
-                           (dict(evidence=dict(statement="checked!")), CompletionEvidenceError)):
+                           (dict(evidence=dict(statement="checked!")), work_records.ConversionError)):
             with self.assertRaises(error):
                 self.apply(**dict(done, **bad))
         receipt = self.apply(**done)
@@ -961,17 +1003,15 @@ class WorkAction(DevelopmentWorkFixture):
         done = dict(action="done", item=item, expected_rev=3, snapshot_id=snapshot["id"])
         if correction:
             drop = self.apply(action="dropped", item=item, expected_rev=3, reason="obsolete")
-            done.update(expected_rev=4, reason="delivered")
+            done.update(expected_rev=4)
             schema = work_records.declaration()
             previous, = work_view.project(self.messages(), schema, snapshot_lookup=snapshots.binding)
             tail = dict(previous=previous, previous_event_id=drop["event"], expected_rev=4, reason="delivered")
-            with self.assertRaisesRegex(work_records.ConversionError, "worker"):
-                work_writer.append_completion(self.project.kernel_queues, schema, **tail, actor="reviewer",
-                                              evidence=dict(statement="checked"))
             embedded = {key: snapshot[key] for key in ("id", "code_digest", "verification")}
             with self.assertRaisesRegex(work_records.ConversionError, "retained acceptance"):
                 work_writer.append_completion(self.project.kernel_queues, schema, **tail, actor="worker",
-                                              snapshot=embedded, snapshot_lookup=snapshots.binding)
+                                              snapshot=embedded, snapshot_lookup=snapshots.binding,
+                                              completion_evidence=self.config.completion_evidence)
         with self.assertRaises(Denied):
             self.call(**done)
         bound = acceptance.scope(self.project, producer=True)
@@ -980,9 +1020,6 @@ class WorkAction(DevelopmentWorkFixture):
                       dependencies_unchanged=True, code_digest=snapshot["code_digest"], image=bound["image"],
                       run=run, commands=[dict(id="a" * 32, reason="exited", exit_code=0)])
         rid = acceptance.retain(self.project, record, bound, producer=dict(kind="verify", run=run, id=run))
-        if correction:
-            with self.assertRaises(Denied):
-                self.call(**dict(done, reason=None))
         receipt = self.call(**done)
         rows = self.messages()
         bundle = work_view.checked_completion_bundle(rows[-1]["body"])
@@ -1000,7 +1037,7 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaises(Denied):
             self.call(action="read", item=item, event=seed["event"])
         for request in (done, CREATE):
-            with self.assertRaises(work_records.ConversionError):
+            with self.assertRaises(ValueError):
                 self.apply(**request)
         self.assertEqual(self.messages(), rows)
 
@@ -2404,7 +2441,7 @@ print((root / 'response').read_text())
             if status == "done":
                 state.pop("holder")
                 state.update(snapshot=snapshot["id"])
-                proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_policy=work_writer.VERIFIED_SNAPSHOT,
+                proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_policy="verified_snapshot_v1",
                                        verification=snapshot["verification"], delivered_tree=snapshot["code_digest"]))
                 completion.update(snapshot=snapshot["id"], scope="review", proof=digest(proof), proof_bundle=proof.decode())
             bodies.append(completion)
@@ -2940,7 +2977,7 @@ print((root / 'response').read_text())
         # converted target must not bypass check_done at the seal boundary.
         done = work_transitions.transition_body(self.open_thread(target)["item"],
                                                 status="done", reason="delivered")
-        proof = canonical(dict(delivery_schema=1, delivery=None, completion_policy=work_writer.HOLDER_ATTESTATION,
+        proof = canonical(dict(delivery_schema=1, delivery=None, completion_policy="holder_attestation_v1",
                                completion_evidence=dict(statement="checked")))
         done.update(proof_bundle=proof.decode(), proof=hashlib.sha256(proof).hexdigest())
         store.append("work", done, work_catalog.WORKER, refs=[chain[-2]["id"]],

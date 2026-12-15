@@ -24,7 +24,8 @@ import work_records
 import work_view
 import work_writer
 import work_wait_results
-from work_completion_evidence import HOLDER_ATTESTATION
+
+HOLDER_ATTESTATION = "holder_attestation_v1"
 
 
 def queue_binding(record):
@@ -33,6 +34,10 @@ def queue_binding(record):
 
 
 class WorkWriterTests(DevelopmentWorkFixture):
+    def complete(self, **kwargs):
+        return work_writer.append_completion(self.project.kernel_queues, SCHEMA,
+                                             completion_evidence=self.config.completion_evidence, **kwargs)
+
     def messages(self):
         return work_view.read_global_messages(
             lambda query: query_queue(
@@ -782,12 +787,14 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIsNotNone(current.get("wait"))
 
     def test_stale_projection_cannot_skip_new_wait_overlay(self):
+        self.configure_holder_attestation()
         _seed, doing, _overlay, _view, stale_view = self._doing_with_wait_overlay(
             "stale-projection", "Stale projection")
         before = [row["id"] for row in self.messages()]
         for append, fields in ((work_writer.append_transition, dict(status="open")),
                                (work_writer.append_drop, {}),
-                               (work_writer.append_completion, dict(evidence={"statement": "checked"}))):
+                               (work_writer.append_completion, dict(completion_evidence=self.config.completion_evidence,
+                                                                    evidence={"statement": "checked"}))):
             with self.subTest(append=append), self.assertRaisesRegex(
                     work_records.ConversionError, "no longer the live tail"):
                 append(self.project.kernel_queues, SCHEMA, previous=stale_view,
@@ -1799,8 +1806,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker", wait=wait, now=stored_doing["updated_at"])
         previous = work_view.project(self.messages(), SCHEMA)[0]
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
+        done = self.complete(
+            previous=previous,
             previous_event_id=overlay["message"]["id"], expected_rev=2,
             actor="worker", evidence=evidence, now=stored_done["updated_at"])
 
@@ -1828,8 +1835,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
                          evidence)
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in rows))
 
-        retry = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
+        retry = self.complete(
+            previous=previous,
             previous_event_id=overlay["message"]["id"], expected_rev=2,
             actor="worker", evidence=evidence,
             now="2036-01-01T00:00:00+00:00")
@@ -1886,18 +1893,16 @@ class WorkWriterTests(DevelopmentWorkFixture):
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion requires a trusted snapshot lookup"):
-            work_writer.append_completion(self.project.kernel_queues, SCHEMA, **common)
+            self.complete(**common)
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion snapshot is missing"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 snapshot_lookup=lambda key: None, **common)
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion snapshot binding mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 snapshot_lookup=lambda key: {"id": snapshot["id"],
                                              "code_digest": "b" * 64},
                 **common)
@@ -1908,14 +1913,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 snapshot_lookup=self.snapshot_lookup, **changed)
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 snapshot_lookup=lambda key: {"id": snapshot["id"],
                                              "code_digest": snapshot["code_digest"]},
                 **common)
@@ -1926,12 +1929,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "verified completion snapshot verification mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 snapshot_lookup=self.snapshot_lookup, **changed)
         self.assertEqual(len(self.messages()), before)
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA,
+        done = self.complete(
             snapshot_lookup=self.snapshot_lookup, **common)
 
         delivery = queue_binding(stored_binding)
@@ -1959,8 +1960,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in self.messages()))
 
         (self.project.snapshots.root / "snapshots" / (snapshot["id"] + ".json")).unlink()
-        retry = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
+        retry = self.complete(
+            previous=previous,
             previous_event_id=binding["message"]["id"], expected_rev=3,
             actor="worker", reason="Finished",
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
@@ -2097,8 +2098,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
             work_records.canonical(scope)).hexdigest()
         lookup = self._authoritative_lookup()
         before = len(self.messages())
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
+        done = self.complete(
+            previous=previous,
             previous_event_id=binding["message"]["id"], expected_rev=3,
             actor="worker", reason="Finished", now=stored_binding["updated_at"],
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
@@ -2120,8 +2121,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         def unavailable(_):
             raise OSError("retained evidence is unavailable")
 
-        retry = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA, previous=previous,
+        retry = self.complete(
+            previous=previous,
             previous_event_id=binding["message"]["id"], expected_rev=3,
             actor="worker", reason="Finished",
             snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
@@ -2135,8 +2136,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         # The committed candidate is only a retry receipt for the exact event;
         # changed input reaches queue.append and is refused without evidence IO.
         with self.assertRaises(Denied):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA, previous=previous,
+            self.complete(
+                previous=previous,
                 previous_event_id=binding["message"]["id"], expected_rev=3,
                 actor="worker", reason="Changed",
                 snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
@@ -2206,8 +2207,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         with self.assertRaisesRegex(
                 work_records.ConversionError,
                 "requires a trusted acceptance lookup"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA, **common(valid))
+            self.complete(
+                **common(valid))
         # Unknown receipt through the authoritative reader fails closed
         # before any append. Receipt-schema detail stays covered by
         # acceptance tests; the writer only reports unavailability here.
@@ -2218,8 +2219,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                                 "code_digest": snapshot["code_digest"]}
         with self.assertRaisesRegex(
                 work_records.ConversionError, "acceptance receipt is unavailable"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 acceptance_lookup=good_lookup, **common(unknown_verification))
         # Receipt code digest mismatch fails closed even though the retained
         # receipt itself is valid for its own code.
@@ -2231,15 +2231,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
                               "passed": True, "code_digest": snapshot["code_digest"]}
         with self.assertRaisesRegex(
                 work_records.ConversionError, "acceptance receipt code mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 acceptance_lookup=good_lookup,
                 **common(other_verification))
         self.assertEqual(len(self.messages()), before)
         self.assertEqual([row["id"] for row in self.messages()], before_ids)
         # The valid receipt still appends after the closed failures.
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA,
+        done = self.complete(
             acceptance_lookup=good_lookup, **common(valid))
         self.assertEqual(len(self.messages()), before + 1)
         self.assertEqual(done["record"]["verification_scope"],
@@ -2338,8 +2336,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     good_lookup(receipt_id)
                 with self.assertRaisesRegex(
                         work_records.ConversionError, "acceptance receipt is unavailable"):
-                    work_writer.append_completion(
-                        self.project.kernel_queues, SCHEMA, acceptance_lookup=good_lookup,
+                    self.complete(
+                        acceptance_lookup=good_lookup,
                         **common(dict(valid, receipt_id=receipt_id)))
                 self.assertEqual([row["id"] for row in self.messages()], before_ids)
 
@@ -2347,15 +2345,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
         wrong_snapshot = retain_ci(self._retained_ci_scope("a" * 64))
         with self.assertRaisesRegex(
                 work_records.ConversionError, "CI snapshot mismatch"):
-            work_writer.append_completion(
-                self.project.kernel_queues, SCHEMA,
+            self.complete(
                 acceptance_lookup=good_lookup, **common(wrong_snapshot))
         self.assertEqual(len(self.messages()), before)
 
         # A corrected valid receipt after failures uses the same deterministic
         # transition id and replays exactly.
-        done = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA,
+        done = self.complete(
             acceptance_lookup=good_lookup, **common(valid))
         self.assertEqual(len(self.messages()), before + 1)
         self.assertEqual(done["record"]["verification"], valid)
@@ -2364,8 +2360,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         bundle = json.loads(done["message"]["body"]["proof_bundle"])
         self.assertEqual(bundle["verification_scope"],
                          hashlib.sha256(work_records.canonical(bound_scope)).hexdigest())
-        retry = work_writer.append_completion(
-            self.project.kernel_queues, SCHEMA,
+        retry = self.complete(
             acceptance_lookup=good_lookup, **common(valid),
             now="2036-01-01T00:00:00+00:00")
         self.assertEqual(retry["message"], done["message"])
@@ -2393,25 +2388,27 @@ class WorkWriterTests(DevelopmentWorkFixture):
         before = len(self.messages())
         common = dict(previous=previous, previous_event_id=doing["message"]["id"],
                       expected_rev=2)
+        with self.assertRaisesRegex(work_records.ConversionError, "current holder"):
+            self.complete(**dict(common, previous=dict(previous, holder="role:reviewer")),
+                          actor="worker", evidence={"statement": "ok"})
         fake = "a" * 64
         cases = (
             (dict(actor="worker", evidence={"statement": "ok"},
                   snapshot={"id": fake, "code_digest": fake,
                             "verification": {"passed": True, "code_digest": fake}}),
-             "exactly one proof source"),
+             "snapshot_id does not match"),
             (dict(actor="reviewer", evidence={"statement": "ok"}),
-             "current holder"),
+             "inline evidence is not accepted"),
             (dict(actor="worker", evidence={}), "evidence.statement"),
             (dict(actor="worker", snapshot={"id": fake, "code_digest": fake,
                                            "verification": {"passed": True,
                                                             "code_digest": fake}}),
-             "prior delivery binding"),
+             "object is required"),
         )
         for kwargs, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(
                     work_records.ConversionError, error):
-                work_writer.append_completion(self.project.kernel_queues, SCHEMA,
-                                              **kwargs, **common)
+                self.complete(**kwargs, **common)
         self.assertEqual(len(self.messages()), before)
 
     def test_drop_matches_store_and_replays_as_one_completion(self):

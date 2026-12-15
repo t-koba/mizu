@@ -16,7 +16,6 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT),
                                 str(Path(__file__).resolve().parent),
                                 *sys.path]):
-    from work_completion_evidence import VERIFIED_SNAPSHOT
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
@@ -237,7 +236,7 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
     def test_terminal_targets_are_due_but_a_reopened_target_is_pending(self):
         self.waiting(WAITER, object_wait(A))
         self.waiting(B, object_wait(C))
-        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        bundle = canonical({"completion_policy": "verified_snapshot_v1"})
         completion = self.close(A, "done", proof=hashlib.sha256(bundle).hexdigest(), proof_bundle=bundle.decode())
         self.close(C, "dropped")
         for waiter, target in ((WAITER, A), (B, C)):
@@ -331,7 +330,7 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         return build_object_wait_resolution(self.query, waiter, SCHEMA)
 
     def done_target(self, item=A):
-        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        bundle = canonical({"completion_policy": "verified_snapshot_v1"})
         return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
                           proof_bundle=bundle.decode())
 

@@ -16,14 +16,11 @@ SOURCE = str(Path(__file__).resolve().parents[2] / "src")
 if SOURCE not in sys.path:
     sys.path.insert(0, SOURCE)
 
-from mizu.errors import MizuError  # noqa: E402
+from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import canonical  # noqa: E402
 from mizu.kernel.queues import MAX_REFS  # noqa: E402
 
-if __package__:
-    from . import work_completion_evidence as completion
-else:
-    import work_completion_evidence as completion
+from mizu_development.completion import validate_pair  # noqa: E402
 
 QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
@@ -382,23 +379,20 @@ def validate_seed(seed: object, item: str) -> dict:
     return seed
 
 
-def checked_completion_policy(status: str, record: dict | None) -> str | None:
-    if status != "done":
-        if record is not None and {"completion_policy", "completion_evidence"}.intersection(record):
-            raise ConversionError("only done completions carry completion policy and evidence")
-        return None
+def checked_completion_policy(status: str, record: dict | None) -> None:
+    """Check recorded format only; live policy never gates replay."""
     if record is None:
-        raise ConversionError("done completion has no digest-bound proof bundle")
-    evidence = record.get("completion_evidence")
+        if status == "done":
+            raise ConversionError("done completion has no digest-bound proof bundle")
+        return None
+    pair = dict(record, status=status)
+    if status == "done":
+        # Queue bundles omit null evidence.
+        pair.setdefault("completion_evidence", None)
     try:
-        policy = completion.recorded_policy(record)
-        if policy == completion.HOLDER_ATTESTATION:
-            completion.validate_attestation(evidence)
-        elif evidence is not None:
-            raise ConversionError(f"{policy}: inline evidence is not accepted")
-    except completion.CompletionEvidenceError as exc:
+        validate_pair(pair)
+    except Denied as exc:
         raise ConversionError(str(exc)) from exc
-    return policy
 
 
 def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
@@ -408,7 +402,7 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
     """Build one declared current body from a queue-shaped record, without guessing values."""
     body = {"kind": kind, "item": item, "rev": rev, "title": record["title"]}
     body["status"] = status if status is not None else record["status"]
-    policy = checked_completion_policy(body["status"], record)
+    checked_completion_policy(body["status"], record)
     if kind == "item":
         if creator is not None:
             if not isinstance(creator, str) or not IDENTIFIER.fullmatch(creator):
@@ -465,11 +459,9 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
             # Later scope changes never rebind an existing delivery.
             if binding_rev == rev and stored_delivery["scope_digest"] != queue_scope_digest(record.get("scope")):
                 raise ConversionError("work delivery scope digest mismatch")
-        if policy == completion.VERIFIED_SNAPSHOT and stored_delivery is None:
-            raise ConversionError("stored delivery binding is missing")
         # A carried object is preserved exactly as history with its
-        # binding-revision digest unchanged; a verified completion still
-        # requires a binding. Scope never gates completion.
+        # binding-revision digest unchanged. Delivery is a live requirement
+        # only; replay keeps pre-binding proofs. Scope never gates completion.
         try:
             encoded_delivery = canonical(stored_delivery)
         except (ValueError, TypeError, RecursionError, UnicodeError) as exc:

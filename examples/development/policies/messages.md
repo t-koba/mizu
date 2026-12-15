@@ -142,23 +142,20 @@ its receipt. `continued` is neither `done` nor `dropped` and cannot satisfy
 `object_resolved`.
 
 Replay validates the completion format in digest-bound proof bundles on live
-`done` transitions and archival `done` receipts. A `done` bundle with no
-`completion_policy` uses `verified_snapshot_v1`, including legacy archives
-without inline evidence.
-This format rejects non-null `completion_evidence`. The only other supported
-format, `holder_attestation_v1`, requires a finite JSON evidence object with a
-nonblank `statement`, maximum depth 32 and canonical size at most 65,536 bytes
-for the evidence object alone. The complete bundle retains its separate
-131,593-byte event ceiling. Unknown completion policies fail closed. This
-format check does not validate role policy selection, retained completion
-snapshot receipts or CI results.
+`done` transitions and archival `done` receipts. Each requires an explicit
+`completion_policy` (`[a-z0-9][a-z0-9_.-]{0,63}`). Optional `completion_evidence`
+is a finite JSON object (depth 32, 65,536 canonical bytes); the bundle has its
+own 131,593-byte ceiling. Never infer policy from the proof. The generic view
+checks format, not retained receipts or CI. The action additionally checks
+canonical proof fields and immutable snapshot and receipt pins even after
+policy retirement, without reapplying live rules.
 
-For the shipped development configuration, `role:worker` uses
-`verified_snapshot_v1` by default: a `done` transition needs a delivery binding
-recorded before closure to a retained snapshot with passing digest-bound
-verification. `holder_attestation_v1` is an explicit per-role opt-in; replay
-validates bundle format but does not choose the role policy or establish
-retained-snapshot and CI facts.
+For new `done` actions the worker's configured `ordinary` or `dropped` rule
+selects requirements. The example default requires a bound verified snapshot
+and, for dropped corrections, independent acceptance. The example attestation
+opt-in requires a nonblank `statement` and either the ordinary holder or a
+correction reason. Direct sealed handoffs require the bound passing snapshot
+and no inline evidence regardless of policy.
 
 Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state

@@ -1,17 +1,16 @@
-"""Completion evidence bounds and replay."""
+"""Completion evidence bounds and replay under deployment-declared policies."""
 import hashlib
 import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from mizu_development.completion import MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH
-
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_records import ConversionError, canonical, chain_body, declaration
-    import work_completion_evidence as userland
+    import work_action
     import work_view
+
 
 def proof_body(bundle, *, status="done"):
     payload = canonical(bundle)
@@ -19,84 +18,47 @@ def proof_body(bundle, *, status="done"):
             "proof_bundle": payload.decode("utf-8")}
 
 
-class AttestationTests(unittest.TestCase):
-    def test_minimal_statement_accepted_with_attachments_kept(self):
-        evidence = {"statement": "done", "attachment": {"n": 1, "tags": ["a"], "ok": True,
-                                                       "nothing": None}}
-        userland.validate_attestation(evidence)
-
-    def test_non_dict_refused(self):
-        for bad in (None, [], "x", [ {"statement": "ok"} ]):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(
-                        userland.CompletionEvidenceError, "evidence object is required"):
-                    userland.validate_attestation(bad)
-
-    def test_blank_statement_refused(self):
-        for bad in ({}, {"statement": ""}, {"statement": "  \t "},
-                    {"statement": None}, {"statement": 1}):
-            with self.subTest(bad=bad):
-                with self.assertRaisesRegex(
-                        userland.CompletionEvidenceError, r"evidence\.statement is required"):
-                    userland.validate_attestation(bad)
-
-    def test_nonfinite_and_foreign_types_refused(self):
-        for evidence in ({"statement": "ok", "value": float("inf")},
-                        {"statement": "ok", "value": float("nan")},
-                        {"statement": "ok", "value": b"bytes"},
-                        {"statement": "ok", "value": ("tuple",)}):
-            with self.subTest(evidence=str(evidence)):
-                with self.assertRaisesRegex(
-                        userland.CompletionEvidenceError,
-                        "finite JSON within format depth"):
-                    userland.validate_attestation(evidence)
-
-    def test_non_string_key_refused(self):
-        with self.assertRaisesRegex(
-                userland.CompletionEvidenceError, "finite JSON within format depth"):
-            userland.validate_attestation({1: "x", "statement": "ok"})
-
-    def test_depth_boundary(self):
-        nested_ok = None
-        for _ in range(MAX_EVIDENCE_DEPTH - 1):
-            nested_ok = [nested_ok]
-        userland.validate_attestation({"statement": "ok", "attachment": nested_ok})
-        with self.assertRaisesRegex(
-                userland.CompletionEvidenceError, "finite JSON within format depth"):
-            userland.validate_attestation(
-                {"statement": "ok", "attachment": [nested_ok]})
-
-    def test_byte_ceiling_boundary(self):
-        evidence = {"statement": ""}
-        evidence["statement"] = "a" * (MAX_EVIDENCE_BYTES - len(canonical(evidence)))
-        userland.validate_attestation(evidence)
-        evidence["statement"] += "a"
-        with self.assertRaisesRegex(
-                userland.CompletionEvidenceError, "exceeds maximum_evidence_bytes"):
-            userland.validate_attestation(evidence)
-
-    def test_configured_limit_counts_utf8_bytes(self):
-        evidence = {"statement": "é"}
-        size = len(canonical(evidence))
-        userland.validate_attestation(evidence, maximum_bytes=size)
-        with self.assertRaisesRegex(
-                userland.CompletionEvidenceError, "exceeds maximum_evidence_bytes"):
-            userland.validate_attestation(evidence, maximum_bytes=size - 1)
-
-
 class CompletionBundleTests(unittest.TestCase):
-    def test_verified_snapshot_without_evidence_accepted(self):
-        bundle = {"completion_policy": userland.VERIFIED_SNAPSHOT}
-        self.assertEqual(work_view.checked_completion_bundle(proof_body(bundle)), bundle)
+    def test_unbound_proof_replays_immutable_facts_not_action_rules(self):
+        sid, code, rid = "a" * 64, "b" * 64, "c" * 64
+        embedded = dict(code_digest=code, passed=False, detail=[True])
+        fact = dict(id=sid, code_digest=code, verification=embedded)
+        scope = {"ci": {"snapshot_id": sid}}
+        receipt = dict(schema=2, passed=True, code_digest=code, scope=scope)
+        bundle = dict(delivery_schema=1, completion_policy="retired", completion_evidence={"old": 1},
+                      delivered_tree=code, verification=embedded)
 
-    def test_writer_and_replay_reject_invalid_contracts(self):
+        def check(proof):
+            body = dict(proof_body(proof), snapshot=sid, delivery_schema=1, delivery="null\n")
+            work_action.check_done(body, {sid: fact}.get, {rid: receipt}.get)
+
+        check(bundle)
+        retained = dict(source="retained_acceptance", passed=True, receipt_id=rid, code_digest=code)
+        accepted = dict(bundle, verification=retained, verification_scope=hashlib.sha256(canonical(scope)).hexdigest())
+        check(accepted)
+        for bad in (dict(bundle, extra=True), dict(bundle, verification_scope=None),
+                    {k: v for k, v in bundle.items() if k != "delivery_schema"},
+                    dict(bundle, verification=dict(embedded, detail=[1])), dict(bundle, delivered_tree=sid),
+                    dict(accepted, verification_scope=sid), dict(accepted, verification=dict(retained, passed=False)),
+                    dict(accepted, verification=dict(retained, extra=True)),
+                    dict(accepted, verification=dict(retained, receipt_id=sid))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+        scope["ci"]["snapshot_id"] = code
+        with self.assertRaises(ValueError):
+            check(dict(accepted, verification_scope=hashlib.sha256(canonical(scope)).hexdigest()))
+
+    def test_replay_rejects_malformed_policy_and_evidence(self):
         schema = declaration()
-        cases = [({}, "unknown completion contract"),
-                 ({"completion_policy": userland.VERIFIED_SNAPSHOT,
-                   "completion_evidence": {"statement": "ok"}}, "inline evidence"),
-                 ({"completion_policy": userland.HOLDER_ATTESTATION}, "evidence object is required")]
-        for policy in (None, "", "unknown", []):
-            cases.append(({"completion_policy": policy}, "unknown completion contract"))
+        deep = None
+        for _ in range(33):
+            deep = [deep]
+        cases = [({}, "Done requires completion"),
+                 ({"completion_policy": "custom_label",
+                   "completion_evidence": {"ok": deep}}, "finite JSON"),
+                 ({"completion_policy": "Bad-Label!"}, "Invalid completion_policy")]
+        for policy in (None, "", "unknown policy!", []):
+            cases.append(({"completion_policy": policy}, "Invalid completion_policy|Done requires"))
         for bundle, error in cases:
             with self.subTest(bundle=bundle), self.assertRaisesRegex(ConversionError, error):
                 work_view.checked_completion_bundle(proof_body(bundle))
@@ -106,8 +68,8 @@ class CompletionBundleTests(unittest.TestCase):
                     chain_body(record, "wi_" + "a" * 32, 2, kind, schema)
 
     def test_non_done_with_completion_fields_refused_and_done_without_bundle_refused(self):
-        bundle = {"completion_policy": userland.VERIFIED_SNAPSHOT}
-        with self.assertRaisesRegex(ConversionError, "only done completions"):
+        bundle = {"completion_policy": "custom_label"}
+        with self.assertRaisesRegex(ConversionError, "Only done"):
             work_view.checked_completion_bundle(proof_body(bundle, status="open"))
         with self.assertRaisesRegex(ConversionError, "no digest-bound proof bundle"):
             work_view.checked_completion_bundle({"status": "done"})

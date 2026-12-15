@@ -553,7 +553,6 @@ from work_records import (
     origin_field, reject_constant, scope_field, smoke_refs_field, timestamp, validate,
 )
 
-from work_completion_evidence import VERIFIED_SNAPSHOT
 from mizu_development.wait_resolutions import effective_mode
 from mizu.errors import Denied, MizuError
 from mizu.fs import DIGEST
@@ -959,9 +958,6 @@ def checked_completion_delivery(current: dict, bundle: dict | None) -> None:
     _, current_decoded = _parse_delivery(current)
     if bundle.get("delivery") != current_decoded:
         raise ConversionError("completion delivery does not match its transition")
-    if (current.get("status") == "done" and bundle["completion_policy"] == VERIFIED_SNAPSHOT
-            and current_decoded is None):
-        raise ConversionError("verified completion requires a delivery binding")
 
 
 def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool = False) -> None:

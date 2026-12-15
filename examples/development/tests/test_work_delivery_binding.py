@@ -14,8 +14,13 @@ with patch.object(sys, "path", [str(SOURCE), str(DEVELOPMENT), *sys.path]):
     import work_writer
     from work_records import ConversionError, canonical, chain_body
     from mizu.kernel.queues import ExpectedReferenceUnavailable
+    from mizu.config import completion_evidence_policy
 
 SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]["work"]["schema"]
+
+COMPLETION = completion_evidence_policy(
+    tomllib.loads((SOURCE.parent / "config/config.example.toml").read_text(encoding="utf-8"))["completion_evidence"],
+    {"worker"})
 
 ITEM = "wi_" + "a" * 32
 SNAP_A = "a" * 64
@@ -588,7 +593,8 @@ class DeliveryBindingWriterTests(unittest.TestCase):
             expected_rev=current["rev"], actor="worker",
             snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B,
                       "verification": self.verification_b},
-            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup,
+            completion_evidence=COMPLETION)
         completed = self.view()
         self.assertEqual(completed["status"], "done")
         self.assertEqual(completed["scope"], "team-b")
@@ -612,7 +618,8 @@ class DeliveryBindingWriterTests(unittest.TestCase):
             expected_rev=current["rev"], actor="worker",
             snapshot={"id": self.SNAP_B, "code_digest": self.CODE_B,
                       "verification": self.verification_b},
-            now=self.NOW, snapshot_lookup=self.snapshot_lookup)
+            now=self.NOW, snapshot_lookup=self.snapshot_lookup,
+            completion_evidence=COMPLETION)
         completed = self.view()
         self.assertEqual(completed["status"], "done")
         self.assertEqual(completed["scope"], SCOPE)

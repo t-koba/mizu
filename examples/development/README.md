@@ -700,7 +700,9 @@ nothing here specially.
   a blocked import. Unheld open and worker-held doing imports without waits
   accept `doing`. Without a wait, worker-held doing imports also accept
   `bind` or, if already bound, direct verified-snapshot `done` without
-  inline attestation. For worker-held `doing` waits of any canonical
+  inline evidence. This sealed handoff requires the bound passing snapshot in
+  addition to the configured ordinary rule; resume first for other formats.
+  For worker-held `doing` waits of any canonical
   kind or worker-held `blocked` deadline or `code_change` waits (pending
   or due), resume manually with `doing` at unchanged scope. Pin `expected_event`
   to the split wait, not its same-revision transition. This clears the wait
@@ -1049,9 +1051,18 @@ nothing here specially.
   including superseded deliveries. This cannot restore an already missing
   manifest. Missing or invalid manifests stop replay before append and block GC.
 
-  From held `doing` or `blocked`, `action="done"` takes `item`, exact `expected_rev`,
-  optional `reason` and exactly the source selected for `worker` by
-  `[completion_evidence]` (including its `by_role` override):
+  `action="done"` takes `item` and exact `expected_rev`. The driver selects
+  the authenticated worker's [completion policy](../../docs/configuration.md#work-item-completion-evidence)
+  (`by_role` before `default`), not a caller label or proof type. From `doing`
+  or `blocked` use `ordinary`; from `dropped` use `dropped`. Each rule may
+  require the holder, nonblank `reason`, and prior delivery independently.
+  Include `evidence` exactly when `required_keys` is nonempty (nonblank text
+  per key) and `snapshot_id` exactly when `require_snapshot` is true. Both
+  or neither can be required. Without required delivery a snapshot must be
+  in retained published history at append, checked under the work-action and
+  publication locks. `require_retained` insists on independent acceptance.
+  The driver schema accepts deployment-defined keys; configure the worker's
+  instructions with its effective rules and budget. Shipped examples:
 
   - `holder_attestation_v1`: `evidence` is a finite JSON object with a
     nonblank `statement`, e.g. `{"statement":"Reviewed the release notes"}`.
@@ -1075,8 +1086,9 @@ nothing here specially.
     queue retention, since acceptance audit also needs it.
 
   To correct `dropped` to `done`, the acting worker uses the same `done`
-  request with the exact dropped revision and a **required nonblank reason**.
-  Attestation uses the same configured limits. Verified correction requires
+  request with the exact dropped revision. The example attestation correction
+  requires a nonblank reason and the same evidence limits. The example
+  verified correction needs no reason but requires
   the existing binding and independently retained acceptance
   selected under current settings, even if the snapshot passes on its own.
   Correction appends one revision without reopening or claiming the item.
@@ -1236,7 +1248,7 @@ nothing here specially.
   proof of current state. Exact create retries return the seed receipt
   even after drop or completion; changed content (including omitted seed
   fields) conflicts. Exact `done` retries with the original predecessor
-  revision, reason and snapshot or identical canonical evidence (including
+  revision, reason and the same proof fields (snapshot ID and/or canonical evidence, including
   JSON types) return the committed receipt even after policy, byte budget
   or acceptance index changes. While the drop is current, exact `dropped` retries require
   the original predecessor revision, reason and any required event pin.
@@ -1288,10 +1300,11 @@ nothing here specially.
   stay the store's authority. The writer validates cross-item target history and cycles
   through a caller-supplied trusted exact work-history query; without it object
   waits fail closed, and an object wait cannot target its own item.
-  `append_completion(..., evidence=...)` appends one done transition carrying
-  a holder-attestation proof bundle; `append_completion(..., snapshot=...)`
-  does the same for a verified snapshot, requiring a prior live delivery
-  binding, a trusted `{id, code_digest, verification}` projection and a
+  `append_completion(..., completion_evidence=config.completion_evidence)`
+  appends one done transition under the selected rule. Supply `evidence` and
+  `snapshot` as declared. For snapshot proof without required delivery, pass
+  the trusted `history_ids` reader under the publication lock. Snapshot proof
+  uses a trusted `{id, code_digest, verification}` projection and a
   caller-supplied trusted exact snapshot lookup that confirms the snapshot id
   and code digest. For an embedded snapshot verification, the completion must
   match that retained verification exactly; a differing or absent verification
@@ -1748,13 +1761,12 @@ nothing here specially.
   incoming or outgoing page using only indexed queries. See the
   [work lineage protocol](policies/messages.md#work_lineage). Replay checks the
   completion format on inline live `done` transitions and on archival `done`
-  receipts: `verified_snapshot_v1` is the default when policy is
-  omitted and forbids non-null inline evidence; `holder_attestation_v1`
-  requires a finite JSON object with a nonblank `statement`, depth at most 32
-  and canonical size at most 65,536 bytes for the evidence object alone.
-  Unknown policies and completion policy/evidence fields on non-done receipts
-  are refused. Replay does not check role policy selection, retained snapshot
-  receipts or CI for completion. Explicit cursors include rows already
+  receipts: a mandatory `completion_policy` identifier matching
+  `[a-z0-9][a-z0-9_.-]{0,63}` and optional finite JSON `completion_evidence`
+  object (depth 32, at most 65,536 canonical bytes). Retired IDs remain valid;
+  non-done receipts cannot carry either field. Generic view replay, unlike
+  action replay, does not check retained completion receipts or CI. Neither
+  reselects policy. Explicit cursors include rows already
   delivered to the host: reads record delivery facts but do not change
   work-item authority. A final page still reporting `more` is refused.
 - `submit_work_open_request.py` is a separate operator-run, userland-only way to

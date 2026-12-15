@@ -68,10 +68,12 @@ def load_view():
 
 VIEW = load_view()
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
-    from work_completion_evidence import (  # noqa: E402 (loaded with work_view)
-        HOLDER_ATTESTATION, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH, VERIFIED_SNAPSHOT,
-    )
     import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
+from mizu_development.completion import (  # noqa: E402
+    MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH,
+)
+HOLDER_ATTESTATION = "holder_attestation_v1"
+VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 import work_records  # noqa: E402 (loaded with work_view)
 from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
                                build_result)  # noqa: E402 (loaded with work_view)
@@ -5192,13 +5194,11 @@ class ReplayRules(unittest.TestCase):
         overhead = len(canonical({"statement": ""}))
         oversized = {"statement": "é" + "a" * (MAX_EVIDENCE_BYTES - overhead - 1)}
         cases = (
-            ({"completion_policy": "unknown_v1"}, "unknown completion contract"),
-            ({"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": evidence}, "inline evidence"),
-            ({"completion_evidence": evidence}, "unknown completion contract"),
-            (attested, "evidence object is required"),
-            ({**attested, "completion_evidence": [evidence]}, "evidence object is required"),
-            ({**attested, "completion_evidence": {"statement": " \t"}}, r"evidence\.statement is required"),
-            ({**attested, "completion_evidence": {**evidence, "attachment": deep}}, "format depth"),
+            ({"completion_policy": "Bad-Label!"}, "Invalid completion_policy"),
+            ({"completion_policy": ""}, "Invalid completion_policy"),
+            ({"completion_evidence": evidence}, "Done requires completion"),
+            ({**attested, "completion_evidence": [evidence]}, "object is required"),
+            ({**attested, "completion_evidence": {**evidence, "attachment": deep}}, "finite JSON"),
             ({**attested, "completion_evidence": oversized}, "exceeds maximum_evidence_bytes"),
         )
         for bundle, error in cases:
@@ -5232,7 +5232,7 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual(VIEW.project([seed, dropped, receipt], SCHEMA)[0]["status"], "dropped")
         for field in ("completion_policy", "completion_evidence"):
             bad = {**receipt, "body": {**receipt["body"], **proof_fields({field: None})}}
-            with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "only done"):
+            with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "Only done"):
                 VIEW.project([seed, dropped, bad], SCHEMA)
 
     def test_host_sealed_completion_checks_format_without_requiring_receipts(self):
@@ -5248,8 +5248,8 @@ class ReplayRules(unittest.TestCase):
                 state = VIEW.project(sealed_archive(events), SCHEMA)[0]
                 self.assertEqual((state["kind"], state["status"], state["proof_bundle"]),
                                  ("completion", "done", fields["proof_bundle"]))
-        events[-1]["body"].update(proof_fields({"completion_policy": "unknown_v1"}))
-        with self.assertRaisesRegex(VIEW.ConversionError, "unknown completion contract"):
+        events[-1]["body"].update(proof_fields({"completion_policy": "Bad-Label!"}))
+        with self.assertRaisesRegex(VIEW.ConversionError, "Invalid completion_policy"):
             VIEW.project(sealed_archive(events), SCHEMA)
 
     def test_inline_terminal_proofs_match_split_archive_and_refuse_duplicate_completion(self):

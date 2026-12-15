@@ -56,10 +56,7 @@ from work_records import (
     validate_seed,
     wait_field,
 )
-from work_completion_evidence import (
-    HOLDER_ATTESTATION,
-    VERIFIED_SNAPSHOT,
-)
+from mizu_development.completion import CompletionEvidence, validate_inline
 import work_object_waits
 import work_open_requests
 import work_view
@@ -695,43 +692,37 @@ def _check_close_wait(previous, actor):
             raise ConversionError("closing waiting work requires a worker-held wait")
 
 
+def passing(record):
+    proof = record.get("verification")
+    if (isinstance(proof, dict) and proof.get("passed") is True
+            and proof.get("code_digest") == record["code_digest"]):
+        return proof
+
+
+def completion_rule(declared: CompletionEvidence, actor, previous):
+    policy = declared.for_actor(actor)
+    contract = declared.policies.get(policy)
+    if contract is None:
+        raise ConversionError("completion requires a deployment-declared policy")
+    return policy, contract.dropped if previous.get("status") == "dropped" else contract.ordinary
+
+
 def append_completion(queue, schema: dict, *, previous: dict,
                       previous_event_id: str, expected_rev: int, actor: str, smoke_refs=None,
                       evidence: dict | None = None,
                       snapshot: dict | None = None,
                       reason: str | None = None,
                       now: str | None = None,
-                      snapshot_lookup=None, acceptance_lookup=None, seal_event=None) -> dict:
-    """Append one done transition carrying its completion proof inline.
+                      snapshot_lookup=None, acceptance_lookup=None, seal_event=None,
+                      completion_evidence: CompletionEvidence, history_ids=None) -> dict:
+    """Append one done transition carrying its deployment-declared proof.
 
-    A sealed adopted worker-held doing tail may close directly with a verified
-    snapshot and no live suffix; sealed closes refuse holder attestation.
-    A dropped completion may be corrected by the worker with a reason;
-    snapshot corrections require independently retained acceptance.
-    Exactly one completion source selects the policy: ``evidence`` for holder
-    attestation, or ``snapshot`` for verified snapshot. The snapshot projection
-    carries ``id``, ``code_digest`` and ``verification`` from a trusted retained
-    snapshot; a caller-supplied trusted exact snapshot lookup must confirm that
-    snapshot and code digest, and any embedded verification must match exactly,
-    or the completion fails closed. When the verification uses
-    ``source="retained_acceptance"`` a caller-supplied trusted exact-acceptance
-    lookup must return the exact immutable receipt for the requested
-    ``receipt_id``; live callers must use ``mizu.acceptance.get(project.root,
-    receipt_id)`` or an equivalent publication-validated reader that validates
-    the complete versioned receipt and, for schema-2 CI receipts, the immutable
-    publication binding. The writer checks its own completion bindings (code
-    digest, passing verdict and snapshot), computes the canonical
-    acceptance-scope digest as ``verification_scope`` in the completion proof
-    bundle, and keeps that acceptance scope distinct from the item's delivery
-    snapshot. For schema-2 CI receipts the receipt scope's snapshot id
-    must name the bound snapshot. The prior delivery binding must already name
-    that snapshot and code digest. An exact retry of a retained-acceptance
-    completion reconstructs the proof from the committed candidate's canonical
-    scope digest and lets ``queue.append`` verify author, body and refs; it does
-    not need the original snapshot or receipt lookup again. Changed input still
-    conflicts with that committed message. New writes require both trusted
-    lookups. The queue event is the only completion message; retained acceptance
-    receipts and publication stay the store's authority.
+    Supply trusted deployment configuration, not a caller-selected rule.
+    For snapshot proof without required delivery, hold the publication lock
+    through append and supply the store's ``history_ids`` reader. A sealed
+    handoff also needs a bound passing snapshot without inline evidence.
+    Exact retries use queue identity; the action replays immutable evidence
+    before returning a committed result, even under changed policy.
     """
     if not isinstance(previous, dict):
         raise ConversionError("invalid previous work item")
@@ -743,31 +734,99 @@ def append_completion(queue, schema: dict, *, previous: dict,
     correction = previous.get("status") == "dropped"
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
+    completion_policy, rule = completion_rule(completion_evidence, actor, previous)
     if correction:
-        if (previous.get("kind") != "completion" or previous.get("holder") is not None
-                or actor != "worker" or reason is None):
-            raise ConversionError("dropped correction requires the worker and a reason")
-    else:
-        if previous.get("kind") not in ("item", "transition") or previous.get("status") not in ("doing", "blocked"):
-            raise ConversionError("completion requires a doing or blocked item")
-        if previous.get("holder") != "role:" + actor:
-            raise ConversionError("completion must be written by the current holder")
-    _check_close_wait(previous, actor)
+        if previous.get("kind") != "completion" or previous.get("holder") is not None:
+            raise ConversionError("dropped correction requires a dropped completion")
+    elif (previous.get("kind") not in ("item", "transition")
+          or previous.get("status") not in ("doing", "blocked")):
+        raise ConversionError("completion requires a doing or blocked item")
+    if rule.require_holder and previous.get("holder") != "role:" + actor:
+        raise ConversionError(f"{completion_policy}: completion requires the current holder")
+    if previous.get("status") == "blocked" or previous.get("wait") is not None:
+        if previous.get("kind") != "transition" or not previous.get("wait") or correction:
+            raise ConversionError("invalid completion wait predecessor")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
         raise ConversionError("previous work-item revision does not match")
-    if (evidence is None) == (snapshot is None):
-        raise ConversionError("completion requires exactly one proof source")
-    if seal_event is not None and (evidence is not None or actor != "worker"):
+    if seal_event is not None and (actor != "worker" or snapshot is None or evidence is not None):
         raise ConversionError("sealed done requires a verified snapshot")
     reason = _checked_reason(reason)
+    if rule.require_reason and (not isinstance(reason, str) or not reason.strip()):
+        raise ConversionError(f"{completion_policy}: completion requires a nonempty reason")
     _check_tail(previous, previous_event_id, expected_rev, seal_event=seal_event)
 
+    try:
+        validate_inline(evidence, rule.required_keys, completion_evidence.maximum_evidence_bytes, completion_policy)
+    except Denied as exc:
+        raise ConversionError(str(exc)) from exc
+
     body_previous = dict(previous)
+    delivery = work_view.delivery_value(previous)
     if "delivery_schema" in body_previous:
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
-    delivery = body_previous.get("delivery")
+        body_previous["delivery"] = delivery
+    snapshot_id = None
+    code_digest = None
+    verification = None
+    verification_scope = None
+    if snapshot is not None:
+        if (not isinstance(snapshot, dict)
+                or set(snapshot) != {"id", "code_digest", "verification"}):
+            raise ConversionError(
+                "completion snapshot must carry id, code_digest and verification")
+        snapshot_id = snapshot["id"]
+        code_digest = snapshot["code_digest"]
+        verification = snapshot["verification"]
+        if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
+            raise ConversionError("completion snapshot identity is invalid")
+        if (not isinstance(verification, dict)
+                or verification.get("passed") is not True
+                or verification.get("code_digest") != code_digest):
+            raise ConversionError(
+                "completion snapshot verification is not passing and digest-bound")
+    if rule.require_snapshot != (snapshot_id is not None):
+        raise ConversionError(f"{completion_policy}: snapshot_id does not match completion rule")
+    if rule.require_delivery or seal_event is not None:
+        if not delivery or snapshot_id is not None and delivery["snapshot_id"] != snapshot_id:
+            raise ConversionError(f"{completion_policy}: completion requires a prior exact snapshot delivery binding")
+        if snapshot_id is not None and delivery["code_digest"] != code_digest:
+            raise ConversionError("completion snapshot does not match the delivery binding")
+    if rule.require_delivery and snapshot_id is None:
+        _trusted_snapshot(snapshot_lookup, delivery["snapshot_id"], delivery["code_digest"], "delivery")
+    if snapshot_id is not None:
+        retained = verification.get("source") == "retained_acceptance"
+        if rule.require_retained and not retained:
+            raise ConversionError(f"{completion_policy}: completion requires independently retained acceptance")
+        if retained and (set(verification) != {"source", "receipt_id", "passed", "code_digest"}
+                         or not work_view.is_digest(verification.get("receipt_id"))):
+            raise ConversionError("verified completion retained verification is invalid")
+        existing = _existing_live_event(queue, item, expected_rev + 1, "transition", actor)
+        if existing is None:
+            if not rule.require_delivery and (not callable(history_ids) or snapshot_id not in history_ids()):
+                raise ConversionError("completion snapshot must be retained published history")
+            fact = _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest, "verified completion")
+            if retained:
+                embedded = passing(fact) if seal_event is not None else None
+                if embedded is not None and canonical(embedded) != canonical(verification):
+                    raise ConversionError("sealed done snapshot verification mismatch")
+                _, verification_scope = _trusted_acceptance(
+                    acceptance_lookup, verification["receipt_id"], code_digest, snapshot_id)
+            else:
+                try:
+                    matches = canonical(fact.get("verification")) == canonical(verification)
+                except (TypeError, ValueError, RecursionError, UnicodeError):
+                    matches = False
+                if not matches:
+                    raise ConversionError("verified completion snapshot verification mismatch")
+        elif retained:
+            # Rebuild the committed proof without fresh reads. queue.append
+            # still requires exact author/body/refs identity on retry.
+            work_view.checked_body(existing, schema)
+            bundle = work_view.checked_completion_bundle(existing["body"])
+            if not bundle or not work_view.is_digest(bundle.get("verification_scope")):
+                raise ConversionError("existing retained completion scope is invalid")
+            verification_scope = bundle["verification_scope"]
     record = {
         "title": previous["title"],
         "status": "done",
@@ -785,83 +844,14 @@ def append_completion(queue, schema: dict, *, previous: dict,
     _item_refs(record, previous, smoke_refs)
     if "checks" in previous:
         record["checks"] = previous["checks"]
-    snapshot_id = None
-    code_digest = None
-    verification = None
-    verification_scope = None
-    if evidence is not None:
-        record.update({
-            "snapshot_id": None,
-            "verification": None,
-            "delivered_tree": None,
-            "verification_scope": None,
-            "completion_policy": HOLDER_ATTESTATION,
-            "completion_evidence": evidence,
-        })
-    else:
-        if (not isinstance(snapshot, dict)
-                or set(snapshot) != {"id", "code_digest", "verification"}):
-            raise ConversionError(
-                "completion snapshot must carry id, code_digest and verification")
-        snapshot_id = snapshot["id"]
-        code_digest = snapshot["code_digest"]
-        verification = snapshot["verification"]
-        if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
-            raise ConversionError("completion snapshot identity is invalid")
-        if (not isinstance(verification, dict)
-                or verification.get("passed") is not True
-                or verification.get("code_digest") != code_digest):
-            raise ConversionError(
-                "completion snapshot verification is not passing and digest-bound")
-        if not isinstance(delivery, dict):
-            raise ConversionError("verified completion requires a prior delivery binding")
-        if (delivery.get("snapshot_id") != snapshot_id
-                or delivery.get("code_digest") != code_digest):
-            raise ConversionError("completion snapshot does not match the delivery binding")
-        if correction and verification.get("source") != "retained_acceptance":
-            raise ConversionError("dropped correction requires independently retained acceptance")
-        if verification.get("source") == "retained_acceptance":
-            if (set(verification) != {"source", "receipt_id", "passed", "code_digest"}
-                    or verification.get("source") != "retained_acceptance"
-                    or verification.get("passed") is not True
-                    or verification.get("code_digest") != code_digest
-                    or not work_view.is_digest(verification.get("receipt_id"))):
-                raise ConversionError(
-                    "verified completion retained verification is invalid")
-            # The committed candidate is the receipt for an ambiguous prior
-            # append. Reconstruct its proof using the already-committed
-            # acceptance-scope digest, then let queue.append enforce exact
-            # author/body/refs identity. New writes still validate both
-            # authoritative facts before any append.
-            candidate = _existing_live_event(
-                queue, item, record["rev"], "transition", actor)
-            if candidate is None:
-                _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
-                                  "verified completion")
-                _, verification_scope = _trusted_acceptance(
-                    acceptance_lookup, verification["receipt_id"], code_digest,
-                    snapshot_id)
-            else:
-                candidate_body = candidate.get("body")
-                if not isinstance(candidate_body, dict):
-                    raise ConversionError(
-                        "existing completion candidate is invalid")
-                work_view.checked_body(candidate, schema)
-                candidate_bundle = work_view.checked_completion_bundle(candidate_body)
-                if (not isinstance(candidate_bundle, dict)
-                        or not work_view.is_digest(
-                            candidate_bundle.get("verification_scope"))):
-                    raise ConversionError(
-                        "existing retained completion scope is invalid")
-                verification_scope = candidate_bundle["verification_scope"]
-        record.update({
-            "snapshot_id": snapshot_id,
-            "verification": verification,
-            "delivered_tree": code_digest,
-            "verification_scope": verification_scope,
-            "completion_policy": VERIFIED_SNAPSHOT,
-            "completion_evidence": None,
-        })
+    record.update({
+        "snapshot_id": snapshot_id,
+        "verification": verification,
+        "delivered_tree": code_digest,
+        "verification_scope": verification_scope,
+        "completion_policy": completion_policy,
+        "completion_evidence": evidence,
+    })
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="done", reason=reason)
     completion = chain_body(record, item, record["rev"], "completion", schema,
@@ -876,19 +866,6 @@ def append_completion(queue, schema: dict, *, previous: dict,
     work_view.check_transition_effect(previous, body)
     checked_bundle = work_view.checked_completion_bundle(body)
     work_view.checked_completion_delivery(body, checked_bundle)
-    if (snapshot_id is not None
-            and verification is not None
-            and verification.get("source") != "retained_acceptance"
-            and _existing_live_event(queue, item, record["rev"], "transition", actor) is None):
-        fact = _trusted_snapshot(snapshot_lookup, snapshot_id, code_digest,
-                                 "verified completion")
-        try:
-            matches = canonical(fact.get("verification")) == canonical(verification)
-        except (TypeError, ValueError, RecursionError, UnicodeError):
-            matches = False
-        if not matches:
-            raise ConversionError(
-                "verified completion snapshot verification mismatch")
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body, seal_event=seal_event,

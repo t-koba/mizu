@@ -419,7 +419,10 @@ policy. To migrate an existing table, copy the policy declarations from
 ID. The example selects `verified_snapshot_v1` (delivery plus snapshot,
 retained acceptance on correction); `holder_attestation_v1` is an opt-in
 for inline statements. These names have no built-in meaning for native work.
-The separate example queue writer has its own fixed proof formats.
+The example queue writer enforces the same deployment-declared rules per closing
+actor and replays recorded proof without consulting live policy. Its direct
+sealed handoff additionally needs a bound passing snapshot and no inline
+evidence; the worker-only driver grant is independent of policy.
 
 ```toml
 [completion_evidence]

@@ -31,7 +31,7 @@ def _load(name):
 work_ready = _load("work_ready")
 work_lineage = _load("work_lineage")
 work_view = _load("work_view")
-VERIFIED_SNAPSHOT = _load("work_completion_evidence").VERIFIED_SNAPSHOT
+VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 
 WAITER = "wi_" + "0" * 32
 TARGET_A = "wi_" + "a" * 32

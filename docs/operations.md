@@ -734,12 +734,19 @@ delivery bindings use the exact queue object
 `{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
 
 Every development `done` proof bundle, live or archived, must name its
-`completion_policy`. `verified_snapshot_v1` takes no inline evidence (the
-writer omits null `completion_evidence`); `holder_attestation_v1` requires a
-`completion_evidence` object with a nonblank `statement`. Replay refuses
-missing or unknown policies. Before replay, reconstruct implicit bundles
-externally from verified source evidence and recompute `proof` over the exact
-canonical `proof_bundle` bytes. Never guess the policy or fabricate evidence.
+`completion_policy` (bounded identifier, at most 64 characters) with finite
+`completion_evidence` when present. The example `verified_snapshot_v1` takes no
+inline evidence (the writer omits null `completion_evidence`);
+`holder_attestation_v1` requires a `completion_evidence` object with a nonblank
+`statement`; deployments may rename policies and change requirements. Replay
+refuses malformed identifiers or non-finite evidence but never consults live
+policy; genuine pre-binding proofs without delivery remain replayable. Action
+replay checks exact canonical bundles and immutable snapshot and receipt
+pins. Direct sealed handoffs still require a matching bound passing snapshot
+without inline evidence; generic archive views check format only. Before
+replay, reconstruct implicit bundles externally from verified source evidence
+and recompute `proof` over the exact canonical `proof_bundle` bytes. Never
+guess the policy or fabricate evidence.
 
 **Record identities.** Message ids are the first 32 lowercase hex digits of
 SHA-256 over the indicated JSON array. Compact JSON uses UTF-8, no ASCII
