@@ -1200,7 +1200,7 @@ class RecoveryReservationTests(unittest.TestCase):
                     from mizu.delegation_create import create_argv as _argv
                     _state = _loads((store.root / 'state.json').read_bytes())
                     _intent = _state['jobs'][credentials[0]]['intent']
-                    self.assertIsNotNone(_intent.get('podman_pin'))
+                    self.assertIsNotNone(_intent['podman_pin'])
                     self.assertEqual(_canonical(_intent['podman_pin']), _canonical(_pin))
                     self.assertEqual(_intent['attempts']['create'], {'state': 'issued', 'result': None})
                     _spec = {k: _intent['container'][k]
@@ -1222,7 +1222,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 # The exact pin is preserved after the uncertain create/bind.
                 from mizu.fs import canonical as _canonical2
                 _current = store.reservation()['intent']
-                self.assertIsNotNone(_current.get('podman_pin'))
+                self.assertIsNotNone(_current['podman_pin'])
                 self.assertEqual(_canonical2(_current['podman_pin']), _canonical2(_pin))
                 self.assertEqual(store.reservation()['binding'] is not None, failure == 'after')
                 with (mock.patch.object(module, 'require_host'),
@@ -1268,7 +1268,7 @@ class RecoveryReservationTests(unittest.TestCase):
                     from mizu.fs import loads_finite as _loads2
                     _state2 = _loads2((store.root / 'state.json').read_bytes())
                     _intent2 = _state2['jobs'][credentials[0]]['intent']
-                    assert _intent2.get('podman_pin') is not None
+                    assert _intent2['podman_pin'] is not None
                     assert _canonical3(_intent2['podman_pin']) == _canonical3(_pin2)
                     assert _intent2['attempts']['create'] == {'state': 'issued', 'result': None}
                     return _Result2(0, 'b' * 64 + '\n', '', 'exited', 0)
@@ -1284,7 +1284,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 self.assertIsNone(current['binding'])
                 self.assertEqual(current['intent']['container']['marker'], reservation['run_id'])
                 # The exact pin is preserved after the failed singleton check.
-                self.assertIsNotNone(current['intent'].get('podman_pin'))
+                self.assertIsNotNone(current['intent']['podman_pin'])
                 from mizu.fs import canonical as _canonical4
                 self.assertEqual(_canonical4(current['intent']['podman_pin']), _canonical4(_pin2))
 
@@ -1343,7 +1343,7 @@ class RecoveryReservationTests(unittest.TestCase):
                     current = store.reservation()
                     self.assertEqual(current['intent']['attempts']['create']['state'], 'not-issued')
                     self.assertIsNone(current['binding'])
-                    self.assertIsNone(current['intent'].get('podman_pin'))
+                    self.assertIsNone(current['intent']['podman_pin'])
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_prepared_unknown_candidates_never_remove_or_release(self):

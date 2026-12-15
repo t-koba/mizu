@@ -111,54 +111,23 @@ class DelegationJobTests(unittest.TestCase):
                     self.assertEqual(before, self.path.read_bytes())
         self.store.runner_started(*credentials, authority_digest='b' * 64)
 
-    def test_legacy_unbound_record_stays_held_and_cannot_gain_launch_binding(self):
-        request = {key: value for key, value in self.request.items() if key != 'authority_digest'}
-        request['profile'] = None
-        self.store.start('worker', 'legacy', request)
-        before = self.path.read_bytes()
-        store = jobs.DelegationJobs(self.root)
-        saved = store.reservation()
-        self.assertEqual(saved['request'], request)
-        with self.assertRaises(Denied):
-            store.runner_bind(saved['id'], saved['token'], str(self.root),
-                              self.scope(), [],
-                              authority_digest='b' * 64)
-        with self.assertRaises(Denied):
-            jobs.DelegationJobs.guard(self.root)
-        self.assertEqual(self.path.read_bytes(), before)
+    def test_reservation_requires_resolved_authority(self):
+        for field in ('authority_digest', 'profile'):
+            with self.subTest(field=field), self.assertRaises(Denied):
+                self.store.start('worker', 'first', {**self.request, field: None})
+        self.assertIsNone(self.store.reservation())
 
-    def test_legacy_bound_record_stays_held_and_cannot_launch(self):
+        # Even a matching fingerprint cannot authorize an incomplete request.
         self.start()
-        credentials = self.runner()
-        cleanup = self.cleanup()
-        # Exact legacy-shaped v5 record, including already saved resource
-        # identities. Reading never rewrites it or turns it into launch authority.
         state = loads_finite(self.path.read_bytes())
-        job = state['jobs'][credentials[0]]
+        job = state['jobs'][state['active']]
         del job['request']['authority_digest']
-        job['request']['profile'] = None
-        legacy_request = copy.deepcopy(job['request'])
-        job['request_digest'] = digest(canonical(legacy_request))
-        self.path.write_bytes(canonical(state))
-        before = self.path.read_bytes()
-        store = jobs.DelegationJobs(self.root)
-        self.assertEqual(store.reservation()['request'], legacy_request)
-        self.assertEqual(store.start('worker', 'first', legacy_request)['id'], credentials[0])
-        binding = cleanup['binding']
-        for value in (None, 'b' * 64):
-            with self.assertRaises(Denied):
-                store.runner_bind(*credentials, binding['directory']['path'], binding['scope'], [],
-                                  authority_digest=value)
-            with self.assertRaises(Denied):
-                store.runner_started(*credentials, authority_digest=value)
-        self.assertEqual(before, self.path.read_bytes())
+        job['request_digest'] = digest(canonical(job['request']))
+        before = canonical(state)
+        self.path.write_bytes(before)
         with self.assertRaises(Denied):
-            store.start('worker', 'first', self.request)
-        store.cancel('worker', credentials[0])
-        store.runner_finished(*credentials, 'cancelled')
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            store.runner_quiescent(*credentials, 'Claimed cleanup', cleanup=cleanup)
-        self.assertIsNotNone(store.reservation())
+            jobs.DelegationJobs(self.root).reservation()
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_one_active_job_for_entire_project_and_independent_owner_keys(self):
         first = self.start()

@@ -173,7 +173,7 @@ class CreateAdapterTests(unittest.TestCase):
                     run.assert_not_called()
                     capture.assert_not_called()
         self.assertEqual(self.store.reservation()['intent']['attempts']['create']['state'], 'not-issued')
-        self.assertIsNone(self.store.reservation()['intent'].get('podman_pin'))
+        self.assertIsNone(self.store.reservation()['intent']['podman_pin'])
 
     def test_unpinned_intent_cannot_create_without_pin(self):
         # Test-only prepare without a real pin remains unable to create via
@@ -183,14 +183,14 @@ class CreateAdapterTests(unittest.TestCase):
         # only the production create enforces the persisted pin.
         self.submit()
         intent = self.store.reservation()['intent']
-        self.assertIsNone(intent.get('podman_pin'))
+        self.assertIsNone(intent['podman_pin'])
         with (mock.patch('mizu.delegation_podman.capture', side_effect=Denied('no pin')),
               mock.patch('mizu.process.run') as run):
             with self.assertRaises(Denied):
                 self.run_create()
             run.assert_not_called()
         current = self.store.reservation()['intent']
-        self.assertIsNone(current.get('podman_pin'))
+        self.assertIsNone(current['podman_pin'])
         self.assertEqual(current['attempts']['create']['state'], 'not-issued')
 
     def test_invalid_pin_prevents_create(self):
@@ -205,14 +205,14 @@ class CreateAdapterTests(unittest.TestCase):
                 with self.assertRaises(Denied):
                     self.store.runner_podman_pin(
                         *self.credentials, bad_pin, authority_digest='b' * 64)
-        self.assertIsNone(self.store.reservation()['intent'].get('podman_pin'))
+        self.assertIsNone(self.store.reservation()['intent']['podman_pin'])
         # runner_create with a malformed captured pin fails closed before any create.
         with (mock.patch('mizu.delegation_podman.capture', return_value={'pin': 'fixture'}),
               mock.patch('mizu.process.run') as run):
             with self.assertRaises(Denied):
                 self.run_create()
             run.assert_not_called()
-        self.assertIsNone(self.store.reservation()['intent'].get('podman_pin'))
+        self.assertIsNone(self.store.reservation()['intent']['podman_pin'])
         self.assertEqual(self.store.reservation()['intent']['attempts']['create']['state'], 'not-issued')
 
     def test_persisted_pin_in_ledger_before_process_run_and_no_replay(self):
@@ -314,7 +314,7 @@ class CreateAdapterTests(unittest.TestCase):
                 self.run_create()
             run.assert_not_called()
         current = self.store.reservation()['intent']
-        self.assertIsNone(current.get('podman_pin'))
+        self.assertIsNone(current['podman_pin'])
         self.assertEqual(current['attempts']['create']['state'], 'not-issued')
 
     def test_pin_revalidate_and_process_failure_preserve_pin_without_replay(self):

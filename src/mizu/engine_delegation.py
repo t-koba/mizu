@@ -112,20 +112,22 @@ class EngineDelegationMixin:
     def _resolve_delegation_request(self, project, owner, request, *, parent=None):
         """Read-only authority resolution, not permission to claim or launch.
 
-        Recovery supplies the trusted job owner and immutable resolved request;
-        legacy/unbound requests refuse. Admission supplies its live parent and
-        an unresolved request, and must reproduce the same accounting authority.
-        No Context, lease, current snapshot pointer or saved hash is recovery
-        authority. Only the final recomputed request leaves this resolver.
+        Recovery supplies the trusted job owner and immutable resolved request
+        with the current profile and authority_digest; missing or mismatched
+        inputs refuse. Admission supplies its live parent and an unresolved
+        input without authority_digest (optional asserted profile), and must
+        reproduce the same accounting authority. No Context, lease, current
+        snapshot pointer or saved hash is recovery authority. Only the final
+        recomputed request leaves this resolver.
         """
         from .config import role_policy_text
-        from .delegation_jobs import _request
+        from .delegation_jobs import _request, _unresolved_request
         from .engine_config import (adapter_digest, child_authority_digest,
                                     effective, local_settings_digest)
-        _request(request)
-        bound = "authority_digest" in request
-        if bound != (parent is None):
-            raise Denied("Expected a resolved recovery or unresolved admission request")
+        if parent is None:
+            _request(request)
+        else:
+            _unresolved_request(request)
         if owner not in project.roles or owner not in self.config.roles:
             raise Denied("Delegation owner is not enabled")
         spend_role = self.config.roles[owner]

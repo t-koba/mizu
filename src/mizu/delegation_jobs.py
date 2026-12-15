@@ -26,8 +26,8 @@ container's expected bounded safe name/UID/run-id marker/image/config before
 creation; the marker must equal run_id while the name is any bounded safe name,
 and only the persisted intent is recovery authority. It also durably binds the
 exact trusted rootless-Podman runtime/store identity pin (``podman_pin``) before
-any create is admitted: ``None`` means not yet pinned and unable to create, while
-a pinned dict is revalidated immediately before and after the single create with
+any create is admitted: the pin is an explicit nullable field, ``None`` means
+not yet pinned and unable to create, while a pinned dict is revalidated immediately before and after the single create with
 no external create on a missing/invalid pin. Intent, pin and binding, including
 submit/create/start attempts, share the 8 KiB inventory allowance and clear at
 terminal handback. The pin is a few KiB of file-identity and info facts, so the
@@ -42,16 +42,13 @@ attempts; issued is ambiguous after any interruption and never replayable.
 Completed results contain only the exact unit or full container ID, not output.
 The cancel-requested state is the durable fence for all mediated effects. Older
 ledger versions are refused, never migrated or reset.
-V5 requests are {role, task, profile, source_snapshot}, optionally extended with
-an authority_digest (64 lowercase hex). Bound requests require a resolved profile;
-legacy requests may retain null. Engine's admitted-parent handoff resolves the
+V5 requests are {role, task, profile, source_snapshot, authority_digest} with
+a resolved profile and authority_digest (64 lowercase hex). Engine's admitted-parent handoff resolves the
 child and includes child_authority_digest in the immutable request fingerprint.
-Snapshot is an immutable SHA256 snapshot ID. V5 requests and tombstones
-remain readable/retryable without rewriting; an unbound legacy request cannot
-be upgraded by retry. runner_bind/runner_started require an explicitly supplied
+Snapshot is an immutable SHA256 snapshot ID.
+runner_bind/runner_started require an explicitly supplied
 matching resolved authority digest, even for an already saved resource binding.
-Legacy jobs remain reserved for inspection/recovery, never launch. The host must
-resolve the same effective inputs before comparison; copying a stored digest is
+The host must resolve the same effective inputs before comparison; copying a stored digest is
 not validation. Matching configuration still grants no execution rights.
 Requests are bounded to 128 KiB canonical UTF-8 (task <= 65536 UTF-8 bytes),
 results to 32 KiB UTF-8, and the ledger to 1 MiB plus 14 bytes per job for the
@@ -147,24 +144,34 @@ def _text(value, maximum):
         raise Denied('Invalid delegation text encoding') from None
 
 
-def _request(value):
-    if type(value) is not dict or set(value) not in (
-            {'role', 'task', 'profile', 'source_snapshot'},
-            {'role', 'task', 'profile', 'source_snapshot', 'authority_digest'}):
-        raise Denied('Invalid delegation request schema')
-    if 'authority_digest' in value and (not _sha(value['authority_digest'])
-                                       or value['profile'] is None):
-        raise Denied('Invalid resolved delegation authority')
+def _request_fields(value):
     identifier(value['role'])
-    if value['profile'] is not None:
-        identifier(value['profile'])
     _text(value['task'], MAX_TASK_BYTES)
     if not value['task'].strip() or not _sha(value['source_snapshot']):
         raise Denied('Invalid delegation task or source snapshot')
     raw = canonical(value)
     if len(raw) > MAX_REQUEST_BYTES:
         raise Denied('Delegation request exceeds byte bound')
-    return digest(raw)
+    return raw
+
+
+def _request(value):
+    if (type(value) is not dict
+            or set(value) != {'role', 'task', 'profile', 'source_snapshot', 'authority_digest'}):
+        raise Denied('Invalid delegation request schema')
+    if not _sha(value['authority_digest']):
+        raise Denied('Invalid resolved delegation authority')
+    identifier(value['profile'])
+    return digest(_request_fields(value))
+
+
+def _unresolved_request(value):
+    """Admission input only: the selector may still need to resolve the profile."""
+    if type(value) is not dict or set(value) != {'role', 'task', 'profile', 'source_snapshot'}:
+        raise Denied('Invalid delegation request schema')
+    if value['profile'] is not None:
+        identifier(value['profile'])
+    _request_fields(value)
 
 
 def _directory_identity(path):
@@ -258,16 +265,11 @@ def _intent(value, run_id):
     Only the persisted intent is recovery authority: the bounded safe name is
     never derived post hoc, while the marker must equal run_id. ``podman_pin``
     is the exact trusted rootless-Podman identity persisted before any create
-    is admitted (``None`` when not yet pinned and unable to create). Legacy
-    intents without the field are treated as unpinned, never as authority to
-    create.
+    is admitted (explicit ``None`` when not yet pinned and unable to create).
     """
     if (type(value) is not dict
-            or set(value) not in (
-                {'run_id', 'directory', 'scope', 'container', 'podman_pin',
-                 'recovering', 'claimed', 'id', 'attempts'},
-                {'run_id', 'directory', 'scope', 'container',
-                 'recovering', 'claimed', 'id', 'attempts'})
+            or set(value) != {'run_id', 'directory', 'scope', 'container', 'podman_pin',
+                              'recovering', 'claimed', 'id', 'attempts'}
             or type(value['recovering']) is not bool or type(value['claimed']) is not bool
             or (value['recovering'] and value['claimed'])
             or (value['id'] is not None and (not value['recovering'] or not _sha(value['id'])))
@@ -295,7 +297,7 @@ def _intent(value, run_id):
     container = value['container']
     _binding({k: value[k] for k in ('run_id', 'directory', 'scope')} | {
         'containers': [{'name': container['name'], 'uid': container['uid'], 'id': '0' * 64}]}, run_id)
-    _podman_pin(value.get('podman_pin'), container['uid'])
+    _podman_pin(value['podman_pin'], container['uid'])
     # Safe bounded name is validated by _binding above; only the marker pins run_id.
     # The pin shares the same inventory allowance: intent plus binding must fit.
     if (container['marker'] != run_id
@@ -387,7 +389,7 @@ class _WorkspaceLease:
                 raise Denied('Stale or mismatched admitted workspace lease')
             _identity(owner, key)
             request = loads_finite(canonical(request))
-            _request(request)
+            _unresolved_request(request)
             if request['source_snapshot'] != parent.snapshot['id']:
                 raise Denied('Delegation source differs from parent snapshot')
             request = engine._delegation_request(parent, request)
@@ -716,7 +718,7 @@ class DelegationJobs:
         pin returns the original; a conflicting pin, missing intent, claimed or
         recovering intent, bound job, execution, non-queued status or an already
         issued/completed create is denied without mutation. Unpinned intents
-        (``None`` or legacy missing) remain unable to create. The pin shares the
+        (explicit ``None``) remain unable to create. The pin shares the
         8 KiB intent/binding allowance enforced by ``_intent``.
         """
         pin = loads_finite(canonical(pin))
@@ -725,18 +727,18 @@ class DelegationJobs:
             job = self._runner(state, job_id, token)
             self._authority(job, authority_digest)
             saved = job['intent']
-            if (saved is None or saved.get('recovering') or saved.get('claimed')
+            if (saved is None or saved['recovering'] or saved['claimed']
                     or job['binding'] is not None or job['execution'] is not None
                     or job['status'] != 'queued'
-                    or saved.get('attempts', {}).get('create', {}).get('state') != 'not-issued'):
+                    or saved['attempts']['create']['state'] != 'not-issued'):
                 raise Denied('Delegation Podman pin cannot be bound here')
-            existing = saved.get('podman_pin')
+            existing = saved['podman_pin']
             if existing is not None:
                 if canonical(existing) != canonical(pin):
                     raise Denied('Conflicting delegation Podman identity pin')
                 return saved
-            container = saved.get('container')
-            if not isinstance(container, dict) or type(container.get('uid')) is not int:
+            container = saved['container']
+            if not isinstance(container, dict) or type(container['uid']) is not int:
                 raise Denied('Invalid delegation provisioning intent')
             _podman_pin(pin, container['uid'])
             saved['podman_pin'] = pin
@@ -910,7 +912,7 @@ class DelegationJobs:
         The binding and any intent share an 8 KiB inventory allowance above
         the 1 MiB base plus per-record intent overhead. While reserved, exact retries return the original; conflicting or
         late binds refuse. authority_digest must be freshly resolved by the trusted
-        host, not copied from the ledger; missing/mismatched/legacy authority denies
+        host, not copied from the ledger; missing or mismatched authority denies
         before mutation. Failed/uncertain writes require inspection, not another launch.
         """
         with self._locked():
@@ -945,7 +947,10 @@ class DelegationJobs:
 
     @staticmethod
     def _authority(job, authority_digest):
-        saved = (job['request'] or {}).get('authority_digest')
+        try:
+            saved = job['request']['authority_digest']
+        except (TypeError, KeyError, AttributeError):
+            raise Denied('Missing or mismatched delegation authority; do not launch') from None
         if not _sha(authority_digest) or saved != authority_digest:
             raise Denied('Missing or mismatched delegation authority; do not launch')
 
@@ -955,7 +960,7 @@ class DelegationJobs:
         A paused claimant can still launch after a terminal report: neither
         revokes outstanding external work. Uncertain claims never replay. The
         binding and freshly resolved matching authority_digest must precede the
-        claim; legacy requests cannot be claimed. A queued cancellation cannot
+        claim. A queued cancellation cannot
         be claimed; supervisor reports no-execution cancellation then quiescence
         instead. An unbound cancellation remains held for reconciliation.
         """

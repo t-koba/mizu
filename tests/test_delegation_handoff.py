@@ -177,12 +177,12 @@ class DelegationHandoffTests(Fixture):
         with self.assertRaises(Denied):
             self.recover(Engine(changed), saved)
 
-    def test_recovery_refuses_legacy_missing_or_changed_inputs_without_writes(self):
+    def test_recovery_refuses_missing_or_changed_inputs_without_writes(self):
         self.run_parent(self.reserve)
         saved = jobs.DelegationJobs(self.project.root).reservation()
         self.assertEqual(self.recover(Engine(self.config), saved), saved['request'])
-        legacy = {k: v for k, v in saved['request'].items() if k != 'authority_digest'}
-        for request in (legacy, {**saved['request'], 'authority_digest': 'f' * 64},
+        missing = {k: v for k, v in saved['request'].items() if k != 'authority_digest'}
+        for request in (missing, {**saved['request'], 'authority_digest': 'f' * 64},
                         {**saved['request'], 'source_snapshot': 'f' * 64},
                         {**saved['request'], 'profile': 'primary'}):
             with self.subTest(request=request), self.assertRaises(Denied):

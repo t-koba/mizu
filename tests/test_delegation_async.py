@@ -375,8 +375,9 @@ Engine(config, driver=Driver()).run(project, 'worker')
     def test_missing_lease_and_wrong_owner_are_typed_refusals(self):
         engine = Engine(self.config)
         ctx = self.context()
-        request = {'role': 'helper', 'task': self.task, 'profile': None,
-                   'source_snapshot': self.project.snapshots.get()['id']}
+        request = {'role': 'helper', 'task': self.task, 'profile': 'fixture',
+                   'source_snapshot': self.project.snapshots.get()['id'],
+                   'authority_digest': 'b' * 64}
         with self.assertRaisesRegex(Denied, 'Missing admitted workspace lease'):
             engine._reserve_delegation(ctx, 'first', request)
         store = DelegationJobs(self.project.root)

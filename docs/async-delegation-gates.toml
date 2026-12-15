@@ -137,7 +137,7 @@ not_yet_proven = [
 ]
 
 [child_authority]
-reservation_handoff = "Groundwork only: Engine.run mints a project/role/Engine/Context-scoped lease under write admission, revokes it via the run ExitStack before lock release, and reuses that lock for one exact start or retry. Engine._reserve_delegation refreshes the minimum trusted store projection under the parent dispatch mutex even on uncertain acknowledgement; unreadable refresh denies all calls. The shared read-only resolver binds the resolved profile and child_authority_digest atomically with full effective settings/resources, composed policy, pinned goal/workspace, adapter/local-settings digests and caller shared-spend authority. Queued admission and recovery use the exact retained source manifest; recovery needs only trusted owner plus immutable digest-bearing request, re-resolves current authority, and refuses legacy/drift without store mutation. The owner must retain its delegate grant. Synchronous delegation keeps its prior published-current selector input. The parent gate omits task/token/digest. This binds configuration only and launches nothing."
+reservation_handoff = "Groundwork only: Engine.run mints a project/role/Engine/Context-scoped lease under write admission, revokes it via the run ExitStack before lock release, and reuses that lock for one exact start or retry. Engine._reserve_delegation refreshes the minimum trusted store projection under the parent dispatch mutex even on uncertain acknowledgement; unreadable refresh denies all calls. The shared read-only resolver binds the resolved profile and child_authority_digest atomically with full effective settings/resources, composed policy, pinned goal/workspace, adapter/local-settings digests and caller shared-spend authority. Queued admission and recovery use the exact retained source manifest; recovery needs only trusted owner plus immutable digest-bearing request, re-resolves current authority, and refuses missing or changed authority without store mutation and never infers authority. The owner must retain its delegate grant. Synchronous delegation keeps its prior published-current selector input. The parent gate omits task/token/digest. This binds configuration only and launches nothing."
 required_bindings = [
   "exact source snapshot",
   "effective role grants and tool limits",
@@ -146,7 +146,7 @@ required_bindings = [
   "child run identity and writable container identities",
 ]
 mismatch_action = "Refuse launch: the owner must retain its delegate grant and runner_bind/runner_started require an explicitly supplied freshly resolved matching authority_digest, not a copied saved hash. Missing/mismatched authority refuses without clearing reservations; never infer equivalence from role/profile names."
-legacy_requests = "Schema v4 preserves old four-field requests and tombstones for inspection/exact retry and cleanup recovery, without reset or upgrade; legacy requests cannot be authority-resolved or gain launch bindings/claims. Existing resource identities/intents remain cleanup-recovery evidence. Earlier schema versions remain refused without modification."
+request_contract = "Stored requests require a resolved profile and authority digest. Each provisioning intent carries an explicit nullable podman_pin; a null pin cannot authorize creation."
 remaining_authority_gaps = [
   "Mutable executable/PATH, installed SDK/runtime and ambient environment/home configuration.",
   "Agent-directory content beyond local models.json; credentials and remote provider/MCP grants.",
@@ -164,13 +164,12 @@ driver_channel = "EngineChannel.close terminates the spawned process group/Job O
 mcp_containers = "connected_servers generates random container names and holds cleanup names in memory; adapter effective configuration records the generated command before driver execution, but no supervisor-death reaper was found."
 sandbox_containers = "One-shot and persistent exec write command-start evidence with generated container names before launch; sandbox labels include project/role/run. Normal teardown removes by name, but no reservation-bound crash reconciler was found."
 job_store = """
-DelegationJobs schema v4 adds a single-container provisioning intent beside the
+DelegationJobs schema v5 stores a nullable single-container provisioning intent beside the
 supervisor-only directory/resource binding. Both share the 8 KiB
 active-inventory allowance plus 14 bytes per job for the explicit intent field
 and clear atomically on terminal handback; older
-ledger versions are refused, not migrated or reset. Within v4, the optional
+ledger versions are refused, not migrated or reset. Within v5, the required
 request authority_digest participates in the exact immutable request fingerprint;
-old requests remain readable/retryable/recoverable but cannot bind/claim a runner.
 New bindings/claims require an explicit matching resolved digest. The ledger
 ceiling adds exactly 86 canonical UTF-8 bytes for authority_digest in the single
 active request (comma + quoted key + colon + quoted 64-hex value); terminal

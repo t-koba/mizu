@@ -35,8 +35,9 @@ the trusted job owner and immutable **digest-bearing resolved** request, not a
 Context or lease. It loads and validates the exact `source_snapshot` manifest,
 resolves the child role/profile and current effective inputs, and compares the
 complete recomputed request with the saved one. It never uses the current
-snapshot pointer or treats the saved hash as proof. Legacy requests, missing or
-changed inputs refuse without modifying the store or starting a driver/runner.
+snapshot pointer or treats the saved hash as proof, and never infers authority
+from either. Missing or changed inputs refuse without modifying the store or
+starting a driver/runner.
 Selector state or config drift that changes resolution also refuses.
 
 The goal comes from that manifest, workspace from the project, and accounting
@@ -48,8 +49,9 @@ this binding; an unreconstructible invocation refuses before reservation. No raw
 projection or extra schema field is retained. Dynamic spend counters are not
 recovery authority and are not reconstructed by this configuration resolver.
 
-The private schema-v4 request is `{role, task, profile, source_snapshot,
-authority_digest}`. The resolved profile and digest are part of the exact request
+The private schema-v5 request is `{role, task, profile, source_snapshot,
+authority_digest}` with a resolved profile and digest. The resolved profile
+and digest are part of the exact request
 fingerprint committed atomically with the queued reservation. Only the digest,
 not its configuration projection, is retained. The 128 KiB request bound is
 unchanged. The ledger ceiling adds exactly 86 canonical UTF-8 bytes for the
@@ -63,16 +65,15 @@ request/key is accepted, including after an uncertain commit acknowledgement.
 Changed or unavailable authority never clears a durable reservation. Inspect or
 retry the exact retained request under workspace exclusion; never reset the store.
 
-Existing v4 requests without the field and terminal tombstones are preserved,
-readable and exactly retryable, not rewritten or upgraded. `runner_bind` and
-`runner_started` refuse missing or mismatched authority, including legacy requests
-and retries of existing resource bindings. A future runner integration must use
-the shared resolver to supply a freshly resolved matching `authority_digest`,
-**not copy the saved hash**; the store itself does no resolution or launch.
-Legacy saved resource identities and
-provisioning intents remain available for inspection/recovery; unbound legacy
-jobs cannot acquire new launch bindings, and uncertain cleanup retains the hold.
-Earlier ledger versions remain refused without modification, as before. Neither
+Terminal tombstones are preserved, readable and exactly retryable. `runner_bind`
+and `runner_started` refuse missing or mismatched authority. A future runner
+integration must use the shared resolver to supply a freshly resolved matching
+`authority_digest`, **not copy the saved hash**; the store itself does no
+resolution or launch and never infers authority from the current snapshot or
+saved hash. Saved resource identities and provisioning intents (with an
+explicit nullable `podman_pin`) remain recovery evidence, not permission to
+replay; uncertain cleanup retains the hold. Earlier ledger versions remain
+refused without modification, as before. Neither
 a matching digest nor a synthetic fixture's bind/claim closes the gaps below.
 
 ## Input contract

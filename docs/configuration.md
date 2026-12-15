@@ -2161,7 +2161,8 @@ reservation-preparation critical section, not a runner or model tool. It takes
 initializing a store or yielding it. Inside that scope the coordinator can
 capture the source and call `store.start(owner, key, request)`; it must not defer
 capture or start until after scope exit. Requests remain bounded and owner-keyed;
-the optional private authority binding and legacy behavior are described below.
+stored requests require the resolved profile and `authority_digest` described
+below; the coordinator supplies them explicitly and never infers authority.
 Lock order is workspace then
 store; writable Engine admission uses that same workspace lock and rechecks
 the reservation before live-tree work. Contention returns `Busy`; active,
@@ -2193,8 +2194,9 @@ request before atomic reservation commit; no configuration projection is stored.
 The private read-only `Engine._resolve_delegation_request` also works after parent
 exit: trusted current config, job owner and immutable digest-bearing request,
 exact retained source manifest, and project workspace reconstruct the authority.
-It compares the whole recomputed request; missing/legacy/changed inputs refuse
-without store mutation or launch. The owner must retain the `delegate` grant;
+It compares the whole recomputed request; missing or changed inputs refuse
+without store mutation or launch, and authority is never inferred from the
+current snapshot or saved hash. The owner must retain the `delegate` grant;
 a missing or revoked grant refuses before any store mutation, for both initial
 reservation and recovery. Admission uses the same path and refuses if its
 actual goal/workspace/accounting authority cannot be reconstructed this way.
@@ -2207,10 +2209,11 @@ its existing access gate, even on failure. The projection contains only
 text or the authority digest. If refresh cannot read the state, the gate remains
 unknown and denies all calls. Neither exceptions nor lease expiry delete a durable reservation.
 
-Schema v5 accepts both digest-bearing requests (resolved profile required)
-and legacy-shaped `{role, task, profile, source_snapshot}` requests. Existing
-v5 records and tombstones remain inspectable and exactly retryable; older
-ledgers, including v4, are refused without migration, reset or upgrade. The request bound remains 128 KiB. The ledger ceiling is
+Schema v5 requires digest-bearing requests `{role, task, profile,
+source_snapshot, authority_digest}` with a resolved profile. Only valid requests and
+tombstones support exact retry. Before installation, settle outstanding jobs
+under their original authority; never supply missing evidence from current
+settings. The request bound is 128 KiB. The ledger ceiling is
 1 MiB + 8 KiB active binding/intent inventory + 14 bytes per job for the explicit
 intent field + exactly 86 bytes for the single active request's authority digest
 (comma + quoted key + colon + quoted 64-hex value, canonical UTF-8). This preserves
@@ -2232,9 +2235,9 @@ effect completion nor cancellation diagnostics authorize handback (see ADR-053).
 No caps change. Older schema
 versions remain refused without modification. `runner_bind` and `runner_started`
 require a trusted host's freshly resolved matching `authority_digest`, never a
-copied saved hash; legacy requests cannot launch or acquire new launch bindings.
-Saved resource identities and provisioning intents remain recovery evidence, not
-permission to replay. Uncertain cleanup retains the reservation.
+copied saved hash and never inferred authority. Saved resource identities and
+provisioning intents (with an explicit nullable `podman_pin`) remain recovery
+evidence, not permission to replay. Uncertain cleanup retains the reservation.
 
 This binds queued configuration and the admitted in-process child path, not an
 external runner. Mutable executables/SDKs, agent-directory content, ambient
@@ -2246,8 +2249,9 @@ The closed runtime policy in [the access contract](async-delegation-gates.toml) 
 parents deny live-tree operations (including ordinary finish), while declared
 control-plane access and the exact-id `mizu_delegate_join` wait remain available.
 Focused fake-driver tests cover lease
-refusal, role/profile resolution, authority drift, legacy preservation, no digest
-leak, gate refresh, exact retry, uncertain commits, in-process start/join and
+refusal, role/profile resolution, authority drift and missing-authority refusal,
+no digest leak, gate refresh, exact retry, uncertain commits, in-process
+start/join and
 handback proof, the missing-`delegate_join` refusal, and admission/maintenance
 exclusion; they do not demonstrate an external runner or production
 descendant/container quiescence.

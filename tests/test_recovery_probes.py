@@ -602,8 +602,8 @@ class RecoveryProbeTests(SelectionFixture):
         store = DelegationJobs(self.project.root)
         with lock(self.project.root / 'locks/workspace.lock'):
             store.start('worker', 'probe-gate', {
-                'role': 'helper', 'task': 'Reservation fixture', 'profile': None,
-                'source_snapshot': 'a' * 64})
+                'role': 'helper', 'task': 'Reservation fixture', 'profile': 'fixture',
+                'source_snapshot': 'a' * 64, 'authority_digest': 'b' * 64})
         # No process holds workspace.lock: the durable reservation alone fences.
         for instant, corrupt in ((1010, False), (1020, True)):
             with self.subTest(corrupt=corrupt):

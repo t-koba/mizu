@@ -16,8 +16,8 @@ class WorkspaceStartTests(Fixture):
         self.workspace_lock = self.project.root / 'locks' / 'workspace.lock'
         self.state = self.project.root / 'delegation-jobs' / 'state.json'
         self.request = {'role': 'helper', 'task': 'Implement a focused change',
-                        'profile': None,
-                        'source_snapshot': self.project.snapshots.get()['id']}
+                        'profile': 'fixture', 'source_snapshot': self.project.snapshots.get()['id'],
+                        'authority_digest': 'b' * 64}
 
     def admit(self, stack):
         return self.engine._admit(self.project, 'worker', self.config.roles['worker'],

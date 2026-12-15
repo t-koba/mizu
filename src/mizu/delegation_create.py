@@ -203,7 +203,7 @@ def runner_create(store, config, job_id, token, intent, spec, *, authority_diges
     # conflicting persisted pin denies here with no issued marker and no
     # external create.
     persisted = store.runner_podman_pin(job_id, token, pin, authority_digest=authority_digest)
-    persisted_pin = persisted.get("podman_pin")
+    persisted_pin = persisted["podman_pin"]
     if persisted_pin is None or canonical(persisted_pin) != canonical(pin):
         raise Denied("Delegation Podman pin was not durably persisted")
     # The persisted intent must still match the validated spec; runner_effect
