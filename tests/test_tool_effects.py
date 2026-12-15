@@ -5,7 +5,7 @@ from mizu import reviews
 from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.protocol import DEFINITIONS, finish_definition, tool_definitions
-from support import Fixture
+from support import Fixture, HOLDER_ATTESTATION, completion_table
 
 
 class ToolEffectTests(Fixture):
@@ -33,16 +33,25 @@ class ToolEffectTests(Fixture):
         self.assertEqual([t for t in tool_definitions(("read",), config=config)
                           if t["operation"] != "snapshot_note_read"], [base_other])
 
-    def test_empty_configuration_preserves_every_description(self):
+    def test_empty_effects_preserve_role_specific_descriptions(self):
         self.assertEqual(self.config.tool_effects, {})
         role = replace(self.config.roles["consult"], finish_outcomes=("done",))
-        for config in (None, self.config):
+        policy = completion_table()
+        override = replace(self.config.completion_evidence, by_role={role.name: HOLDER_ATTESTATION})
+        for config, selected in ((None, None), (self.config, policy["default"]),
+                                 (replace(self.config, completion_evidence=override), HOLDER_ATTESTATION)):
             for tool in tool_definitions(tuple(DEFINITIONS), role=role, config=config):
                 name = tool["operation"]
                 description, schema = (self.expected_finish(role, config) if name == "finish"
                                        else DEFINITIONS[name])
-                with self.subTest(configured=config is not None, name=name):
-                    self.assertEqual(tool["description"].encode("utf-8"), description.encode("utf-8"))
+                with self.subTest(policy=selected, name=name):
+                    actual = tool["description"]
+                    if name == "work_items_transition" and selected is not None:
+                        actual, _, suffix = actual.partition("\n\nYour done policy: ")
+                        self.assertEqual(json.loads(suffix), {
+                            "id": selected, "maximum_evidence_bytes": policy["maximum_evidence_bytes"],
+                            **policy["policies"][selected]})
+                    self.assertEqual(actual, description)
                     self.assertEqual(tool["inputSchema"], schema)
 
     def test_appends_to_role_specific_finish_description(self):
