@@ -6,17 +6,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mizu import platform as _platform
+from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.snapshot import SnapshotNotDescendant, Snapshots
 
 
 def manifest(files, *, parent=None):
+    outcome = "continue"
     body = {
         "files": files,
         "code_digest": digest(canonical(files)),
         "goal": "snapshot record cache test",
         "goal_digest": digest(b"snapshot record cache test"),
+        "outcome": outcome,
+        "finish_effects": outcome_effects(None, None).pin(outcome),
     }
     if parent is not None:
         body["parent"] = parent

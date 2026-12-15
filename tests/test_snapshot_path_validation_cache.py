@@ -5,17 +5,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mizu import platform as _platform
+from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.snapshot import Snapshots, _PATH_VALIDATION_CACHE_LIMIT
 
 
 def manifest(files):
+    outcome = "continue"
     body = {
         "files": files,
         "code_digest": digest(canonical(files)),
         "goal": "snapshot path cache test",
         "goal_digest": digest(b"snapshot path cache test"),
+        "outcome": outcome,
+        "finish_effects": outcome_effects(None, None).pin(outcome),
     }
     return {**body, "id": digest(canonical(body))}
 
@@ -109,7 +113,9 @@ class SnapshotBindingTests(unittest.TestCase):
                 snapshot_store.binding(record["id"])
             body = {"files": record["files"], "code_digest": digest(b"wrong"),
                     "goal": "snapshot path cache test",
-                    "goal_digest": digest(b"snapshot path cache test")}
+                    "goal_digest": digest(b"snapshot path cache test"),
+                    "outcome": record["outcome"],
+                    "finish_effects": record["finish_effects"]}
             wrong = {**body, "id": digest(canonical(body))}
             self.publish(snapshot_store, wrong)
             with self.assertRaisesRegex(Denied, "code digest"):

@@ -624,10 +624,13 @@ class SignalsDaemonAdmissionTests(Fixture):
         return page["events"]
 
     def settle_reviewer(self):
-        # Match the control wake digest and use a non-done outcome so should_run
-        # reaches the routed-events probe rather than an earlier gate.
+        # Match the control wake digest and use a non-terminal pinned outcome
+        # so should_run reaches the routed-events probe rather than an earlier gate.
+        from mizu.config import outcome_effects
+        role = self.config.roles["reviewer"]
         write_json(self.project.root / "observed" / "reviewer.json", {
             "wake_generation_digest": digest(b"test-wake"), "outcome": "wait",
+            "finish_effects": outcome_effects(self.config, role).pin("wait"),
         })
 
     def test_selected_daemon_admits_on_new_failure(self):

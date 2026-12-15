@@ -56,9 +56,11 @@ class ContextCheckToolsTests(unittest.TestCase):
         self.assertNotIn('wait_seconds', schema['properties'])
         self.assertNotIn('wait_seconds', description)
         self.assertNotIn('waits up to', description)
-        self.assertIn('wait_for_check', description)
-        # finish's own detached wait stays advertised.
-        self.assertIn('wait_seconds', DEFINITIONS['finish'][1]['properties'])
+        # Detached waiting is a finish decision, not an in-unit block:
+        # its fields stay on the finish contract.
+        finish_schema = DEFINITIONS['finish'][1]['properties']
+        self.assertIn('wait_for_check', finish_schema)
+        self.assertIn('wait_seconds', finish_schema)
 
 
 if __name__ == "__main__":
