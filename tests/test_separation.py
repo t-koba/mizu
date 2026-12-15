@@ -137,18 +137,16 @@ class ConsultGateTests(Fixture):
 class RetentionAndLimitKnobsTests(Fixture):
     def test_budget_retention_knob(self):
         import datetime as dt
-        import tempfile
         from mizu.budget import Budget
-        from pathlib import Path
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = self.root / "budget-retention"
+        budget = Budget(root, 100, retention_days=60)
         today = dt.datetime.now(dt.timezone.utc).date()
-        forty = (today - dt.timedelta(days=40)).isoformat()
-        (tmp / f"{forty}.json").write_text('{"day": "%s", "requests": ["old"]}' % forty)
-        # 40 days old survives a 60-day window but not the default 31-day one.
-        self.assertEqual(Budget(tmp, 100, retention_days=60).gc(), 0)
-        self.assertTrue((tmp / f"{forty}.json").exists())
-        self.assertEqual(Budget(tmp, 100, retention_days=31).gc(), 1)
+        day = (today - dt.timedelta(days=40)).isoformat()
+        budget.take("old", day=day)
+        self.assertEqual(budget.gc(), 0)
+        self.assertTrue((root / f"{day}.charges").exists())
+        self.assertEqual(Budget(root, 100, retention_days=31).gc(), 1)
+        self.assertFalse((root / f"{day}.charges").exists())
 
     def test_work_items_prompt_limit_default_and_range(self):
         from mizu.config import load
