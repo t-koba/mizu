@@ -21,7 +21,7 @@ from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
 from mizu.kernel.drivers import _loads, validate_request
-from mizu.kernel.queue_query import _sequence, query_queue
+from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
 from mizu.project import ProjectSettings
 from mizu.publication import Publication
@@ -816,7 +816,7 @@ def projection_key(store, schema, slots, action):
     # Negative activation-abort lookups use the global message id namespace:
     # even an append elsewhere can turn absence into a conflict or grant error.
     with store._locked(no_recovery=True):
-        heads = {q: _sequence(store, q, "head.json") for q in store.queues}
+        heads = {q: store._stored_head(q) for q in store.queues}
         generations = {q: store._query_generation(q) for q in LIST_QUEUES}
         for q in LIST_QUEUES:
             pending = store.root / store._relative(q, "messages", f"{heads[q] + 1:020d}.json")
