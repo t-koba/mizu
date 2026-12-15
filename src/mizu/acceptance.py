@@ -380,6 +380,16 @@ def normalize(record, bound, *, producer):
     _scope(bound)
     if 'ci' in bound:
         raise Denied('Local producer cannot mint CI proof')
+    validate_result(record, bound, producer=producer)
+    commands = record['commands']
+    # Full scripts belong to scope, not to the producer's truncated previews.
+    return {'schema': 1, 'code_digest': record['code_digest'], 'scope': bound,
+            'producer': producer, 'passed': True,
+            'commands': [{'id': c['id'], 'exit_code': 0, 'reason': 'exited'} for c in commands]}
+
+
+def validate_result(record, bound, *, producer):
+    """Check execution facts independently of retained-scope size and eligibility."""
     if (not isinstance(record, dict) or any(record.get(k) is not True for k in
             ('passed', 'snapshot_representable', 'unchanged_during_verification', 'dependencies_unchanged'))
             or not _digest(record.get('code_digest')) or record.get('image') != bound['image']):
@@ -404,10 +414,6 @@ def normalize(record, bound, *, producer):
                    or not isinstance(c.get('id'), str) or not re.fullmatch('[a-f0-9]{32}', c['id'])
                    for c in commands)):
         raise Denied('Invalid acceptance command results')
-    # Full scripts belong to scope, not to the producer's truncated previews.
-    return {'schema': 1, 'code_digest': record['code_digest'], 'scope': bound,
-            'producer': producer, 'passed': True,
-            'commands': [{'id': c['id'], 'exit_code': 0, 'reason': 'exited'} for c in commands]}
 
 
 def _validate(value, receipt_id):

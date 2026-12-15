@@ -551,10 +551,11 @@ independent behavior.
 Checks may legitimately mutate caches and still produce a passing result. Their
 proof binds the execution-start **pre-execution** `cache_input`, not the
 staged-back output nor the enqueue-time value.
-Result import checks that immutable job input (and a matching result echo when
-present), along with current source, commands, execution environment and grants;
-it does not compare the live cache with that input. Older results without the
-echo can still be imported when their job binds a trustworthy input. After
+Result import requires both `cache_input` and the boolean `cache_input_empty`
+to match the executing job. Subscribers use that job's run, not their own.
+Import checks current source, commands, execution environment and grants;
+it neither compares the live cache nor requires a retained acceptance scope
+(which may exceed retention bounds). After
 artifacts are staged back, `cache_output` records their fingerprint separately;
 an unbindable output is reported as null and discarded before returning, without
 changing the pass result when discard succeeds. Commands may create arbitrary

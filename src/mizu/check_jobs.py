@@ -24,7 +24,7 @@ from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, SCRIPT_MAX
 from .ledger import generation as _domain_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
-from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, _digest, valid_environment_bounds, validate_request, write_job
+from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, _digest, valid_environment_bounds, validate_request, validate_result, write_job
 
 
 class _SharedCheckCaptureRefused(Exception):
@@ -1253,19 +1253,29 @@ def _evidence_owner(job, job_id):
     return shared if isinstance(shared, str) and DIGEST.fullmatch(shared) else job_id
 
 
-def _valid_result_proof(record, job, owner, image):
-    # Legacy jobs need not carry the newer retained-acceptance scope/cache echo.
-    return (isinstance(record, dict)
-            and all(record.get(k) is True for k in
-                    ('passed', 'snapshot_representable', 'unchanged_during_verification', 'dependencies_unchanged'))
-            and _digest(record.get('code_digest')) and record['code_digest'] == job['code_digest']
-            and record.get('image') == image and record.get('job') == owner
-            and isinstance(record.get('run'), str) and re.fullmatch('[a-f0-9]{32}', record['run']) is not None
-            and isinstance(record.get('commands'), list)
-            and all(isinstance(c, dict) and c.get('reason') == 'exited'
-                    and type(c.get('exit_code')) is int and c['exit_code'] == 0
-                    and isinstance(c.get('id'), str) and _COMMAND_EVIDENCE_ID.fullmatch(c['id']) is not None
-                    for c in record['commands']))
+def _valid_result_proof(project, record, job, owner):
+    # A subscriber has its own run and may predate execution-time cache binding.
+    execution = raw_read(project, owner)
+    request = execution if owner == job['id'] else raw_read(project, job['id'])
+    if request.get('detached') or request.get('shared_job', request['id']) != owner:
+        return False
+    if (execution.get('shared_job') or execution.get('status') != 'completed'
+            or execution.get('passed') is not True or record.get('code_digest') != job['code_digest']
+            or any(execution.get(k) != job[k] for k in
+                   ('kind', 'code_digest', 'commands', 'execution', 'environment'))):
+        return False
+    bound = {'commands': job['commands'], 'image': project.config.sandbox.image}
+    if project.config.sandbox.check_cache_paths:
+        if not _digest(execution.get('cache_input')) or type(execution.get('cache_input_empty')) is not bool:
+            return False
+        bound.update(cache_input=execution['cache_input'], cache_input_empty=execution['cache_input_empty'])
+    elif any(k in source for source in (execution, record) for k in ('cache_input', 'cache_input_empty')):
+        return False
+    try:
+        validate_result(record, bound, producer={'kind': 'check_verify', 'id': owner, 'run': execution.get('run')})
+    except Denied:
+        return False
+    return True
 
 
 def result(context, job_id):
@@ -1301,23 +1311,16 @@ def result(context, job_id):
             and record.get('passed') is True and job.get('passed') is True):
         context.close_exec()
         capture = project.snapshots.capture_files(context.workspace)
-        # Import the execution's proof, not its mutable compiler outputs.
-        # Older results may omit the echo, but the job must still bind an input.
-        bound_input = job.get('cache_input')
-        cache_bound = (not project.config.sandbox.check_cache_paths
-                       or isinstance(bound_input, str) and DIGEST.fullmatch(bound_input) is not None
-                       and record.get('cache_input', bound_input) == bound_input)
         matches = (not capture['skipped'] and capture['code_digest'] == job['code_digest']
                    and execution_key(context.config) == job['execution']
                    and list(project.verify) == job['commands']
-                   and cache_bound
+                   and 'environment' in job
                    and (not job.get('inputs_bound_required') or job.get('environment') is not None)
                    and (job.get('environment') is None or execution_environment(project, job) == job['environment'])
                    and 'verify' in context.role.capabilities)
         with lock(project.root / 'locks/check-jobs.lock'):
             # A subscriber may have detached while inputs were inspected.
-            matches = matches and read(project, job_id)['status'] == 'completed'
-            accepted = matches and _valid_result_proof(record, job, owner, context.config.sandbox.image)
+            accepted = matches and _valid_result_proof(project, record, job, owner)
             output['accepted_for_current_source'] = accepted
             if accepted:
                 context.verification = record
@@ -2108,11 +2111,6 @@ def completion_position(project):
     """
     with project.ledger.read('check_jobs', locked=False) as db:
         return CompletionPosition(_completion_high(db), _domain_generation(db, 'check_jobs'))
-
-
-def completion_high_water(project):
-    """Seq-only compatibility view of :func:`completion_position`."""
-    return completion_position(project).seq
 
 
 @dataclasses.dataclass

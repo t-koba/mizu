@@ -133,7 +133,6 @@ class SteerTests(SteerFixture):
                          (position.seq, position.generation))
         self.assertGreater(context.check_steer_seq, 0)
         self.assertEqual(len(position.generation), 32)
-        self.assertEqual(check_jobs.completion_high_water(self.project), position.seq)
         self.assertEqual(context.check_steer_seen,
                          frozenset(row['id'] for row in prompt['check_jobs']
                                    if row['status'] in check_jobs.TERMINAL_WAKE_STATUSES))

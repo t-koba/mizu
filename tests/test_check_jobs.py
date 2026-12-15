@@ -144,7 +144,7 @@ class JobTests(Fixture):
             ('unchanged_during_verification', 1), ('dependencies_unchanged', 1),
             ('code_digest', 'f' * 64), ('code_digest', 123),
             ('image', 'another-image'), ('job', 'f' * 64),
-            ('run', 'invalid'), ('run', None), ('commands', None),
+            ('run', 'invalid'), ('run', None), ('run', 'f' * 32), ('commands', None), ('commands', []),
             ('commands', [None]),
             ('commands', [{'id': 'a' * 32, 'reason': 'exited', 'exit_code': False}]),
             ('commands', [{'id': 'a' * 32, 'reason': 'exited', 'exit_code': 1}]),
@@ -3266,32 +3266,40 @@ class CacheInputTests(Fixture):
         self.assertEqual((self.cache / 'object').read_text(), 'built 2')
         self.assertFalse((ctx.workspace / 'target').exists())
 
-    def test_import_requires_bound_job_input_and_matching_echo_when_present(self):
+    def test_import_requires_execution_cache_facts_even_for_subscribers(self):
         ctx = self.context()
         job = check_jobs.submit(ctx)
-        self.assertTrue(self.run_job()['passed'])
+        with patch('mizu.acceptance.MAX_BYTES', 128):
+            self.assertTrue(self.run_job()['passed'])
+        later = self.context()
+        shared = check_jobs.submit(later)
+        self.assertEqual(shared['shared_job'], job['id'])
         directory = check_jobs.root(self.project) / job['id']
-        original_job = read_json(directory / 'job.json')
-        original_result = read_json(directory / 'result.json')
-        legacy_result = {k: v for k, v in original_result.items()
-                         if k not in ('cache_input', 'cache_output')}
+        original = read_json(directory / 'job.json')
+        proof = read_json(directory / 'result.json')
+        # Live proof remains usable when retention cannot fit the scope.
+        self.assertNotIn('acceptance_scope', original)
         self.seed('later cache input')
-        self.assertNotEqual(self.fingerprint(), original_job['cache_input'])
-        for record in (original_result, legacy_result):
+        self.assertNotEqual(self.fingerprint(), original['cache_input'])
+
+        def check(execution, record, expected):
+            write_json(directory / 'job.json', execution)
             write_json(directory / 'result.json', record)
-            # The legacy result is usable only with its bound execution input.
-            write_json(directory / 'job.json', original_job)
-            self.assertTrue(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
-            for value in (None, '', 'unbound', 123):
-                with self.subTest(echo='cache_input' in record, value=value):
-                    write_json(directory / 'job.json', {**original_job, 'cache_input': value})
-                    self.assertFalse(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
-            write_json(directory / 'job.json', {k: v for k, v in original_job.items() if k != 'cache_input'})
-            self.assertFalse(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
-        write_json(directory / 'job.json', original_job)
-        for value in (None, 'f' * 64):
-            write_json(directory / 'result.json', {**original_result, 'cache_input': value})
-            self.assertFalse(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
+            for context, request in ((ctx, job), (later, shared)):
+                result = check_jobs.result(context, request['id'])
+                self.assertEqual(result['accepted_for_current_source'], expected)
+
+        check(original, proof, True)
+        check(original, {**proof, 'run': later.run_dir.name}, False)
+        for key, mismatch in (('cache_input', 'f' * 64),
+                              ('cache_input_empty', not original['cache_input_empty']),
+                              ('cache_input_empty', int(original['cache_input_empty']))):
+            with self.subTest(key=key, mismatch=mismatch):
+                check({**original, key: mismatch}, proof, False)
+                check(original, {**proof, key: mismatch}, False)
+        for key in ('cache_input', 'cache_input_empty'):
+            check({k: v for k, v in original.items() if k != key}, proof, False)
+            check(original, {k: v for k, v in proof.items() if k != key}, False)
 
     def test_unbindable_output_does_not_change_pass_or_input_identity(self):
         self.config = dataclasses.replace(self.config,
