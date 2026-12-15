@@ -28,8 +28,10 @@ def _replay_owner(rows, sha, workflows, attempt, batch):
     return candidates[0]
 
 
-def _reconcile(settings, publication, sha, pending, rows, cancel):
+def _reconcile(settings, sha, pending, rows, cancel):
     """Query actual provider keys; return results under durable ledger IDs."""
+    # A replay has one owner; the index binds all its members to one origin.
+    publication = rows[pending[0]["request_id"]]["provider_publication"]
     wire, identities = [], {}
     for call in pending:
         name, identity = call["workflow"], call["request_id"]
@@ -123,7 +125,7 @@ class ContextVcsRequestToolsMixin:
             if requests.pending_batch(publication) == owner:
                 raise Denied("A CI workflow reservation is still pending")
             pending = [call for call in calls if records[call["request_id"]] is None]
-            response = (_reconcile(self.config.vcs, publication, sha, pending, rows, self.tools_cancelled)
+            response = (_reconcile(self.config.vcs, sha, pending, rows, self.tools_cancelled)
                         if pending else [])
         else:
             markers = _build_template()

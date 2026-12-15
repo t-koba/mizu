@@ -604,7 +604,7 @@ class CiRequests:
         retiring, invalid = self._seek_pending_read()
         if invalid or (retiring and publication in retiring):
             raise Denied("Invalid CI request seek index")
-        rows = {}
+        rows, origins = {}, {}
         for identity, date in self.require_proof(publication):
             marker = self._read(identity, "dispatch")
             if marker is None and journal is not None:
@@ -613,6 +613,10 @@ class CiRequests:
             if row is None or row["publication_id"] != publication or row["date"] != date:
                 raise Denied("Invalid indexed CI dispatch marker; cannot verify preceding attempts")
             row["owner"] = marker.get("batch_id", identity)
+            origin = marker.get("provider_publication_id", publication)
+            if origins.setdefault(row["owner"], origin) != origin:
+                raise Denied("Ambiguous CI provider publication")
+            row["provider_publication"] = origin
             row["provider"] = marker.get("provider_request_id", identity)
             rows[identity] = row
         return rows
@@ -1044,16 +1048,47 @@ class CiRequests:
         return rows, scan_stopped
 
 
+_CORRELATION = {"batch_id", "provider_request_id", "provider_publication_id", "batch_workflows"}
+
+
+def _valid_provider(record, singleton, batch):
+    """Bind the sent key to the same action, even across a receipt rekey."""
+    if "provider_publication_id" not in record:
+        return ("batch_workflows" not in record
+                and ("provider_request_id" not in record
+                     or (batch != singleton and record["provider_request_id"] in (singleton, batch))))
+    original = record["provider_publication_id"]
+    if (not isinstance(original, str) or not _HEX64.fullmatch(original)
+            or original == record["publication_id"]):
+        return False
+    sha, attempt = record["sha"], record["attempt"]
+    workflow, = record["workflows"]
+    key = request_id(original, sha, [workflow], attempt)
+    sent = record.get("provider_request_id")
+    if batch == singleton:
+        return "batch_workflows" not in record and sent == key
+    names = record.get("batch_workflows")
+    try:
+        validate_ci_request(sha, names)
+    except Denied:
+        return False
+    if (workflow not in names or names != sorted(names)
+            or request_id(record["publication_id"], sha, names, attempt) != batch):
+        return False
+    original_batch = request_id(original, sha, names, attempt)
+    return sent in (key, original_batch, member_id(key, original_batch))
+
+
 def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     """Bind the final outcome to an already validated singleton marker."""
     if (not isinstance(record, dict) or record.get("covered") != marker["covered"]
             or any((key in record) != (key in marker) or record.get(key) != marker.get(key)
-                   for key in ("batch_id", "provider_request_id"))
+                   for key in _CORRELATION)
             or record.get("possibly_duplicate_spend", False) is not row["possibly_duplicate_spend"]):
         return None
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
     not_dispatched = record.get("outcome") == "not_dispatched"
-    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "batch_id", "provider_request_id", "runs"}
+    fields = common | {"attempt", "covered", "possibly_duplicate_spend", "runs"} | _CORRELATION
     if not_dispatched:
         fields |= {"outcome", "reason_code", "diagnostic"}
         if (not isinstance(record.get("reason_code"), str)
@@ -1099,7 +1134,7 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
     fields = {"request_id", "publication_id", "sha", "workflows", "dispatched_at",
               "attempt", "covered"}
     if (not isinstance(record, dict) or not fields <= set(record)
-            or set(record) - (fields | {"possibly_duplicate_spend", "batch_id", "provider_request_id"})):
+            or set(record) - (fields | {"possibly_duplicate_spend"} | _CORRELATION)):
         return None
     if record["request_id"] != identity:
         return None
@@ -1136,17 +1171,11 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
         return None
     if len(workflows) != 1:
         return None
-    if "batch_id" in record:
-        batch = record["batch_id"]
-        if not isinstance(batch, str) or not _HEX64.fullmatch(batch) or batch == expected:
-            return None
-        if ("provider_request_id" in record
-                and record["provider_request_id"] not in (expected, batch)):
-            return None
-        expected = member_id(expected, batch)
-    elif "provider_request_id" in record:
+    batch = record.get("batch_id", expected)
+    if "batch_id" in record and (not isinstance(batch, str) or not _HEX64.fullmatch(batch)
+                                 or batch == expected):
         return None
-    if expected != identity:
+    if member_id(expected, batch) != identity or not _valid_provider(record, expected, batch):
         return None
     covered = record["covered"]
     if not isinstance(covered, list) or len(covered) > 16:

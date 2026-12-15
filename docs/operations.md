@@ -556,14 +556,23 @@ for sorted workflow names `W`; attempt `N > 1` uses
 `H({"attempt":N,"request_id":attempt_one_id})`. Call this key `B` for the
 actual workflow set and `K` for `[workflow]` at the **same** attempt.
 
-* A standalone action keeps `K` as filename stem and `request_id` on marker
-  and outcome, with no `batch_id` or `provider_request_id`.
+* Use the current receipt for `P`. A standalone action uses `K` as filename
+  stem and `request_id` on marker and outcome, with no `batch_id` and,
+  unless rekeyed as below, no `provider_request_id`.
 * Each grouped member uses `M = H({"batch":B,"singleton":K})` as filename
   stem and `request_id` on both records, `workflows: [workflow]` and
   `batch_id: B`. Preserve the **actual key sent to the provider** on both:
-  set `provider_request_id` to `K` or `B` if sent under that key, and omit it
-  for `M`. Verify against dispatch evidence, not filenames. Never merge
+  unless rekeyed, set `provider_request_id` to `K` or `B` if sent under that
+  key, and omit it for `M`. Verify against dispatch evidence, not filenames. Never merge
   separate actions at the same attempt or overwrite a standalone action.
+* When the publication ID changes after dispatch, record the **original**
+  dispatch digest as `provider_publication_id` and the exact sent key as
+  `provider_request_id` on each marker and its outcome, including standalone
+  actions. For groups also record `batch_workflows: W` on every member and
+  outcome (complete sorted set, not just unresolved names). Recompute the
+  sent key using that original digest instead of `P`: standalone `K`, grouped
+  `K`, `B` or `M`. Keep the original provenance across further rekeys. Stop
+  on disagreement, ambiguous correlations or records exceeding the bounds.
 * Preserve exact publication, SHA, attempt, timestamps, full wait coverage,
   spend risk and provider run IDs. Write a terminal record only for a proven
   run or positive no-dispatch result for that member. Keep unresolved members
@@ -1365,7 +1374,8 @@ Use schema 3 and recompute `publication_id` as SHA-256 of canonical JSON:
 or snapshot bindings. Rename records and rebuild the key inventory, CI seek
 proofs and dependent identities, including CI requests and acceptance,
 queue `publication_refs`, work waits and resolutions, and held facts.
-Preserve provider correlations, published SHAs and run evidence; do not
+Follow [CI evidence before installation](#ci-evidence-before-installation)
+for dispatch provenance. Preserve published SHAs and run evidence; do not
 republish or redispatch. Switch the consistent store as a unit.
 
 `--source-commit` and `--run` are optional references to the published tree and
