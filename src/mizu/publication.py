@@ -16,16 +16,15 @@ identical request, and carries the same caller-visible fields, so an exact-SHA
 CI wait can be pinned to either shape.
 
 Source-identity boundary: ``code_digest`` always names the whole immutable
-capture, never a filtered tree; historical digests keep that meaning. New schema-3 records bind the versioned public-source projection
+capture, never a filtered tree; historical digests keep that meaning. Every record binds the versioned public-source projection
 (``projection_schema``/``projection_algorithm``/``projection_digest`` from
 ``mizu.distribution``) that the host adapter must verify against the Git
 publication tree. A schema-4 external receipt may additionally carry a
 versioned lineage observation; the product receipt carries the same nested
 observation without changing its publication identity. A filtered projection
 digest is never stored or compared as a ``code_digest``, and no exact
-whole-snapshot match is claimed for a filtered tree. Legacy records stay
-readable and are never rewritten. Schema 5 binds an exact snapshot; unbound
-external callers retain schemas 3 and 4.
+whole-snapshot match is claimed for a filtered tree. Schema 5 binds an exact
+snapshot; unbound external callers use schemas 3 and 4.
 
 The writer-owned key index (``publication-keys/receipt-key-index.json``) also
 serves as the complete receipt inventory of a non-strict listing. Only the
@@ -73,19 +72,15 @@ _VALIDATED_RECEIPTS = OrderedDict()
 _VALIDATED_RECEIPTS_LOCK = threading.Lock()
 #: Operation label of a receipt recorded by an operator-run publisher.
 EXTERNAL_OP = "external"
-#: Schema version of an external receipt record.
-EXTERNAL_SCHEMA = 2
-#: Exact fields of an external receipt record.
-EXTERNAL_FIELDS = {"schema", "publication_id", "op", "branch", "published_sha",
-                   "code_digest", "approval", "source_commit", "run", "recorded_at"}
 #: Schema version of a projection-bound receipt (product intent/receipt trio
 #: and external receipt alike). The operation still distinguishes the shapes;
 #: the schema marks that the publication ID binds the projection identity.
 PROJECTION_SCHEMA = 3
-#: Projection keys carried by a schema-3 publication identity and receipt.
+#: Projection keys carried by a publication identity and receipt.
 PROJECTION_KEYS = ("projection_schema", "projection_algorithm", "projection_digest")
 #: Exact fields of a projection-bound external receipt record.
-EXTERNAL_PROJECTION_FIELDS = EXTERNAL_FIELDS | set(PROJECTION_KEYS)
+EXTERNAL_PROJECTION_FIELDS = {"schema", "publication_id", "op", "branch", "published_sha",
+                   "code_digest", "approval", "source_commit", "run", "recorded_at"} | set(PROJECTION_KEYS)
 #: Schema version of an external receipt that also carries a lineage observation.
 #: The publication ID still binds only the projection identity; lineage never
 #: enters the identity so the same publication keeps one ID.
@@ -141,15 +136,6 @@ def _check_projection(schema, algorithm, projection_digest: str) -> None:
     if (not isinstance(projection_digest, str)
             or not DIGEST.fullmatch(projection_digest)):
         raise Denied("Invalid projection digest for publication")
-
-
-def _projection_of(record: dict) -> dict | None:
-    """Return the projection identity of a record, or None for legacy ones."""
-    if any(key in record for key in PROJECTION_KEYS):
-        return {"schema": record.get("projection_schema"),
-                "algorithm": record.get("projection_algorithm"),
-                "digest": record.get("projection_digest")}
-    return None
 
 
 def _parse_record(raw: bytes, kind: str, publication_id: str) -> dict:
@@ -323,8 +309,8 @@ def _listing_cursor_token(key: tuple[int, str]) -> str:
 def _receipt_order(record: dict) -> tuple[int, str]:
     """Ordering key of one validated receipt, newest first.
 
-    Older product receipts predate ``recorded_at`` and sort before every
-    stamped receipt, with the publication ID breaking equal instants.
+    Product receipts carry no ``recorded_at`` and sort before every
+    stamped external receipt, with the publication ID breaking equal instants.
     """
     stamp = record.get("recorded_at")
     return (_timestamp_order(stamp) if stamp is not None else 0,
@@ -334,7 +320,7 @@ def _receipt_order(record: dict) -> tuple[int, str]:
 def _index_metadata(record: dict) -> dict:
     """Listing metadata of one validated receipt, stored in the writer index.
 
-    Unstamped legacy product receipts share order zero; the publication ID
+    Unstamped product receipts share order zero; the publication ID
     carried beside each index entry breaks equal instants. Only the exact
     filter fields are stored: no caller-visible row is built from this
     metadata, which is cross-checked with the validated bytes before use.
@@ -348,7 +334,7 @@ def _index_metadata(record: dict) -> dict:
 def _external_record(record, publication_id: str) -> dict:
     """Validate one external receipt record against its stable publication ID.
 
-    Schema 2 is legacy, 3 binds a projection, 4 adds lineage, and 5 binds an
+    Schema 3 binds a projection, 4 adds lineage, and 5 binds an
     exact snapshot ID with optional lineage. The operation is ``external``;
     the publication ID equals the file name and the digest of its identity.
     This validates receipt bytes, not current snapshot availability. Lineage
@@ -363,7 +349,6 @@ def _external_record(record, publication_id: str) -> dict:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
     schema = record.get("schema")
     fields = {
-        EXTERNAL_SCHEMA: EXTERNAL_FIELDS,
         PROJECTION_SCHEMA: EXTERNAL_PROJECTION_FIELDS,
         EXTERNAL_LINEAGE_SCHEMA: EXTERNAL_LINEAGE_FIELDS,
         EXTERNAL_SNAPSHOT_SCHEMA: EXTERNAL_PROJECTION_FIELDS | {"snapshot_id"},
@@ -375,19 +360,11 @@ def _external_record(record, publication_id: str) -> dict:
         expected = expected | {"lineage"}
     if set(record) != expected:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
-    projection = _projection_of(record)
-    if schema != EXTERNAL_SCHEMA:
-        _check_projection(projection["schema"], projection["algorithm"], projection["digest"])
+    _check_projection(*(record[k] for k in PROJECTION_KEYS))
     if (record.get("op") != EXTERNAL_OP
             or record.get("publication_id") != publication_id):
         raise Denied(f"Invalid external publication receipt: {publication_id}")
-    identity = {"op": EXTERNAL_OP, "branch": record["branch"],
-                "code_digest": record["code_digest"],
-                "published_sha": record["published_sha"]}
-    if projection is not None:
-        identity = {**identity, "projection_schema": projection["schema"],
-                    "projection_algorithm": projection["algorithm"],
-                    "projection_digest": projection["digest"]}
+    identity = {k: record[k] for k in ("op", "branch", "code_digest", "published_sha", *PROJECTION_KEYS)}
     if schema == EXTERNAL_SNAPSHOT_SCHEMA:
         _check_snapshot_id(record["snapshot_id"])
         identity["snapshot_id"] = record["snapshot_id"]
@@ -421,17 +398,12 @@ def _check_product_binding(record, publication_id, *, receipt=False):
     """Validate a product intent, or a self-bound receipt if intent is absent."""
     from .vcs import PUBLISH_OPS, check_branch
     schema = record.get("schema")
-    if schema == 1:
-        fields = {"source_commit", "code_digest", "branch", "op", "schema",
-                  "publication_id", "approval", "run"}
-        identity_keys = ("source_commit", "code_digest", "branch", "op")
-    elif schema == PROJECTION_SCHEMA:
-        fields = {"source_commit", "code_digest", "branch", "op", "schema",
-                  "publication_id", "approval", "run", *PROJECTION_KEYS}
-        identity_keys = ("source_commit", "code_digest", "branch", "op", *PROJECTION_KEYS)
-    else:
+    if type(schema) is not int or schema != PROJECTION_SCHEMA:
         label = "receipt" if receipt else "intent"
         raise Denied(f"Invalid publication {label}: {publication_id}")
+    fields = {"source_commit", "code_digest", "branch", "op", "schema",
+              "publication_id", "approval", "run", *PROJECTION_KEYS}
+    identity_keys = ("source_commit", "code_digest", "branch", "op", *PROJECTION_KEYS)
     optional = {"lineage", "snapshot_id"} if receipt else set()
     expected = fields | ({"published_sha"} if receipt else set())
     if set(record) - optional != expected:
@@ -447,9 +419,8 @@ def _check_product_binding(record, publication_id, *, receipt=False):
             or digest(canonical(identity)) != publication_id):
         raise Denied(f"Invalid publication identity: {publication_id}")
     check_branch(identity["branch"])
-    if schema == PROJECTION_SCHEMA:
-        _check_projection(record["projection_schema"], record["projection_algorithm"],
-                          record["projection_digest"])
+    _check_projection(record["projection_schema"], record["projection_algorithm"],
+                      record["projection_digest"])
     identifier(record["approval"])
     identifier(record["run"])
     if receipt:
@@ -457,36 +428,26 @@ def _check_product_binding(record, publication_id, *, receipt=False):
                 or not SHA.fullmatch(record["published_sha"])):
             raise Denied(f"Invalid publication receipt: {publication_id}")
         if "snapshot_id" in record:
-            if schema != PROJECTION_SCHEMA:
-                raise Denied("Invalid product publication snapshot binding")
             _check_snapshot_id(record["snapshot_id"])
 
 
 def _check_product_receipt(intent, receipt):
     published_sha = receipt.get("published_sha")
-    if (not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
+    if (type(receipt.get("schema")) is not int
+            or not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
             or {k: v for k, v in receipt.items() if k not in ("lineage", "snapshot_id")}
             != {**intent, "published_sha": published_sha}):
         raise Denied(f"Invalid publication receipt: {intent['publication_id']}")
     if "snapshot_id" in receipt:
-        if intent["schema"] != PROJECTION_SCHEMA:
-            raise Denied("Invalid product publication snapshot binding")
         _check_snapshot_id(receipt["snapshot_id"])
 
 
 def _summary(record: dict) -> dict:
     """Project one validated receipt onto its caller-visible fields."""
-    summary = {"publication_id": record["publication_id"], "op": record["op"],
-               "branch": record["branch"], "published_sha": record["published_sha"],
-               "code_digest": record["code_digest"], "approval": record["approval"],
-               "source_commit": record.get("source_commit"), "run": record.get("run")}
+    summary = {k: record[k] for k in ("publication_id", "op", "branch", "published_sha",
+                                     "code_digest", "approval", "source_commit", "run", *PROJECTION_KEYS)}
     if "snapshot_id" in record:
         summary["snapshot_id"] = record["snapshot_id"]
-    projection = _projection_of(record)
-    if projection is not None:
-        summary = {**summary, "projection_schema": projection["schema"],
-                   "projection_algorithm": projection["algorithm"],
-                   "projection_digest": projection["digest"]}
     return summary
 
 
@@ -512,7 +473,7 @@ class Publication:
         Schema: ``projection`` must be a ``{"schema", "algorithm", "digest"}``
         identity from ``mizu.distribution.public_source_identity`` for a
         schema-3 intent. Missing projections are refused before any write;
-        schema-1/2 records are read-only legacy history.
+        unprojected records are refused on read.
         The publication ID digests the whole identity, so the receipt ID
         binds the projection; the projection digest is never a code digest.
         Failure: ``Denied``.
@@ -744,7 +705,7 @@ class Publication:
         "digest"}`` public-source identity. The publication ID binds that
         projection, so a filtered tree is never recorded as an exact
         whole-snapshot match. Missing projections are refused before any
-        write; schema-2 receipts remain read-only legacy history.
+        write; unprojected receipts are refused on read and never converted.
         An optional ``lineage`` observation uses the same bounded shape as
         the product path and must bind the published SHA; when present the
         receipt carries schema 4 with exactly the schema-3 fields plus
@@ -1332,7 +1293,7 @@ class Publication:
         A summary carries the publication ID, operation, branch, published SHA,
         code digest, approval and the optional source commit and run reference.
         Receipts sort by ``recorded_at`` descending and publication ID
-        descending for equal instants; unstamped legacy product receipts sort
+        descending for equal instants; unstamped product receipts sort
         last. ``next_cursor`` continues strictly after the last returned row;
         it is null on the final page. ``total`` counts every matching receipt
         across all pages (a lower bound when ``scan_stopped``), and
@@ -1581,8 +1542,8 @@ class ReceiptKeyObservation:
                 if len(ids) != 1:
                     continue
                 try:
-                    # Neither legacy shape can add a snapshot without this
-                    # member. Leave it on the existing on-demand validation
+                    # Only snapshot-bound receipts carry this member. Leave
+                    # unmarked receipts on the existing on-demand validation
                     # path. Escaped names and UTF-16/32 need the full parser.
                     observed = self._observed[ids[0]]
                     raw, _ = next(iter(observed.values()))

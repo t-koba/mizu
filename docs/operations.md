@@ -1375,9 +1375,24 @@ command does not infer the current snapshot or its author, even if the code
 digest matches. This wake is independent of CI and does not establish CI
 acceptance.
 
-Older receipts stay readable and are not rewritten. Mizu's own VCS writer records
+Mizu's own VCS writer records
 its exact opening snapshot when that is the captured tree, without changing
 its dispatch ID or rebinding an existing receipt on replay.
+
+Before upgrading, operations must rewrite unprojected product intents and
+receipts (schema 1) and external receipts (schema 2) offline. Preserve the
+operation and evidence, including whether publication actually completed.
+Add `projection_schema`, `projection_algorithm` and `projection_digest` from
+the approved export verified against the published tree (for an intent alone,
+the intended export). Stop if the projection cannot be established.
+Use schema 3 and recompute `publication_id` as SHA-256 of canonical JSON:
+`op`, `branch`, `code_digest`, the three projection fields and either
+`source_commit` (product) or `published_sha` (external). Do not infer lineage
+or snapshot bindings. Rename records and rebuild the key inventory, CI seek
+proofs and dependent identities, including CI requests and acceptance,
+queue `publication_refs`, work waits and resolutions, and held facts.
+Preserve provider correlations, published SHAs and run evidence; do not
+republish or redispatch. Switch the consistent store as a unit.
 
 `--source-commit` and `--run` are optional references to the published tree and
 the publisher run. The record is create-only and idempotent: repeating the same

@@ -27,20 +27,17 @@ OTHER_DIGEST = "d" * 64
 BRANCH = "published"
 APPROVAL = "operator-approval-1"
 
-
 def with_caps(fixture, name, extra):
     role = fixture.config.roles[name]
     new_role = dataclasses.replace(role, capabilities=tuple(list(role.capabilities) + extra))
     config = dataclasses.replace(fixture.config, roles={**fixture.config.roles, name: new_role})
     return config, new_role
 
-
 def make_context(fixture, config, role):
     run = fixture.project.root / "runs" / uuid.uuid4().hex
     mkdir(run)
     snap = fixture.project.snapshots.get()
     return Context(config, fixture.project, role, run, snap, fixture.project.workspace)
-
 
 class ExternalPublicationTests(Fixture):
     def setUp(self):
@@ -145,7 +142,7 @@ class ExternalPublicationTests(Fixture):
                 "2026-01-02T00:00:00+00:00", "2026-01-03T00:00:00+00:00"]):
             first = self.record()
             second = self.record(published_sha=OTHER_SHA, code_digest=OTHER_DIGEST, branch="other")
-        # A schema-1 receipt of the product's own publish path is listed too.
+        # A product receipt of the product's own publish path is listed too.
         product = Publication(self.root, "e" * 40, "f" * 64, "product", "push",
                               projection=public_source_identity({}))
         intent, _ = product.prepare("approval-ref", "run-ref")
@@ -642,7 +639,6 @@ class ExternalPublicationTests(Fixture):
                 execute(parser().parse_args(argv))
         self.assertFalse((self.root / "evidence/publications").exists())
 
-
 class ExternalLineageTests(Fixture):
     """Optional bounded lineage on external receipts; same shape as product path."""
 
@@ -873,35 +869,6 @@ class ExternalLineageTests(Fixture):
             Publication.record_external(self.root, **self.base_args())
         self.assertEqual(Publication.read_receipt(self.root, first["publication_id"]), first)
         self.assertEqual(Publication.read_receipt(self.root, plain["publication_id"]), plain)
-
-    def test_legacy_schema2_record_stays_readable_and_immutable(self):
-        from mizu.fs import canonical, digest, write_json
-        Publication.record_external(self.root, **self.base_args())
-        code_digest = DIGEST
-        identity = {"op": "external", "branch": "legacy-ext", "published_sha": "b" * 40,
-                    "code_digest": code_digest}
-        publication_id = digest(canonical(identity))
-        legacy = {**identity, "schema": 2, "publication_id": publication_id,
-                  "approval": APPROVAL, "source_commit": None, "run": None,
-                  "recorded_at": "2026-01-01T00:00:00+00:00"}
-        path = self.root / "evidence" / "publications" / (publication_id + ".external.json")
-        write_json(path, legacy)
-        before = path.read_bytes()
-        self.assertEqual(Publication.read_receipt(self.root, publication_id), legacy)
-        # A schema-4 record missing projection identity is malformed and refused.
-        tampered_id = digest(canonical({**identity, "branch": "legacy-tampered"}))
-        tampered = {**legacy, "schema": 4, "publication_id": tampered_id,
-                    "branch": "legacy-tampered", "lineage": {"bad": "shape"}}
-        tampered_path = self.root / "evidence" / "publications" / (tampered_id + ".external.json")
-        write_json(tampered_path, tampered)
-        with self.assertRaises(Denied):
-            Publication.read_receipt(self.root, tampered_id)
-        listing = Publication.list_receipts(self.root)
-        self.assertIn(publication_id, [r["publication_id"] for r in listing["publications"]])
-        self.assertNotIn(tampered_id, [r["publication_id"] for r in listing["publications"]])
-        # The legacy file itself is untouched by any new-write path.
-        self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(Publication.read_receipt(self.root, publication_id), legacy)
 
     def test_cli_lineage_round_trip_and_refusals(self):
         import json
@@ -1183,7 +1150,6 @@ class LineageTargetExternalTests(Fixture):
                 "--lineage", json.dumps(bad)]))
         listed = execute(parser().parse_args(["--config", str(self.file), "publication", "list", "sample"]))
         self.assertIn(record["publication_id"], [r["publication_id"] for r in listed["publications"]])
-
 
 class ReceiptValidationReuseTests(Fixture):
     """Validation reuse keyed by the exact publication receipt bytes."""
@@ -1487,7 +1453,6 @@ class ReceiptValidationReuseTests(Fixture):
         extra.write_bytes(canonical(receipt))
         with self.assertRaises(Denied):
             self.lookup()
-
 
 class ReceiptWriteCapacityTests(Fixture):
     """A capacity refusal commits no receipt and keeps the index usable."""

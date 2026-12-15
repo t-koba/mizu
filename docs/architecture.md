@@ -933,8 +933,7 @@ digest, the versioned public-source projection (schema/algorithm/digest), the
 approval reference, the optional source commit and run reference, and the
 recording time. Its identity is the digest of the operation, branch, code
 digest, published SHA and projection identity, so one publication keeps one ID
-across recordings. Projection-less writes are refused; schema-1/2 records
-remain readable as immutable legacy history (ADR-049).
+across recordings. Projection-less writes are refused and unprojected schema-1/2 records are refused on read with no in-place conversion (ADR-049 describes the original introduction). Re-record with the genuine projection identity and update every dependent publication ID; never fabricate a projection digest and never rewrite provider correlations.
 The write is create-only and idempotent: an identical request replays the
 stored receipt unchanged, a request that disagrees about the approval,
 source commit or run reference is refused by naming the conflicting
