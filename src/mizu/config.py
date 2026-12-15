@@ -131,9 +131,6 @@ DEFAULT_OUTCOME_EFFECTS = {
     "idle": ("wait", "continue"),
     "waiting": ("wait",),
     "terminal": ("done",),
-    # Obsolete configuration compatibility only: ready facts are recorded for
-    # every finish, so this value no longer gates or changes any outcome.
-    "accepts_ready": ("wait", "blocked"),
 }
 
 
@@ -147,14 +144,6 @@ class OutcomeEffects:
     idle: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["idle"]
     waiting: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["waiting"]
     terminal: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["terminal"]
-    # Obsolete, retained only so existing configuration tables still parse.
-    # Ready work is recorded as a fact at finish, never judged or gated.
-    accepts_ready: tuple[str, ...] = DEFAULT_OUTCOME_EFFECTS["accepts_ready"]
-
-    @property
-    def ready_check(self) -> tuple[str, ...]:
-        """Obsolete: ready facts are recorded at finish, never required."""
-        return ()
 
     def pin(self, outcome: str) -> dict:
         """Bind the resolved effects to the actual seal, including a host bound."""

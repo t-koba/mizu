@@ -429,11 +429,8 @@ never fabricate or reissue external evidence. If any binding cannot be
 preserved and verified, do not activate the rewrite. Validate the complete
 store and switch it as a unit; there is no runtime conversion or fallback.
 
-`accepts_ready` is an obsolete compatibility key: ready work is
-recorded for every finish and never gates one. The `ready_check` API property
-is always empty; it is not a configuration setting. Ready work and progress
-are observed facts, not kernel verdicts,
-and no finish is refused for them; integrity failures still are. A
+Every finish records ready work and progress as observed facts. Neither
+gates a finish; integrity failures still do. A
 `reevaluate` disposition is an evidence gap, never proof of progress.
 `examples/development/outcomes.toml` records the development deployment's
 choices.

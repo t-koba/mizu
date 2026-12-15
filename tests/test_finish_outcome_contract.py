@@ -132,7 +132,6 @@ class FinishOutcomeContractTests(Fixture):
         self.assertIn("no wake deadline for a read-only unit", text)
         self.assertIn(str(Limits().default_wait_seconds), text)
         self.assertNotIn("waiting:", text)
-        self.assertNotIn("ready_check:", text)
 
     def test_read_only_role_omits_writer_only_effects(self):
         role = self.config.roles["consult"]
@@ -184,12 +183,6 @@ class FinishOutcomeContractTests(Fixture):
                 self.assertNotIn("does not accept ready work", text)
                 self.assertNotIn("ready work item or another wake", text)
                 self.assert_resolved(text, self.config, unit)
-        self.configure(effects='accepts_ready = ["continue", "wait", "blocked"]\n')
-        no_gate = replace(self.config.roles["consult"], workspace="write")
-        text = _writer_continuation_contract(no_gate.finish_outcomes, self.config, no_gate)
-        self.assertIn(fact, text)
-        self.assertNotIn("Ready work can block parking", text)
-        self.assert_resolved(text, self.config, no_gate)
 
     def test_wait_deadline_claim_tracks_the_scheduler_branch(self):
         """wait_seconds promises a deadline only where one is scheduled: a

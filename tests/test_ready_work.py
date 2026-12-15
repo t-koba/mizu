@@ -302,7 +302,7 @@ class ReadyWorkTests(Fixture):
         self.assertEqual(starts, [])
         self.assertEqual(len(waits), 1)
         self.assertGreater(waits[0], 100)
-    def test_wait_accepts_ready_work_by_default(self):
+    def test_wait_records_ready_work_by_default(self):
         self.item("default-ready")
         ctx = self.context()
         self.assertEqual(
@@ -310,10 +310,10 @@ class ReadyWorkTests(Fixture):
                             "state": "Waiting for the next wake"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
 
-    def test_wait_records_ready_work_even_without_accepts_ready(self):
+    def ci_receipt(self):
         raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
         raw = raw.replace("command = []", 'command = ["adapter"]', 1)
-        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
+        self.file.write_text(raw)
         self.config = load(self.file)
         self.project.config = self.config
         self.project.work_items.vcs = self.config.vcs
@@ -321,7 +321,10 @@ class ReadyWorkTests(Fixture):
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
-        receipt = publication.complete(intent, "b" * 40)
+        return publication.complete(intent, "b" * 40)
+
+    def test_wait_records_ready_work_with_ci_held_item(self):
+        receipt = self.ci_receipt()
         self.item("ci-held", "blocked", {"kind": "ci",
                                          "publication_id": receipt["publication_id"],
                                          "checks": ["unit"]})
@@ -346,17 +349,7 @@ class ReadyWorkTests(Fixture):
 
     def test_ci_wait_removes_doing_item_from_ready_page(self):
         """A CI wait changes recorded readiness; neither state refuses a finish."""
-        raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
-        raw = raw.replace("command = []", 'command = ["adapter"]', 1)
-        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
-        self.config = load(self.file)
-        self.project.config = self.config
-        self.project.work_items.vcs = self.config.vcs
-        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
-                                  projection=public_source_identity({}))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        receipt = publication.complete(intent, "b" * 40)
+        receipt = self.ci_receipt()
         # A doing item with no wait is ready: the finish records that fact.
         item = self.item("doing-no-wait")
         self.project.work_items.transition(item["id"], expected_rev=1,

@@ -3,7 +3,7 @@ import dataclasses
 from unittest.mock import patch
 
 from mizu import held_fact_events
-from mizu.config import load, outcome_effects
+from mizu.config import outcome_effects
 from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
@@ -143,9 +143,6 @@ class UnitFinishTests(Fixture):
     def test_wait_records_ready_work_without_item_transition_grant(self):
         """A writer lacking work_items_transition still records the ready fact."""
         self.ready()
-        raw = self.file.read_text()
-        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
-        self.config = self.project.config = load(self.file)
         narrowed = dataclasses.replace(
             self.config.roles["worker"],
             capabilities=tuple(c for c in self.config.roles["worker"].capabilities
@@ -206,20 +203,6 @@ class UnitFinishTests(Fixture):
                                          "state": "Two items remain"}), {"sealed": True})
         self.assertEqual(ctx.finish_ready_inventory["total"], 2)
         self.assertIs(ctx.finish_ready_work, True)
-
-    def test_ready_wait_records_facts_without_ways_forward(self):
-        """An empty accepts_ready key no longer changes a wait finish."""
-        item = self.ready()
-        raw = self.file.read_text()
-        self.file.write_text(raw + "\n[limits.outcome_effects]\naccepts_ready = []\n")
-        self.config = self.project.config = load(self.file)
-        ctx = self.context()
-        self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Still ready",
-                                         "state": "The item is still open"}), {"sealed": True})
-        self.assertIs(ctx.finish_ready_work, True)
-        self.assertEqual(ctx.finish_ready_inventory["total"], 1)
-        self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
-        self.assertIsNotNone(item["id"])
 
     def test_writer_without_seal_facts_uses_only_a_presence_probe(self):
         ctx = self.context()
