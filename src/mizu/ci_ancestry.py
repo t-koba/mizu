@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .errors import Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, identifier, loads_finite, mkdir, safe_read, sync_dir, write_json
+from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .work_items import _directory
 
 
@@ -19,26 +20,48 @@ def _delta(anchor, current):
     return current['ancestry']['depth'] - anchor['ancestry']['depth']
 
 
-def _jump(source, remaining):
+def _jump(source, remaining, *, low):
     # Leave a positive suffix even if history_index shrank since creation.
     up = source['ancestry']['up']
     bit = min(len(up), (remaining - 1).bit_length()) - 1
+    # Inside the bit window follow the ordinary proof route: GC may
+    # already have reclaimed manifests outside that low-bit path.
+    if low:
+        bit = min(bit, (remaining & -remaining).bit_length() - 1)
     if bit < 0 or up[bit] == source['id']:
         raise Denied('Incomplete publication ancestry lift')
     return up[bit], 1 << bit
 
 
+def _suffix(source, remaining, previous, window, prove):
+    """Try the indexed path once on entering the bit window. After hop
+    exhaustion wait for a guaranteed parent walk or a single exact lift.
+    """
+    if remaining <= 0:
+        raise SnapshotNotDescendant('Replacement must be a newer snapshot')
+    bits = remaining.bit_length()
+    if bits > window:
+        return False
+    exact = remaining.bit_count() == 1 and bits <= len(source['ancestry']['up'])
+    if remaining > window and not exact and previous.bit_length() <= window:
+        return False
+    try:
+        prove(source['id'])
+    except SnapshotProofWindow:
+        return False
+    return True
+
+
 def retention(snapshots, checker, load, anchor_id, sid):
-    """Mark future proof dependencies from GC's already validated inventory."""
+    """Mark future proof dependencies after the initial window ran out."""
     anchor, source = load(anchor_id), load(sid)
-    while sid != anchor_id:
-        remaining = _delta(anchor, source)
-        if remaining.bit_length() <= snapshots.history_index or remaining <= 0:
-            checker(sid)
-            return
-        sid, edges = _jump(source, remaining)
+    previous = remaining = _delta(anchor, source)
+    while not _suffix(source, remaining, previous, snapshots.history_index, checker):
+        sid, edges = _jump(source, remaining, low=remaining.bit_length() <= snapshots.history_index)
+        previous = remaining
         source = load(sid)
-        if _delta(anchor, source) != remaining - edges:
+        remaining = _delta(anchor, source)
+        if remaining != previous - edges:
             raise Denied('Publication ancestry lift depth mismatch')
 
 
@@ -63,11 +86,14 @@ def _valid(proof, binding):
 
 def _check_hop(snapshot, source, proof):
     prior = _delta(source, snapshot)
-    target, edges = _jump(source, proof['remaining'] + proof['walked'] - prior)
-    if (prior < 0 or (prior == 0 and source['id'] != snapshot['id'])
-            or target != proof['frontier'] or prior + edges != proof['walked']):
+    # Replay the recorded lift independently of today's window size.
+    edges = proof['walked'] - prior
+    remaining = proof['remaining'] + edges
+    if (prior < 0 or (prior == 0 and source['id'] != snapshot['id']) or edges <= 0
+            or not any(_jump(source, remaining, low=low) == (proof['frontier'], edges)
+                       for low in (False, True))):
         raise Denied('Publication ancestry cursor hop mismatch')
-    return target
+    return proof['frontier']
 
 
 def verify(store, item, receipt_id, snapshot_id, proof):
@@ -141,14 +167,14 @@ class PollProofs:
             if (remaining <= 0 or distance - remaining != walked
                     or (proof is not None and proof['remaining'] != remaining)):
                 raise Denied('Publication ancestry cursor depth mismatch')
-            if remaining.bit_length() <= snapshots.history_index:
-                if proof is None:
-                    raise Denied('Publication ancestry cursor has no prefix')
+            if proof is not None and _suffix(
+                    source, remaining, _delta(anchor, previous), snapshots.history_index,
+                    lambda target: snapshots.verify_descendant_distance(anchor['id'], target, remaining)):
                 # The candidate is an exact pair; every consumer rereads its
                 # prefix and independently proves the suffix before use.
                 return sid, receipt_id
             if advance:
-                target, edges = _jump(source, remaining)
+                target, edges = _jump(source, remaining, low=remaining.bit_length() <= snapshots.history_index)
                 if _delta(anchor, snapshots.get(target)) != remaining - edges:
                     raise Denied('Publication ancestry lift depth mismatch')
                 body = {'binding': binding, 'source': source['id'], 'frontier': target,
@@ -162,6 +188,8 @@ class PollProofs:
                 write_json(path, checkpoint)
                 self.live.setdefault(item['id'], set()).add(path)
                 self.written.add(path)
+        except SnapshotNotDescendant:
+            return None
         except (Denied, LimitExceeded, OSError, ValueError):
             self.pending |= advance
             return None

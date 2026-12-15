@@ -2269,6 +2269,31 @@ class PublicationCiWaitTests(CiWaitFixture):
             code_digest=snapshot["code_digest"], snapshot_id=snapshot["id"],
             projection=public_source_identity(snapshot["files"]), snapshots=self.project.snapshots)
 
+    def test_short_lift_tables_resume_exact_receipt_after_gc(self):
+        from mizu.storage import _automatic_snapshot_gc
+
+        item = self.block()
+        snapshots = self.project.snapshots
+        with patch.object(snapshots, 'history_index', 1):
+            for i in range(8):
+                target = self.descendant(f'short-{i}')
+        receipt = self.external_snapshot_receipt(target)
+        # Eight fits in four bits, but these tables can only walk parents.
+        with patch.object(snapshots, 'history_index', 4):
+            gc = _automatic_snapshot_gc(self.project, 2_000_000_000)
+            self.assertEqual(gc['status'], 'collected', gc)
+            for walked in range(1, 5):
+                _, reader = self.poll()
+                reader.assert_not_called()
+                checkpoint, = (self.store.root / 'ci-wait-proofs').glob('*.json')
+                self.assertEqual(read_json(checkpoint)['walked'], walked)
+            result, reader = self.poll()
+            reader.assert_called_once()
+            self.assertEqual(result['observed'], 1, result)
+            event = ci_waits._evidence(self.store, item)
+            self.assertEqual(event['ancestry_distance'], 8)
+            self.assertEqual(event['publication_id'], receipt['publication_id'])
+
     def test_four_edge_exact_receipt_resumes_after_gc_and_restart(self):
         from mizu.storage import _automatic_snapshot_gc
 

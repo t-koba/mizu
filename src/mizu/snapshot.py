@@ -54,7 +54,7 @@ class SnapshotNotDescendant(Denied):
 
 
 class SnapshotProofWindow(Denied):
-    """A lift distance requires more bits than one proof window supports."""
+    """A lift proof exceeds the bit or hop budget of one window."""
 
 
 _CURRENT_PARENT = object()
@@ -561,7 +561,7 @@ class Snapshots:
             fact = load_fact(target)
             if fact["depth"] != expected:
                 raise Denied("Snapshot ancestry lift depth mismatch")
-        raise Denied(incomplete)
+        raise SnapshotProofWindow(incomplete)
 
     def _descendant_distance_from(self, ancestor_id: str, *, load_record=None):
         """Cache lifting facts from get() or a validated manifest inventory."""
@@ -608,9 +608,10 @@ class Snapshots:
         """Prove an exact edge count without reopening a reclaimed ancestor."""
         if (not isinstance(ancestor_id, str) or not DIGEST.fullmatch(ancestor_id)
                 or not isinstance(descendant_id, str) or not DIGEST.fullmatch(descendant_id)
-                or ancestor_id == descendant_id or type(distance) is not int or distance <= 0
-                or distance.bit_length() > self.history_index):
+                or ancestor_id == descendant_id or type(distance) is not int or distance <= 0):
             raise Denied("Invalid strict ancestry proof")
+        if distance.bit_length() > self.history_index:
+            raise SnapshotProofWindow("Ancestry fact incomplete within history budget")
         descendant = self.get(descendant_id)
         target = self._walk_ancestry(descendant["ancestry"], distance, ancestor_id,
                                      lambda sid: self.get(sid)["ancestry"])

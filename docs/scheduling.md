@@ -747,9 +747,12 @@ never use descendants. None of this rebases the original wait.
 A different candidate must be a **strict descendant** of the wait's pin.
 Immutable binary-lifting facts bound each proof to `limits.history_index`
 lift reads plus endpoint reads, with a bounded parent walk for short chains.
-For an exact snapshot-bearing receipt whose distance exceeds one lift window,
-polling validates a lift and checkpoints the new frontier for the next due
-tick. It resumes even on a quiet change stream or after restarting the daemon.
+For an exact snapshot-bearing receipt whose distance or hop count exceeds
+one lift window, polling checkpoints one validated lift per due tick. Once
+the distance fits the bit budget, polling tries the indexed proof. If short
+tables exhaust the hop budget, checkpoints follow the same low-bit path
+until the suffix fits even by parent edges or has a single exact lift.
+Progress resumes even on a quiet change stream or after a daemon restart.
 No status read uses that receipt until the ancestry proof reaches the exact
 pin. GC uses its validated manifest inventory to protect the required route
 for live waits, even before a checkpoint is written. History or receipt order
