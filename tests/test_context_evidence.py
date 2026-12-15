@@ -47,12 +47,6 @@ class ContextEvidenceTests(unittest.TestCase):
                 context._read_retained_evidence.assert_called_once_with(kind, {"a": 1})
                 self.assertEqual(result, {"ok": key})
 
-    def test_runtime_retains_evidence_reexport_seams(self):
-        from mizu import runtime
-        self.assertTrue(hasattr(runtime, "evidence_records"))
-        self.assertTrue(hasattr(runtime, "EVIDENCE_UUID"))
-        self.assertTrue(hasattr(runtime, "MAX_STARTED_EVIDENCE_BYTES"))
-
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

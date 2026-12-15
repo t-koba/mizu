@@ -8,10 +8,9 @@ from support import Fixture, ScriptDriver
 from mizu.admission import _Queue, admission, role_exclusion
 from mizu.errors import Busy, Denied
 from mizu.dispatch_evidence import AdmissionSource
-from mizu.evidence_records import read_retained
+from mizu.evidence_records import MAX_STARTED_EVIDENCE_BYTES, read_retained
 from mizu.fs import canonical, lock, read_json, write_json
-from mizu.runtime import (Engine, MAX_STARTED_EVIDENCE_BYTES,
-                         _bound_started_evidence)
+from mizu.runtime import Engine, _bound_started_evidence
 
 
 class AdmissionEvidenceTests(Fixture):

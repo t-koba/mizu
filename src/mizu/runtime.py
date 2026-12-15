@@ -20,7 +20,7 @@ from .delegation_jobs import DelegationJobs, _WorkspaceLease
 from . import delegation_gates, delivery_settlement, editor, proposal_waits
 from . import platform as _platform
 from . import run_activity as _run_activity
-from . import evidence_records, workspace_reads, lock_diagnostics
+from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
 from . import ci_waits, dispatch_evidence, safe_point
@@ -136,10 +136,6 @@ def slot(config: Config):
 MAX_ENGINE_TOOL_INVOCATIONS = 4096
 MAX_ENGINE_TOOL_ID = 256
 MAX_READ_IDENTITIES = workspace_reads.MAX_READ_IDENTITIES
-
-#: Re-exported for compatibility; evidence_records owns the exact bounds.
-EVIDENCE_UUID = evidence_records.EVIDENCE_UUID
-MAX_STARTED_EVIDENCE_BYTES = evidence_records.MAX_STARTED_EVIDENCE_BYTES
 
 
 #: Default wrap-up allowance granted when a per-run spend bound is reached:
