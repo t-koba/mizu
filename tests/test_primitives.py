@@ -719,22 +719,6 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual(sum(pool.map(attempt, range(40))), 12)
         self.assertEqual(Budget(self.root, 12).usage()["used"], 12)
 
-    def test_old_day_files_are_collected(self):
-        budget = Budget(self.root, 100)
-        (self.root / "2000-01-01.json").write_text('{"day": "2000-01-01", "requests": ["old"]}')
-        (self.root / "not-a-day.json").write_text("{}")
-        self.assertEqual(budget.gc(), 1)
-        self.assertFalse((self.root / "2000-01-01.json").exists())
-        self.assertTrue((self.root / "not-a-day.json").exists())
-
-    def test_day_file_byte_bound(self):
-        import json
-        budget = Budget(self.root, 100000)
-        (self.root / "2000-01-01.json").write_text(json.dumps({"day": "2000-01-01",
-            "requests": ["x" * 30] * 150000}))
-        with self.assertRaises(LimitExceeded):
-            budget.take("new", day="2000-01-01")
-
     def test_limit_is_exact_not_plus_one(self):
         budget = Budget(self.root, 2)
         self.assertEqual(budget.take("a"), 1)

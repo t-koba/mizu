@@ -4,16 +4,15 @@ from __future__ import annotations
 import datetime as dt
 import shutil
 import stat
-import sys
 import unicodedata
 from pathlib import Path
 
 from .charge_ledger import (
-    INTEGER_LIMIT, MAX_REQUEST_ID_CHARS, Charge, DayLedger, charge_line,
+    MAX_REQUEST_ID_CHARS, Charge, DayLedger, charge_line,
 )
 from .config import Limits, resolve_timezone
 from .errors import Denied, InfraExceeded, LimitExceeded
-from .fs import canonical, digest, identifier, loads_finite, lock, safe_read
+from .fs import identifier, lock, safe_read
 
 
 class _DayBoundExceeded(Exception):
@@ -45,19 +44,17 @@ class Budget:
         return InfraExceeded(
             f"{self.timezone} budget ledger is malformed; inspect data/budget")
 
-    # Every state file belonging to one budget day. The legacy day file is
-    # ``.json``; the append-only ledger contributes its log, sidecars, id
-    # index directory and lock. All share the same ``YYYY-MM-DD`` prefix.
-    _DAY_SUFFIXES = (".json", ".charges", ".charges.lock", ".counts.json",
+    _DAY_SUFFIXES = (".charges", ".charges.lock", ".counts.json",
                      ".offset.json", ".meta.json", ".ids")
 
-    def gc(self, *, keep_days: int | None = None) -> int:
-        """Remove expired days' files (legacy and ledger). Best-effort.
+    def gc(self, *, keep_days: int | None = None, active_day: str | None = None) -> int:
+        """Remove expired days' ledger files. Best-effort.
 
         Schema/bounds: a day is ``YYYY-MM-DD`` in the configured zone and all
-        its state files (``.json``, ``.charges``, ``.counts.json``,
+        its state files (``.charges``, ``.counts.json``,
         ``.offset.json``, ``.meta.json``, ``.ids/``, ``.charges.lock``) share
-        that prefix. ``keep_days`` defaults to the operator-selected
+        that prefix. Never reap the day locked for admission (``active_day``).
+        ``keep_days`` defaults to the operator-selected
         ``retention_days`` (``[limits] retention_days``, default 31, 0 disables
         reaping). Trust: local operator state only. Retry: best-effort, skips
         unreadable entries. Evidence: returns the number of days reaped (one
@@ -78,7 +75,7 @@ class Budget:
                     stale = (today - dt.date.fromisoformat(day)).days > keep_days
                 except ValueError:
                     continue
-                if stale:
+                if stale and day != active_day:
                     expired.add(day)
             for day in expired:
                 reaped = False
@@ -107,104 +104,6 @@ class Budget:
             return identifier(project)
         except Denied as exc:
             raise Denied(f"Invalid budget project: {exc}") from exc
-
-    @staticmethod
-    def _malformed(record) -> list[str]:
-        if not isinstance(record, dict):
-            return ["record-must-be-object"]
-        malformed: list[str] = []
-        requests = record.get("requests", [])
-        if not isinstance(requests, list):
-            malformed.append("requests-must-be-list")
-        elif any(not isinstance(entry, str) for entry in requests):
-            malformed.append("requests-entries-must-be-strings")
-        projects = record.get("projects", {})
-        if not isinstance(projects, dict):
-            malformed.append("projects-must-be-object")
-        else:
-            for name, entries in projects.items():
-                if not isinstance(name, str) or not isinstance(entries, list):
-                    malformed.append(f"project-{name}-must-be-list")
-                elif any(not isinstance(entry, str) for entry in entries):
-                    malformed.append(f"project-{name}-entries-must-be-strings")
-        if not malformed:
-            if "requests" not in record:
-                malformed.append("requests-key-missing")
-            else:
-                valid_total = sum(len(entries) for name, entries in projects.items()
-                                  if isinstance(name, str) and isinstance(entries, list)
-                                  and all(isinstance(entry, str) for entry in entries))
-                if len(requests) < valid_total:
-                    malformed.append("requests-shorter-than-project-totals")
-        return malformed
-
-    @staticmethod
-    def _split(record: dict) -> tuple[list, dict]:
-        requests = record.get("requests", [])
-        if not isinstance(requests, list):
-            requests = []
-        projects = record.get("projects", {})
-        if not isinstance(projects, dict):
-            projects = {}
-        clean: dict[str, list] = {}
-        for name, entries in projects.items():
-            if isinstance(name, str) and isinstance(entries, list):
-                clean[name] = entries
-        return requests, clean
-
-    def _retire_legacy(self, day: str) -> None:
-        """Unlink a converted day's legacy file at its one known path.
-
-        Caller holds ``budget.lock`` and the ledger lock. Best-effort: an
-        already-removed file (a prior conversion or a restart) is expected,
-        and no I/O error fails admission. No directory scan is involved.
-        """
-        try:
-            (self.root / f"{day}.json").unlink()
-        except OSError:
-            pass
-
-    def _convert_legacy(self, ledger: DayLedger, zone: str) -> None:
-        """Fold an unconverted legacy day file into the log exactly once.
-
-        Caller holds ``budget.lock`` and the ledger lock. The record is read
-        without rewriting it. The zone and the conversion marker are published
-        together only after every legacy charge is durable, so an interrupted
-        conversion replays idempotently and a failed one leaves no ledger state.
-        Once the marker is durable the legacy file is retired at its known path;
-        a restart between the two is covered by ``take``.
-        """
-        name = f"{ledger.day}.json"
-        try:
-            (self.root / name).lstat()
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise self._malformed_message() from exc
-        try:
-            data = safe_read(self.root, name, self.day_file_bytes)
-        except FileNotFoundError:
-            return
-        except LimitExceeded as exc:
-            raise _DayBoundExceeded() from exc
-        except (Denied, OSError) as exc:
-            raise self._malformed_message() from exc
-        try:
-            record = loads_finite(data)
-            marker = digest(canonical(record))
-        except (ValueError, UnicodeError, RecursionError) as exc:
-            raise self._malformed_message() from exc
-        if self._malformed(record):
-            raise self._malformed_message()
-        requests, projects = self._split(record)
-        owner: dict[str, str] = {}
-        for project, entries in projects.items():
-            for request in entries:
-                owner.setdefault(request, project)
-        for request in requests:
-            ledger.admit(owner.get(request, ""), request, daily=INTEGER_LIMIT)
-        ledger.write_meta(zone, legacy=marker)
-        self._retire_legacy(ledger.day)
 
     @staticmethod
     def _state_bytes(ledger: DayLedger) -> int:
@@ -245,8 +144,8 @@ class Budget:
 
         Schema: ``request_id`` is an opaque caller string
         (``run:execution_attempt:sequence``); ``project`` is the validated
-        project name (``""`` keeps the legacy shared-only accounting used by
-        unit callers). Bounds: per-project count below ``daily``; shared
+        project name (``""`` counts toward the shared aggregate).
+        Bounds: per-project count below ``daily``; shared
         aggregate below ``shared_daily`` when positive; one day's ledger state
         at most ``day_file_bytes`` (``limits.budget_day_file_bytes``, default
         4 MiB). Trust: local operator state under the shared ``budget.lock``
@@ -257,9 +156,7 @@ class Budget:
         repeated same-day admission. Evidence: returns the per-project
         count (shared count when no project is named) plus ``day`` and ``zone``
         in the derived reads. Failure: ``InfraExceeded`` when disabled,
-        per-project exhausted, shared exhausted, malformed, or oversize; an
-        unconverted legacy file is folded into the ledger once and retired;
-        a leftover from a restart is retired on the next admission.
+        per-project exhausted, shared exhausted, malformed, or oversize.
         """
         day = self._resolve_day(day)
         project = self._check_project(project)
@@ -274,20 +171,12 @@ class Budget:
             with lock(self.root / "budget.lock"), ledger.lock():
                 ledger.recover()
                 meta = ledger.meta()
-                new_day = not meta
-                if not meta.get("legacy"):
-                    self._convert_legacy(ledger, meta.get("zone", self.timezone))
-                meta = ledger.meta()
                 if not meta:
+                    if ledger.counts()["shared"]:
+                        raise Denied("Missing zone for charged day")
                     ledger.write_meta(self.timezone)
-                elif meta.get("legacy"):
-                    # A restart between the durable marker and its unlink can
-                    # leave the converted file behind; retire it under this
-                    # lock. Reads already ignore it once the marker is durable.
-                    self._retire_legacy(day)
-                if new_day:
                     # Reap at the day boundary, not on every admission.
-                    self.gc()
+                    self.gc(active_day=day)
                 known = ledger.has(project, request_id)
                 if not known and self._over_bound(ledger, project, request_id):
                     raise _DayBoundExceeded()
@@ -304,63 +193,26 @@ class Budget:
             raise self._malformed_message() from exc
         return count
 
-    def _legacy_view(self, day: str, *, bounded: bool) -> dict:
-        """Read an unconverted legacy day file without ever rewriting it.
-
-        ``bounded`` uses the operator's peek byte budget; derived reads that
-        diagnose state use the historical unbounded read. The result carries
-        the derived counters, the byte size and any structural reasons.
-        """
-        name = f"{day}.json"
-        maximum = self.day_file_bytes if bounded else sys.maxsize
-        empty = {"present": False, "shared": 0, "projects": {}, "bytes": 0,
-                 "malformed": []}
-        try:
-            (self.root / name).lstat()
-            data = safe_read(self.root, name, maximum)
-        except FileNotFoundError:
-            return empty
-        except (Denied, LimitExceeded, OSError):
-            return {**empty, "present": True, "malformed": ["record-unreadable"]}
-        try:
-            record = loads_finite(data)
-        except (ValueError, UnicodeError, RecursionError):
-            return {**empty, "present": True, "bytes": len(data),
-                    "malformed": ["record-unreadable"]}
-        reasons = self._malformed(record)
-        requests, projects = self._split(record) if isinstance(record, dict) else ([], {})
-        return {"present": True, "shared": len(requests),
-                "projects": {name: len(entries) for name, entries in projects.items()},
-                "bytes": len(data), "malformed": reasons}
-
-    def _state(self, ledger: DayLedger, *, bounded: bool = False) -> dict:
-        """Return one day's derived counters, zone and byte size.
-
-        Ledger sidecars are the system of record; a legacy file is consulted
-        only while no conversion has been recorded and no charge is present.
-        Raises ``Denied``/``LimitExceeded`` on unsafe ledger state so callers
-        choose their own failure shape.
-        """
+    def _state(self, ledger: DayLedger) -> dict:
+        """Return bounded derived counters, zone and counts size."""
         counts = ledger.counts()
         meta = ledger.meta()
+        try:
+            charged = ledger.log_path.stat().st_size > 0
+        except FileNotFoundError:
+            charged = False
+        if charged != bool(counts["shared"]) or (charged and not meta):
+            raise Denied("Incomplete charge ledger")
         try:
             size = ledger.counts_path.stat().st_size
         except OSError:
             size = 0
-        # The empty scope names the shared aggregate, not a project; keep the
-        # derived project map in the public shape used before the cutover.
+        # The empty scope names the shared aggregate, not a project.
         projects = {name: count for name, count in counts["projects"].items() if name}
-        view = {"present": bool(counts["shared"] or ledger.log_path.exists()),
+        return {"present": charged,
                 "shared": counts["shared"], "projects": projects,
                 "zone": meta.get("zone", self.timezone), "bytes": size,
                 "malformed": []}
-        if meta.get("legacy") or view["present"]:
-            return view
-        legacy = self._legacy_view(ledger.day, bounded=bounded)
-        if not legacy["present"]:
-            return view
-        view.update({key: legacy[key] for key in ("present", "shared", "projects", "bytes", "malformed")})
-        return view
 
     @staticmethod
     def _unavailable_state(timezone: str) -> dict:
@@ -373,9 +225,8 @@ class Budget:
         Schema: reports the shared day total against ``shared_daily`` plus
         each project's own count against ``daily``. ``day`` defaults to today
         and is validated like ``take``; any declared day may be diagnosed.
-        Bounds: reads one day's bounded sidecars only, never the log; a still
-        unconverted legacy file is read without rewriting it. Trust: local
-        operator state. Failure: never raises for I/O; structural problems are
+        Bounds: reads one day's bounded sidecars only, never the log.
+        Trust: local operator state. Failure: never raises for I/O; structural problems are
         returned as ``malformed`` entries for the caller (doctor) to fail
         loudly on. Over-limit counts -- legitimate exhaustion or a later
         config reduction -- are reported as data, not corruption: only the
@@ -442,7 +293,7 @@ class Budget:
             if len(data) > self.day_file_bytes:
                 return unavailable
         try:
-            view = self._state(ledger, bounded=True)
+            view = self._state(ledger)
         except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
             return unavailable
         if view["malformed"]:
@@ -455,8 +306,8 @@ class Budget:
     def usage(self, project: str = "", *, day: str | None = None) -> dict:
         """Report per-project usage plus one day's shared total.
 
-        Schema: ``project=""`` reports the shared aggregate as ``used``
-        (legacy shape); a named project reports its own count as ``used``
+        Schema: ``project=""`` reports the shared aggregate as ``used``;
+        a named project reports its own count as ``used``
         with ``limit`` as the per-project cap. Both shapes always carry
         ``shared_used``/``shared_limit``. ``day`` defaults to today and is
         validated like ``take``. Bounds: reads one day's bounded sidecars.

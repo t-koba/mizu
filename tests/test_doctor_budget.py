@@ -1,5 +1,4 @@
 """Doctor budget scope semantics: shared total vs per-project caps. Offline only."""
-import json
 import sys
 import tempfile
 import unittest
@@ -51,19 +50,10 @@ class DoctorBudgetScopeTests(unittest.TestCase):
         self.assertEqual(report["shared_used"], 3)
         self.assertEqual(report["projects"], {"alpha": 1, "beta": 1, "gamma": 1})
 
-    def test_malformed_ledger_is_corrupt(self):
-        config = make_config(self.root, 100)
-        day = Budget(budget_dir(self.root), 100, 31, 0, "UTC").usage()["day"]
-        (self.root / "budget" / f"{day}.json").write_text(
-            json.dumps({"requests": "not-a-list", "projects": {}}), encoding="utf-8")
-        with self.assertRaises(ConfigError) as caught:
-            budget_file(config)
-        self.assertIn("corrupt", str(caught.exception))
-
     def test_unreadable_ledger_is_corrupt(self):
         config = make_config(self.root, 100)
         day = Budget(budget_dir(self.root), 100, 31, 0, "UTC").usage()["day"]
-        (self.root / "budget" / f"{day}.json").write_bytes(b"{not json")
+        (self.root / "budget" / f"{day}.counts.json").write_bytes(b"{not json")
         with self.assertRaises(ConfigError) as caught:
             budget_file(config)
         self.assertIn("corrupt", str(caught.exception))

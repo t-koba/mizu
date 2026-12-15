@@ -47,8 +47,8 @@ _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _COUNT_KEYS = frozenset({"shared", "projects"})
 _OFFSET_KEYS = frozenset({"shared", "offset"})
 _RECORD_KEYS = frozenset({"id", "project", "seq"})
-_META_KEYS = frozenset({"zone", "legacy"})
-_LEGACY_MARKER = re.compile(r"[0-9a-f]{64}\Z")
+_MISSING = object()
+_META_KEYS = frozenset({"zone"})
 
 
 def _text(value: object, where: str, maximum: int) -> str:
@@ -122,9 +122,8 @@ class DayLedger:
 
     Layout under ``root``: ``<day>.charges`` (append-only log),
     ``<day>.counts.json`` (running counts), ``<day>.offset.json`` (byte
-    position of the counts checkpoint), ``<day>.meta.json`` (zone and the
-    one-time legacy conversion marker) and ``<day>.ids/<digest>`` (one
-    membership key per scope and request id).
+    position of the counts checkpoint), ``<day>.meta.json`` (zone)
+    and ``<day>.ids/<digest>`` (one membership key per scope and request id).
 
     The log is committed first and durably; the sidecars are derived from it.
     Callers hold :meth:`lock` across a group of writes and run :meth:`recover`
@@ -152,35 +151,30 @@ class DayLedger:
         self._recovered: tuple[int, int] | None = None
 
     def meta(self) -> dict:
-        """Return the day's zone and legacy marker; an absent sidecar is empty.
+        """Return the day's zone; an absent sidecar is empty.
 
         The metadata is derived state: it names the zone for bounded derived
-        reads and records that a legacy day file was folded into the log. An
-        unreadable, oversized or malformed sidecar fails closed.
+        reads. An unreadable, oversized or malformed sidecar fails closed.
         """
         try:
-            value = read_json(self.meta_path, None, max_bytes=MAX_META_BYTES)
+            value = read_json(self.meta_path, _MISSING, max_bytes=MAX_META_BYTES)
         except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError) as exc:
             raise Denied("Charge metadata sidecar is unreadable") from exc
-        if value is None:
+        if value is _MISSING:
             return {}
         if (not isinstance(value, dict) or set(value) != _META_KEYS
                 or not isinstance(value["zone"], str) or not value["zone"]
                 or len(value["zone"]) > MAX_ZONE_CHARS
-                or any(unicodedata.category(char) == "Cc" for char in value["zone"])
-                or not isinstance(value["legacy"], str)
-                or (value["legacy"] and not _LEGACY_MARKER.fullmatch(value["legacy"]))):
+                or any(unicodedata.category(char) == "Cc" for char in value["zone"])):
             raise Denied("Charge metadata sidecar is malformed")
-        return {"zone": value["zone"], "legacy": value["legacy"]}
+        return {"zone": value["zone"]}
 
-    def write_meta(self, zone: str, *, legacy: str = "") -> None:
-        """Publish the zone and, once conversion is durable, its legacy marker."""
+    def write_meta(self, zone: str) -> None:
+        """Publish the zone that wrote the day."""
         if (not isinstance(zone, str) or not zone or len(zone) > MAX_ZONE_CHARS
                 or any(unicodedata.category(char) == "Cc" for char in zone)):
             raise Denied("Invalid charge ledger zone")
-        if not isinstance(legacy, str) or (legacy and not _LEGACY_MARKER.fullmatch(legacy)):
-            raise Denied("Invalid legacy conversion marker")
-        body = canonical({"zone": zone, "legacy": legacy})
+        body = canonical({"zone": zone})
         if len(body) > MAX_META_BYTES:
             raise Denied("Charge metadata sidecar exceeds its byte bound")
         mkdir(self.root)
@@ -200,10 +194,10 @@ class DayLedger:
     def counts(self) -> dict:
         """Return shared and per-project counts from the bounded sidecar only."""
         try:
-            value = read_json(self.counts_path, None, max_bytes=MAX_COUNTS_BYTES)
+            value = read_json(self.counts_path, _MISSING, max_bytes=MAX_COUNTS_BYTES)
         except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError) as exc:
             raise Denied("Charge counts sidecar is unreadable") from exc
-        if value is None:
+        if value is _MISSING:
             return {"shared": 0, "projects": {}}
         if (not isinstance(value, dict) or set(value) != _COUNT_KEYS
                 or type(value["shared"]) is not int or not 0 <= value["shared"] <= INTEGER_LIMIT
@@ -214,7 +208,9 @@ class DayLedger:
             _text(name, "project", MAX_PROJECT_CHARS)
             if type(count) is not int or not 0 <= count <= value["shared"]:
                 raise Denied("Charge counts sidecar is malformed")
-        return {"shared": value["shared"], "projects": dict(value["projects"])}
+        if sum(value["projects"].values()) != value["shared"]:
+            raise Denied("Charge project counts do not match the shared total")
+        return value
 
     def _write_counts(self, counts: dict) -> None:
         body = canonical(counts)
@@ -334,6 +330,8 @@ class DayLedger:
         counts = self.counts()
         seq = counts["shared"]
         log_size = self._log_size()
+        if seq and not log_size:
+            raise Denied("Charge log is missing or empty")
         if self._recovered == (seq, log_size):
             return 0
         checkpoint = self._checkpoint(seq, log_size)
@@ -439,9 +437,9 @@ class DayLedger:
         log_size = self._log_size()
         if start_offset > log_size:
             raise Denied("Read offset exceeds log size")
+        page: list[tuple[Charge, int]] = []
         if not log_size:
             return _Page((), 0)
-        page: list[tuple[Charge, int]] = []
         stream = self.log_path.open("rb")
         with stream:
             stream.seek(start_offset)
@@ -459,5 +457,7 @@ class DayLedger:
                 page.append((charge, charge.seq + 1))
                 if len(page) >= READ_PAGE:
                     break
+            if ordinal < seq:
+                raise Denied("Charge log ends before the counts checkpoint")
             end_offset = stream.tell()
         return _Page(page, end_offset)

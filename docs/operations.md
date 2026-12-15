@@ -473,6 +473,43 @@ There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records and
 legacy resolution sidecars externally before installation.
 
+### Budget ledger migration
+
+Stop all writers sharing `data_dir`, back up `data/budget/` and inventory
+all days **before installing**. Rewrite externally in a staging copy. Mizu
+neither imports nor reaps `YYYY-MM-DD.json`; starting with that file alone
+would reset usage. Metadata with extra fields fails validation.
+
+For each `YYYY-MM-DD` prefix, reconcile the old `.json` `requests` array
+(admission order) and optional `projects` map (name → request ID array)
+with any existing `.charges` log and original admission evidence. Old
+`.meta.json` may include `legacy`, the lowercase SHA-256 hex of the
+canonical old JSON object. Verify it against the source when available;
+it is not a charge or proof of ownership. Preserve any proven log prefix
+and later charges; never append overlapping history twice. The same ID can
+belong to different projects. Require evidence for each occurrence's owner
+(including unnamed), order, day and writing zone. If evidence is missing,
+ambiguous or inconsistent, **stop the upgrade**; do not infer owners from
+map order or use today's timezone.
+
+Canonical JSON is compact UTF-8, sorted keys, non-ASCII unescaped, one
+final LF. Stage these suffixes for each day:
+
+* `.charges`: one canonical `{"id":"request","project":"name","seq":0}`
+  per distinct `(project,id)` in admission order, consecutive from zero.
+  Use `""` for unnamed charges. This log is authoritative.
+* `.counts.json`: `{"shared":N,"projects":{"name":count}}` with N the
+  number of lines and every scope counted, including `""` if present.
+* `.offset.json`: `{"shared":N,"offset":B}` with B the log length in bytes.
+* `.ids/<digest>`: one empty file per charge, named by the lowercase SHA-256
+  hex of canonical `{"id":"request","project":"name"}`.
+* `.meta.json`: `{"zone":"name"}` only.
+
+Independently replay every staged line, checking ordinals, identities,
+membership, byte offset, shared and per-scope totals against source evidence
+and sidecars. Only after all days verify, install the staged state without
+old day files or markers and restart writers. Keep the backup for rollback.
+
 ### CI evidence migration
 
 Before installation stop all writers, back up the project, and inventory

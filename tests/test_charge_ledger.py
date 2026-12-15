@@ -165,12 +165,18 @@ class ChargeLedgerTests(unittest.TestCase):
             self.ledger.append(Charge("new-id", "new-project", 0))
 
         self._write_counts({"shared": 100000, "projects": {"alpha": 100000}})
+        with self.assertRaises(Denied):  # counts alone cannot establish the prefix
+            self.ledger.recover()
+        # Simulate a checkpointed prefix without appending 100,000 records.
+        prefix = charge_line(Charge("last", "alpha", 99999))
+        self.ledger.log_path.write_bytes(prefix)
+        self.ledger.offset_path.write_bytes(canonical({"shared": 100000, "offset": len(prefix)}))
         self.ledger.append(Charge("new-id", "alpha", 100000))
         self.assertEqual(self.ledger.counts()["shared"], 100001)
         self.ledger.add("alpha", "another-id")
         self.assertTrue(self.ledger.has("alpha", "another-id"))
 
-        self._write_counts({"shared": INTEGER_LIMIT, "projects": {}})
+        self._write_counts({"shared": INTEGER_LIMIT, "projects": {"alpha": INTEGER_LIMIT}})
         self.assertEqual(self.ledger.counts()["shared"], INTEGER_LIMIT)
 
     def test_corrupt_sidecars_and_log_lines_fail_closed(self):
@@ -717,19 +723,16 @@ class ChargeLedgerTests(unittest.TestCase):
                 self.assertEqual(self.ledger.counts(), counts)
 
 
-    def test_metadata_sidecar_persists_zone_and_conversion_marker(self):
+    def test_metadata_sidecar_persists_zone_only(self):
         self.assertEqual(self.ledger.meta(), {})
         self.ledger.write_meta("Asia/Tokyo")
-        self.assertEqual(self.ledger.meta(), {"zone": "Asia/Tokyo", "legacy": ""})
-        marker = "a" * 64
-        self.ledger.write_meta("Asia/Tokyo", legacy=marker)
+        self.assertEqual(self.ledger.meta(), {"zone": "Asia/Tokyo"})
         fresh = DayLedger(self.root, self.DAY)
-        self.assertEqual(fresh.meta(), {"zone": "Asia/Tokyo", "legacy": marker})
+        self.assertEqual(fresh.meta(), {"zone": "Asia/Tokyo"})
 
-        for body in (b"{damaged\n", canonical({"zone": "UTC"}),
-                     canonical({"zone": "UTC", "legacy": "bad"}),
-                     canonical({"zone": "UTC\n", "legacy": ""}),
-                     canonical({"zone": "x" * (MAX_ZONE_CHARS + 1), "legacy": ""})):
+        for body in (b"{damaged\n", b"null", canonical({"zone": "UTC", "extra": 1}),
+                     canonical({"zone": "UTC\n"}),
+                     canonical({"zone": "x" * (MAX_ZONE_CHARS + 1)})):
             with self.subTest(body=body[:30]):
                 self.ledger.meta_path.write_bytes(body)
                 with self.assertRaises(Denied):
@@ -737,11 +740,10 @@ class ChargeLedgerTests(unittest.TestCase):
         self.ledger.meta_path.write_bytes(b"x" * (MAX_META_BYTES + 1))
         with self.assertRaises(Denied):
             self.ledger.meta()
-        for zone, legacy in (("", ""), ("UTC\n", ""), ("UTC", "bad"),
-                             ("UTC", "a" * 65)):
-            with self.subTest(zone=zone, legacy=legacy):
+        for zone in ("", "UTC\n", "x" * (MAX_ZONE_CHARS + 1)):
+            with self.subTest(zone=zone):
                 with self.assertRaises(Denied):
-                    self.ledger.write_meta(zone, legacy=legacy)
+                    self.ledger.write_meta(zone)
 
 if __name__ == "__main__":
     unittest.main()
