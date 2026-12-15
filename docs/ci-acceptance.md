@@ -38,9 +38,8 @@ reservation, or not safely establishable; never `not_requested`).
 `request_ids` holds at most eight validated matching identities, newest
 first. `truncated` marks identities omitted by the display count or a row-size
 bound; `unknown` signals incomplete evidence. The lookup reads bounded
-reservation and seek-retirement journals, one validated seek index, and bounded
-dispatch/outcome records per indexed entry (at most the configured
-`CiRequestEvidence.record_limit` entries) using the configured policy. A
+reservation and seek-retirement journals, one validated seek index (64 KiB), and
+bounded dispatch/outcome records per indexed entry. A
 missing index, invalid entry, unreadable record, stale index date, pending
 or invalid reservation journal, invalid retirement journal, or retirement
 naming this receipt reports `unknown` instead of inferring absence or remote
@@ -56,7 +55,7 @@ Neither status absence, a green status nor elapsed time proves no-spend.
 
 An explicit attempt N+1 requires every earlier exact attempt's durable
 `not_dispatched` result for that workflow. Any run, unknown, missing, corrupt
-or over-budget history refuses spend. Under the ledger lock Mizu checks for
+or oversized history refuses spend. Under the ledger lock Mizu checks for
 existing markers and same-attempt overlaps using only the bounded publication
 proof. A missing or invalid proof blocks dispatch and reconciliation without
 a shared scan. Each reservation first writes one complete per-publication journal
@@ -82,8 +81,8 @@ records, not an upgrade inventory. See the [external migration procedure](operat
 `possibly_duplicate_spend` records risk at dispatch time, not permission to
 retry. Only validated no-spend outcomes for every earlier exact attempt clear
 known risk, regardless of historical flags. Missing, unreadable, invalid or
-over-budget history retains risk (`ci_requests.record_limit`, default 1000 prior
-attempts). Later reconciliation never changes the risk recorded at dispatch.
+oversized history retains risk. Later reconciliation never changes the risk
+recorded at dispatch.
 Daily and per-run activity records expose workflow attempts as `unresolved`,
 `not_dispatched` or `resolved`, dated by the original UTC dispatch day. A replay
 or observation is not a new dispatch. Uncertainty never satisfies acceptance

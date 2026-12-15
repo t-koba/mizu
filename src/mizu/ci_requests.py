@@ -199,8 +199,6 @@ class CiRequests:
         """Every earlier number must exist and every action must prove no spend."""
         if type(attempt) is not int or not 1 <= attempt <= MAX_CI_REQUEST_ATTEMPT:
             raise Denied("Invalid CI request attempt")
-        if attempt - 1 > self.policy.record_limit:
-            return True
         seen = set()
         try:
             if rows is None:
@@ -498,9 +496,7 @@ class CiRequests:
         if (not isinstance(record, dict)
                 or set(record) != {"version", "pending"}
                 or type(record["version"]) is not int or record["version"] != RETIRE_VERSION
-                or not isinstance(record["pending"], list)
-                or len(record["pending"]) > self.policy.record_limit
-                or len(canonical(record)) > SEEK_BYTES):
+                or not isinstance(record["pending"], list)):
             return None, True
         pending = record["pending"]
         if (any(not isinstance(value, str) or not _HEX64.fullmatch(value)
@@ -631,8 +627,7 @@ class CiRequests:
                 or set(record) != {"version", "publication_id", "entries", "entries_digest"}
                 or type(record["version"]) is not int or record["version"] != SEEK_VERSION
                 or record["publication_id"] != publication_id
-                or not isinstance(record["entries"], list)
-                or len(record["entries"]) > self.policy.record_limit):
+                or not isinstance(record["entries"], list)):
             return None, True
         entries = []
         for entry in record["entries"]:
@@ -709,6 +704,7 @@ class CiRequests:
                  "entries": [{"request_id": value, "date": date}
                              for value, date in prospective]}
         index["entries_digest"] = digest(canonical(index["entries"]))
+        # Recovery still precedes provider spend; committed replay only reads.
         if len(prospective) > self.policy.record_limit:
             raise Denied("CI request seek proof exceeds record limit")
         if len(canonical(index)) > SEEK_BYTES:
@@ -884,10 +880,8 @@ class CiRequests:
         Each page holds the identities of requests whose ``publication_id`` is
         in that query's set and whose dispatch day is on or after its UTC
         ``not_before`` date. Bounds: every publication is read only through
-        its own writer-owned seek proof and that proof's markers/outcomes
-        (at most ``policy.record_limit`` entries); the configured read limits
-        bound what each proof may describe, while the ``SEEK_BYTES`` format
-        bound caps the proof artifact itself. A missing or invalid proof
+        its own SEEK_BYTES-bounded proof and its markers/outcomes.
+        A missing or invalid proof
         fails closed with ``incomplete`` true and no inferred absence; there
         is no shared scan and no index creation or repair on this path.
         Trust: locally recorded evidence; a dispatch that cannot be validated
@@ -950,9 +944,7 @@ class CiRequests:
         ``not_before`` date. Every publication is served only from its own
         writer-owned seek proof; a missing or invalid proof returns no items
         with ``incomplete`` true. There is no shared scan and no index
-        creation or repair on this path. Bounds: each proof holds at most
-        ``policy.record_limit`` entries within the ``SEEK_BYTES`` format
-        bound.
+        creation or repair on this path.
         Trust: locally recorded evidence; a dispatch that cannot be validated
         is not an identity and is not returned. Failure: unreadable evidence
         or an unreadable dispatch marker returns no items with ``incomplete``
@@ -978,10 +970,8 @@ class CiRequests:
         Trust: locally recorded evidence only; never infers remote
         inactivity. Bounds: one bounded reservation-journal read, one bounded
         seek-retirement-journal read, one validated seek-index read and
-        bounded dispatch/outcome reads per indexed entry (at most
-        ``policy.record_limit`` entries, configured via ``CiRequestEvidence``);
-        display holds at most
-        eight identities. Failure: any invalid input, missing index, invalid
+        bounded dispatch/outcome reads per entry in the ``SEEK_BYTES`` proof;
+        display holds at most eight identities. Failure: any invalid input, missing index, invalid
         or unreadable marker/outcome, stale index date, pending/invalid
         reservation journal, an invalid retirement journal, a retirement
         naming this publication, or uncertain

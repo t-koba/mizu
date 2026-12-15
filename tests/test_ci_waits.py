@@ -3550,38 +3550,35 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         self.assertIn(first, item["ci_request_state"]["request_ids"])
 
-    def test_configured_limit_is_used_on_all_surfaces(self):
+    def test_lowering_limit_keeps_truthful_state_on_all_surfaces(self):
         import dataclasses
         from mizu.ci_requests import CiRequests
         from mizu.config import CiRequestEvidence
         pub, sha = self.publication.id, SHA
         first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
-        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
+        second, m2 = self._marker_for(pub, sha, ("lint",))
         request_store = CiRequests(self.project.root, self.config.ci_requests)
         request_store.mark_dispatch(first, m1)
         request_store.mark_dispatch(second, m2)
-        # Default policy sees both entries as unresolved.
-        default_state = work_rows.request_state(self.store, pub, sha, self.config.ci_requests)
-        self.assertEqual(default_state["state"], "unresolved")
-        # Tight configured limit cannot describe the two-entry index, so every surface reports unknown.
-        tight_policy = CiRequestEvidence(record_limit=1, name_processing_limit=10000)
-        tight_state = work_rows.request_state(self.store, pub, sha, tight_policy)
-        self.assertEqual(tight_state["state"], "unknown")
+        tight_policy = CiRequestEvidence(record_limit=1)
+        state = work_rows.request_state(self.store, pub, sha, tight_policy)
+        self.assertEqual(state["state"], "unresolved")
+        self.assertEqual(set(state["request_ids"]), {first, second})
         tight_config = dataclasses.replace(self.config, ci_requests=tight_policy)
         # Transition with tight config.
         seed = self.store.create(actor="worker", idempotency_key="r-lim", title="R")["record"]["work_item"]
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             item = self._block(seed["id"], config=tight_config)
-        self.assertEqual(item["ci_request_state"]["state"], "unknown")
+        self.assertEqual(item["ci_request_state"]["state"], "unresolved")
         # Opening with tight config.
         page = self.store.page_open(limit=25)
         decorated = work_rows.decorate_open(page, self.store, tight_config, "worker")
         by_id = {row["id"]: row for row in decorated["items"]}
-        self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unknown")
+        self.assertEqual(by_id[seed["id"]]["ci_request_state"]["state"], "unresolved")
         # Exact status with tight config.
         diagnostics = ci_waits.status_diagnostics(self.store, "worker", self.receipt, {"checks": self.rows()},
                                                    policy=tight_policy)
-        self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
+        self.assertEqual(diagnostics["ci_request_state"]["state"], "unresolved")
 
     def test_row_size_preserves_state_with_reduced_previews_then_omitted_ids(self):
         from mizu_development.work_rows import MAX_ROW_BYTES

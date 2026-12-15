@@ -2915,22 +2915,21 @@ role tool schema. The adapter owns that liveness answer; see the CI liveness
 response contract in the adapter response section below and
 [CI waits](scheduling.md#exact-sha-work-item-ci-waits).
 
-`[ci_requests]` owns the local evidence read budgets shared by the `ci_requests` daily listing and
+`[ci_requests]` bounds seek growth and local scans for the `ci_requests` daily listing and
 `ci_costs` view. Omission uses these defaults; unknown keys, booleans and
 non-integers are rejected.
 
 | Setting | Default | Range | Effect |
 |---|---:|---|---|
 | `name_processing_limit` | 10000 | 1–`MAX_USAGE_POLICY_COUNT` | Names processed after listing/sorting, including non-record names |
-| `record_limit` | 1000 | 1–`MAX_USAGE_POLICY_COUNT` | Unique candidate records validated; internal cost offsets are 0 through `record_limit - 1` |
+| `record_limit` | 1000 | 1–`MAX_USAGE_POLICY_COUNT` | Unique scan candidates, dispatch proof entries and pending retirement IDs (each separately); internal cost offsets are 0 through `record_limit - 1` |
 
 There is no elapsed-time settlement policy. `MAX_USAGE_POLICY_COUNT` is
 `min(9223372036854775807, sys.maxsize)`, an integer representation bound, not a
 resource budget. The daily page maximum remains 100 and the cost page maximum
 remains 8; public tool schema bounds are independent and unchanged. The
 head-specific request read reuses the same bounds and stops at the head's
-publication window, not a global oldest-first page. Read-budget settings do
-not affect request writes or dispatch. The reader still materializes
+publication window, not a global oldest-first page. The reader still materializes
 and sorts the complete `os.listdir` result before processing the configured
 prefix, so it does **not** bound directory-listing memory. `scan_stopped` flags
 omitted names or candidates; `total` counts validated dispatches, a lower bound
@@ -2949,8 +2948,9 @@ and clears the journal after cleanup or receipt commit. Invalid journal data
 or a sync failure stops the write. Later dispatches grow the same
 proof under that lock after preflighting the full batch within `record_limit`
 and 64 KiB; an over-budget batch is refused without partial proof, marker
-loss or adapter spend. A missing or invalid proof fails closed without
-spending a run.
+loss or adapter spend. Recovery of an uncommitted reservation still requires
+this preflight because it would invoke the provider. A missing or invalid
+proof fails closed without spending a run.
 
 Ledger scans exclude the `seek/` directory and refuse obsolete flat files
 `evidence/ci-requests/seek-<publication_id>.json` without converting or
@@ -2958,8 +2958,9 @@ removing them. The current layout is `{"version": 2, "publication_id":
 "<64-hex>", "entries": [{"request_id": "<64-hex>", "date": "YYYY-MM-DD"},
 ...], "entries_digest": "<64-hex>"}` with unique request IDs sorted by UTC
 dispatch date then ID. The digest covers the canonical entries array, including
-when empty, to detect lost or changed entries. The proof remains bounded by
-the configured `record_limit` and the 64 KiB format bound (kept separate).
+when empty, to detect lost or changed entries. Proofs and retirement witnesses
+are each bounded by 64 KiB. Lowering `record_limit` restricts dispatch and
+new retirement IDs, not indexed reads, committed replay or pending cleanup.
 Indexed reads revalidate only their own proof's markers and outcomes
 (publication, SHA, identity, date, attempt and spend flags), without listing
 unrelated files and without any shared scan or index creation or repair. A

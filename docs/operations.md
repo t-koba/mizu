@@ -1181,9 +1181,9 @@ identities, newest first. `truncated` marks identities omitted by the display
 count or row-size bound; `unknown` signals incomplete evidence. The fact is
 derived on each response from validated local `CiRequests` records only using
 the configured `CiRequestEvidence` policy: bounded reservation and
-seek-retirement journal reads, one seek-index read, and bounded
-dispatch/outcome record reads per indexed entry (at most
-`record_limit` entries); missing policy also reports `unknown`. It performs
+seek-retirement journal reads, one seek-index read (64 KiB), and bounded
+dispatch/outcome record reads per indexed entry. Missing policy also reports
+`unknown`. It performs
 no `daily()` scan, adapter or network call,
 dispatch, lock, index creation or retirement, or inference of remote
 inactivity. A pending or invalid reservation journal, invalid retirement

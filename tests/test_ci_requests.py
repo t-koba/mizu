@@ -403,8 +403,8 @@ class CiRequestTests(Fixture):
             self.assertEqual(outcome_path.read_text(), raw)
 
     def test_attempt_three_requires_every_prior_no_spend(self):
-        # Attempt 3 checks attempts 1 and 2; any run, unknown, missing, corrupt
-        # or over-budget history refuses spend without invoking the adapter.
+        # Attempt 3 checks attempts 1 and 2; any run, unknown, missing or corrupt
+        # history refuses spend without invoking the adapter.
         publication = self.receipt["publication_id"]
         # Healthy chain: 1 and 2 both prove no spend, so 3 is eligible.
         first = request_id(publication, SHA, ["ci"])
@@ -424,7 +424,8 @@ class CiRequestTests(Fixture):
             store.record_outcome(identity, record)
         payload = {"outcome": "not_dispatched", "request_id": third,
                    "attempt": 3, "reason_code": "provider_rejected"}
-        self.assertFalse(store.prior_spend_possible(publication, SHA, "ci", 3))
+        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
+        tight.require_all_prior_not_dispatched(publication, SHA, "ci", 3)
         result = self.request(self.context(payload), attempt=3)
         self.assertEqual(result["outcome"], "not_dispatched")
         for proof in (result, store.dispatched(third), store.outcome(third)):
@@ -450,17 +451,9 @@ class CiRequestTests(Fixture):
             dispatch.assert_not_called()
         invoke.assert_not_called()
         self.assertIsNone(store.dispatched(fourth))
-        # Over-budget history also refuses: with only one prior readable the
-        # chain cannot prove that every earlier attempt spent nothing.
-        policy = dataclasses.replace(self.config.ci_requests, record_limit=1)
-        self.assertTrue(CiRequests(self.project.root, policy).prior_spend_possible(
-            publication, SHA, "ci", 3))
-        limited = CiRequests(self.project.root, policy)
-        with self.assertRaisesRegex(Denied, "preceding"):
-            limited.require_all_prior_not_dispatched(publication, SHA, "ci", 3)
 
-    def test_incomplete_unreadable_or_bounded_prior_history_never_clears_risk(self):
-        store, first_id, first = self.pending_marker()
+    def test_incomplete_or_unreadable_prior_history_never_clears_risk(self):
+        store, first_id, _ = self.pending_marker()
         _, second_id, second = self.pending_marker(attempt=2, possibly_duplicate_spend=True)
         no_spend = {key: value for key, value in second.items() if key != "dispatched_at"}
         no_spend.update(outcome="not_dispatched", reason_code="provider_rejected",
@@ -468,17 +461,16 @@ class CiRequestTests(Fixture):
         store.record_outcome(second_id, no_spend)
         first_no_spend = {**no_spend, "request_id": first_id, "attempt": 1}
         first_no_spend.pop("possibly_duplicate_spend")
-        for problem in ("missing", "unreadable", "invalid", "bounded"):
+        for problem in ("unreadable", "invalid", "missing"):
             with self.subTest(problem=problem):
                 path = store._path(first_id, "request")
                 if problem == "missing":
+                    path.unlink()
                     store._path(first_id, "dispatch").unlink()
                 else:
-                    store._path(first_id, "dispatch").write_text(json.dumps(first))
                     path.write_text("invalid json" if problem == "unreadable" else json.dumps(
-                        {**first_no_spend, **({"sha": OTHER_SHA} if problem == "invalid" else {})}))
-                policy = dataclasses.replace(self.config.ci_requests, record_limit=1) if problem == "bounded" else None
-                self.assertTrue(CiRequests(self.project.root, policy).prior_spend_possible(
+                        {**first_no_spend, "sha": OTHER_SHA}))
+                self.assertTrue(store.prior_spend_possible(
                     self.receipt["publication_id"], SHA, "ci", 3))
 
     def test_risky_dispatch_failure_is_visible_in_activity_before_outcome(self):
@@ -837,12 +829,23 @@ class CiRequestTests(Fixture):
         self.assertEqual(read_json(journal_path), journal)
         self.assertFalse(proof.exists())
         proof.write_bytes(saved)
+        # Recovery would spend; only committed replay is read-only.
+        tight = self.context({})
+        tight.config = dataclasses.replace(tight.config, ci_requests=CiRequestEvidence(record_limit=1))
+        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+            with self.assertRaisesRegex(Denied, "record limit"):
+                self.request(tight, workflows)
+        self.assertEqual(read_json(journal_path), journal)
         # The exact batch repairs the marker and dispatches after commit.
         result = self.request(self.context({"runs": [ci_run, lint_run]}),
                               workflows=workflows)
         self.assertEqual({run["workflow"]: run for run in result["runs"]},
                          {"ci": ci_run, "lint": lint_run})
         self.assertFalse(journal_path.exists())
+        with patch("mizu.vcs.run", side_effect=AssertionError("adapter called")):
+            replay = self.request(tight, workflows)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["runs"], result["runs"])
         for workflow, run in (("ci", ci_run), ("lint", lint_run)):
             self.assertEqual(store.outcome(singleton(workflow))["runs"], [run])
 
@@ -1502,6 +1505,7 @@ class CiRequestTests(Fixture):
         self.assertEqual(index["entries"], [
             {"request_id": first, "date": "2026-10-20"},
             {"request_id": second, "date": "2026-10-21"}])
+        store = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
         with patch.object(store, "_rows", side_effect=AssertionError("shared scan used")):
             with patch.object(store, "_seek_read", wraps=store._seek_read) as read:
                 pages = store.matching_many({
@@ -2608,17 +2612,12 @@ class ExactRequestStateTests(Fixture):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
 
-    def test_configured_record_limit_is_respected(self):
-        pub = self.receipt["publication_id"]
-        first = request_id(pub, SHA, ["ci"], 1)
-        second = request_id(pub, SHA, ["ci"], 2)
-        self.store.mark_dispatch(first, self._marker(first, pub, SHA, attempt=1))
-        self.store.mark_dispatch(second, self._marker(second, pub, SHA, attempt=2))
-        # Default policy sees both validated entries.
-        default_state = self.store.exact_request_state(pub, SHA)
-        self.assertEqual(default_state["state"], "unresolved")
-        # A tight configured limit cannot describe the index, so it reports unknown.
-        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1, name_processing_limit=10000))
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
-            limited = tight.exact_request_state(pub, SHA)
-        self.assertEqual(limited["state"], "unknown")
+    def test_lower_limit_restricts_retirement_growth_not_cleanup(self):
+        tight = CiRequests(self.project.root, CiRequestEvidence(record_limit=1))
+        with patch.object(CiRequests, "_unlink_unowned_locked", side_effect=OSError):
+            self.store._seek_retire("a" * 64)
+            tight._seek_retire("b" * 64)
+            self.assertEqual(tight._seek_pending_read(), (["a" * 64], False))
+            self.store._seek_retire("b" * 64)
+        self.assertEqual(tight.retry_retire_pending(), 2)
+        self.assertFalse(tight._seek_pending_path().exists())
