@@ -57,31 +57,6 @@ class SnapshotAncestryTests(unittest.TestCase):
                          [records[i]["id"] for i in (0, 99, 98, 96, 64)])
         self.assertEqual(snapshots._descendant_distance_from(first["id"])(last["id"]), 99)
 
-    def test_hundred_descendants_from_legacy_pin_prove_after_reopen(self):
-        root = self.root / "legacy-store"
-        store = self.open_store(root=root)
-        modern_root = store.create(self.captured, parent=None, goal="ancestry", state="",
-                                   run=None, outcome="wait", summary="modern root")
-        body = {key: value for key, value in modern_root.items()
-                if key not in {"id", "ancestry"}}
-        legacy = {**body, "id": digest(canonical(body))}
-        write_json(store.root / "snapshots" / f"{legacy['id']}.json", legacy)
-        store.publish(legacy)
-        parent = legacy
-        with patch.object(store, "history_index", 8):
-            for index in range(100):
-                parent = store.create(self.captured, parent=parent["id"], goal="ancestry",
-                                      state="", run=None, outcome="wait",
-                                      summary=f"legacy-descendant-{index}")
-                store.publish(parent)
-        reopened = self.open_store(root=root)
-        self.assertNotIn(legacy["id"], reopened._history_ids())
-        with patch.object(reopened, "get", wraps=reopened.get) as reads:
-            self.assertEqual(reopened.require_descendant(legacy["id"], parent["id"]), parent)
-        self.assertLessEqual(reads.call_count, reopened.history_index + 2)
-        self.assertEqual(reopened._descendant_distance_from(legacy["id"])(parent["id"]), 100)
-        self.assertEqual(reopened.verify_descendant_distance(legacy["id"], parent["id"], 100), parent)
-
     def test_read_budget_is_inclusive_and_rejects_bits_outside_it(self):
         self.snapshots = self.open_store(history_index=3)
         first, *_, seven, eight = self.chain(9)
@@ -111,45 +86,44 @@ class SnapshotAncestryTests(unittest.TestCase):
         child, = self.chain(1, parent=parent["id"])
         self.assertEqual(child["ancestry"], {"depth": 4, "up": [parent["id"], midpoint["id"]]})
         self.assertEqual(self.snapshots.require_descendant(parent["id"], child["id"]), child)
-        with self.assertRaisesRegex(Denied, "^Ancestry fact incomplete within history budget$"):
+        with self.assertRaisesRegex(Denied, "Snapshot not found"):
             self.snapshots.require_descendant(first["id"], child["id"])
 
-    def test_missing_jump_is_denied_without_parent_walk(self):
-        first, _, child = self.chain(3)
-        for up in ([child["parent"]], [child["parent"], None]):
-            with self.subTest(up=up):
-                incomplete = self.rewrite_fact(child, ancestry={"depth": 2, "up": up})
-                with self.assertRaisesRegex(Denied, "^Ancestry fact incomplete within history budget$"):
-                    self.snapshots.require_descendant(first["id"], incomplete["id"])
+    def test_short_tables_walk_parents_within_the_new_budget(self):
+        self.snapshots = self.open_store(history_index=1)
+        first, _, _, third, fourth = self.chain(5)
+        snapshots = self.open_store(history_index=3)
+        self.assertEqual(snapshots.require_descendant_proof(first["id"], third["id"]), (third, 3))
+        with self.assertRaisesRegex(Denied, "incomplete within history budget"):
+            snapshots.require_descendant(first["id"], fourth["id"])
+        self.path(first).unlink()
+        self.assertEqual(snapshots.verify_descendant_distance(first["id"], third["id"], 3), third)
+        with self.assertRaisesRegex(Denied, "incomplete within history budget"):
+            snapshots.verify_descendant_distance(first["id"], fourth["id"], 4)
 
-    def test_legacy_endpoint_uses_original_bounded_parent_walk(self):
-        records = self.chain(10)
-        first = records[0]
-        short = self.rewrite_fact(records[8])
-        long = self.rewrite_fact(records[9])
-        self.assertEqual(self.snapshots.require_descendant(first["id"], short["id"]), short)
-        with self.assertRaisesRegex(Denied, "^Replacement ancestry is incomplete within history budget$"):
-            self.snapshots.require_descendant(first["id"], long["id"])
-        children = self.chain(2, parent=short["id"], publish=False)
-        self.assertTrue(all("ancestry" in record for record in children))
-        self.assertEqual(children[-1]["ancestry"], {
-            "depth": 2, "up": [children[0]["id"], short["id"]], "base": short["id"]})
-        self.assertEqual(self.snapshots.require_descendant(short["id"], children[-1]["id"]), children[-1])
-
-    def test_malformed_facts_fall_back_and_are_not_inherited(self):
+    def test_malformed_facts_are_rejected_without_fallback_or_inheritance(self):
         first, child = self.chain(2)
         parent_id = first["id"]
         for fact in (None, [], {"depth": 1}, {"depth": 1, "up": [], "extra": 0},
                      {"depth": True, "up": [parent_id]}, {"depth": -1, "up": [parent_id]},
                      {"depth": 1, "up": parent_id}, {"depth": 1, "up": [parent_id] * 9},
                      {"depth": 1, "up": [parent_id.upper()]}, {"depth": 1, "up": [1]},
+                     {"depth": 0, "up": [parent_id]}, {"depth": 2, "up": [parent_id, None]},
+                     {"depth": 1, "up": []}, {"depth": 1, "up": [child["id"]]},
                      {"depth": 1, "up": [parent_id], "base": None},
+                     {"depth": 1, "up": [parent_id], "base": parent_id},
                      {"depth": 1, "up": [parent_id], "base": parent_id.upper()}):
             with self.subTest(fact=fact):
                 malformed = self.rewrite_fact(child, ancestry=fact)
-                self.assertEqual(self.snapshots.require_descendant(parent_id, malformed["id"]), malformed)
-                new_child, = self.chain(1, parent=malformed["id"], publish=False)
-                self.assertNotIn("ancestry", new_child)
+                with self.assertRaisesRegex(Denied, "ancestry"):
+                    self.snapshots.get(malformed["id"])
+                with self.assertRaises(Denied):
+                    self.snapshots.require_descendant(parent_id, malformed["id"])
+                with self.assertRaisesRegex(Denied, "ancestry"):
+                    self.chain(1, parent=malformed["id"], publish=False)
+        stripped = self.rewrite_fact(child)
+        with self.assertRaisesRegex(Denied, "ancestry"):
+            self.snapshots.get(stripped["id"])
 
     def test_facts_bind_depth_and_power_of_two_ancestors_but_not_code(self):
         records = self.chain(18)

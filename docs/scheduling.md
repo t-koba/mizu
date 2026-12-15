@@ -413,11 +413,16 @@ label, step, timer or current configuration. If evidence is incomplete or
 conflicting, stop; a new finish cannot repair historical evidence.
 
 Rebuild snapshots in dependency order, translating parent, ancestry and
-review references before hashing the body without `id`. IDs are SHA-256 hex
-of Mizu canonical JSON (sorted keys, compact UTF-8, final newline). Rename
-snapshot files accordingly. Rebuild ordered history lists and their digest
-filenames and update `current.json`. Translate **all** dependent references
-and recompute derived identities, including continuation successors (formula
+review references before computing `id = SHA256(canonical(body))` in lowercase
+hex. The body includes every manifest field except `id`; canonical JSON uses
+sorted keys, compact UTF-8 and a final newline. The root has `parent: null`
+and `ancestry: {"depth": 0, "up": []}`. Each child names its exact parent,
+increments depth by one and records consecutive `up[i]` IDs `2^i` edges back,
+starting with its parent at index zero. Stop at the first unavailable jump
+or `limits.history_index` entries; never pad with nulls. Rename snapshot files,
+rebuild ordered history lists and their digest filenames, and update `current.json`.
+Translate **all** dependent references to the new IDs and recompute derived
+identities, including continuation successors (formula
 [below](#internal-writer-continuation-registry)), run directories and bindings,
 fences, cursors, receipts and indexes. Preserve commitment and execution state;
 never fabricate or reissue external evidence. If any binding cannot be
@@ -741,7 +746,7 @@ never use descendants. None of this rebases the original wait.
 
 A different candidate must be a **strict descendant** of the wait's pin.
 Immutable binary-lifting facts bound each proof to `limits.history_index`
-lift reads plus endpoint reads, with a bounded parent walk for older snapshots.
+lift reads plus endpoint reads, with a bounded parent walk for short chains.
 For an exact snapshot-bearing receipt whose distance exceeds one lift window,
 polling validates a lift and checkpoints the new frontier for the next due
 tick. It resumes even on a quiet change stream or after restarting the daemon.

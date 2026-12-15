@@ -20,6 +20,8 @@ def manifest(files):
         "goal_digest": digest(b"snapshot path cache test"),
         "outcome": outcome,
         "finish_effects": outcome_effects(None, None).pin(outcome),
+        "parent": None,
+        "ancestry": {"depth": 0, "up": []},
     }
     return {**body, "id": digest(canonical(body))}
 
@@ -111,11 +113,8 @@ class SnapshotBindingTests(unittest.TestCase):
             write_json(path, tampered)
             with self.assertRaises(Denied):
                 snapshot_store.binding(record["id"])
-            body = {"files": record["files"], "code_digest": digest(b"wrong"),
-                    "goal": "snapshot path cache test",
-                    "goal_digest": digest(b"snapshot path cache test"),
-                    "outcome": record["outcome"],
-                    "finish_effects": record["finish_effects"]}
+            body = {k: v for k, v in record.items() if k != "id"}
+            body["code_digest"] = digest(b"wrong")
             wrong = {**body, "id": digest(canonical(body))}
             self.publish(snapshot_store, wrong)
             with self.assertRaisesRegex(Denied, "code digest"):

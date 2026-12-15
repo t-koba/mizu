@@ -14,6 +14,7 @@ from mizu.snapshot import SnapshotNotDescendant, Snapshots
 
 def manifest(files, *, parent=None):
     outcome = "continue"
+    up = [] if parent is None else [parent]
     body = {
         "files": files,
         "code_digest": digest(canonical(files)),
@@ -21,9 +22,9 @@ def manifest(files, *, parent=None):
         "goal_digest": digest(b"snapshot record cache test"),
         "outcome": outcome,
         "finish_effects": outcome_effects(None, None).pin(outcome),
+        "parent": parent,
+        "ancestry": {"depth": len(up), "up": up},
     }
-    if parent is not None:
-        body["parent"] = parent
     return {**body, "id": digest(canonical(body))}
 
 

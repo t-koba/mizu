@@ -2277,8 +2277,9 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
         item = self.block()
-        # Four edges exceed the two-slot lift window; the first poll can lift two.
-        _, frontier, _, target = [self.descendant(f"proof-{i}") for i in range(4)]
+        # A retained four-edge jump must not consume the entire proof after shrinking the window.
+        with patch.object(self.project.snapshots, 'history_index', 3):
+            _, frontier, _, target = [self.descendant(f"proof-{i}") for i in range(4)]
         for i in range(5):
             self.descendant(f"evict-{i}")
         self.assertNotIn(target["id"], self.project.snapshots._history_ids())
@@ -2555,31 +2556,6 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertNotEqual(report["status"], "collected", report)
         self.assertEqual(self.project.snapshots.binding(target["id"])["id"], target["id"])
 
-    def test_publication_ci_wait_proves_hundred_descendants_from_legacy_pin(self):
-        snapshots = self.project.snapshots
-        with patch.object(snapshots, 'history_index', 8):
-            body = {key: value for key, value in self.snapshot.items()
-                    if key not in {'id', 'ancestry'}}
-            body['parent'] = self.snapshot['id']
-            legacy = {**body, 'id': digest(canonical(body))}
-            write_json(snapshots.root / 'snapshots' / (legacy['id'] + '.json'), legacy)
-            snapshots.publish(legacy)
-            self.snapshot = legacy
-            self.wait = {'kind': 'publication_ci', 'snapshot_id': legacy['id'],
-                         'checks': ['unit', 'lint']}
-            item = self.block(wait=self.wait)
-            chain = [self.descendant(f'legacy-deep-{index}') for index in range(100)]
-            receipt = self.publish_descendant(chain[-1])
-            self.assertNotIn(legacy['id'], snapshots._history_ids())
-            result = self.poll_until_observed(ticks=12)
-            self.assertGreaterEqual(result['observed'], 1)
-            current = self.store.get(item['id'])
-            evidence = ci_waits._read(self.store, current)
-            self.assertEqual(evidence['snapshot_relation'], 'strict_descendant')
-            self.assertEqual(evidence['ancestry_distance'], 100)
-            self.assertEqual(evidence['observed_snapshot']['snapshot_id'], chain[-1]['id'])
-            self.assertEqual(evidence['publication_id'], receipt['publication_id'])
-
     def test_descendant_ancestry_is_strict_complete_and_lift_bounded(self):
         item = self.block()
         snapshots = self.project.snapshots
@@ -2609,21 +2585,15 @@ class PublicationCiWaitTests(CiWaitFixture):
         with self.assertRaisesRegex(Denied, 'not found'):
             ci_waits._candidate_wait(self.store, item['wait'], three['id'])
         path.write_bytes(raw)
-        # A retained-looking legacy root cannot prove the edge, nor can a sibling.
-        legacy = {k: v for k, v in three.items() if k not in {'parent', 'ancestry'}}
-        from mizu.fs import digest
-        legacy['id'] = digest(canonical({k: v for k, v in legacy.items() if k != 'id'}))
-        write_json(self.project.snapshots.root / 'snapshots' / (legacy['id'] + '.json'), legacy)
-        with self.assertRaisesRegex(Denied, 'not a newer descendant'):
-            ci_waits._candidate_wait(self.store, item['wait'], legacy['id'])
+        # A sibling cannot prove the edge.
         sibling = self.descendant('sibling', parent=self.snapshot['id'], publish=False)
         child_wait = {**item['wait'], 'snapshot_id': one['id'], 'code_digest': one['code_digest']}
         with self.assertRaisesRegex(Denied, 'not a newer descendant'):
             ci_waits._candidate_wait(self.store, child_wait, sibling['id'])
         with patch.object(self.project.snapshots, '_history_ids', return_value=[
-                self.snapshot['id'], sibling['id'], legacy['id'], one['id'], two['id']]):
-            # Neither retained-looking siblings/legacy roots nor real ancestors
-            # displace valid status targets. Order alone grants no ancestry.
+                self.snapshot['id'], sibling['id'], one['id'], two['id']]):
+            # Neither retained-looking siblings nor real ancestors displace
+            # valid status targets. Order alone grants no ancestry.
             candidates = list(ci_waits._candidates(self.store, {**item, 'wait': child_wait}, True))
             self.assertEqual(candidates, [(one['id'], None), (two['id'], two['id'])])
             self.assertEqual(list(ci_waits._candidates(

@@ -15,40 +15,30 @@ from .work_items import _directory
 _CURSOR_BYTES = 1024
 
 
-def _delta(snapshots, anchor, current):
-    fact = snapshots._ancestry(current)
-    base = snapshots._ancestry(anchor)
-    if fact is not None:
-        if base is not None and base['base'] == fact['base']:
-            return fact['depth'] - base['depth']
-        if 'ancestry' not in anchor and fact['base'] == anchor['id']:
-            return fact['depth']
-    raise Denied('Incomplete publication ancestry facts')
+def _delta(anchor, current):
+    return current['ancestry']['depth'] - anchor['ancestry']['depth']
 
 
-def _jump(snapshots, source):
-    fact = snapshots._ancestry(source)
-    if fact and fact['up'] and fact['up'][0] == source.get('parent'):
-        for offset, target in enumerate(reversed(fact['up']), 1):
-            edges = 1 << (len(fact['up']) - offset)
-            if target is not None and edges <= fact['depth']:
-                if target == source['id']:
-                    break
-                return target, edges
-    raise Denied('Incomplete publication ancestry lift')
+def _jump(source, remaining):
+    # Leave a positive suffix even if history_index shrank since creation.
+    up = source['ancestry']['up']
+    bit = min(len(up), (remaining - 1).bit_length()) - 1
+    if bit < 0 or up[bit] == source['id']:
+        raise Denied('Incomplete publication ancestry lift')
+    return up[bit], 1 << bit
 
 
 def retention(snapshots, checker, load, anchor_id, sid):
     """Mark future proof dependencies from GC's already validated inventory."""
     anchor, source = load(anchor_id), load(sid)
     while sid != anchor_id:
-        remaining = _delta(snapshots, anchor, source)
+        remaining = _delta(anchor, source)
         if remaining.bit_length() <= snapshots.history_index or remaining <= 0:
             checker(sid)
             return
-        sid, edges = _jump(snapshots, source)
+        sid, edges = _jump(source, remaining)
         source = load(sid)
-        if _delta(snapshots, anchor, source) != remaining - edges:
+        if _delta(anchor, source) != remaining - edges:
             raise Denied('Publication ancestry lift depth mismatch')
 
 
@@ -71,9 +61,9 @@ def _valid(proof, binding):
             and _sealed({key: value for key, value in proof.items() if key != 'sha256'}) == proof)
 
 
-def _check_hop(snapshots, snapshot, source, proof):
-    target, edges = _jump(snapshots, source)
-    prior = -_delta(snapshots, snapshot, source)
+def _check_hop(snapshot, source, proof):
+    prior = _delta(source, snapshot)
+    target, edges = _jump(source, proof['remaining'] + proof['walked'] - prior)
     if (prior < 0 or (prior == 0 and source['id'] != snapshot['id'])
             or target != proof['frontier'] or prior + edges != proof['walked']):
         raise Denied('Publication ancestry cursor hop mismatch')
@@ -88,9 +78,8 @@ def verify(store, item, receipt_id, snapshot_id, proof):
     snapshots = store.snapshots
     snapshot = snapshots.get(snapshot_id)
     source = snapshot if proof['source'] == snapshot_id else snapshots.get(proof['source'])
-    target = _check_hop(snapshots, snapshot, source, proof)
-    snapshots.verify_descendant_distance(item['wait']['snapshot_id'], target, proof['remaining'],
-                                         lifts_only=True)
+    target = _check_hop(snapshot, source, proof)
+    snapshots.verify_descendant_distance(item['wait']['snapshot_id'], target, proof['remaining'])
     return snapshot, proof['walked'] + proof['remaining'], proof
 
 
@@ -142,12 +131,12 @@ class PollProofs:
             anchor = snapshots.get(item['wait']['snapshot_id'])
             original = snapshots.get(sid)
             source = original if proof is None else snapshots.get(proof['frontier'])
-            distance = _delta(snapshots, anchor, original)
-            remaining = _delta(snapshots, anchor, source)
+            distance = _delta(anchor, original)
+            remaining = _delta(anchor, source)
             walked = 0
             if proof is not None:
                 previous = original if proof['source'] == sid else snapshots.get(proof['source'])
-                _check_hop(snapshots, original, previous, proof)
+                _check_hop(original, previous, proof)
                 walked = proof['walked']
             if (remaining <= 0 or distance - remaining != walked
                     or (proof is not None and proof['remaining'] != remaining)):
@@ -159,8 +148,8 @@ class PollProofs:
                 # prefix and independently proves the suffix before use.
                 return sid, receipt_id
             if advance:
-                target, edges = _jump(snapshots, source)
-                if _delta(snapshots, anchor, snapshots.get(target)) != remaining - edges:
+                target, edges = _jump(source, remaining)
+                if _delta(anchor, snapshots.get(target)) != remaining - edges:
                     raise Denied('Publication ancestry lift depth mismatch')
                 body = {'binding': binding, 'source': source['id'], 'frontier': target,
                         'walked': walked + edges, 'remaining': remaining - edges}

@@ -43,10 +43,9 @@ and nonblank text character bounds are explicit, positive integers at most
 comfortably within the existing 1 MiB prompt frame. `newer_snapshot` is an exact
 `{snapshot_id, code_digest}` reference, like the subject, not a head or prefix.
 It proves strict descent from the subject using immutable snapshot ancestry
-facts, bounded per response by the configured `limits.history_index`. A new
-child of a legacy snapshot without an ancestry fact anchors its new proof segment
-to that exact parent ID; it does not rewrite the legacy record. Missing or
-malformed facts otherwise use only a bounded parent walk. An absent or incomplete
+facts, bounded per response by the configured `limits.history_index`. Short lift
+tables can use smaller jumps down to single parent edges within the same
+budget. Missing or malformed facts are rejected. An absent or incomplete
 reference refuses the record write; it is never proof of supersession. Only the exact
 `refused`/`reason` and `superseded`/`replacement` variants shown above are
 accepted for this route; unsupported or incomplete variants fail configuration

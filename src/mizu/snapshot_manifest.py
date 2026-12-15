@@ -643,14 +643,13 @@ def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
         raise Denied('Snapshot integrity failure')
     audit = {
         'id': snapshot_id,
-        'parent': record.get('parent'),
         'created_at': record.get('created_at'),
         'goal_digest': record.get('goal_digest'),
         'code_digest': record.get('code_digest'),
         'file_names': [name for name, _ in ordered],
         'file_shas': [entry['sha256'] for _, entry in ordered],
     }
-    for field in ('outcome', 'finish_effects', 'progress', 'next_step', 'ancestry'):
+    for field in ('outcome', 'finish_effects', 'progress', 'next_step', 'parent', 'ancestry'):
         if field in record:
             audit[field] = record[field]
     return audit, goal_digest

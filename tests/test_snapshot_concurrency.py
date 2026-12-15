@@ -376,20 +376,19 @@ class SnapshotConcurrencyTests(unittest.TestCase):
             self.assertEqual(self.publication_bytes(), before)
         self.assertEqual([r["id"] for r in self.store.history(first["id"])], [base["id"], first["id"]])
 
-    def test_legacy_read_and_malformed_parent_validation(self):
+    def test_malformed_parent_validation(self):
         root = self.create({})
         body = {k: v for k, v in root.items() if k not in ("parent", "id")}
-        legacy = {**body, "id": digest(canonical(body))}
-        write_json(self.store.root / "snapshots" / (legacy["id"] + ".json"), legacy)
-        self.assertEqual(self.store.get(legacy["id"]), legacy)
-        self.store.publish(legacy)
-        child = self.create({})
-        self.assertEqual(child["parent"], legacy["id"])
-        self.store.publish(child)
-        before = self.publication_bytes()
-        with self.assertRaises(SnapshotConflict):
-            self.store.publish(legacy)
-        self.assertEqual(self.publication_bytes(), before)
+        parentless = {**body, "id": digest(canonical(body))}
+        write_json(self.store.root / "snapshots" / (parentless["id"] + ".json"), parentless)
+        with self.assertRaisesRegex(Denied, "parent"):
+            self.store.get(parentless["id"])
+        with self.assertRaisesRegex(Denied, "parent"):
+            self.store.audit_manifest(parentless["id"], metadata_bytes=32768, maximum=1048576)
+        with self.assertRaises(Denied):
+            self.store.publish(parentless)
+        child = self.create({"a": "a"}, parent=root["id"])
+        self.assertEqual(child["parent"], root["id"])
         for parent in ("", "../escape", "A" * 64, 0, False, {}, []):
             with self.subTest(parent=parent):
                 invalid = self.rewrite(child, parent=parent)
