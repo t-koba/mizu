@@ -3165,10 +3165,10 @@ Records are create-only under a per-ID lock and bounded no-follow reads
 (8 KiB each). Every new intent uses schema 3 and binds `publication_id`,
 `source_commit`, `code_digest`, `branch`, `op`, all three projection fields,
 `approval` (operator approval message ID), and `run` (the originating run ID).
-New external receipts also require the projection and use schema 3. Historical
-schema-1 intents/receipts and schema-2 external receipts remain readable as
-immutable legacy history; no new projection-less writes or reinterpretation
-of old digests are permitted. Intent persistence must succeed before dispatch.
+External receipts require the projection too: schema 3 without lineage,
+4 with lineage, or 5 with an exact snapshot and optional lineage. Unprojected
+records are refused; see [operations](operations.md) for offline rewrite
+requirements. Intent persistence must succeed before dispatch.
 Immediately before starting the adapter, Mizu persists the usual run-local
 unknown-outcome mutation evidence and a create-only dispatch marker containing
 `publication_id`. A validated adapter response permits a create-only receipt:
