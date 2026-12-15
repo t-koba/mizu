@@ -24,7 +24,9 @@ class FakeSandbox:
         self.calls.append((workspace, script, self.role))
         return {'id': 'a' * 32, 'exit_code': 0, 'reason': 'exited', 'script': script}
 
-class JobTests(Fixture):
+class CheckJobFixture(Fixture):
+    """Shared setup and helpers for check-job suites; holds no tests."""
+
     def setUp(self):
         super().setUp()
         FakeSandbox.calls = []
@@ -41,6 +43,8 @@ class JobTests(Fixture):
         role = dataclasses.replace(self.config.roles[name], finish_outcomes=outcomes)
         self.config = dataclasses.replace(self.config, roles={**self.config.roles, name: role})
         self.project.config = self.config
+
+class JobTests(CheckJobFixture):
 
     def test_summary_gates_wait_recipe_on_live_outcomes(self):
         _, job = self.submit()
@@ -1303,7 +1307,7 @@ class RetainedReadTests(Fixture):
         self.assertTrue(result['result']['passed'])
 
 
-class PurposeTests(JobTests):
+class PurposeTests(CheckJobFixture):
     """A purpose names the caller's own demand, so a later request replaces it."""
 
     def test_same_purpose_replaces_the_roles_earlier_job(self):
@@ -1450,8 +1454,7 @@ class PurposeTests(JobTests):
             ctx._op_check_job({'action': 'start', 'script': 'echo tool', 'purpose': 'bad/purpose'})
 
 
-class SharingTests(PurposeTests):
-    # Sharing is opt-in; retain the original no-sharing suite above.
+class SharingTests(CheckJobFixture):
     def setUp(self):
         super().setUp()
         self.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
@@ -1730,11 +1733,6 @@ class SharingTests(PurposeTests):
         self.project.config=self.config
         self.submit(); later=check_jobs.submit(self.context())
         self.assertNotIn('shared_job',later)
-
-    # Under explicit reuse the second identical acceptance uses evidence rather
-    # than invoking the compiler. Artifact reuse is covered by JobTests.
-    def test_build_artifacts_reused_without_acceptance_reuse(self):
-        self.test_matching_later_verify_imports_shared_success_without_execution()
 
     def test_concurrent_submissions_execute_once(self):
         from concurrent.futures import ThreadPoolExecutor
