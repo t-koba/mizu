@@ -1086,7 +1086,13 @@ capacity checks. No PID-reuse test or provider-cache TTL is needed.
 Queue state is local coordination data, not authority: version 1 contains only
 `version` and FIFO `tickets`; each ticket contains a unique 32-character lowercase
 hex `id`, a unique integer pending-slot `owner` (not an execution-slot index),
-and zero to two `resources`. New owners are in `[0, admission_queue_capacity)`.
+zero to two `resources`, and required `enqueued_at` (bounded, aware ISO-8601
+display metadata, never a lease or ordering input). New owners are in
+`[0, admission_queue_capacity)`. Tickets without a valid `enqueued_at` are
+malformed: admission read and dequeue fail closed with `Busy` without reaping or
+reordering them, while valid tickets stay inspectable and cancellable. Optional
+`evidence = {binding}` remains lawful without deciding validity. Drain stale
+tickets before installing a build that requires `enqueued_at`.
 Version-1 queues previously bounded owners and ticket count by `parallel_runs`;
 reads accept owners in `[0, max(admission_queue_capacity, parallel_runs))` and
 at most that many tickets so existing valid tickets can drain. New enqueues

@@ -153,8 +153,8 @@ def _read_state(root: Path, capacity: int, state_bytes: int) -> list:
     """Read the queue file's tickets, or fail closed.
 
     Schema: ``{"version": 1, "tickets": [...]}``; a ticket names its
-    identity, its pending-slot owner and the resources it waits for, and
-    may carry the aware instant it was enqueued at. Bounds: the file is at
+    identity, its pending-slot owner, the resources it waits for, and
+    the aware instant it was enqueued at. Bounds: the file is at
     most ``state_bytes``, the ticket list is at most ``capacity`` long, and
     every field is bounded. Here ``capacity`` is the accepted owner/count
     bound, which may exceed the new-enqueue limit while old tickets drain.
@@ -201,7 +201,7 @@ def _read_state(root: Path, capacity: int, state_bytes: int) -> list:
     owners, identities = set(), set()
     for ticket in tickets:
         if (not isinstance(ticket, dict)
-                or not {"id", "owner", "resources"} <= set(ticket)
+                or not {"id", "owner", "resources", "enqueued_at"} <= set(ticket)
                 or not set(ticket) <= {"id", "owner", "resources", "enqueued_at", "external", "evidence"}
                 or ("external" in ticket and type(ticket["external"]) is not bool)
                 or ("evidence" in ticket and not (
@@ -214,7 +214,7 @@ def _read_state(root: Path, capacity: int, state_bytes: int) -> list:
                 or not isinstance(ticket["resources"], list) or len(ticket["resources"]) > 2
                 or any(not _valid_resource(p) for p in ticket["resources"])
                 or ticket["owner"] in owners or ticket["id"] in identities
-                or ("enqueued_at" in ticket and not _valid_enqueued_at(ticket["enqueued_at"]))):
+                or not _valid_enqueued_at(ticket["enqueued_at"])):
             raise _Invalid("Execution admission queue is invalid")
         owners.add(ticket["owner"])
         identities.add(ticket["id"])
@@ -241,13 +241,15 @@ class _Queue:
     """A bounded list under queue.lock; fixed pending locks prove liveness.
 
     State is local coordination data: version 1, tickets in arrival order, each
-    with a hex id, pending-lock index and zero to two project-relative lock paths.
-    New tickets record enqueued_at as bounded, aware ISO-8601 display metadata;
-    it never affects ordering, cancellation or kernel-lock liveness. Older
-    tickets without that metadata retain their unknown start time.
+    with a hex id, pending-lock index, zero to two project-relative lock paths,
+    and the bounded, aware ISO-8601 instant it was enqueued at. enqueued_at is
+    required display metadata; it never affects ordering, cancellation or
+    kernel-lock liveness. Tickets without a valid enqueued_at are malformed:
+    admission read and dequeue fail closed without reaping or reordering them.
     Optional evidence metadata is one source-binding hash, not configuration
-    or session/provider state. No Context, PID, clock lease or cache prediction
-    is stored.
+    or session/provider state; a ticket without evidence stays lawful and
+    distinct from a malformed ticket. No Context, PID, clock lease or cache
+    prediction is stored.
     Kernel locks make dead owners reclaimable without PID-reuse/TTL guesses.
     All dispatch locks are nonblocking, including the short queue transaction.
     """
@@ -433,11 +435,10 @@ class _Queue:
         # Called only after this request's real resource and slot acquisitions.
         # Keep identity failures explicit even when its locks are held.
         try:
-            if "evidence" not in ticket:
-                row["unknown_reason"] = "legacy_metadata_missing"
-                return row
             source = self._evidence_source()
             if source is None:
+                return row
+            if "evidence" not in ticket:
                 return row
             row.update(source(ticket, held=False))
             if row["unknown_reason"] is not None:
@@ -604,11 +605,14 @@ def waiting(config, project: str) -> list:
     A ticket is live when its pending-slot lock is still held, so a ticket
     whose owner died is not reported as a waiter. Schema: one entry per
     ticket, naming the roles it waits for, its pending-slot index (not an
-    execution slot) and, if known, the instant it was enqueued. Bounds: at
+    execution slot) and the instant it was enqueued. Bounds: at
     most ``max(admission_queue_capacity, parallel_runs)`` entries, allowing
     version-1 tickets from the prior parallel_runs-based capacity to drain.
     Trust: local coordination state. Failure: an unreadable or malformed
-    queue reports nothing rather than a waiter nobody can verify.
+    queue reports nothing rather than a waiter nobody can verify. Tickets
+    without a valid enqueued_at are malformed and fail admission read and
+    dequeue; valid tickets stay inspectable here and cancellable by
+    releasing their pending lock.
     """
     root = queue_root(config)
     capacity = max(config.limits.admission_queue_capacity, config.limits.parallel_runs)
@@ -637,9 +641,8 @@ def _wait_view(ticket: dict) -> dict | None:
     if len(projects) != 1 or not roles:
         # A ticket the operator cannot attribute names no waiter.
         return None
-    view = {"project": projects.pop(), "roles": roles, "slot": ticket["owner"]}
-    if "enqueued_at" in ticket:
-        view["enqueued_at"] = ticket["enqueued_at"]
+    view = {"project": projects.pop(), "roles": roles, "slot": ticket["owner"],
+            "enqueued_at": ticket["enqueued_at"]}
     return view
 
 

@@ -673,6 +673,23 @@ Validate the rewritten copy against the backup before switching. If any fact
 cannot be established, keep the project stopped and resolve it externally;
 never guess missing bindings, releases, operation numbers or delivery credits.
 
+### Admission queue tickets before installation
+
+**Drain stale tickets before installing.** Stop all writers and wait until
+`mizu status` shows no admission waiters for any project, so
+`data/slots/queue.json` holds no tickets. Every version-1 admission ticket
+must carry a valid bounded, aware ISO-8601 `enqueued_at`; tickets without it
+are malformed and fail admission read and dequeue with `Busy` without reaping
+or reordering them. A stale queue file left over from a build that did not
+record `enqueued_at` therefore blocks admission after the upgrade until it is
+cleared: valid tickets stay inspectable in `mizu status` and cancellable by
+releasing their pending lock, but no new admission proceeds while a malformed
+ticket remains. If any ticket without `enqueued_at` remains after stopping
+writers, remove `data/slots/queue.json` offline (a missing file means an empty
+queue) and reinstall only the empty queue. Never infer start times for stale
+tickets or hand-edit them to add `enqueued_at`; re-enqueue by running again
+after the upgrade.
+
 ### Work-history queue (current-only)
 
 `queues/work_history` is authoritative, not the `work` queue projection.

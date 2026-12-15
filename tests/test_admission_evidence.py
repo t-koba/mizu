@@ -82,13 +82,13 @@ class AdmissionEvidenceTests(Fixture):
     def test_unknown_candidates_are_not_eligible_and_completeness_is_explicit(self):
         selector = dataclasses.replace(self.config.roles['searcher'], selector='not-executed')
         selected = self.queue('reporter', observe=True)
-        legacy = self.queue('worker', metadata=False)
+        unevidenced = self.queue('worker', metadata=False)
         unresolved = self.queue('searcher', role=selector)
         nonpersistent = self.queue('consult')
         # Overridden selector identity cannot be reproduced by this observer;
         # configured nonpersistent sessions are explicitly unknown as well.
         with contextlib.ExitStack() as held:
-            for queue in (legacy, selected, unresolved, nonpersistent):
+            for queue in (unevidenced, selected, unresolved, nonpersistent):
                 held.enter_context(lock(next(iter(queue.paths.values())), blocking=False))
                 with self.assertRaises(Busy):
                     queue.attempt(enqueue=True)
@@ -103,8 +103,8 @@ class AdmissionEvidenceTests(Fixture):
             self.assertIsNone(row['engine'])
             self.assertIsNone(row['session']['key'])
         # Test selected selector/nonpersistent reasons with actual resources
-        # held, after retiring the now-ready legacy head.
-        legacy.close()
+        # held, after retiring the now-ready unevidenced head.
+        unevidenced.close()
         for queue, reason in ((unresolved, 'selector_not_resolved_at_admission'),
                               (nonpersistent, 'nonpersistent_session')):
             row = self.selected_candidate(queue, {'id': queue.identity, 'resources': list(queue.resources),
@@ -112,7 +112,7 @@ class AdmissionEvidenceTests(Fixture):
             self.assertEqual(row['readiness'], 'unknown')
             self.assertEqual(row['unknown_reason'], reason)
 
-    def test_current_legacy_ticket_is_not_silently_upgraded(self):
+    def test_current_ticket_without_evidence_stays_unknown(self):
         queue = self.queue('reporter', observe=True, metadata=False)
         with lock(role_exclusion(self.project.root, 'reporter'), blocking=False):
             with self.assertRaises(Busy):
@@ -121,7 +121,7 @@ class AdmissionEvidenceTests(Fixture):
         with queue.attempt(enqueue=False):
             row, = queue.observation['choice_set']['candidates']
             self.assertEqual(row['readiness'], 'unknown')
-            self.assertEqual(row['unknown_reason'], 'legacy_metadata_missing')
+            self.assertEqual(row['unknown_reason'], 'readiness_not_established')
             self.assertFalse(queue.observation['choice_set']['complete'])
 
     def test_failed_slot_acquisition_captures_no_session_or_choice_facts(self):

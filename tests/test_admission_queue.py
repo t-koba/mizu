@@ -182,7 +182,7 @@ class QueueTests(Fixture):
                         self.assertEqual([r['readiness'] for r in choice['candidates']],
                                          ['busy', 'unknown', 'unknown'])
                         self.assertEqual([r['unknown_reason'] for r in choice['candidates']],
-                                         [None, 'legacy_metadata_missing', 'readiness_not_established'])
+                                         [None, 'readiness_not_established', 'readiness_not_established'])
                         self.assertEqual([{k: v for k, v in row.items() if k != 'choice_set'}
                                           for row in rows], [{
                             'admission_id': order[1], 'queued': True, 'fifo_position': 2,
@@ -570,14 +570,16 @@ class QueueTests(Fixture):
                 candidate.alive.__enter__()
                 prior.append(candidate)
             tickets = [{'id': q.identity, 'owner': owner,
-                        'resources': list(q.resources)} for owner, q in enumerate(prior)]
+                        'resources': list(q.resources),
+                        'enqueued_at': '2026-10-22T00:00:00.000000+00:00'} for owner, q in enumerate(prior)]
             # A dead old owner is omitted from status and reaped at admission.
             dead = {'id': 'f' * 32, 'owner': 31,
-                    'resources': ['sample/locks/run-dead.lock']}
+                    'resources': ['sample/locks/run-dead.lock'],
+                    'enqueued_at': '2026-10-22T00:00:00.000000+00:00'}
             prior[0]._write(tickets + [dead])
             self.assertEqual([(v['roles'], v['slot']) for v in self.waiting_view()],
                              [([f'prior-{i}'], i) for i in range(18)])
-            self.assertNotIn('enqueued_at', self.waiting_view()[-1])
+            self.assertIn('enqueued_at', self.waiting_view()[-1])
             newcomer = cleanup.enter_context(contextlib.closing(
                 _Queue(self.config, self.resources('worker'))))
             self.assertEqual(newcomer.read_capacity, 32)
@@ -870,14 +872,17 @@ class QueueTests(Fixture):
         self.assertEqual(outcome, ['admitted'])
         self.assertEqual(self.tickets(), [])
 
-    def test_enqueue_time_metadata_is_bounded_and_aware(self):
+    def test_enqueue_time_metadata_is_required_bounded_and_aware(self):
         candidate = _Queue(self.config, ())
         for value in (None, 0, True, '', 'not-a-time', '2026-01-01T01:02:03', 'x' * 33):
             with self.subTest(value=value):
                 candidate._write([{'id': 'f' * 32, 'owner': 0, 'resources': [], 'enqueued_at': value}])
                 with self.assertRaisesRegex(Busy, 'queue is invalid'):
                     candidate._read()
-
+        with self.subTest(value='missing'):
+            candidate._write([{'id': 'f' * 32, 'owner': 0, 'resources': []}])
+            with self.assertRaisesRegex(Busy, 'queue is invalid'):
+                candidate._read()
     def test_enqueue_time_is_recorded_once_and_survives_queue_updates(self):
         with self.raw_slots():
             with patch('mizu.admission.now', return_value='2026-01-01T01:02:03+00:00'):

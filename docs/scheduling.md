@@ -1329,8 +1329,8 @@ tickets remain `unknown`; they are not probed even when they might be ready.
 These facts never change which request is selected or promise later availability.
 
 `unknown` is separate from `ready` and `busy`, and must never be counted as
-eligible. For the selected request it also covers legacy tickets without
-metadata, absent observers, unresolved selectors, nonpersistent/ephemeral
+eligible. For the selected request it also covers tickets without optional
+evidence metadata, absent observers, unresolved selectors, nonpersistent/ephemeral
 sessions, unreproducible or stale identity bindings, unsafe session paths or
 generation records, and unavailable identity. Pi family indirection remains
 unknown rather than invoking its potentially locking/writing selection logic.
@@ -1346,15 +1346,19 @@ selected after routing, recovery or rotation. Unobserved alternatives keep the
 choice set incomplete; the scheduler aggregate fails closed rather than
 attributing eligibility or affinity to them.
 
-Version-1 queue tickets may now carry optional
-`evidence = {binding: <64-hex SHA-256>}`. This hashes the fixed role/profile,
-effective settings and content identity; it copies none of those inputs into
-the queue. The observer must reproduce it from its current source configuration
-and project before reporting the selected request ready. Old tickets still drain unchanged;
-even the current request's retained legacy/stale metadata is not silently
-upgraded by an observer. An unqueued current request supplies its own fresh
-binding. Metadata has the ticket's existing lifetime and is removed with that
-row, including on death/reaping.
+Version-1 queue tickets carry required `enqueued_at` and may carry optional
+`evidence = {binding: <64-hex SHA-256>}`. `enqueued_at` never affects ordering,
+cancellation or lock liveness; a ticket without a valid `enqueued_at` is
+malformed and fails admission read and dequeue without reaping or reordering,
+while valid tickets stay inspectable and cancellable. `evidence` hashes the fixed
+role/profile, effective settings and content identity; it copies none of those
+inputs into the queue. The observer must reproduce it from its current source
+configuration and project before reporting the selected request ready. A ticket
+without evidence stays lawful but unknown, never ready; its missing binding is
+not silently upgraded by an observer. An unqueued current request supplies its
+own fresh binding. Metadata has the ticket's existing lifetime and is removed with that
+row, including on death/reaping. Drain stale tickets before installing a build
+that requires `enqueued_at`.
 
 Bounds and omissions: `total` is at most
 `max(admission_queue_capacity, parallel_runs) + 1` (the extra request is unqueued).
