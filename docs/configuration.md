@@ -2615,8 +2615,13 @@ cache, reusing its validation and keeping rows without an identity; they are
 shown independently of the workflow correlation. Each list shows up to
 eight entries. `may_be_incomplete` flags omissions; `gap: null` means no proven
 answer, including missing seek evidence, ambiguous ancestry or an incomplete
-history page (up to 100 receipts) without a contiguous source path to a run. This local, untrusted projection never polls,
-writes or dispatches.
+history page (up to 100 receipts) without a proved source path to a run.
+On a partial page, skipping unpublished snapshots requires a complete indexed
+inventory of branch code digests and at most `limits.history_index` parent
+edges across skipped intervals. If a skipped snapshot shares a digest with
+any off-page receipt on that branch, the gap remains unknown. This proof
+reads index metadata, not off-page receipt bodies. The local, untrusted
+projection never polls, writes or dispatches.
 
 CI observation retention is configured independently of polling and presentation.
 Each failure/success mapping retains at most 2048 rows, a fixed local safety

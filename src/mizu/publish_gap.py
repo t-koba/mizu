@@ -6,7 +6,7 @@ from .publication import ObsoletePublicationKeyIndex, Publication, _check_snapsh
 from .vcs import MAX_CI_WORKFLOWS
 
 
-def _lineage(project, page, first):
+def _lineage(project, page, first, policy):
     """Try the latest receipt alone before proving distances for a full page."""
     head = first["publications"][0]
     snapshots = project.snapshots
@@ -26,12 +26,28 @@ def _lineage(project, page, first):
         if not distance or distance in by_distance:
             raise ValueError("Ambiguous publication distance")
         by_distance[distance] = receipt
-    for index, distance in enumerate(sorted(by_distance), 1):
-        # On a partial page only a contiguous snapshot prefix proves no
-        # intermediate revision can be closer than our candidate.
-        if history["truncated"] and distance != index:
-            break
-        yield by_distance[distance]
+    previous, depth = head, 0
+    off_page = None
+    budget = snapshots.history_index
+    for distance, receipt in sorted(by_distance.items()):
+        if history["truncated"] and distance > depth + 1:
+            # A receipt outside the page may be closer in source order. Only
+            # inspect skipped parents, sharing one walk budget across gaps.
+            budget -= distance - depth
+            if budget < 0:
+                break
+            if off_page is None:
+                off_page = Publication.off_page_digests(
+                    project.root, head["branch"], history, policy)
+            current = snapshots.binding(previous["snapshot_id"])
+            for _ in range(distance - depth - 1):
+                current = snapshots.binding(current["parent"])
+                if current["code_digest"] in off_page:
+                    raise ValueError("Possible closer publication outside page")
+            if current["parent"] != receipt["snapshot_id"]:
+                raise ValueError("Publication ancestry mismatch")
+        yield receipt
+        previous, depth = receipt, distance
     if history["truncated"]:
         raise ValueError("Publication history continues")
 
@@ -78,7 +94,7 @@ def publish_gap_fact(context):
         incomplete = invalid or partial[branch]
         store = CiRequests(project.root, config.ci_requests)
         pending = []
-        for receipt in _lineage(project, page, first):
+        for receipt in _lineage(project, page, first, config.publication_evidence):
             sha = receipt["published_sha"]
             rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
             runs = [run for row in rows for run in row["runs"]]

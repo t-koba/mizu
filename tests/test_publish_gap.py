@@ -8,7 +8,7 @@ from test_ci_requests import adapter_settings, runs
 from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
-from mizu.fs import write_json
+from mizu.fs import safe_read, write_json
 from mizu.publication import Publication
 from mizu.publish_gap import publish_gap_fact
 from mizu.unit_prompts import prompt_for, prompt_delta_for
@@ -27,6 +27,8 @@ class PublishGapTests(Fixture):
         snap = snaps.create(snaps.capture_files(self.project.workspace), goal="Goal", state="",
                             run="offline", outcome="wait", summary=letter)
         snaps.publish(snap)
+        if stamp is None:
+            return
         with patch("mizu.publication.now", return_value=f"2026-01-01T00:00:0{stamp}+00:00"):
             return Publication.record_external(
                 self.project.root, branch=branch, published_sha=letter * 40,
@@ -106,3 +108,32 @@ class PublishGapTests(Fixture):
         self.assertIsNone(publish_gap_fact(self.opening())["gap"])
         self.dispatch(unbound)
         self.assertEqual(publish_gap_fact(self.opening())["gap"], 0)
+
+    def test_partial_page_requires_unpublished_intermediates(self):
+        outside = self.publish("a", 1)
+        ancestor = self.publish("b", 3)
+        self.dispatch(ancestor)
+        self.publish("c", None)  # Same files as the head, different snapshot.
+        head = self.publish("c", 4)
+        self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
+            self.config.publication_evidence, record_limit=2))
+        context = self.opening()
+        with patch.object(Publication, "_read_key_index", side_effect=[
+                Publication._read_key_index(Publication._receipt_store(self.project.root),
+                                            self.config.publication_evidence)] * 2 + [None]):
+            self.assertIsNone(publish_gap_fact(context)["gap"])
+        with patch("mizu.publication.safe_read", wraps=safe_read) as reads:
+            fact = publish_gap_fact(context)
+        self.assertNotIn(outside["publication_id"] + ".external.json",
+                         [call.args[1] for call in reads.call_args_list])
+        self.assertEqual(fact["gap"], 1)
+        self.assertEqual(fact["ancestor"]["publication_id"], ancestor["publication_id"])
+        self.assertEqual([row["publication_id"] for row in fact["pending"]],
+                         [head["publication_id"]])
+
+        # The next intermediate shares files with the previous head,
+        # but sorts behind it and falls outside the page.
+        self.publish("c", 2)
+        self.publish("d", 6)
+        self.dispatch(head)
+        self.assertIsNone(publish_gap_fact(self.opening())["gap"])

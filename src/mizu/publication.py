@@ -1279,6 +1279,30 @@ class Publication:
                 "next_cursor": _listing_cursor_token(page[-1][0]) if more else None}
 
     @classmethod
+    def off_page_digests(cls, project_root, branch, page, policy) -> set[str]:
+        """Possible branch digests beyond a truncated first page, from metadata only."""
+        store = cls._receipt_store(project_root)
+        index = cls._read_key_index(store, policy)
+        if (index is None or index["incomplete"]
+                or index["stamp"] != _directory_stamp(store.root)):
+            raise Denied("Incomplete or changed publication inventory")
+        keys = {pub: key["code_digest"] for key in index["keys"] if key["branch"] == branch
+                for pub in key["publication_ids"]}
+        entries = [entry for entry in index["entries"] if entry["branch"] == branch]
+        rows = page["publications"]
+        if (len(entries) != page["total"] or len(keys) != len(entries)
+                or not 0 < len(rows) < len(entries)
+                or any(keys.get(e["publication_id"]) != e["code_digest"] for e in entries)):
+            raise Denied("Inconsistent publication inventory")
+        entries.sort(key=lambda e: (e["order"], e["publication_id"]), reverse=True)
+        for entry, row in zip(entries, rows):
+            if any(entry[field] != row[field] for field in (
+                    "publication_id", "branch", "code_digest", "published_sha")):
+                raise Denied("Publication page changed")
+            del keys[row["publication_id"]]
+        return set(keys.values())
+
+    @classmethod
     def list_receipts(cls, project_root: Path, *, code_digest: str | None = None,
                       branch: str | None = None, published_sha: str | None = None,
                       limit: int = 100, cursor: str | None = None, strict: bool = False,
