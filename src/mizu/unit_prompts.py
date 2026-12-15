@@ -626,8 +626,11 @@ def prompt_delta_for(context: Context, *, grant_transition: dict | None = None,
     workspace markers, capability-gated acceptance commands, and a
     capability-gated ``previous_report`` preview for roles holding
     ``report``. Fixed ``ci_branch`` configuration is gated by ``vcs_read``.
-    Fixed ``publish_gap`` projects recorded publication and CI run evidence
-    for ``vcs_publish`` or ``vcs_request`` on ``ci_branch`` (else null).
+    Fixed ``publish_gap`` projects one gap row per retained publication branch
+    for ``vcs_publish`` or ``vcs_request`` (else null) as
+    ``{"branches": [...], "may_be_incomplete": bool, "trust": ...}``,
+    independent of ``ci_branch``; each row carries branch-isolated head,
+    ancestor, gap, pending, workflows and observed checks.
     Fixed ``ci_head_state`` carries one bounded head-state fact per configured
     CI branch for roles holding ``vcs_request``, and an empty array otherwise;
     it is not a wake or request rule and is independent of the ``ci`` section.

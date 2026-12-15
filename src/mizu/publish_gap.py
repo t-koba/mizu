@@ -6,20 +6,15 @@ from .publication import ObsoletePublicationKeyIndex, Publication, _check_snapsh
 from .vcs import MAX_CI_WORKFLOWS
 
 
-def _lineage(project, page, first, policy):
+def _lineage(project, page):
     """Try the latest receipt alone before proving distances for a full page."""
-    head = first["publications"][0]
+    head = next(page)
     snapshots = project.snapshots
     yield head  # Exact SHA evidence needs no ancestry proof.
     _check_snapshot_binding(snapshots, head)
-    if not first["truncated"]:
-        return
-    history = page(100)  # Publication.list_receipts page maximum.
-    receipts = history["publications"]
-    if history["scan_stopped"] or receipts[:1] != [head]:
-        raise ValueError("Incomplete or changed publication page")
+    receipts, off_page = next(page)
     by_distance = {}
-    for receipt in receipts[1:]:
+    for receipt in receipts:
         _check_snapshot_binding(snapshots, receipt)
         _, distance = snapshots.require_descendant_proof(
             receipt["snapshot_id"], head["snapshot_id"])
@@ -27,18 +22,14 @@ def _lineage(project, page, first, policy):
             raise ValueError("Ambiguous publication distance")
         by_distance[distance] = receipt
     previous, depth = head, 0
-    off_page = None
     budget = snapshots.history_index
     for distance, receipt in sorted(by_distance.items()):
-        if history["truncated"] and distance > depth + 1:
+        if off_page and distance > depth + 1:
             # A receipt outside the page may be closer in source order. Only
             # inspect skipped parents, sharing one walk budget across gaps.
             budget -= distance - depth
             if budget < 0:
                 break
-            if off_page is None:
-                off_page = Publication.off_page_digests(
-                    project.root, head["branch"], history, policy)
             current = snapshots.binding(previous["snapshot_id"])
             for _ in range(distance - depth - 1):
                 current = snapshots.binding(current["parent"])
@@ -48,7 +39,7 @@ def _lineage(project, page, first, policy):
                 raise ValueError("Publication ancestry mismatch")
         yield receipt
         previous, depth = receipt, distance
-    if history["truncated"]:
+    if off_page:
         raise ValueError("Publication history continues")
 
 
@@ -69,36 +60,42 @@ def _correlated_workflows(runs, observed):
 
 def publish_gap_fact(context):
     config, project = context.config, context.project
-    branch = config.vcs.get("ci_branch")
-    if not branch or not {"vcs_publish", "vcs_request"}.intersection(context.role.capabilities):
+    if not {"vcs_publish", "vcs_request"}.intersection(context.role.capabilities):
         return None
+    try:
+        pages, omitted = Publication.branch_pages(project.root, config.publication_evidence)
+    except ObsoletePublicationKeyIndex:
+        raise
+    except (MizuError, OSError, ValueError, RecursionError):
+        pages, omitted = {}, True
+    rows = []
+    if pages:
+        cache, invalid, partial = _poll_cache(project, config, pages)
+        store = CiRequests(project.root, config.ci_requests)
+        for branch, page in pages.items():
+            rows.append(_branch_gap(project, branch, page, store, cache[branch],
+                                    invalid or partial[branch]))
+    return {"branches": rows, "trust": "recorded-local-untrusted",
+            "may_be_incomplete": omitted or any(row["may_be_incomplete"] for row in rows)}
+
+
+def _branch_gap(project, branch, page, store, observed_by_sha, incomplete):
     fact = {"branch": branch, "head": None, "ancestor": None, "gap": None,
             "pending": [], "workflows": [], "observed_checks": [],
-            "may_be_incomplete": True, "trust": "recorded-local-untrusted"}
-
-    def page(limit):
-        return Publication.list_receipts(project.root, branch=branch, limit=limit,
-                                         policy=config.publication_evidence)
+            "may_be_incomplete": True}
 
     def revision(receipt):
         return {key: receipt.get(key) for key in ("publication_id", "published_sha", "snapshot_id")}
 
     try:
-        first = page(1)
-        if first["scan_stopped"]:
-            return fact
-        if not first["publications"]:
-            return None
-        fact["head"] = revision(first["publications"][0])
-        cache, invalid, partial = _poll_cache(project, config, [branch])
-        incomplete = invalid or partial[branch]
-        store = CiRequests(project.root, config.ci_requests)
         pending = []
-        for receipt in _lineage(project, page, first, config.publication_evidence):
+        for receipt in _lineage(project, page):
+            if fact["head"] is None:
+                fact["head"] = revision(receipt)
             sha = receipt["published_sha"]
             rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
             runs = [run for row in rows for run in row["runs"]]
-            observed = cache[branch].get(sha, [])
+            observed = observed_by_sha.get(sha, [])
             if runs or observed:
                 fact.update(ancestor=revision(receipt), gap=len(pending),
                             workflows=_correlated_workflows(runs, observed),

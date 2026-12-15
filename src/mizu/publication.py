@@ -63,6 +63,7 @@ SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")
 RECORD_BYTES = 8192
 #: Opaque cursor format of the newest-first receipt listing.
 MAX_LISTING_CURSOR_CHARS = 128
+LIST_PAGE_LIMIT = 100
 _PUBLICATION_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 #: Bounded process-local reuse of fully validated receipts. Each key carries
 #: the SHA-256 of the exact bounded bytes that were parsed and validated, so
@@ -1264,48 +1265,65 @@ class Publication:
         page_size = min(limit, policy.name_processing_limit, policy.record_limit)
         for key, entry in matches[:page_size]:
             try:
-                record = cls.read_receipt(project_root, entry["publication_id"])
+                page.append((key, cls._indexed_summary(project_root, entry)))
             except (Denied, LimitExceeded, OSError):
                 return None
-            if (_receipt_order(record) != key
-                    or record["branch"] != entry["branch"]
-                    or record["code_digest"] != entry["code_digest"]
-                    or record["published_sha"] != entry["published_sha"]):
-                return None
-            page.append((key, _summary(record)))
         more = len(matches) > len(page)
         return {"publications": [summary for _, summary in page], "total": total,
                 "truncated": more, "scan_stopped": False,
                 "next_cursor": _listing_cursor_token(page[-1][0]) if more else None}
 
     @classmethod
-    def off_page_digests(cls, project_root, branch, page, policy) -> set[str]:
-        """Possible branch digests beyond a truncated first page, from metadata only."""
+    def _indexed_summary(cls, project_root, entry):
+        record = cls.read_receipt(project_root, entry["publication_id"])
+        if any(entry[k] != v for k, v in _index_metadata(record).items()):
+            raise Denied("Publication receipt disagrees with index")
+        return _summary(record)
+
+    @classmethod
+    def branch_pages(cls, project_root, policy):
+        """One inventory, lazy first pages and possible off-page digests.
+
+        Reserve one validation per head before spending the remaining shared
+        budget on history. Each page yields its head, then (older receipts,
+        off-page digests). Consume pages sequentially in branch order.
+        """
         store = cls._receipt_store(project_root)
         index = cls._read_key_index(store, policy)
-        if (index is None or index["incomplete"]
-                or index["stamp"] != _directory_stamp(store.root)):
+        if index is None:
+            return {}, False
+        if index["incomplete"] or index["stamp"] != _directory_stamp(store.root):
             raise Denied("Incomplete or changed publication inventory")
-        keys = {pub: key["code_digest"] for key in index["keys"] if key["branch"] == branch
+        keys = {pub: (key["branch"], key["code_digest"]) for key in index["keys"]
                 for pub in key["publication_ids"]}
-        entries = [entry for entry in index["entries"] if entry["branch"] == branch]
-        rows = page["publications"]
-        if (len(entries) != page["total"] or len(keys) != len(entries)
-                or not 0 < len(rows) < len(entries)
-                or any(keys.get(e["publication_id"]) != e["code_digest"] for e in entries)):
-            raise Denied("Inconsistent publication inventory")
-        entries.sort(key=lambda e: (e["order"], e["publication_id"]), reverse=True)
-        for entry, row in zip(entries, rows):
-            if any(entry[field] != row[field] for field in (
-                    "publication_id", "branch", "code_digest", "published_sha")):
-                raise Denied("Publication page changed")
-            del keys[row["publication_id"]]
-        return set(keys.values())
+        groups = {}
+        for entry in index["entries"]:
+            if keys.get(entry["publication_id"]) != (entry["branch"], entry["code_digest"]):
+                raise Denied("Inconsistent publication inventory")
+            groups.setdefault(entry["branch"], []).append(entry)
+        limit = min(policy.name_processing_limit, policy.record_limit)
+        branches = sorted(groups)[:limit]
+        remaining = limit - len(branches)
+
+        def older(entries):
+            nonlocal remaining
+            for entry in entries:
+                remaining -= 1
+                yield cls._indexed_summary(project_root, entry)
+
+        def page(entries):
+            entries.sort(key=lambda e: (e["order"], e["publication_id"]), reverse=True)
+            yield cls._indexed_summary(project_root, entries[0])
+            size = min(len(entries), LIST_PAGE_LIMIT, remaining + 1)
+            yield (older(entries[1:size]),
+                   {e["code_digest"] for e in entries[size:]})
+
+        return {branch: page(groups[branch]) for branch in branches}, len(groups) > limit
 
     @classmethod
     def list_receipts(cls, project_root: Path, *, code_digest: str | None = None,
                       branch: str | None = None, published_sha: str | None = None,
-                      limit: int = 100, cursor: str | None = None, strict: bool = False,
+                      limit: int = LIST_PAGE_LIMIT, cursor: str | None = None, strict: bool = False,
                       policy: PublicationEvidence | None = None) -> dict:
         """List the recorded publication receipts of one project, newest first.
 
@@ -1346,7 +1364,7 @@ class Publication:
         """
         policy = policy if policy is not None else PublicationEvidence()
         cursor_key = _listing_cursor_key(cursor)
-        if type(limit) is not int or not 1 <= limit <= 100:
+        if type(limit) is not int or not 1 <= limit <= LIST_PAGE_LIMIT:
             raise Denied("Invalid publication listing limit")
         if code_digest is not None and (not isinstance(code_digest, str)
                                         or not DIGEST.fullmatch(code_digest)):

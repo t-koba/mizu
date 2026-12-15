@@ -14,6 +14,10 @@ from mizu.publish_gap import publish_gap_fact
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 
+def by_branch(fact, branch):
+    return next(row for row in fact["branches"] if row["branch"] == branch)
+
+
 class PublishGapTests(Fixture):
     def opening(self, capability="vcs_request", branch="main", sha="a" * 40):
         role = dataclasses.replace(self.config.roles["worker"], capabilities=(capability, "finish"))
@@ -42,7 +46,7 @@ class PublishGapTests(Fixture):
 
     def test_source_distance_not_receipt_order_and_exact_head(self):
         first = self.publish("a", 4)
-        self.assertEqual(publish_gap_fact(self.opening())["gap"], 1)
+        self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 1)
         self.dispatch(first)
         near = self.publish("b", 1)
         self.assertEqual(near["schema"], 5)
@@ -50,18 +54,24 @@ class PublishGapTests(Fixture):
         first_c = self.publish("c", 2)
         second_c = self.publish("c", 3)  # A second source snapshot published at the same SHA.
         head = self.publish("d", 5)
-        self.dispatch(self.publish("e", 6, "other"))
+        other = self.publish("e", 6, "other")
+        self.dispatch(other)
         write_json(self.project.root / POLL_STATE_FILE, {"successes": {
             "main": [{"sha": "b" * 40, "check": "ci", "run": "observed"}],
             "other": [{"sha": "d" * 40, "check": "ci", "run": "unrelated"}]}})
         fact = json.loads(prompt_for(self.opening()))["publish_gap"]
-        self.assertEqual(fact["ancestor"]["snapshot_id"], near["snapshot_id"])
-        self.assertEqual(fact["gap"], 3)
-        self.assertEqual([row["publication_id"] for row in fact["pending"]],
+        self.assertEqual(fact["trust"], "recorded-local-untrusted")
+        main = by_branch(fact, "main")
+        self.assertEqual(main["branch"], "main")
+        self.assertEqual(main["ancestor"]["snapshot_id"], near["snapshot_id"])
+        self.assertEqual(main["gap"], 3)
+        self.assertEqual([row["publication_id"] for row in main["pending"]],
                          [r["publication_id"] for r in (head, second_c, first_c)])
-        self.assertEqual(fact["observed_checks"],
+        self.assertEqual(main["observed_checks"],
                          [{"check": "ci", "result": "success", "run_id": "observed"}])
-        self.assertEqual(fact["workflows"][0]["result"], "unknown")  # different attempt
+        self.assertEqual(main["workflows"][0]["result"], "unknown")  # different attempt
+        # The sibling branch is isolated: its own head already ran.
+        self.assertEqual(by_branch(fact, "other")["gap"], 0)
         for group, check, run, result in (("successes", "ci", "run-1", "success"),
                                           ("failures", "ci", "run-1", "failure"),
                                           ("successes", "other", "run-1", "unknown"),
@@ -71,12 +81,13 @@ class PublishGapTests(Fixture):
                 row["run"] = run
             write_json(self.project.root / POLL_STATE_FILE, {group: {"main": [row]}})
             fact = json.loads(prompt_delta_for(self.opening()))["publish_gap"]
-            self.assertEqual(fact["workflows"][0]["result"], result)
-            self.assertEqual(fact["observed_checks"][0]["check"], check)
-            self.assertEqual(fact["observed_checks"][0].get("run_id"), run)
+            main = by_branch(fact, "main")
+            self.assertEqual(main["workflows"][0]["result"], result)
+            self.assertEqual(main["observed_checks"][0]["check"], check)
+            self.assertEqual(main["observed_checks"][0].get("run_id"), run)
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=1))
-        self.assertIsNone(publish_gap_fact(self.opening())["gap"])
+        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
         self.dispatch(head)
         pub, sha = head["publication_id"], head["published_sha"]
         identity = request_id(pub, sha, ["other"])
@@ -85,29 +96,31 @@ class PublishGapTests(Fixture):
             "dispatched_at": "2026-01-02T00:00:00+00:00", "attempt": 1, "covered": []})
         for builder in (prompt_for, prompt_delta_for):
             for cap in ("vcs_publish", "vcs_request"):
-                exact = json.loads(builder(self.opening(cap)))["publish_gap"]
+                exact = by_branch(json.loads(builder(self.opening(cap)))["publish_gap"], "main")
                 self.assertEqual((exact["gap"], exact["pending"]), (0, []))
                 self.assertEqual(exact["workflows"][0]["run_id"], "run-1")
             self.assertIsNone(json.loads(builder(self.opening("vcs_read")))["publish_gap"])
-            self.assertIsNone(json.loads(builder(self.opening(branch="")))["publish_gap"])
+            # Without a configured ci_branch the retained branches still project.
+            retained = json.loads(builder(self.opening(branch="")))["publish_gap"]
+            self.assertEqual(by_branch(retained, "main")["gap"], 0)
 
     def test_missing_seek_or_snapshot_is_not_absence(self):
         self.dispatch(self.publish("a", 1))
         receipt = self.publish("b", 2)
         path = CiRequests(self.project.root)._seek_path(receipt["publication_id"])
         path.unlink()
-        self.assertIsNone(publish_gap_fact(self.opening())["gap"])
+        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
         self.assertFalse(path.exists())
         write_json(self.project.root / POLL_STATE_FILE, {"failures": {"main": [
             {"sha": "b" * 40, "check": "job", "run": "42"}]}})
-        fact = publish_gap_fact(self.opening())
+        fact = by_branch(publish_gap_fact(self.opening()), "main")
         self.assertEqual((fact["gap"], fact["observed_checks"], fact["workflows"]),
                          (0, [{"check": "job", "result": "failure", "run_id": "42"}], []))
         self.assertTrue(fact["may_be_incomplete"])
         unbound = self.publish("c", 3, bound=False)
-        self.assertIsNone(publish_gap_fact(self.opening())["gap"])
+        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
         self.dispatch(unbound)
-        self.assertEqual(publish_gap_fact(self.opening())["gap"], 0)
+        self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 0)
 
     def test_partial_page_requires_unpublished_intermediates(self):
         outside = self.publish("a", 1)
@@ -118,12 +131,8 @@ class PublishGapTests(Fixture):
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=2))
         context = self.opening()
-        with patch.object(Publication, "_read_key_index", side_effect=[
-                Publication._read_key_index(Publication._receipt_store(self.project.root),
-                                            self.config.publication_evidence)] * 2 + [None]):
-            self.assertIsNone(publish_gap_fact(context)["gap"])
         with patch("mizu.publication.safe_read", wraps=safe_read) as reads:
-            fact = publish_gap_fact(context)
+            fact = by_branch(publish_gap_fact(context), "main")
         self.assertNotIn(outside["publication_id"] + ".external.json",
                          [call.args[1] for call in reads.call_args_list])
         self.assertEqual(fact["gap"], 1)
@@ -136,4 +145,50 @@ class PublishGapTests(Fixture):
         self.publish("c", 2)
         self.publish("d", 6)
         self.dispatch(head)
-        self.assertIsNone(publish_gap_fact(self.opening())["gap"])
+        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
+
+    def test_two_branches_isolated_pending_then_one_runs(self):
+        main_head = self.publish("a", 1, branch="main")
+        other_head = self.publish("b", 2, branch="other")
+        for builder in (prompt_for, prompt_delta_for):
+            fact = json.loads(builder(self.opening()))["publish_gap"]
+            self.assertEqual(
+                [row["branch"] for row in fact["branches"]], ["main", "other"])
+            self.assertEqual(by_branch(fact, "main")["gap"], 1)
+            self.assertEqual(by_branch(fact, "other")["gap"], 1)
+            self.assertEqual(by_branch(fact, "main")["head"]["publication_id"],
+                             main_head["publication_id"])
+            self.assertEqual(by_branch(fact, "other")["head"]["publication_id"],
+                             other_head["publication_id"])
+        self.dispatch(other_head)
+        for builder in (prompt_for, prompt_delta_for):
+            fact = json.loads(builder(self.opening()))["publish_gap"]
+            self.assertEqual(by_branch(fact, "other")["gap"], 0)
+            self.assertEqual(by_branch(fact, "other")["pending"], [])
+            # Recording on one branch leaves the other pending.
+            self.assertEqual(by_branch(fact, "main")["gap"], 1)
+            self.assertEqual(
+                [row["publication_id"] for row in by_branch(fact, "main")["pending"]],
+                [main_head["publication_id"]])
+        # The gap survives without a configured ci_branch.
+        fact = json.loads(prompt_for(self.opening(branch="")))["publish_gap"]
+        self.assertEqual(by_branch(fact, "other")["gap"], 0)
+        self.assertEqual(by_branch(fact, "main")["gap"], 1)
+
+    def test_one_inventory_and_shared_validation_budget(self):
+        self.publish("a", 1)
+        self.dispatch(self.publish("b", 2))
+        self.publish("c", 3, "other")
+        context = self.opening()
+        with patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index, \
+                patch.object(Publication, "read_receipt", wraps=Publication.read_receipt) as reads:
+            fact = publish_gap_fact(context)
+        index.assert_called_once()
+        self.assertEqual(reads.call_count, 2)  # No history for an exact head run.
+        self.assertFalse(fact["may_be_incomplete"])
+        self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
+            self.config.publication_evidence, record_limit=1))
+        fact = publish_gap_fact(self.opening())
+        self.assertEqual([row["branch"] for row in fact["branches"]], ["main"])
+        self.assertFalse(fact["branches"][0]["may_be_incomplete"])
+        self.assertTrue(fact["may_be_incomplete"])
