@@ -1,6 +1,5 @@
 import dataclasses
 import json
-import os
 from pathlib import Path
 import tempfile
 import time
@@ -326,7 +325,6 @@ class SessionDeltaTests(Fixture):
         record["created_at"] = old
         from mizu.fs import write_json as _write_json
         _write_json(path, record)
-        os.utime(path, (old, old))
         capture = Capture()
         result = Engine(config, driver=capture).run(project, "worker")
         decoded = json.loads(capture.prompts[0])
@@ -348,16 +346,13 @@ class SessionDeltaTests(Fixture):
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=60))
         project = Project(config, "sample")
         path = save_worker_session(self, {"tokens": 0})
-        old = time.time() - 120
         record = read_json(path)
-        record["created_at"] = old
-        from mizu.fs import write_json as _write_json
-        _write_json(path, record)
-        # Simulate a frequent resume: same-id save refreshes mtime to now.
-        save_session(path, "test-session", {"tokens": 0})
+        record["created_at"] = 0
+        path.write_text(json.dumps(record))
+        save_session(path, "test-session", {"tokens": 1})
         kept = read_json(path)
-        self.assertAlmostEqual(kept["created_at"], old, delta=1.0)
-        due, reason = rotation_due(config.limits, path, kept)
+        self.assertEqual(kept["created_at"], 0)
+        due, reason = rotation_due(config.limits, kept)
         self.assertTrue(due)
         self.assertIn("age", reason)
         capture = Capture()
@@ -367,8 +362,32 @@ class SessionDeltaTests(Fixture):
         self.assertIn("age", record_proj["rotation"])
         self.assertFalse(path.exists())
 
+    def test_invalid_prior_session_never_renews_lifetime(self):
+        ctx = self.context("worker")
+        settings = effective(self.config, ctx.role, ctx.role.profile)
+        path, _ = session_record(ctx, ctx.role.profile, settings)
+        base = {"id": "test-session", "usage": {}}
+        invalid = [json.dumps({**base, "created_at": value}) for value in (False, -1, "0", 10**400)]
+        for raw in ("null", "{", json.dumps(base), *invalid):
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                with self.assertRaises(ConfigError):
+                    session_record(ctx, ctx.role.profile, settings)
+                for identifier in ("test-session", "other"):
+                    with self.assertRaises(ConfigError):
+                        save_session(path, identifier, {})
+                self.assertEqual(path.read_text(), raw)
+        from mizu.runtime import session_prompt
+        raw = json.dumps({**base, "created_at": 0})
+        path.write_text(raw)
+        with patch("mizu.engine_config.read_json", side_effect=PermissionError):
+            with self.assertRaises(ConfigError):
+                session_prompt(ctx, ctx.role, ctx.run_dir)
+            with self.assertRaises(ConfigError):
+                save_session(path, "test-session", {})
+        self.assertEqual(path.read_text(), raw)
+
     def test_new_id_resets_lifetime_clock(self):
-        from mizu.engine_config import save_session, session_age_seconds
         path = save_worker_session(self, {"tokens": 0})
         old = time.time() - 120
         record = read_json(path)
@@ -380,7 +399,6 @@ class SessionDeltaTests(Fixture):
         fresh = read_json(path)["created_at"]
         self.assertGreater(fresh, old)
         self.assertAlmostEqual(fresh, time.time(), delta=10.0)
-        self.assertIsNotNone(session_age_seconds(path, read_json(path)))
 
     def test_repeated_no_progress_rotates_on_next_admitted_dispatch(self):
         from mizu.runtime import session_prompt
@@ -478,7 +496,6 @@ class RotationFailureTests(Fixture):
         record = _read_json(path)
         record["created_at"] = old
         _write_json(path, record)
-        os.utime(path, (old, old))
         return config, project, path
 
     def test_due_rotation_generation_failure_fails_without_dispatch(self):

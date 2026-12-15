@@ -1,4 +1,6 @@
 """Current engine configuration, authority digest and session identity."""
+import math
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -369,6 +371,29 @@ def conversation_identity(context, settings):
     return identity
 
 
+MAX_SESSION_BYTES = 256 * 1024
+
+
+def _validate_session(record):
+    created = record.get('created_at') if isinstance(record, dict) else None
+    if (type(created) not in (int, float) or created < 0 or not math.isfinite(created)
+            or set(record) != {'id', 'usage', 'created_at'}
+            or not isinstance(record['id'], str) or not 0 < len(record['id']) <= 4096
+            or not isinstance(record['usage'], dict) or len(canonical(record)) > MAX_SESSION_BYTES):
+        raise ConfigError('Invalid session record')
+    return record
+
+
+def read_session(path):
+    """Return a validated conversation, or None only for a missing file."""
+    missing = object()
+    try:
+        record = read_json(path, missing, max_bytes=MAX_SESSION_BYTES)
+        return None if record is missing else _validate_session(record)
+    except (OSError, Denied, LimitExceeded, ValueError, OverflowError) as exc:
+        raise ConfigError('Invalid session record') from exc
+
+
 def session_record(context, profile, settings):
     identity = conversation_identity(context, settings)
     key = digest(canonical(identity))
@@ -378,13 +403,7 @@ def session_record(context, profile, settings):
     directory = family_directory(context, profile, settings, identity, directory)
     mkdir(directory)
     path = directory / 'session.json'
-    record = read_json(path, None)
-    if path.exists():
-        if (not isinstance(record, dict) or set(record) not in ({'id', 'usage'}, {'id', 'usage', 'created_at'}) or
-                not isinstance(record.get('id'), str) or not 0 < len(record['id']) <= 4096 or
-                not isinstance(record.get('usage'), dict) or len(canonical(record)) > 262144 or
-                ('created_at' in record and _session_created_at(record) is None)):
-            raise ConfigError('Invalid session record; resume cannot be replaced with a new conversation')
+    record = read_session(path)
     # A dispatch observer only: peeks have no active record. It must never
     # affect identity, rotation, resume validation, or model execution.
     from .dispatch_evidence import selected_session
@@ -490,7 +509,6 @@ def _entry_tokens(entry):
 
 def _entry_cost(entry):
     """Cost for one usage entry: same quantity under several names counts once."""
-    import math
     found = []
     for key in _COST_KEYS:
         value = entry.get(key)
@@ -502,7 +520,7 @@ def _entry_cost(entry):
 def session_token_total(saved, engine="unknown"):
     """Cumulative model tokens recorded for a saved persistent session.
 
-    Schema: ``saved`` is a ``session_record()`` record (``{'id', 'usage', 'created_at?'}``).
+    Schema: ``saved`` is a ``session_record()`` record (``{'id', 'usage', 'created_at'}``).
     Bounds: usage payloads stay under the 256 KiB session-record bound; at
     most 4097 entries are scanned. Trust: local operator state only.
     Failure: unknown shapes count 0 (rotation stays age-driven) rather than
@@ -533,7 +551,6 @@ def session_cost_total(saved):
         usage = saved.get("usage", {}) if isinstance(saved, dict) else {}
         if not isinstance(usage, dict):
             return 0.0
-        import math
         top = _entry_cost(usage)
         if top is not None:
             return top if math.isfinite(top) and top >= 0 else 0.0
@@ -548,80 +565,25 @@ def session_cost_total(saved):
         return 0.0
 
 
-def _session_created_at(saved):
-    """Stable conversation creation time, or None when absent/invalid.
-
-    Schema: ``session.json`` ``created_at`` epoch seconds set at first save
-    and preserved across same-id saves; legacy records lack it. Bounds:
-    finite non-negative number only. Trust: local operator state. Failure:
-    never raises (invalid reads as None so callers fall back to mtime or
-    treat the record as invalid at validation).
-    """
-    import math
-    try:
-        if not isinstance(saved, dict):
-            return None
-        value = saved.get("created_at")
-        if type(value) not in (int, float) or isinstance(value, bool):
-            return None
-        number = float(value)
-        if not math.isfinite(number) or number < 0:
-            return None
-        return number
-    except Exception:
-        return None
-
-
-def session_age_seconds(path, saved=None):
-    """Wall-clock age of a saved session conversation, or None when unknown.
-
-    Schema: prefers the stable ``created_at`` surviving same-id saves so a
-    frequently resumed conversation still reaches its lifetime bound;
-    legacy records without it fall back to file mtime. Bounds: one stat
-    plus pure arithmetic. Trust: local operator state only. Failure:
-    ``None`` when the file is missing.
-    """
-    import time
-    try:
-        created = _session_created_at(saved)
-        if created is not None:
-            return max(0.0, time.time() - created)
-        return max(0.0, time.time() - path.stat().st_mtime)
-    except OSError:
-        return None
-
-
-def rotation_due(limits, path, saved, engine="unknown"):
-    """Determine whether a resumed persistent session must restart.
-
-    Schema: reads ``[limits] session_max_tokens``, ``session_max_cost_usd``
-    and ``session_max_age_seconds`` (0 disables each). Bounds: token/cost
-    totals come from the bounded saved record; age from the stable
-    conversation creation time (legacy fallback to file mtime). Trust:
-    local operator state only. Failure: never raises; unknown usage counts
-    as zero so age still rotates Pi sessions that report no cumulative
-    tokens. Returns ``(due, reason)`` with an empty reason when fresh.
-    """
+def rotation_due(limits, saved, engine="unknown"):
+    """Check enabled usage and lifetime bounds against a validated session."""
     if saved is None:
         return False, ""
-    try:
-        maximum = getattr(limits, "session_max_tokens", 0) or 0
-        if maximum:
-            total = session_token_total(saved, engine)
-            if total >= maximum:
-                return True, f"tokens {total}>={maximum}"
-        cost_max = getattr(limits, "session_max_cost_usd", 0) or 0
-        if cost_max:
-            cost = session_cost_total(saved)
-            if cost >= float(cost_max):
-                return True, f"cost {cost}>={cost_max}"
-        age_max = getattr(limits, "session_max_age_seconds", 0) or 0
-        if age_max:
-            age = session_age_seconds(path, saved)
-            if age is not None and age >= age_max:
-                return True, f"age {age:.0f}s>={age_max}s"
-    except Exception:
-        return False, ""
+    maximum = getattr(limits, "session_max_tokens", 0) or 0
+    if maximum:
+        total = session_token_total(saved, engine)
+        if total >= maximum:
+            return True, f"tokens {total}>={maximum}"
+    cost_max = getattr(limits, "session_max_cost_usd", 0) or 0
+    if cost_max:
+        cost = session_cost_total(saved)
+        if cost >= float(cost_max):
+            return True, f"cost {cost}>={cost_max}"
+    age_max = getattr(limits, "session_max_age_seconds", 0) or 0
+    if age_max:
+        age = max(0.0, time.time() - saved["created_at"])
+        if age >= age_max:
+            return True, f"age {age:.0f}s>={age_max}s"
     return False, ""
 
 
@@ -705,43 +667,10 @@ def write_prompt_state(directory, *, snapshot, generation, note_snapshot=None,
 
 
 def save_session(path, identifier, usage):
-    """Persist a provider session identifier with a stable creation time.
-
-    Schema: writes ``{'id', 'usage', 'created_at'}`` where ``created_at`` is
-    epoch seconds. Same-id saves preserve the existing creation time so
-    ``session_max_age_seconds`` bounds conversation lifetime, not file
-    inactivity; legacy same-id records without it keep their mtime as
-    creation. A new id (or missing file) mints now. Rotation deletes the
-    file so the next conversation starts fresh. Bounds: one read plus one
-    atomic write. Trust: local operator state. Failure: invalid
-    identifiers raise; unreadable prior state starts fresh without raising.
-    """
-    if not isinstance(identifier, str) or not identifier or len(identifier) > 4096:
-        raise ConfigError('Engine did not return a valid session identifier')
-    import time
-    now_ts = time.time()
-    created = now_ts
-    try:
-        existing = read_json(path, None)
-        if isinstance(existing, dict) and existing.get('id') == identifier:
-            kept = _session_created_at(existing)
-            if kept is not None:
-                created = kept
-            else:
-                try:
-                    created = path.stat().st_mtime
-                except OSError:
-                    created = now_ts
-    except Exception:
-        pass
-    try:
-        import math
-        created = float(created)
-        if not math.isfinite(created) or created < 0:
-            created = now_ts
-    except Exception:
-        created = now_ts
-    write_json(path, {'id': identifier, 'usage': usage, 'created_at': created})
+    """Preserve the first save's epoch time until rotation or an ID change."""
+    prior = read_session(path)
+    created = prior['created_at'] if prior and prior['id'] == identifier else time.time()
+    write_json(path, _validate_session({'id': identifier, 'usage': usage, 'created_at': created}))
 
 
 def mizu_server(bridge):

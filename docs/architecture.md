@@ -1225,9 +1225,11 @@ identity-bound; this is not a general family migration facility. Non-Pi and
 pi-durable identity, prompts and execution paths are unchanged.
 
 Rotation is operator policy via `[limits] session_max_tokens`,
-`session_max_cost_usd`, and `session_max_age_seconds` (0 disables each, age bounds
-conversation lifetime from its stable creation surviving same-id saves):
-a due rotation removes `session.json` so the next dispatch mints a fresh
+`session_max_cost_usd`, and `session_max_age_seconds` (0 disables each).
+Mizu validates its internal `session.json` (`id`, `usage`, `created_at`)
+before resume or replacement. Conversation lifetime runs from `created_at`,
+not file modification times or external engine metadata. A due rotation
+removes `session.json` so the next dispatch mints a fresh
 provider session while the published snapshot and composed system context reload
 unchanged, recording the reason in `rotation.json` and the mode/key in
 `prompt_projection.json` (ADR-028). Rotation also bumps the session

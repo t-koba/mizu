@@ -220,14 +220,14 @@ def session_grant_evidence(context: Context, directory) -> dict | None:
     This record is replaced with the existing prompt cursor after settlement.
     """
     try:
-        from .engine_config import session_generation
+        from .engine_config import read_session, session_generation
         attempt = context._dispatch_evidence["attempts"][-1]
         session = attempt["session"]
         if (attempt["status"] != "returned" or session["unknown_reason"] is not None
                 or session["key"] != directory.name
                 or session["generation"] != session_generation(directory)):
             return None
-        identity = _grant_session(read_json(directory / "session.json", None), directory)
+        identity = _grant_session(read_session(directory / "session.json"), directory)
         if identity is not None:
             return {"session": identity, **attempt["broker_grant"]}
     except (AttributeError, ConfigError, KeyError, IndexError, OSError, TypeError, ValueError):
@@ -726,11 +726,8 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     returns ``(prompt, mode, session_key, rotation, session_dir)`` where mode
     is ``"full"`` or ``"delta"`` and rotation is the ``rotation.json`` record
     (or None). Bounds: prompt-state and rotation evidence are small JSON
-    files. Trust: local
-    session state only. Retry/cancellation: peeking never raises (any failure
-    falls back to the full prompt and empty identity), except an enforcing
-    due rotation, which propagates so the unit fails before model dispatch
-    instead of admitting the old conversation. No-progress recovery also
+    files. Once a persistent profile is selected, session read and rotation
+    failures propagate before dispatch. No-progress recovery also
     rotates a due persistent session before dispatch, even if its session
     record is missing. A configured missing-finish ``rotate`` reaction also
     rotates a persistent session, but only when the filtered ready-work scan
@@ -752,10 +749,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
         return prompt_for(context), "full", "", None, None
     if settings.get("session") != "persistent":
         return prompt_for(context), "full", "", None, None
-    try:
-        path, saved = session_record(context, role.profile, settings)
-    except Exception:
-        return prompt_for(context), "full", "", None, None
+    path, saved = session_record(context, role.profile, settings)
     session_dir = path.parent
     key = session_dir.name
     progress = context.snapshot.get("progress")
@@ -790,11 +784,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
             record = rotate_session(path, run_dir, missing_reason)
             return prompt_for(context), "full", key, record, session_dir
         return prompt_for(context), "full", key, None, session_dir
-    try:
-        due, reason = rotation_due(context.config.limits, path, saved,
-                                   settings.get("engine", "unknown"))
-    except Exception:
-        due, reason = False, ""
+    due, reason = rotation_due(context.config.limits, saved, settings.get("engine", "unknown"))
     if due:
         # A due rotation enforces a configured bound: its failure must fail
         # the work unit before model dispatch (Engine records error.json),

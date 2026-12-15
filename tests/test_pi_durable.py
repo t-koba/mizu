@@ -1247,7 +1247,7 @@ class SessionIsolationTests(Fixture):
         saved = json.loads(session_file.read_text())
         limits = types.SimpleNamespace(session_max_tokens=1, session_max_cost_usd=0,
                                        session_max_age_seconds=0)
-        due, reason = rotation_due(limits, session_file, saved, "pi-durable")
+        due, reason = rotation_due(limits, saved, "pi-durable")
         self.assertTrue(due, reason)
         rotate_session(session_file, self.project.root / "runs" / "rot", reason)
         self.assertEqual(session_generation(session_file.parent), 1)
@@ -1552,11 +1552,12 @@ class PruneGenerationsTests(unittest.TestCase):
 class RotationTransitionTests(unittest.TestCase):
     def _session_dir(self, root):
         import json
+        import time
         from pathlib import Path
         directory = Path(root) / "sess"
         directory.mkdir(parents=True)
         (directory / "session.json").write_text(json.dumps(
-            {"engine": "pi", "session_id": "s", "totals": {}}))
+            {"id": "s", "usage": {}, "created_at": time.time()}))
         run = Path(root) / "run"
         run.mkdir()
         return directory, run

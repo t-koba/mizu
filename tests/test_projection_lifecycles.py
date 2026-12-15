@@ -28,7 +28,7 @@ class ProjectionLifecycleTests(Fixture):
         # Sessions: durable evidence with one active record plus provider files.
         key = self.project.root / "sessions" / "worker" / "key-a"
         key.mkdir(parents=True, exist_ok=True)
-        write_json(key / "session.json", {"id": "sess-1"})
+        write_json(key / "session.json", {"id": "sess-1", "usage": {}, "created_at": time.time()})
         (key / "transcript-old.json").write_bytes(b'{"turn":1}\n')
         # Web cache: one expired, one fresh, one aged poison entry, one fresh poison entry.
         cache = self.config.data / "web-cache"
@@ -96,7 +96,7 @@ class ProjectionLifecycleTests(Fixture):
         self.project.set_control(paused=True)
         key = self.project.root / "sessions" / "worker" / "key-b"
         key.mkdir(parents=True, exist_ok=True)
-        write_json(key / "session.json", {"id": "sess-2"})
+        write_json(key / "session.json", {"id": "sess-2", "usage": {}, "created_at": time.time()})
         report = audit(self.project)
         self.assertEqual(report["preview_only"], True)
         self.assertNotIn("dashboard", report)
