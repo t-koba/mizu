@@ -3030,7 +3030,13 @@ print((root / 'response').read_text())
         # converted target must not bypass check_done at the seal boundary.
         done = work_transitions.transition_body(self.open_thread(target)["item"],
                                                 status="done", reason="delivered")
-        proof = canonical(dict(delivery_schema=1, delivery=None, completion_policy="holder_attestation_v1",
+        proof = canonical(dict(delivery_schema=1, delivery=None,
+                               completion_rule=dict(case="dropped", sealed=True, require_holder=False,
+                                                  require_reason=True, require_delivery=False,
+                                                  require_snapshot=False, require_retained=False,
+                                                  required_keys=["statement"],
+                                                  maximum_evidence_bytes=8192),
+                               completion_policy="holder_attestation_v1",
                                completion_evidence=dict(statement="checked")))
         done.update(proof_bundle=proof.decode(), proof=hashlib.sha256(proof).hexdigest())
         store.append("work", done, work_catalog.WORKER, refs=[chain[-2]["id"]],
