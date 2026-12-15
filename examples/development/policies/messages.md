@@ -154,8 +154,10 @@ For new `done` actions the worker's configured `ordinary` or `dropped` rule
 selects requirements. The example default requires a bound verified snapshot
 and, for dropped corrections, independent acceptance. The example attestation
 opt-in requires a nonblank `statement` and either the ordinary holder or a
-correction reason. Direct sealed handoffs require the bound passing snapshot
-and no inline evidence regardless of policy.
+correction reason. Direct sealed `done` instead records the policy ID from
+`completion_evidence.sealed_handoff`, independent of the worker's role mapping.
+It requires the bound passing snapshot and no inline evidence. Omission disables
+new direct sealed completions, not replay or exact retries.
 
 Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
@@ -724,8 +726,8 @@ record digest in a version-3 host seal, plus trusted completion verification
 for `done` as below. A rerun legacy seal may sit under that v3 on the same tail
 with shared validation and no conflicting seals. Older seals alone and missing
 facts cannot authorize adoption.
-Worker-held doing also accepts `bind` or, if already bound,
-direct verified-snapshot `done` without holder attestation. A worker-held
+Worker-held doing also accepts `bind` or, if already bound and the sealed
+handoff policy is configured, direct verified-snapshot `done` without inline evidence. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits
 manual resume with `doing` at unchanged scope. Pin `expected_event` to the split wait
 even on retry. Pending or due, the wait clears without resolution evidence; a `doing`

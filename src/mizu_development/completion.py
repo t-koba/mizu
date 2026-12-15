@@ -1,9 +1,10 @@
 """Delivery bindings and deployment-declared completion contracts.
 
 Live `done` requirements come only from deployment configuration
-(`[completion_evidence.policies.<id>.ordinary/dropped]`). History keeps
-format bounds and exact proof checks; replay never consults live policy.
-No live decision branches on a deployment identifier.
+(`[completion_evidence.policies.<id>.ordinary/dropped]` plus the optional
+`[completion_evidence].sealed_handoff` contract for direct sealed done).
+History keeps format bounds and exact proof checks; replay never consults
+live policy. No live decision branches on a deployment identifier.
 """
 import dataclasses
 import math
@@ -53,6 +54,7 @@ class CompletionEvidence:
     by_role: dict[str, str] = dataclasses.field(default_factory=dict)
     reopen_roles: tuple[str, ...] = ()
     policies: dict[str, CompletionPolicy] = dataclasses.field(default_factory=dict)
+    sealed_handoff: str = ""
 
     def for_actor(self, actor: str) -> str:
         return self.by_role.get(actor, self.default)

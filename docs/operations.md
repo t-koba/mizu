@@ -742,8 +742,12 @@ inline evidence (the writer omits null `completion_evidence`);
 refuses malformed identifiers or non-finite evidence but never consults live
 policy; genuine pre-binding proofs without delivery remain replayable. Action
 replay checks exact canonical bundles and immutable snapshot and receipt
-pins. Direct sealed handoffs still require a matching bound passing snapshot
-without inline evidence; generic archive views check format only. Before
+pins. Direct sealed handoffs resolve the explicit
+`completion_evidence.sealed_handoff` policy ID independently of the ordinary
+role policy, record that selected ID, and still require a matching bound
+passing snapshot without inline evidence; generic archive views check format
+only. Omission disables new direct sealed completions; empty, unknown or
+incompatible IDs fail configuration loading. Before
 replay, reconstruct implicit bundles externally from verified source evidence
 and recompute `proof` over the exact canonical `proof_bundle` bytes. Never
 guess the policy or fabricate evidence.

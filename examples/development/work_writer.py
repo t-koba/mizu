@@ -699,8 +699,10 @@ def passing(record):
         return proof
 
 
-def completion_rule(declared: CompletionEvidence, actor, previous):
-    policy = declared.for_actor(actor)
+def completion_rule(declared: CompletionEvidence, actor, previous, *, seal_event=None):
+    policy = declared.for_actor(actor) if seal_event is None else declared.sealed_handoff
+    if seal_event is not None and not policy:
+        raise ConversionError("direct sealed completion is disabled")
     contract = declared.policies.get(policy)
     if contract is None:
         raise ConversionError("completion requires a deployment-declared policy")
@@ -734,7 +736,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
     correction = previous.get("status") == "dropped"
     if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
         raise ConversionError("invalid work-item actor")
-    completion_policy, rule = completion_rule(completion_evidence, actor, previous)
+    completion_policy, rule = completion_rule(completion_evidence, actor, previous, seal_event=seal_event)
     if correction:
         if previous.get("kind") != "completion" or previous.get("holder") is not None:
             raise ConversionError("dropped correction requires a dropped completion")

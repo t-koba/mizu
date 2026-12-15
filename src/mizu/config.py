@@ -1561,13 +1561,15 @@ def _completion_rule(raw, where) -> CompletionRule:
 
 
 def completion_evidence_policy(raw, roles) -> CompletionEvidence:
-    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles", "policies"},
+    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles", "policies",
+               "sealed_handoff"},
          "completion_evidence")
     default = raw.get("default", "")
     maximum = raw.get("maximum_evidence_bytes", CompletionEvidence.maximum_evidence_bytes)
     overrides = raw.get("by_role", {})
     raw_policies = raw.get("policies", {})
     reopen_roles = raw.get("reopen_roles", [])
+    sealed_handoff = raw.get("sealed_handoff", "")
     if not isinstance(overrides, dict) or any(role not in roles for role in overrides):
         raise ConfigError("completion_evidence.by_role must map configured roles to policies")
     if not isinstance(raw_policies, dict) or not raw_policies:
@@ -1586,6 +1588,14 @@ def completion_evidence_policy(raw, roles) -> CompletionEvidence:
     for policy in (default, *overrides.values()):
         if not isinstance(policy, str) or policy not in policies:
             raise ConfigError("completion_evidence requires a declared policy identifier")
+    if "sealed_handoff" in raw:
+        if not isinstance(sealed_handoff, str) or sealed_handoff not in policies:
+            raise ConfigError("completion_evidence.sealed_handoff requires a declared policy identifier")
+        contract = policies[sealed_handoff]
+        for rule in (contract.ordinary, contract.dropped):
+            if not rule.require_snapshot or not rule.require_delivery or rule.required_keys:
+                raise ConfigError("completion_evidence.sealed_handoff requires snapshot and delivery "
+                                  "without inline keys for both cases")
     number(maximum, "completion_evidence.maximum_evidence_bytes",
            1, MAX_EVIDENCE_BYTES)
     if (not isinstance(reopen_roles, list)
@@ -1594,7 +1604,7 @@ def completion_evidence_policy(raw, roles) -> CompletionEvidence:
         raise ConfigError("completion_evidence.reopen_roles must list unique configured roles")
     return CompletionEvidence(default=default, maximum_evidence_bytes=maximum,
                               by_role=dict(overrides), reopen_roles=tuple(reopen_roles),
-                              policies=policies)
+                              policies=policies, sealed_handoff=sealed_handoff)
 
 
 @dataclasses.dataclass(frozen=True)

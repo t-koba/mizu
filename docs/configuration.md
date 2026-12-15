@@ -421,8 +421,12 @@ retained acceptance on correction); `holder_attestation_v1` is an opt-in
 for inline statements. These names have no built-in meaning for native work.
 The example queue writer enforces the same deployment-declared rules per closing
 actor and replays recorded proof without consulting live policy. Its direct
-sealed handoff additionally needs a bound passing snapshot and no inline
-evidence; the worker-only driver grant is independent of policy.
+sealed `done` instead records the ID selected by `completion_evidence.sealed_handoff`,
+independent of `default` and `by_role`. Both rules of that policy must require
+snapshot and delivery with no inline keys. Empty, unknown or incompatible IDs
+fail configuration loading. Omit the selector to disable new direct sealed
+completions only, as in the inline example below. The worker-only driver grant
+and exact bound passing snapshot checks remain independent of policy.
 
 ```toml
 [completion_evidence]

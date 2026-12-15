@@ -1352,7 +1352,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if config is None:
                 raise ValueError
             declared = config.completion_evidence
-            _, rule = work_writer.completion_rule(declared, actor, current)
+            _, rule = work_writer.completion_rule(declared, actor, current, seal_event=tail.get("seal_event"))
             snapshot = None
             if "snapshot_id" in request:
                 if not rule.require_snapshot or snapshots is None or not work_view.is_digest(request["snapshot_id"]):

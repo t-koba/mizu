@@ -699,9 +699,11 @@ nothing here specially.
   view and tail in the scoped catalog. A verified `open_request` can reopen
   a blocked import. Unheld open and worker-held doing imports without waits
   accept `doing`. Without a wait, worker-held doing imports also accept
-  `bind` or, if already bound, direct verified-snapshot `done` without
-  inline evidence. This sealed handoff requires the bound passing snapshot in
-  addition to the configured ordinary rule; resume first for other formats.
+  `bind` or, if already bound, direct sealed `done` without
+  inline evidence. This sealed handoff resolves the explicit
+  `completion_evidence.sealed_handoff` ID independently of the ordinary role
+  policy, records that ID, and requires the bound passing snapshot; resume
+  first for other formats. Omit the ID to disable sealed `done` only.
   For worker-held `doing` waits of any canonical
   kind or worker-held `blocked` deadline or `code_change` waits (pending
   or due), resume manually with `doing` at unchanged scope. Pin `expected_event`

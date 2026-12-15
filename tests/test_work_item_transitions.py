@@ -303,6 +303,8 @@ class CompletionContractTests(Fixture):
         self.assertEqual(ctx.handle("work_items_read", {"id": doing["id"]})["history"][-1], done)
 
     def reload(self, text):
+        # Native rule variants need not support direct sealed queue completion.
+        text = text.replace(f'sealed_handoff = "{VERIFIED_SNAPSHOT}"\n', '')
         self.file.write_text(text, encoding="utf-8")
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)

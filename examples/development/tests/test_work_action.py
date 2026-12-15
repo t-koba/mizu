@@ -2621,10 +2621,18 @@ print((root / 'response').read_text())
         self.assertEqual(self.messages(), before)
 
     def test_installed_sealed_direct_done(self):
+        self.file.write_text(self.file.read_text().replace(
+            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"'))
         first, verified, proof = self.publish_verified()
         item, request = self.imported_work("doing", bind=True)
         done = dict(action="done", item=item, expected_rev=request["expected_rev"],
                     snapshot_id=verified["id"])
+        self.assertEqual(self.config.completion_evidence.for_actor("worker"), "holder_attestation_v1")
+        enabled = self.file.read_text()
+        disabled = enabled.replace('sealed_handoff = "verified_snapshot_v1"\n', '')
+        self.file.write_text(disabled)
+        self.assert_import_refused(done)
+        self.file.write_text(enabled)
         before = self.messages()
         for bad in (dict(done, snapshot_id=first["id"]),
                     dict(done, expected_rev=request["expected_rev"] + 1),
@@ -2644,6 +2652,7 @@ print((root / 'response').read_text())
         self.assertEqual(receipt["event"], work_writer._message_id(item, receipt["rev"], "transition"))
         body = self.messages()[-1]["body"]
         self.assertEqual(work_view.checked_completion_bundle(body)["verification"], proof)
+        self.file.write_text(disabled)
         self.assertEqual(self.call(**done), receipt)
         self.assertEqual(self.messages(), before + [self.messages()[-1]])
         read = self.call(action="read", item=item)
