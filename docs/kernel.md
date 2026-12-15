@@ -903,6 +903,7 @@ An action driver adds `[drivers.<name>.tool]`:
 |---|---|---|
 | `roles` | concrete configured role names allowed to call it | nonempty array of existing role names, no wildcards or defaults |
 | `description` | model-visible description | 1-2000 chars, no NUL or control characters |
+| `max_value_nodes` | node budget per request or response, including object keys | integer 1–65536, default 4096 |
 | `request_schema` / `response_schema` | typed object schemas | object, string, integer, boolean, array and bounded scalar enum; no `pattern`; schema at most 8192 bytes, 64 nodes and depth 8 |
 
 Nested response objects may declare `type = ["object", "null"]` to accept
@@ -912,7 +913,9 @@ not make a required field optional or change request validation.
 Action schemas make the protocol bounds explicit for model providers: omitted
 `additionalProperties` is false; objects default to at most 64 properties,
 strings to 8192 characters, arrays to 1024 items and integers to signed
-64-bit bounds. Enum values must match their scalar type (`True` is not `1`),
+64-bit bounds. Explicit `maxProperties`, `maxLength` and `maxItems` may reach
+16384, 65536 and 8192 respectively without changing the schema size, value
+node or transport byte limits. Enum values must match their scalar type (`True` is not `1`),
 `min*`/`max*` pairs require `min <= max`, and the top-level request object
 must be closed and cannot declare host fields (`command`, `argv`, `cwd`, `env`,
 `path`, `project_root`, `config_file`, `project`, `role`, `run_id`, `actor`,
@@ -986,7 +989,7 @@ provider meaning: callers bind them to their own records and digests, and the
 kernel records no driver-specific evidence.
 
 Callable action-driver request/response values additionally pass an iterative
-shape check (at most 32 container levels and 4096 nodes, string keys, no NUL,
+shape check (at most 32 container levels and `max_value_nodes` nodes, string keys, no NUL,
 finite JSON-compatible scalars) before recursive schema validation. Deeper or
 larger action values are denied without invoking the program and without
 raising outside `Denied`; observation-only driver limits are unchanged.

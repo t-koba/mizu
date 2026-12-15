@@ -76,13 +76,18 @@ TOOL_SCHEMA_MAX_DEPTH = 8
 TOOL_SCHEMA_MAX_PROPERTIES = 64
 TOOL_SCHEMA_STRING_MAX = 8192
 TOOL_SCHEMA_ARRAY_MAX = 1024
+# Explicit value bounds are independent of schema size and omitted defaults.
+TOOL_PROPERTY_LIMIT = 16384
+TOOL_LENGTH_LIMIT = 65536
+TOOL_ITEM_LIMIT = 8192
 TOOL_SCHEMA_ENUM_MAX = 64
 TOOL_ROLES_MAX = 64
 #: Request/response value shape bounds (fixed mechanism, iterative check).
 #: Values deeper or larger than this are denied before any recursive
 #: traversal or serialization, so hostile nesting cannot raise outside Denied.
 TOOL_VALUE_MAX_DEPTH = 32
-TOOL_VALUE_MAX_NODES = 4096
+TOOL_VALUE_DEFAULT_NODES = 4096
+TOOL_VALUE_MAX_NODES = 65536
 
 _SCHEMA_TYPES = frozenset({"object", "string", "integer", "boolean", "array"})
 
@@ -93,6 +98,7 @@ class DriverTool:
     description: str
     request_schema: dict
     response_schema: dict
+    max_value_nodes: int = TOOL_VALUE_DEFAULT_NODES
 
 
 @dataclasses.dataclass(frozen=True)
@@ -133,6 +139,16 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     if size > TOOL_SCHEMA_MAX_CHARS:
         raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_CHARS} bytes")
     nodes = [0]
+
+    def bounds(node, path, suffix, default, limit):
+        minimum, maximum = "min" + suffix, "max" + suffix
+        for bound in (minimum, maximum):
+            if bound in node:
+                value = node[bound]
+                if type(value) is not int or not 0 <= value <= limit:
+                    raise ConfigError(f"{path}.{bound} must be an integer in [0, {limit}]")
+        if node.get(minimum, 0) > node.get(maximum, default):
+            raise ConfigError(f"{path}.{minimum} exceeds {maximum}")
 
     def check(node: Any, path: str, depth: int) -> None:
         if depth > TOOL_SCHEMA_MAX_DEPTH:
@@ -211,27 +227,11 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
             additional = node.get("additionalProperties", False)
             if type(additional) is not bool:
                 raise ConfigError(f"{path}.additionalProperties must be boolean")
-            for bound in ("minProperties", "maxProperties"):
-                if bound in node:
-                    value = node[bound]
-                    if type(value) is not int or not 0 <= value <= TOOL_SCHEMA_MAX_PROPERTIES:
-                        raise ConfigError(f"{path}.{bound} must be an integer in [0, {TOOL_SCHEMA_MAX_PROPERTIES}]")
-            low = node.get("minProperties")
-            high = node.get("maxProperties")
-            if low is not None and high is not None and low > high:
-                raise ConfigError(f"{path}.minProperties exceeds maxProperties")
+            bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
             for key, child in props.items():
                 check(child, f"{path}.properties.{key}", depth + 1)
         elif kind == "string":
-            for bound in ("minLength", "maxLength"):
-                if bound in node:
-                    value = node[bound]
-                    if type(value) is not int or not 0 <= value <= TOOL_SCHEMA_STRING_MAX:
-                        raise ConfigError(f"{path}.{bound} must be an integer in [0, {TOOL_SCHEMA_STRING_MAX}]")
-            low = node.get("minLength")
-            high = node.get("maxLength")
-            if low is not None and high is not None and low > high:
-                raise ConfigError(f"{path}.minLength exceeds maxLength")
+            bounds(node, path, "Length", TOOL_SCHEMA_STRING_MAX, TOOL_LENGTH_LIMIT)
         elif kind == "integer":
             for bound in ("minimum", "maximum"):
                 if bound in node:
@@ -247,15 +247,7 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
             items = node.get("items")
             if items is None:
                 raise ConfigError(f"{path}.items is required for array schemas")
-            for bound in ("minItems", "maxItems"):
-                if bound in node:
-                    value = node[bound]
-                    if type(value) is not int or not 0 <= value <= TOOL_SCHEMA_ARRAY_MAX:
-                        raise ConfigError(f"{path}.{bound} must be an integer in [0, {TOOL_SCHEMA_ARRAY_MAX}]")
-            low = node.get("minItems")
-            high = node.get("maxItems")
-            if low is not None and high is not None and low > high:
-                raise ConfigError(f"{path}.minItems exceeds maxItems")
+            bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
             unique = node.get("uniqueItems", False)
             if type(unique) is not bool:
                 raise ConfigError(f"{path}.uniqueItems must be boolean")
@@ -295,7 +287,7 @@ def _parse_tool(raw: Any, where: str, role_names: set[str] | None) -> DriverTool
     """Validate one ``[drivers.<name>.tool]`` table."""
     if not isinstance(raw, Mapping):
         raise ConfigError(f"{where} must be a table")
-    unknown = set(raw) - _TOOL_KEYS
+    unknown = set(raw) - _TOOL_KEYS - {"max_value_nodes"}
     if unknown:
         raise ConfigError(f"Unknown keys in {where}: {', '.join(sorted(unknown))}")
     missing = _TOOL_KEYS - set(raw)
@@ -334,7 +326,10 @@ def _parse_tool(raw: Any, where: str, role_names: set[str] | None) -> DriverTool
     if clash:
         raise ConfigError(f"{where}.request_schema must not declare reserved fields: "
                           f"{', '.join(sorted(clash))}")
-    return DriverTool(tuple(roles), description, request_schema, response_schema)
+    nodes = raw.get("max_value_nodes", TOOL_VALUE_DEFAULT_NODES)
+    if type(nodes) is not int or not 1 <= nodes <= TOOL_VALUE_MAX_NODES:
+        raise ConfigError(f"{where}.max_value_nodes must be an integer in [1, {TOOL_VALUE_MAX_NODES}]")
+    return DriverTool(tuple(roles), description, request_schema, response_schema, nodes)
 
 
 def parse_command(name: str, spec: Any, where: str) -> Driver:
@@ -404,7 +399,7 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
     return MappingProxyType(result)
 
 
-def _check_shape(value: Any) -> None:
+def _check_shape(value: Any, max_nodes: int) -> None:
     """Iteratively bound a JSON value's shape before recursion or serialization.
 
     Counts nodes, limits container depth and refuses NUL without recursion.
@@ -417,12 +412,12 @@ def _check_shape(value: Any) -> None:
     while stack:
         obj, depth = stack.pop()
         count += 1
-        if count > TOOL_VALUE_MAX_NODES:
+        if count > max_nodes:
             raise Denied("Driver value exceeds node bound")
         if isinstance(obj, dict):
             if depth > TOOL_VALUE_MAX_DEPTH:
                 raise Denied("Driver value exceeds depth bound")
-            if count + 2 * len(obj) > TOOL_VALUE_MAX_NODES:
+            if count + 2 * len(obj) > max_nodes:
                 raise Denied("Driver value exceeds node bound")
             for key, item in obj.items():
                 if not isinstance(key, str):
@@ -430,13 +425,13 @@ def _check_shape(value: Any) -> None:
                 if "\x00" in key:
                     raise Denied("Driver value must not contain NUL")
                 count += 1
-                if count > TOOL_VALUE_MAX_NODES:
+                if count > max_nodes:
                     raise Denied("Driver value exceeds node bound")
                 stack.append((item, depth + 1))
         elif isinstance(obj, (list, tuple)):
             if depth > TOOL_VALUE_MAX_DEPTH:
                 raise Denied("Driver value exceeds depth bound")
-            if count + len(obj) > TOOL_VALUE_MAX_NODES:
+            if count + len(obj) > max_nodes:
                 raise Denied("Driver value exceeds node bound")
             stack.extend((item, depth + 1) for item in obj)
         elif isinstance(obj, str):
@@ -533,7 +528,7 @@ def validate_request(driver: Driver, value: Any) -> None:
     if not isinstance(value, dict):
         raise Denied("Driver request must be an object")
     try:
-        _check_shape(value)
+        _check_shape(value, driver.tool.max_value_nodes)
     except RecursionError as exc:
         raise Denied("Driver request exceeds depth bound") from exc
     from ..protocol import validate
@@ -550,7 +545,7 @@ def validate_response(driver: Driver, value: Any) -> None:
     if not isinstance(value, dict):
         raise Denied("Driver response must be an object")
     try:
-        _check_shape(value)
+        _check_shape(value, driver.tool.max_value_nodes)
     except RecursionError as exc:
         raise Denied("Driver response exceeds depth bound") from exc
     from ..protocol import validate

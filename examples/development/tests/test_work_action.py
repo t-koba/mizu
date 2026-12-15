@@ -34,7 +34,7 @@ from mizu.errors import Busy, Denied
 from mizu.publication import Publication, ReceiptKeyObservation
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
-from mizu.protocol import validate
+from mizu.protocol import tool_definitions, validate
 
 CREATE = dict(action="create", title="Test", idempotency_key="one")
 
@@ -590,6 +590,13 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(**request)
         self.assertEqual(self.messages(), rows)
 
+    def read_pages(self, page):
+        chunks = [page["page"]]
+        while "continue" in page:
+            page = self.ctx.handle("result_read", {k: page["continue"][k] for k in ("cursor", "offset")})
+            chunks.append(page["page"])
+        return json.loads("".join(chunks))
+
     def test_driver_envelope(self):
         self.file.write_text(self.file.read_text().replace(
             '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"').replace(
@@ -601,11 +608,7 @@ class WorkAction(DevelopmentWorkFixture):
         doing = self.call(action="doing", item=item, expected_rev=1, reason=text)
         request = dict(action="read", item=item, event=doing["event"])
         page = self.call(**request)
-        chunks = [page["page"]]
-        while "continue" in page:
-            page = self.ctx.handle("result_read", {k: page["continue"][k] for k in ("cursor", "offset")})
-            chunks.append(page["page"])
-        row = json.loads("".join(chunks))
+        row = self.read_pages(page)
         self.assertEqual((row["description"], row["scope"], row["reason"]), (text,) * 3)
 
         evidence = dict(statement="")
@@ -619,6 +622,34 @@ class WorkAction(DevelopmentWorkFixture):
         self.ctx = self.context()
         with self.assertRaisesRegex(Denied, "response exceeds byte limit"):
             self.call(**request)
+
+    def test_completion_rule_large_keys_roundtrip(self):
+        long_key = "a" * 8193
+        many_keys = [str(i) for i in range(4200)]
+        required = [long_key] + many_keys
+        toml_array = "[" + ", ".join(json.dumps(k) for k in required) + "]"
+        text = self.file.read_text()
+        text = text.replace('# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"')
+        text = text.replace("maximum_evidence_bytes = 8192", "maximum_evidence_bytes = 65536")
+        text = text.replace('required_keys = ["statement"]', f"required_keys = {toml_array}")
+        self.file.write_text(text)
+        self.install()
+        evidence = {key: "v" for key in required}
+        evidence[long_key] += "v" * (65536 - len(canonical(evidence)))
+        self.assertEqual(len(canonical(evidence)), 65536)
+        item = self.call(**CREATE)["item"]
+        self.call(action="doing", item=item, expected_rev=1)
+        request = dict(action="done", item=item, expected_rev=2, evidence=evidence)
+        role = self.config.roles["worker"]
+        tools = tool_definitions(role.capabilities, role=role, config=self.config)
+        schema = next(t["inputSchema"] for t in tools if t["name"] == "mizu_driver_work_action")
+        validate(dict(driver="work_action", request=request), schema)
+        self.assertEqual(self.call(**request)["status"], "done")
+        read = self.read_pages(self.call(action="read", item=item))
+        self.assertEqual(read["completion_rule"]["required_keys"], required)
+        self.assertEqual(read["completion_rule"]["maximum_evidence_bytes"], 65536)
+        schema = self.config.drivers["work_action"].tool.response_schema
+        validate(read, schema)
 
     def test_actions(self):
         seed = self.apply(**CREATE)

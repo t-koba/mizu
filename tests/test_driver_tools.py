@@ -570,6 +570,29 @@ type = "object"
         self.assertTrue(schema["properties"]["open"]["additionalProperties"])
         self.assertEqual(schema["properties"]["open"]["maxProperties"], 64)
 
+    def test_wide_schema_requires_separate_node_budget(self):
+        from mizu.kernel.drivers import parse_drivers, validate_request, validate_response
+
+        schema = {"type": "object", "properties": {"values": {
+            "type": "array", "maxItems": 5000, "items": {"type": "integer"}}}}
+
+        def driver(**options):
+            tool = dict(roles=["worker"], description="probe", request_schema=schema,
+                        response_schema=schema, **options)
+            return parse_drivers({"probe": dict(command=[sys.executable], tool=tool)}, {}, {"worker"})["probe"]
+
+        default, wider = driver(), driver(max_value_nodes=4097)
+        for check in (validate_request, validate_response):
+            value = {"values": [0] * 4093}  # Root, key and list count too.
+            check(default, value)
+            value["values"].append(0)
+            with self.assertRaisesRegex(Denied, "node bound"):
+                check(default, value)
+            check(wider, value)
+        for invalid in (True, 0, 65537):
+            with self.assertRaisesRegex(ConfigError, "max_value_nodes"):
+                driver(max_value_nodes=invalid)
+
     def test_pattern_schemas_rejected(self):
         base = self.file.read_text()
         text = base + f'''

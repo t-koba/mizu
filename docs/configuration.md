@@ -155,9 +155,14 @@ tool-name limit), a bounded model-visible `description`, and typed `request_sche
 `enum` values must exactly match the declared scalar type and `min*`/`max*`
 pairs must be internally consistent. Omitted `additionalProperties` is false;
 objects default to 64 properties, strings to 8192 characters, arrays to 1024
-items, and integers to signed 64-bit bounds. The top-level request object must
+items, and integers to signed 64-bit bounds. Explicit `maxProperties`,
+`maxLength` and `maxItems` may reach 16384, 65536 and 8192 respectively.
+The top-level request object must
 be closed. Request/response values are additionally bounded by an iterative
-shape check (maximum depth 32, 4096 nodes) before schema traversal. The role also needs the
+shape check before schema traversal (maximum depth 32, 4096 nodes by default).
+Set `max_value_nodes` in the tool table (integer 1–65536) to change that
+budget for each request and response. Every value and object key counts;
+this does not change schema defaults or `max_bytes`. The role also needs the
 strict `driver_tools` capability, which is never granted by default. Each
 granted role sees one `mizu_driver_<name>` tool sharing the
 static `driver_call` operation; the generic operation is never listed alone.

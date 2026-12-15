@@ -163,10 +163,15 @@ def validate(value, schema: dict, path: str = "arguments") -> None:
             raise Denied(f"Too few values in {path}")
         if len(value) > schema.get("maxItems", 100):
             raise Denied(f"Too many values in {path}")
-        if schema.get("uniqueItems") and any(v in value[:i] for i, v in enumerate(value)):
-            raise Denied(f"Duplicate values in {path}")
         for index, item in enumerate(value):
             validate(item, schema["items"], f"{path}[{index}]")
+        if schema.get("uniqueItems"):
+            if schema["items"]["type"] in ("string", "integer", "boolean"):
+                duplicate = len(set(value)) != len(value)
+            else:
+                duplicate = any(v in value[:i] for i, v in enumerate(value))
+            if duplicate:
+                raise Denied(f"Duplicate values in {path}")
     elif kind == "string":
         try:
             value.encode("utf-8")
