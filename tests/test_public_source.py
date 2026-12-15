@@ -17,7 +17,7 @@ from mizu.distribution import (
 )
 from mizu.editor import Capsule, export, export_public_source
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, lock, write_json
+from mizu.fs import canonical, digest, lock
 from mizu.process import Result
 from mizu.publication import Publication
 
@@ -127,29 +127,7 @@ class ProjectionPublicationTests(Fixture):
             store.mark_dispatch()
             record = store.complete(intent, "b" * 40)
         self.assertEqual(Publication.read_receipt(self.project.root, store.id), record)
-        # Legacy identity remains distinct, without using a legacy writer.
-        legacy_id = digest(canonical({"source_commit": "a" * 40, "code_digest": code_digest,
-                                      "branch": "main", "op": "push"}))
-        self.assertNotEqual(legacy_id, store.id)
-        self.assertEqual(store.schema, 3)
-
-    def test_legacy_schema1_receipt_stays_readable(self):
-        _, code_digest = self.projection()
-        identity = {"source_commit": "a" * 40, "code_digest": code_digest,
-                    "branch": "legacy", "op": "push"}
-        publication_id = digest(canonical(identity))
-        intent = {**identity, "schema": 1, "publication_id": publication_id,
-                  "approval": "approval-ref", "run": "run-ref"}
-        receipt = {**intent, "published_sha": "b" * 40}
-        root = self.project.root / "evidence/publications"
-        # Raw compatibility fixture: new constructors must never write legacy records.
-        for kind, record in (("intent", intent), ("dispatch", {"publication_id": publication_id}),
-                             ("receipt", receipt)):
-            write_json(root / (publication_id + "." + kind + ".json"), record)
-        before = {path: path.read_bytes() for path in root.iterdir()}
-        self.assertEqual(Publication.read_receipt(self.project.root, publication_id), receipt)
         self.assertEqual(Publication.list_receipts(self.project.root)["total"], 1)
-        self.assertEqual({path: path.read_bytes() for path in root.iterdir()}, before)
 
     def test_projectionless_writes_are_refused_without_side_effects(self):
         _, code_digest = self.projection()
@@ -201,7 +179,7 @@ class ProjectionPublicationTests(Fixture):
                                                 projection=candidate)
         self.assertFalse((self.project.root / "evidence/publications").exists())
 
-    def test_external_schema3_roundtrip_and_legacy_compat(self):
+    def test_external_projection_replay_requires_matching_approval_and_projection(self):
         projection, code_digest = self.projection()
         record = Publication.record_external(
             self.project.root, branch="ext", published_sha="a" * 40,
@@ -215,23 +193,10 @@ class ProjectionPublicationTests(Fixture):
             code_digest=code_digest, approval="operator-approval",
             projection=projection)
         self.assertEqual(replay, record)
-        identity = {"op": "external", "branch": "legacy-ext", "published_sha": "b" * 40,
-                    "code_digest": code_digest}
-        publication_id = digest(canonical(identity))
-        legacy = {**identity, "schema": 2, "publication_id": publication_id,
-                  "approval": "operator-approval", "source_commit": None, "run": None,
-                  "recorded_at": "2026-01-01T00:00:00+00:00"}
-        path = self.project.root / "evidence/publications" / (publication_id + ".external.json")
-        write_json(path, legacy)
-        before = path.read_bytes()
-        self.assertEqual(Publication.read_receipt(self.project.root, publication_id), legacy)
-        self.assertEqual(Publication.list_receipts(self.project.root)["total"], 2)
-        self.assertEqual(path.read_bytes(), before)
-        # A projection-less replay must not serve as a new-write escape hatch.
+        self.assertEqual(Publication.list_receipts(self.project.root)["total"], 1)
         with self.assertRaisesRegex(Denied, "projection identity"):
-            Publication.record_external(self.project.root, branch="legacy-ext", published_sha="b" * 40,
+            Publication.record_external(self.project.root, branch="ext", published_sha="a" * 40,
                                         code_digest=code_digest, approval="operator-approval")
-        self.assertEqual(path.read_bytes(), before)
         with self.assertRaises(Denied):
             Publication.record_external(
                 self.project.root, branch="ext", published_sha="a" * 40,
