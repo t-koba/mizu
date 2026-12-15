@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -314,6 +315,14 @@ def retired_store(project):
             shutil.rmtree(directory)
         retired.rename(directory)
         forget_ledger(project.root)
+
+
+HOLDER_ATTESTATION = "holder_attestation_v1"
+VERIFIED_SNAPSHOT = "verified_snapshot_v1"
+
+
+def completion_table():
+    return tomllib.loads((ROOT / "config/config.example.toml").read_text(encoding="utf-8"))["completion_evidence"]
 
 
 def bind_delivery(project, item_id, snapshot_id, *, expected_rev=1):

@@ -3,20 +3,23 @@ import dataclasses
 import json
 from unittest.mock import Mock, patch
 
+from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger
 from mizu import acceptance, storage
 from mizu_development import lifecycle, notices
-from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
-from mizu.config import CompletionEvidence
+from mizu_development.completion import MAX_EVIDENCE_BYTES
+from mizu.config import load
 from mizu.errors import Denied
-from mizu.fs import canonical
+from mizu.fs import canonical, lock
+from mizu.protocol import tool_definitions
 from mizu.project import Project
 from mizu.work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
 
 
 class CompletionContractTests(Fixture):
     def configure(self, **kwargs):
-        self.config = dataclasses.replace(self.config, completion_evidence=CompletionEvidence(**kwargs))
+        base = self.config.completion_evidence
+        self.config = dataclasses.replace(self.config, completion_evidence=dataclasses.replace(base, **kwargs))
         self.project = Project(self.config, self.project.name)
 
     def item(self):
@@ -298,3 +301,96 @@ class CompletionContractTests(Fixture):
         self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(done["completion_evidence"], args["evidence"])
         self.assertEqual(ctx.handle("work_items_read", {"id": doing["id"]})["history"][-1], done)
+
+    def reload(self, text):
+        self.file.write_text(text, encoding="utf-8")
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
+
+    def test_delivery_without_snapshot_checks_binding_not_verification(self):
+        self.reload(self.file.read_text().replace("require_snapshot = true", "require_snapshot = false", 1))
+        item = self.item()
+        with self.assertRaisesRegex(Denied, "prior exact snapshot"):
+            self.change(item, "done")
+        snapshots = self.project.snapshots
+        sid = snapshots.get()["id"]
+        bound = bind_delivery(self.project, item["id"], sid)
+        with self.assertRaisesRegex(Denied, "must be null"):
+            self.change(bound, "done", snapshot_id=sid)
+        with patch.object(snapshots, "binding", return_value={"id": sid, "code_digest": "a" * 64}), \
+                self.assertRaisesRegex(Denied, "Delivery does not match"):
+            self.change(bound, "done")
+        done = self.change(bound, "done")
+        self.assertEqual(done["delivery"], bound["delivery"])
+        self.assertIsNone(done["verification"])
+
+    def test_snapshot_without_delivery_requires_retained_published_and_passing(self):
+        self.reload(self.file.read_text().replace("require_delivery = true", "require_delivery = false", 1))
+        item = self.item()
+        snapshots = self.project.snapshots
+        with self.assertRaisesRegex(Denied, "requires a snapshot_id"):
+            self.change(item, "done")
+        with self.assertRaisesRegex(Denied, "passing digest-bound"):
+            self.change(item, "done", snapshot_id=snapshots.get()["id"])
+        captured = snapshots.capture_files(self.project.workspace)
+        snapshot = snapshots.create(captured, goal="Goal", state="State", run="run-1", outcome="done",
+            summary="Embedded proof", verification={"passed": True, "code_digest": captured["code_digest"]})
+        with self.assertRaisesRegex(Denied, "retained published"):
+            self.change(item, "done", snapshot_id=snapshot["id"])
+        snapshots.publish(snapshot)
+        with patch("mizu.work_items.lock", wraps=lock) as guard:
+            done = self.change(item, "done", snapshot_id=snapshot["id"])
+        self.assertEqual(guard.call_args_list[0].args[0].name, "publication.lock")
+        self.assertIsNone(done["delivery"])
+        self.assertEqual(done["verification"], snapshot["verification"])
+        self.assertEqual(self.project.work_items.get(item["id"]), done)
+
+    def test_noncoding_custom_policy_and_history_stable_after_config_change(self):
+        original = self.file.read_text()
+        text = original.replace(HOLDER_ATTESTATION, "review_notes_v1").replace(
+            'required_keys = ["statement"]', 'required_keys = ["summary", "review"]')
+        marker = "[completion_evidence.by_role]\n"
+        self.reload(text.replace(marker, marker + 'worker = "review_notes_v1"\nreviewer = "review_notes_v1"\n'))
+        role = self.config.roles["worker"]
+        tools = tool_definitions(role.capabilities, role=role, config=self.config)
+        manual = next(t["description"] for t in tools if t["operation"] == "work_items_transition")
+        self.assertIn("review_notes_v1", manual)
+        self.assertIn('"required_keys":["summary","review"]', manual)
+        self.assertNotIn(VERIFIED_SNAPSHOT, manual)
+        self.assertNotIn("reviewer", manual.split("Your done policy:")[-1])
+        # Ordinary needs the holder and both nonblank keys, no snapshot.
+        doing = self.change(self.item(), "doing")
+        with self.assertRaisesRegex(Denied, "review_notes_v1: evidence.review is required"):
+            self.change(doing, "done", evidence={"summary": "Checked"})
+        with self.assertRaisesRegex(Denied, "review_notes_v1: evidence.summary is required"):
+            self.change(doing, "done", evidence={"summary": "  ", "review": "ok"})
+        with self.assertRaisesRegex(Denied, "review_notes_v1: snapshot-related fields must be null"):
+            self.change(doing, "done", snapshot_id="a" * 64,
+                        evidence={"summary": "Checked", "review": "ok"})
+        with self.assertRaisesRegex(Denied, "review_notes_v1: ordinary completion requires the current holder"):
+            self.change(doing, "done", actor="reviewer",
+                        evidence={"summary": "Checked", "review": "ok"})
+        done = self.context().handle("work_items_transition", {
+            "id": doing["id"], "expected_rev": doing["rev"], "status": "done",
+            "evidence": {"summary": "Checked", "review": "ok"}})
+        self.assertEqual(done["completion_policy"], "review_notes_v1")
+        for key in ("snapshot_id", "verification", "delivered_tree", "verification_scope"):
+            self.assertIsNone(done[key])
+        # Dropped correction needs a reason but no holder check.
+        fresh = self.project.work_items.create(actor="reviewer", idempotency_key="completion-dropped",
+            title="Complete with recorded evidence")["record"]["work_item"]
+        dropped = self.change(fresh, "dropped", actor="reviewer", reason="Superseded")
+        with self.assertRaisesRegex(Denied, "review_notes_v1: dropped correction requires a nonempty reason"):
+            self.change(dropped, "done", evidence={"summary": "Fix", "review": "ok"})
+        corrected = self.change(dropped, "done", reason="Correct instead",
+                                evidence={"summary": "Fix", "review": "ok"})
+        self.assertEqual(corrected["completion_policy"], "review_notes_v1")
+        # Later deployment edits do not rewrite history: replay keeps both dones.
+        self.reload(original)
+        new = self.project.work_items.create(actor="worker", idempotency_key="after", title="New")["record"]["work_item"]
+        with self.assertRaisesRegex(Denied, "inline evidence is not accepted"):
+            self.change(new, "done", evidence=done["completion_evidence"])
+        forget_ledger(self.project.root)
+        self.assertEqual(self.project.work_items.get(done["id"]), done)
+        self.assertEqual(self.project.work_items.get(corrected["id"]), corrected)
+        self.project.work_items.audit()

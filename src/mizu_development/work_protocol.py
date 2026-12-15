@@ -1,4 +1,5 @@
 """Shipped work tool manuals, wire schemas and inherited grants."""
+from dataclasses import asdict
 import json
 from types import MappingProxyType
 
@@ -125,8 +126,8 @@ ITEM_TOOLS = {
                           "Requires work_items_reopen and membership in "
                           "completion_evidence.reopen_roles. Supply the exact expected_rev (at most "
                           "252, leaving room for reopen, claim, bind and close) and a nonblank "
-                          "reason. Re-read on a stale revision; there is no automatic retry. For "
-                          "snapshot-backed closure, bind delivery again before closing. This tool "
+                          "reason. Re-read on a stale revision; there is no automatic retry. "
+                          "Bind again if the new closure requires delivery. This tool "
                           "does not affect writer finish verification.",
                             obj({"id": {"type": "string", "minLength": 35, "maxLength": 35},
                                      "expected_rev": {"type": "integer", "minimum": 1},
@@ -147,23 +148,18 @@ ITEM_TOOLS = {
                               "inherit pins, or pass [] to release them; replacing pins "
                               "can be a same-status revision. Waits have separate pins. "
                               "Register a doing wait on doing-to-doing without losing delivery.\n\n"
-                              "With default verified_snapshot_v1, bind delivery "
-                              "with snapshot_id on doing-to-doing. "
-                              "This records the exact retained published "
-                              "snapshot in delivery, not the event snapshot_id. "
-                              "For done, omit inline evidence, pass that snapshot_id "
-                              "with passing digest-bound verification or "
-                              "exact retained acceptance. The live workspace need not match. "
-                              "Dropped-to-done correction requires a delivery binding and "
-                              "independently retained acceptance.\n\n"
-                              "With holder_attestation_v1, close as holder "
-                              "with inline evidence: a nonblank statement and finite JSON "
-                              "within completion_evidence.maximum_evidence_bytes. For "
-                              "dropped-to-done correction, give a nonempty reason and assume "
-                              "responsibility for the correction. Omit snapshot_id for "
-                              "attestation; inherited delivery is not proof. You do not "
-                              "select policy; closing an item does not satisfy writer "
-                              "finish verification.\n\n"
+                              "Done follows your role's ordinary rule, or dropped rule when "
+                              "correcting a drop. require_holder means close as current holder; "
+                              "require_reason needs nonblank text. Supply evidence only for "
+                              "nonempty required_keys: finite JSON object with nonblank text "
+                              "at every listed key, within the canonical byte budget.\n\n"
+                              "For require_delivery, first bind a retained published snapshot "
+                              "with snapshot_id on doing-to-doing. Supply snapshot_id on done "
+                              "only for require_snapshot: use the exact binding if both are "
+                              "required, otherwise a retained published snapshot. Verification "
+                              "must pass for that digest; require_retained needs independent "
+                              "retained acceptance even with embedded proof. Closing an item "
+                              "does not satisfy writer finish verification.\n\n"
                               "Blocking can omit wait, use a subscribed snapshot change "
                               f"({waits.TOOL_HELP}), or use a work-item, queue or CI wait below. "
                               "For a terminal or impossible wait, move to "
@@ -284,9 +280,24 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     return tuple(result)
 
 
-def definition(name, overrides=()):
-    for operation, manual, encoded in overrides:
-        if operation == name:
-            return manual, json.loads(encoded)
+def completion_manual(config, actor):
+    policy = config.for_actor(actor)
+    contract = config.policies.get(policy)
+    if contract is None:
+        return "Done disabled: no completion policy configured."
+    return "Your done policy: " + json.dumps({"id": policy, "maximum_evidence_bytes": config.maximum_evidence_bytes,
+                                             **asdict(contract)}, separators=(",", ":"))
+
+
+def definition(name, config=None, role=None):
     manual, encoded = TOOLS[name]
-    return manual, json.loads(encoded)
+    if config is not None:
+        for operation, help_text, spec in config.work_tools:
+            if operation == name:
+                manual, encoded = help_text, spec
+                break
+    schema = json.loads(encoded)
+    if (name == "work_items_transition" and config is not None and role is not None
+            and "done" in schema["properties"]["status"]["enum"]):
+        manual += "\n\n" + completion_manual(config.completion_evidence, role.name)
+    return manual, schema

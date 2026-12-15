@@ -342,10 +342,10 @@ class WorkItemTests(Fixture):
         completed = self.change("done", expected_rev=3, snapshot_id=older["id"])
         self.assertEqual(completed["delivered_tree"], older["code_digest"])
 
-    def test_done_refuses_a_closure_without_a_delivery_binding(self):
+    def test_standalone_store_has_no_implicit_completion_contract(self):
         store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         snapshot = self.snapshot("valid")
-        with self.assertRaises(Denied):
+        with self.assertRaisesRegex(Denied, "Unknown completion contract"):
             store.transition(self.item_id, expected_rev=1, status="done", actor="worker",
                              snapshot_id=snapshot["id"])
         self.assertEqual(self.ordinals(), [1])

@@ -666,10 +666,10 @@ GRANTED_MANUALS = {
 }
 
 
-def grant_aware_definition(name: str, capabilities, config=None) -> tuple[str, dict]:
+def grant_aware_definition(name: str, capabilities, config=None, role=None) -> tuple[str, dict]:
     """Describe an operation using only options the receiving grants permit."""
     if name in work_protocol.TOOLS:
-        description, schema = work_protocol.definition(name, config.work_tools if config is not None else ())
+        description, schema = work_protocol.definition(name, config, role)
     else:
         description, schema = DEFINITIONS[name]
     gate = GRANTED_MANUALS.get(name)
@@ -708,7 +708,7 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
             description, schema = finish_definition(role.finish_outcomes, review_verdict=can_review,
                                         config=config, role=role)
         else:
-            description, schema = grant_aware_definition(name, granted, config)
+            description, schema = grant_aware_definition(name, granted, config, role)
         if config is not None and (statement := config.tool_effects.get(name)):
             description += "\n\n" + statement
         tools.append({"name": "mizu_" + name, "operation": name,

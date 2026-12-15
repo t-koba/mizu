@@ -1300,16 +1300,13 @@ class WorkItems:
         supplied scope sets it from this revision on, an omitted one inherits
         the previous revision's scope. Actor is trusted
         caller attribution, not authorization. Done records the resolved
-        completion contract. The default validates an
-        exact pre-existing delivery revision, never the live workspace; configured
-        holder attestation instead records a bounded inline attachment. A doing
-        transition carrying snapshot_id records that delivery binding (event
-        snapshot_id stays null); done carrying snapshot_id must equal it.
-        Delivery binding and a published-wait baseline validate retained
-        membership under publication.lock
-        and the owning project's record lock. Completion
-        copies valid embedded proof or
-        pins an independently retained acceptance receipt by immutable ID.
+        deployment contract. Inline evidence, delivery and snapshot proof
+        are independent requirements. A doing-to-doing snapshot_id binds
+        delivery; done must match it when both delivery and proof are required.
+        Binding, snapshot-only proof and published waits validate retained
+        membership under publication.lock then the project record lock.
+        Completion copies valid embedded proof or pins an independently
+        retained acceptance receipt by immutable ID, never the live workspace.
         All validation precedes the exclusive atomic
         write. Stale CAS appends nothing but can replay CI delivery retirement;
         cancellation/process death releases the shared project lock. Manual

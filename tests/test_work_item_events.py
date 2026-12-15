@@ -3,10 +3,10 @@ import json
 from dataclasses import replace
 from unittest.mock import patch
 
-from support import Fixture, ScriptDriver
+from support import Fixture, HOLDER_ATTESTATION, ScriptDriver
 from test_work_notices import queues_for
 from mizu import queue_facts, work_notices
-from mizu.config import CompletionEvidence, load
+from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import write_json
 from mizu.project import Project
@@ -17,8 +17,9 @@ class TerminalNoticeQueueTests(Fixture):
     def setUp(self):
         super().setUp()
         creator = {"type": "string", "required": True, "values": ["reviewer"]}
+        base = self.config.completion_evidence
         self.config = replace(self.config, queues=queues_for(extra={"creator": creator}),
-                              completion_evidence=CompletionEvidence(default="holder_attestation_v1"))
+                              completion_evidence=replace(base, default=HOLDER_ATTESTATION))
         self.restart()
 
     def restart(self):

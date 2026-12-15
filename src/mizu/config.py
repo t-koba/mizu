@@ -13,7 +13,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mizu_development.completion import CompletionEvidence, MAX_EVIDENCE_BYTES, POLICIES
+from mizu_development.completion import (CompletionEvidence, CompletionPolicy, CompletionRule,
+                                         MAX_EVIDENCE_BYTES, valid_policy_id)
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
@@ -1542,25 +1543,58 @@ def editor_settings(raw: dict, queues=None) -> Editor:
     }, queue=queue)
 
 
+def _completion_rule(raw, where) -> CompletionRule:
+    fields = {field.name for field in dataclasses.fields(CompletionRule)}
+    keys(raw, fields, where)
+    if set(raw) != fields:
+        raise ConfigError(f"{where} must declare all completion requirements")
+    for flag in fields - {"required_keys"}:
+        if type(raw[flag]) is not bool:
+            raise ConfigError(f"{where}.{flag} must be a boolean")
+    required = raw["required_keys"]
+    if (not isinstance(required, list) or any(not isinstance(k, str) or not k.strip() for k in required)
+            or len(set(required)) != len(required)):
+        raise ConfigError(f"{where}.required_keys must list unique nonblank keys")
+    if raw["require_retained"] and not raw["require_snapshot"]:
+        raise ConfigError(f"{where}.require_retained requires require_snapshot")
+    return CompletionRule(**{**raw, "required_keys": tuple(required)})
+
+
 def completion_evidence_policy(raw, roles) -> CompletionEvidence:
-    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles"}, "completion_evidence")
-    values = {"default": CompletionEvidence.default,
-              "maximum_evidence_bytes": CompletionEvidence.maximum_evidence_bytes,
-              "by_role": {}, **raw}
-    overrides = values["by_role"]
+    keys(raw, {"default", "maximum_evidence_bytes", "by_role", "reopen_roles", "policies"},
+         "completion_evidence")
+    default = raw.get("default", "")
+    maximum = raw.get("maximum_evidence_bytes", CompletionEvidence.maximum_evidence_bytes)
+    overrides = raw.get("by_role", {})
+    raw_policies = raw.get("policies", {})
+    reopen_roles = raw.get("reopen_roles", [])
     if not isinstance(overrides, dict) or any(role not in roles for role in overrides):
         raise ConfigError("completion_evidence.by_role must map configured roles to policies")
-    for policy in (values["default"], *overrides.values()):
-        if not isinstance(policy, str) or policy not in POLICIES:
-            raise ConfigError("completion_evidence requires a supported versioned policy name")
-    number(values["maximum_evidence_bytes"], "completion_evidence.maximum_evidence_bytes",
+    if not isinstance(raw_policies, dict) or not raw_policies:
+        raise ConfigError("completion_evidence.policies must declare at least one policy")
+    policies: dict[str, CompletionPolicy] = {}
+    for policy_id, table in raw_policies.items():
+        where = f"completion_evidence.policies.{policy_id}"
+        if not valid_policy_id(policy_id):
+            raise ConfigError(f"{where} must be a valid policy identifier")
+        keys(table, {"ordinary", "dropped"}, where)
+        if set(table) != {"ordinary", "dropped"}:
+            raise ConfigError(f"{where} must declare ordinary and dropped rules")
+        ordinary = _completion_rule(table["ordinary"], f"{where}.ordinary")
+        dropped = _completion_rule(table["dropped"], f"{where}.dropped")
+        policies[policy_id] = CompletionPolicy(ordinary=ordinary, dropped=dropped)
+    for policy in (default, *overrides.values()):
+        if not isinstance(policy, str) or policy not in policies:
+            raise ConfigError("completion_evidence requires a declared policy identifier")
+    number(maximum, "completion_evidence.maximum_evidence_bytes",
            1, MAX_EVIDENCE_BYTES)
-    reopen_roles = values.pop("reopen_roles", [])
     if (not isinstance(reopen_roles, list)
             or any(not isinstance(role, str) or role not in roles for role in reopen_roles)
             or len(set(reopen_roles)) != len(reopen_roles)):
         raise ConfigError("completion_evidence.reopen_roles must list unique configured roles")
-    return CompletionEvidence(**values, reopen_roles=tuple(reopen_roles))
+    return CompletionEvidence(default=default, maximum_evidence_bytes=maximum,
+                              by_role=dict(overrides), reopen_roles=tuple(reopen_roles),
+                              policies=policies)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2354,7 +2388,8 @@ def load(file: Path) -> Config:
                   scheduler_evidence=scheduler_evidence_policy(data.get("scheduler_evidence", {})),
                   services=service_settings(data.get("services", {})),
                   editor=editor_settings(data.get("editor", {}), queues),
-                  completion_evidence=completion_evidence_policy(data.get("completion_evidence", {}), roles),
+                  completion_evidence=(completion_evidence_policy(data["completion_evidence"], roles)
+                                       if "completion_evidence" in data else CompletionEvidence()),
                   work_tools=work_protocol.contracts(data, queues),
                   tool_effects=tool_effects,
                   input_files=input_files)

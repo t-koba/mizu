@@ -57,12 +57,18 @@ def _check_open_holder(previous, actor):
 
 def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, evidence):
     """Plan the publication guard before locking; build only against locked history."""
-    policy, binding_request = completion.select(
-        store.completion_evidence, actor, status, snapshot_id, evidence)
-    publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
+    config = store.completion_evidence
+    policy = config.for_actor(actor)
+    contract = config.policies.get(policy) if status == "done" else None
+    if status == "done" and contract is None:
+        raise Denied("Unknown completion contract")
+    if status != "done" and evidence is not None:
+        raise Denied(f"{policy}: inline evidence is accepted only for done")
+    binding_request = status == "doing" and snapshot_id is not None
+    publication = (binding_request or status in ("blocked", "doing") and waits.needs_publication_lock(wait)
+                   or contract is not None and snapshot_id is not None and contract.needs_publication_lock())
 
     def build(current):
-        completion.check_holder(current, status, actor, policy, reason)
         _check_open_holder(current, actor)
         holder = manual_holder(current, status, actor)
         registered = None
@@ -72,7 +78,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
             registered = waits.register(store, wait, item_id=item_id, actor=actor, holder=holder, status=status)
         record = successor(current, status, actor, holder, reason)
         record["wait"] = registered
-        completion.attach(store, current, record, policy, snapshot_id, evidence, binding_request)
+        completion.attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request)
         if scope is not None:
             record["scope"] = scope
         if smoke_refs is not None:
@@ -89,7 +95,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
             raise Denied("Retirement cannot change scope, evidence, references or waits")
         return req
 
-    return build, binding_request or publication_wait, request_retirement
+    return build, publication, request_retirement
 
 
 def _valid_reason(reason):

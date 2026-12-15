@@ -844,8 +844,8 @@ validates the whole store before exposing a project, and storage audit counts
 `acceptance_receipts` and refuses corrupt/unsafe/dangling proof. Receipts are
 retained audit evidence, not reclaimable job cache.
 
-**Item completion:** retained acceptance alone is not delivery. WorkItems now
-requires an earlier explicit delivery revision bound to an exact retained
+**Item completion:** retained acceptance alone is not delivery. The example
+[completion policy](configuration.md#work-item-completion-evidence) requires an earlier explicit delivery revision bound to an exact retained
 published snapshot (ADR-050). Ordinary done may use embedded
 proof or this late projection; it pins the exact immutable receipt ID and
 acceptance-scope digest for replay independent of current configuration/index.

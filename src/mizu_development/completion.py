@@ -1,4 +1,10 @@
-"""Delivery bindings and completion contracts for development work history."""
+"""Delivery bindings and deployment-declared completion contracts.
+
+Live `done` requirements come only from deployment configuration
+(`[completion_evidence.policies.<id>.ordinary/dropped]`). History keeps
+format bounds and exact proof checks; replay never consults live policy.
+No live decision branches on a deployment identifier.
+"""
 import dataclasses
 import math
 import re
@@ -6,24 +12,47 @@ import re
 from mizu.errors import Denied
 from mizu.fs import DIGEST, canonical, digest
 
-VERIFIED_SNAPSHOT = "verified_snapshot_v1"
-HOLDER_ATTESTATION = "holder_attestation_v1"
-POLICIES = (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION)
 # Durable format ceilings, not deployment budgets. Replay never consults config.
 MAX_EVIDENCE_BYTES = 65536
 MAX_EVIDENCE_DEPTH = 32
 MAX_POLICY_CHARS = 64
 POLICY_ID = re.compile(r"[a-z0-9][a-z0-9_.-]*")
-
 PROOF_FIELDS = ("snapshot_id", "verification", "delivered_tree", "verification_scope")
+
+
+def valid_policy_id(value):
+    return isinstance(value, str) and len(value) <= MAX_POLICY_CHARS and POLICY_ID.fullmatch(value) is not None
+
+
+@dataclasses.dataclass(frozen=True)
+class CompletionRule:
+    """One case of a deployment policy: ordinary or dropped correction."""
+
+    require_holder: bool
+    require_reason: bool
+    required_keys: tuple[str, ...]
+    require_delivery: bool
+    require_snapshot: bool
+    require_retained: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class CompletionPolicy:
+    ordinary: CompletionRule
+    dropped: CompletionRule
+
+    def needs_publication_lock(self):
+        # Previous status is known only after locking the record.
+        return any(r.require_snapshot and not r.require_delivery for r in (self.ordinary, self.dropped))
 
 
 @dataclasses.dataclass(frozen=True)
 class CompletionEvidence:
-    default: str = VERIFIED_SNAPSHOT
+    default: str = ""
     maximum_evidence_bytes: int = 8192
     by_role: dict[str, str] = dataclasses.field(default_factory=dict)
     reopen_roles: tuple[str, ...] = ()
+    policies: dict[str, CompletionPolicy] = dataclasses.field(default_factory=dict)
 
     def for_actor(self, actor: str) -> str:
         return self.by_role.get(actor, self.default)
@@ -59,11 +88,17 @@ def _check_object(evidence, maximum_bytes, label):
         raise Denied(f"{label} exceeds maximum_evidence_bytes")
 
 
-def validate_attestation(evidence, maximum_bytes):
-    _check_object(evidence, maximum_bytes, f"{HOLDER_ATTESTATION}: evidence")
-    statement = evidence.get("statement")
-    if not isinstance(statement, str) or not statement.strip():
-        raise Denied(f"{HOLDER_ATTESTATION}: evidence.statement is required")
+def validate_inline(evidence, required_keys, maximum_bytes, policy_id):
+    """Check deployment-declared inline keys; empty means inline is refused."""
+    if not required_keys:
+        if evidence is not None:
+            raise Denied(f"{policy_id}: inline evidence is not accepted")
+        return
+    _check_object(evidence, maximum_bytes, f"{policy_id}: evidence")
+    for key in required_keys:
+        value = evidence.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise Denied(f"{policy_id}: evidence.{key} is required")
 
 
 def validate_pair(record):
@@ -75,7 +110,7 @@ def validate_pair(record):
     if "completion_policy" not in record or "completion_evidence" not in record:
         raise Denied("Done requires completion_policy and completion_evidence")
     policy = record["completion_policy"]
-    if not isinstance(policy, str) or len(policy) > MAX_POLICY_CHARS or not POLICY_ID.fullmatch(policy):
+    if not valid_policy_id(policy):
         raise Denied("Invalid completion_policy identifier")
     if record["completion_evidence"] is not None:
         _check_object(record["completion_evidence"], MAX_EVIDENCE_BYTES, "completion_evidence")
@@ -85,75 +120,73 @@ def snapshot_completion(record):
     return record["status"] == "done" and record.get("snapshot_id") is not None
 
 
-def select(config, actor, status, snapshot_id, evidence):
-    """Apply current actor settings only to fresh requests."""
-    policy = config.for_actor(actor)
-    if evidence is not None and status != "done":
-        raise Denied(f"{policy}: inline evidence is accepted only for done")
-    if status == "done":
-        if policy not in POLICIES:
-            raise Denied("Unknown completion contract")
-        if policy == VERIFIED_SNAPSHOT and evidence is not None:
-            raise Denied(f"{policy}: inline evidence is not accepted")
-        if policy == HOLDER_ATTESTATION:
-            validate_attestation(evidence, config.maximum_evidence_bytes)
-            if snapshot_id is not None:
-                raise Denied(f"{policy}: snapshot-related fields must be null")
-    return policy, status == "doing" and snapshot_id is not None
-
-
-def check_holder(previous, status, actor, policy, reason):
-    if status != "done" or policy != HOLDER_ATTESTATION:
-        return
-    if previous["status"] == "dropped":
-        if not isinstance(reason, str) or not reason.strip():
-            raise Denied(f"{policy}: dropped correction requires a nonempty reason")
-    elif actor != previous["holder"]:
-        raise Denied(f"{policy}: ordinary completion requires the current holder")
-
-
-def attach(store, current, record, policy, snapshot_id, evidence, binding_request):
-    """Construct evidence under the caller's record and publication guards."""
-    status = record["status"]
-    if status == "done" and policy == VERIFIED_SNAPSHOT:
-        delivery = current.get("delivery")
-        if not delivery or snapshot_id != delivery["snapshot_id"]:
-            raise Denied(f"{policy}: Completion requires a prior exact snapshot delivery binding")
-        snapshot = store.snapshots.get(snapshot_id)
-        if snapshot["id"] != snapshot_id or snapshot["code_digest"] != delivery["code_digest"]:
-            raise Denied("Delivery does not match its immutable snapshot")
-        verification = snapshot.get("verification")
-        if (current["status"] == "dropped" or not isinstance(verification, dict)
-                or verification.get("source") == "retained_acceptance"
-                or verification.get("passed") is not True
+def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
+    if snapshot_id is None:
+        raise Denied(f"{policy}: Completion requires a snapshot_id")
+    snapshot = store.snapshots.get(snapshot_id)
+    if snapshot["id"] != snapshot_id:
+        raise Denied("Completion does not match its immutable snapshot")
+    if rule.require_delivery:
+        _check_delivery(store, delivery, snapshot["code_digest"])
+    elif snapshot_id not in store.snapshots._history_ids():
+        raise Denied("Completion snapshot must be retained published history")
+    verification = snapshot.get("verification")
+    if (rule.require_retained or not isinstance(verification, dict)
+            or verification.get("source") == "retained_acceptance"
+            or verification.get("passed") is not True
+            or verification.get("code_digest") != snapshot["code_digest"]):
+        diagnostic = None
+        if store.effective_verification is not None:
+            # Explicit proof-only callbacks remain authoritative for
+            # standalone callers and existing project integrations.
+            verification = store.effective_verification(snapshot)
+        elif store.effective_verification_projection is not None:
+            verification, diagnostic = store.effective_verification_projection(snapshot)
+        else:
+            verification = None
+        if (not isinstance(verification, dict) or verification.get("passed") is not True
                 or verification.get("code_digest") != snapshot["code_digest"]):
-            diagnostic = None
-            if store.effective_verification is not None:
-                # Explicit proof-only callbacks remain authoritative for
-                # standalone callers and existing project integrations.
-                verification = store.effective_verification(snapshot)
-            elif store.effective_verification_projection is not None:
-                verification, diagnostic = store.effective_verification_projection(snapshot)
-            else:
-                verification = None
-            if (not isinstance(verification, dict) or verification.get("passed") is not True
-                    or verification.get("code_digest") != delivery["code_digest"]):
-                message = f"{policy}: Completion snapshot must have passing digest-bound verification"
-                # Emit only fixed reason tokens, never receipt contents,
-                # paths, or arbitrary diagnostic text from a callback.
-                if isinstance(diagnostic, dict):
-                    cause = diagnostic.get("reason")
-                    if cause in ("nonempty_cache_input", "cache_input_unbound",
-                                  "cache_input_unclassified", "cache_owned"):
-                        message += f": {cause}"
-                        if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
-                            message += " (allow_nonempty_cache=false)"
-                raise Denied(message)
-            if current["status"] == "dropped" and verification.get("source") != "retained_acceptance":
-                raise Denied(f"{policy}: Dropped correction requires independently retained acceptance")
-            record["verification_scope"] = _retained_scope(store, verification, delivery["code_digest"], snapshot_id)
-        record.update(snapshot_id=snapshot_id, verification=verification,
-                      delivered_tree=delivery["code_digest"])
+            message = f"{policy}: Completion snapshot must have passing digest-bound verification"
+            # Emit only fixed reason tokens, never receipt contents,
+            # paths, or arbitrary diagnostic text from a callback.
+            if isinstance(diagnostic, dict):
+                cause = diagnostic.get("reason")
+                if cause in ("nonempty_cache_input", "cache_input_unbound",
+                              "cache_input_unclassified", "cache_owned"):
+                    message += f": {cause}"
+                    if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
+                        message += " (allow_nonempty_cache=false)"
+            raise Denied(message)
+        if rule.require_retained and verification.get("source") != "retained_acceptance":
+            raise Denied(f"{policy}: Completion requires independently retained acceptance")
+        record["verification_scope"] = _retained_scope(store, verification, snapshot["code_digest"], snapshot_id)
+    record.update(snapshot_id=snapshot_id, verification=verification,
+                  delivered_tree=snapshot["code_digest"])
+
+
+def attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request):
+    """Construct evidence under the caller's record and publication guards."""
+    if record["status"] == "done":
+        if current["status"] == "dropped":
+            case, rule = "dropped correction", contract.dropped
+        else:
+            case, rule = "ordinary completion", contract.ordinary
+        if rule.require_holder and record["actor"] != current["holder"]:
+            raise Denied(f"{policy}: {case} requires the current holder")
+        reason = record["reason"]
+        if rule.require_reason and (not isinstance(reason, str) or not reason.strip()):
+            raise Denied(f"{policy}: {case} requires a nonempty reason")
+        validate_inline(evidence, rule.required_keys, store.completion_evidence.maximum_evidence_bytes, policy)
+        # Locked strict replay checks each binding against its immutable
+        # manifest at introduction and forbids changes except rebind/reopen.
+        delivery = current.get("delivery")
+        if rule.require_delivery and (not delivery or rule.require_snapshot and snapshot_id != delivery["snapshot_id"]):
+            raise Denied(f"{policy}: Completion requires a prior exact snapshot delivery binding")
+        if rule.require_snapshot:
+            _snapshot_proof(store, record, policy, rule, snapshot_id, delivery)
+        elif snapshot_id is not None:
+            raise Denied(f"{policy}: snapshot-related fields must be null")
+        record.update(completion_policy=policy, completion_evidence=evidence)
     elif binding_request:
         if current["status"] != "doing":
             raise Denied("Delivery binding requires doing-to-doing")
@@ -164,9 +197,6 @@ def attach(store, current, record, policy, snapshot_id, evidence, binding_reques
                               "binding_rev": record["rev"]}
     elif snapshot_id is not None:
         raise Denied("Only completed work items carry snapshot evidence")
-    if status == "done":
-        record["completion_policy"] = policy
-        record["completion_evidence"] = evidence
 
 
 def validate_delivery(store, previous, record, *, verify_snapshots: bool = True):

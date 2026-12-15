@@ -9,7 +9,8 @@ from unittest.mock import patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mizu.config import CompletionEvidence
+from support import completion_table, HOLDER_ATTESTATION
+from mizu.config import completion_evidence_policy
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
@@ -18,6 +19,10 @@ from mizu.message_acks import Source
 from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
 from mizu import work_notices as notices
 from mizu_development import notices as policy
+
+
+def _attestation():
+    return completion_evidence_policy(dict(completion_table(), default=HOLDER_ATTESTATION), {})
 
 
 def message_for(store, queue, item):
@@ -93,7 +98,7 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
     def test_drop_to_done_removes_superseded(self):
-        evidence = CompletionEvidence(default="holder_attestation_v1")
+        evidence = _attestation()
         store = self.make_store(queues_for(), evidence=evidence)
         qs = QueueStore(store.root, store.queues)
         seed = store.create(idempotency_key="k1", title="T", actor="worker")["record"]["work_item"]
@@ -174,7 +179,7 @@ class NoticeTests(unittest.TestCase):
     def test_supersession_never_removes_a_caller_id_collision(self):
         other = parse_queues({"other": {"write": ["role:worker"], "read": ["host"], "remove": ["host"]}})
         for queue, author in (("other", "role:worker"), ("nq", "host")):
-            store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL}, CompletionEvidence(default="holder_attestation_v1"))
+            store = self.make_store({HISTORY_QUEUE: _HISTORY_DECL}, _attestation())
             seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
             dropped = store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
             store.queues = {**queues_for(), **other}
@@ -220,7 +225,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_ack_cleanup_survives_interruption_and_preserves_unrelated_refs(self):
         other = parse_queues({"other": {"write": ["host"], "read": ["host"]}})
-        store = self.make_store({**queues_for(), **other}, CompletionEvidence(default="holder_attestation_v1"))
+        store = self.make_store({**queues_for(), **other}, _attestation())
         key = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]["id"]
         store.transition(key, expected_rev=1, status="dropped", actor="worker", reason="bye")
         qs = QueueStore(store.root, store.queues)
@@ -255,7 +260,7 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
     def test_finish_loses_race_to_withdrawal(self):
-        store = self.make_store(queues_for(), CompletionEvidence(default="holder_attestation_v1"))
+        store = self.make_store(queues_for(), _attestation())
         key = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]["id"]
         store.transition(key, expected_rev=1, status="dropped", actor="worker", reason="bye")
         qs = QueueStore(store.root, store.queues)

@@ -529,8 +529,7 @@ CAS writes nothing and must be re-read, not blindly retried. Writes and index
 builds recover interrupted queue appends through the queue intent; no temporary
 file is promoted and no alias is recovered. Unknown queue gaps and unsafe
 links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id` with normal revision CAS; it accepts any scope in force, and a scope change needs no separate reason. The binding event stores
-`snapshot_id` as null and persists the delivery object; `snapshot_id` is refused
-for other statuses.
+`snapshot_id` as null and persists the delivery object; `snapshot_id` is otherwise accepted only for a required done proof.
 It validates the exact immutable manifest and retained published membership
 under the snapshot store's `locks/publication.lock`
 then `records.lock`, holding both through append. Published waits pin the current
@@ -546,7 +545,7 @@ binding), and `verification_scope` (null except for retained acceptance).
 A delivery holds exactly `snapshot_id`, `code_digest` and `binding_rev`. Every subsequent revision inherits it, unless an explicit later doing-to-doing revision binds a new snapshot. A scope change keeps the old binding as history; scope never gates binding or completion. The schema cannot disappear; removing a binding's fields
 cannot turn that same-status event into a legacy no-op. Unmarked transitions are refused.
 
-Under the default `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
+Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
 and revalidates its immutable manifest. It does not capture or compare the live
 workspace, nor require that an already-bound snapshot remain in the moving
 history index. `delivered_tree` is the bound snapshot code digest. Ordinary
@@ -572,8 +571,10 @@ Cancellation/process death releases kernel locks; stale CAS writes nothing and
 requires a fresh read, never an automatic retry.
 
 Work-item completion is a versioned policy, separate from the writer
-`mizu_finish(outcome="done")` verification gate. Root `completion_evidence`
-selects `verified_snapshot_v1` by default, with overrides resolved only by the
+`mizu_finish(outcome="done")` verification gate. Without [completion declarations](configuration.md#work-item-completion-evidence),
+native `done` is disabled. Delivery alone checks the immutable binding; snapshot
+proof alone checks published membership under the same locks as binding.
+The example selects `verified_snapshot_v1`, with overrides resolved only by the
 runtime-authenticated closing actor's role. The caller cannot select a policy.
 The opt-in `holder_attestation_v1` instead requires a bounded inline `evidence`
 object with a nonblank string `statement`; other finite JSON fields are kept

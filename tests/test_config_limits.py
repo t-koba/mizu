@@ -7,14 +7,14 @@ from pathlib import Path
 import re
 import unittest
 
-from support import Fixture
+from support import Fixture, completion_table
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
                          MAX_QUEUE_OBSERVATIONS,
                          MAX_PROJECT_GOAL_BYTES, MAX_CHECK_INPUT_BOUND, TOML_INTEGER_MAX,
                          MAX_STORAGE_RUN_ENTRIES,
                          Limits, ROOT_KEYS, _LIMIT_RANGES, load, outcome_effects,
                          role_progress_outcomes)
-from mizu.errors import ConfigError
+from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu import fs, platform
 
@@ -570,37 +570,43 @@ class SmokeRetentionScanConfigTests(Fixture):
                 self.file.write_text(base)
 
 
-
-
-
 class CompletionEvidenceConfigTests(Fixture):
-    def test_omission_and_role_override(self):
-        from mizu_development.completion import VERIFIED_SNAPSHOT, HOLDER_ATTESTATION
+    def test_absent_table_disables_done_but_empty_table_is_invalid(self):
         base = re.sub(r'(?ms)^\[completion_evidence\].*?(?=^\[(?!completion_evidence\.)|\Z)', '', self.file.read_text())
         self.file.write_text(base)
-        policy = load(self.file).completion_evidence
-        self.assertEqual((policy.default, policy.maximum_evidence_bytes, policy.by_role),
-                         (VERIFIED_SNAPSHOT, 8192, {}))
-        self.file.write_text(base + '\n[completion_evidence]\nmaximum_evidence_bytes = 65536\n'
-                             '[completion_evidence.by_role]\nworker = "holder_attestation_v1"\n')
-        policy = load(self.file).completion_evidence
-        self.assertEqual(policy.for_actor('worker'), HOLDER_ATTESTATION)
-        self.assertEqual(policy.for_actor('reviewer'), VERIFIED_SNAPSHOT)
+        items = Project(load(self.file), self.project.name).work_items
+        item = items.create(actor="worker", idempotency_key="new", title="Test")["record"]["work_item"]
+        with self.assertRaisesRegex(Denied, "Unknown completion contract"):
+            items.transition(item["id"], expected_rev=1, actor="worker", status="done")
+        self.file.write_text(base + '\n[completion_evidence]\n')
+        with self.assertRaises(ConfigError):
+            load(self.file)
 
-    def test_unknown_policy_keys_roles_and_invalid_budgets_fail_at_load(self):
-        base = re.sub(r'(?ms)^\[completion_evidence\].*?(?=^\[(?!completion_evidence\.)|\Z)', '', self.file.read_text())
-        for fields in ('default = "unknown_v1"', 'default = 1', 'typo = true',
-                       'maximum_evidence_bytes = 0', 'maximum_evidence_bytes = 65537',
-                       'maximum_evidence_bytes = true', 'maximum_evidence_bytes = 1.5',
-                       'by_role = []', '[completion_evidence.by_role]\nmissing_role = "holder_attestation_v1"',
-                       '[completion_evidence.by_role]\nworker = "unknown_v1"',
-                       '[completion_evidence.by_role]\nworker = false'):
-            with self.subTest(fields=fields):
-                self.file.write_text(base + '\n[completion_evidence]\n' + fields + '\n')
-                with self.assertRaises(ConfigError):
-                    load(self.file)
-        self.file.write_text(base + '\n[completion_evidence]\nmaximum_evidence_bytes = 1\n')
-        self.assertEqual(load(self.file).completion_evidence.maximum_evidence_bytes, 1)
+    def test_invalid_declarations(self):
+        from mizu.config import completion_evidence_policy
+        base = completion_table()
+        policy = base["policies"][base["default"]]
+
+        def parse(**changes):
+            return completion_evidence_policy({**base, **changes}, self.config.roles)
+
+        for bad in (dict(default="unknown"), dict(default=1), dict(typo=True), dict(by_role=[]),
+                    dict(by_role={"missing": base["default"]}), dict(by_role={"worker": "unknown"}),
+                    dict(by_role={"worker": False}), dict(policies={}), dict(policies={"bad id": policy}),
+                    dict(policies={base["default"]: {"ordinary": policy["ordinary"]}})):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                parse(**bad)
+        for budget in (0, 65537, True, 1.5):
+            with self.subTest(budget=budget), self.assertRaises(ConfigError):
+                parse(maximum_evidence_bytes=budget)
+        for budget in (1, 65536):
+            self.assertEqual(parse(maximum_evidence_bytes=budget).maximum_evidence_bytes, budget)
+        for bad in (1, {}, dict(require_holder=1), dict(typo=False), dict(required_keys=[" "]),
+                    dict(required_keys=["x", "x"]), dict(required_keys=[1]), dict(required_keys="x"),
+                    dict(require_retained=True, require_snapshot=False)):
+            rule = {**policy["ordinary"], **bad} if bad and isinstance(bad, dict) else bad
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                parse(policies={base["default"]: dict(policy, ordinary=rule)})
 
 
 if __name__ == "__main__":

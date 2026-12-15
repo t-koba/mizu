@@ -267,12 +267,51 @@ body = {type = "string", max = 16384, required = true}
 # [selectors]
 
 # Work-item done contract, independent of the writer finish(done) verification gate.
+# Live `done` requirements are deployment-declared per policy ID. Each policy
+# names ordinary and dropped-correction requirements for holder, reason,
+# inline required keys (nonblank text in finite JSON), prior exact delivery,
+# attached passing snapshot and retained acceptance. Empty required_keys
+# refuses inline evidence; require_snapshot=false refuses snapshot fields.
+# require_retained needs require_snapshot. Snapshot alone checks retained
+# published history; with require_delivery it must match the binding exactly.
+# Unknown IDs fail closed; replay never consults this table.
 [completion_evidence]
 reopen_roles = [] # Audited completion reopening is disabled unless explicitly allowed and granted.
 default = "verified_snapshot_v1"
 maximum_evidence_bytes = 8192  # Canonical JSON bytes, 1..65536; replay uses the format ceiling.
 [completion_evidence.by_role]
 # reporter = "holder_attestation_v1"  # Only configured role names; opt-in responsibility.
+# Strict development defaults: snapshot-bound closure by default, holder
+# attestation as an explicit per-role opt-in. Preserve these tables when
+# copying this template; removing them fails closed with no implicit grant.
+[completion_evidence.policies.verified_snapshot_v1.ordinary]
+require_holder = false
+require_reason = false
+required_keys = []
+require_delivery = true
+require_snapshot = true
+require_retained = false
+[completion_evidence.policies.verified_snapshot_v1.dropped]
+require_holder = false
+require_reason = false
+required_keys = []
+require_delivery = true
+require_snapshot = true
+require_retained = true
+[completion_evidence.policies.holder_attestation_v1.ordinary]
+require_holder = true
+require_reason = false
+required_keys = ["statement"]
+require_delivery = false
+require_snapshot = false
+require_retained = false
+[completion_evidence.policies.holder_attestation_v1.dropped]
+require_holder = false
+require_reason = true
+required_keys = ["statement"]
+require_delivery = false
+require_snapshot = false
+require_retained = false
 
 # Optional regenerable workspace caches only. Empty roots disable cleanup.
 # Relative literal directory roots must be untracked and snapshot-excluded;

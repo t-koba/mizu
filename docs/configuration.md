@@ -410,37 +410,59 @@ instruction.
 
 ## Work-item completion evidence
 
-Work-item `done` uses the authenticated closing actor's role to resolve this
-root policy, not the item's origin or a caller-supplied policy:
+Work-item `done` uses the authenticated closing actor's role to resolve a
+deployment-declared policy ID, not the item's origin or a caller-supplied policy.
+Without `[completion_evidence]` the deployment loads but native `done` is
+unavailable. An explicit table must declare `default` and at least one
+policy. To migrate an existing table, copy the policy declarations from
+[the deployment example](../config/config.example.toml) for every referenced
+ID. The example selects `verified_snapshot_v1` (delivery plus snapshot,
+retained acceptance on correction); `holder_attestation_v1` is an opt-in
+for inline statements. These names have no built-in meaning for native work.
+The separate example queue writer has its own fixed proof formats.
 
 ```toml
 [completion_evidence]
-reopen_roles = []
-default = "verified_snapshot_v1"
+default = "review"
 maximum_evidence_bytes = 8192
+reopen_roles = []
 [completion_evidence.by_role]
-# reporter = "holder_attestation_v1"
+# worker = "another_declared_id"
+[completion_evidence.policies.review.ordinary]
+require_holder = true
+require_reason = false
+required_keys = ["summary", "review"]
+require_delivery = false
+require_snapshot = false
+require_retained = false
+[completion_evidence.policies.review.dropped]
+require_holder = false
+require_reason = true
+required_keys = ["summary", "review"]
+require_delivery = false
+require_snapshot = false
+require_retained = false
 ```
 
-Omission keeps the strict `verified_snapshot_v1` default. Only those two
-versioned names and configured role names are accepted. Unknown keys, names,
-roles, noninteger budgets, and budgets outside 1–65536 fail at configuration
-load; there is no schema fallback. `by_role` overrides `default` only for that
-closing role. This policy grants no tool capability.
+`by_role` optionally maps configured roles to declared IDs instead of the
+default. The transition tool shows only the receiving role's effective
+rules and budget (default 8192, integer 1–65536); policy grants no tool.
+Both rule tables and all six fields are required. Unknown fields, roles,
+IDs and malformed values fail at load. For an ordinary closure or a
+`dropped` → `done` correction, the selected rule combines:
 
-- `verified_snapshot_v1` requires the existing exact doing-to-doing published
-  snapshot delivery binding and passing digest-bound embedded verification
-  or retained acceptance. Dropped-to-done correction requires independently
-  retained acceptance even if embedded verification passes. A non-null inline
-  `evidence` is refused rather than ignored.
-- `holder_attestation_v1` requires an inline `evidence` JSON object on
-  `mizu_work_items_transition(status="done")`, with a nonblank string
-  `statement`. Other fields are preserved without interpretation. Ordinary
-  completion must be by the current holder. A dropped-to-done correction must
-  supply a nonempty reason; the correcting actor assumes responsibility.
-  No snapshot is required or synthesized: `snapshot_id`, `verification`,
-  `delivered_tree`, and `verification_scope` stay null. Any inherited `delivery`
-  remains historical attribution, not completion proof.
+- `require_holder` and `require_reason`: require the current holder and
+  nonblank reason respectively. Dropped items have no holder.
+- `required_keys`: unique nonblank strings. Supply `evidence` with nonblank
+  text for each key; other fields are preserved. Empty list forbids inline evidence.
+- `require_delivery`: require a prior doing-to-doing binding and validate its
+  immutable manifest. This alone needs no verification or `snapshot_id` on done.
+- `require_snapshot`: supply `snapshot_id` with passing digest-bound embedded
+  verification or retained acceptance. With delivery required, use that exact
+  binding even after history eviction. Otherwise no prior delivery is needed:
+  the snapshot must be retained published history at append. Omit `snapshot_id`
+  when false. `require_retained` requires `require_snapshot` and insists on
+  independently retained acceptance even when embedded verification passes.
 
 The attachment must be finite JSON with string object keys, at most 32 nested
 levels below its root and within `maximum_evidence_bytes` canonical UTF-8 JSON
@@ -455,7 +477,7 @@ Native `done` records require both `completion_policy` and `completion_evidence`
 Replay checks the policy ID (`[a-z0-9][a-z0-9_.-]{0,63}`) and finite JSON
 object or null (65536 canonical bytes, depth 32), not the recorded or current
 contract. Attached proofs must match immutable snapshots and any retained
-receipt, regardless of label. Use the declaration above when lifting the ID;
+receipt, regardless of label. Preserve the recorded ID;
 rewrite implicit history externally [before installation](operations.md#work-history-queue-current-only).
 
 This changes **work-item completion only**, not the separate writer

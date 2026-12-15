@@ -2,10 +2,10 @@
 import dataclasses
 
 from mizu_development import lifecycle, open_pages
+from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
 from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
 from mizu import object_waits, storage
-from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
-from mizu.config import CompletionEvidence, completion_evidence_policy, CAPABILITIES
+from mizu.config import completion_evidence_policy, CAPABILITIES
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest
 from mizu.project import Project
@@ -24,8 +24,9 @@ class CompletionReopenTests(Fixture):
         caps = tuple(c for c in roles['worker'].capabilities if c != 'work_items_reopen')
         roles['worker'] = dataclasses.replace(roles['worker'],
             capabilities=caps + (('work_items_reopen',) if capability else ()))
+        base = self.config.completion_evidence
         self.config = dataclasses.replace(self.config, roles=roles,
-            completion_evidence=CompletionEvidence(default=policy, reopen_roles=allowed))
+            completion_evidence=dataclasses.replace(base, default=policy, reopen_roles=tuple(allowed)))
         self.project = Project(self.config, self.project.name)
         self.store = self.project.work_items
 
@@ -84,18 +85,20 @@ class CompletionReopenTests(Fixture):
         name = "1reviewer"
         roles = dict(self.config.roles)
         roles[name] = dataclasses.replace(roles["worker"], name=name)
-        policy = completion_evidence_policy({"reopen_roles": [name]}, roles)
+        raw = completion_table()
+        raw["reopen_roles"] = [name]
+        policy = completion_evidence_policy(raw, roles)
         self.assertEqual(policy.reopen_roles, (name,))
 
     def test_config_and_schema_fail_closed(self):
         roles = self.config.roles
-        self.assertEqual(completion_evidence_policy({'reopen_roles': ['worker']}, roles).reopen_roles,
+        base = completion_table()
+        raw = dict(base, reopen_roles=['worker'])
+        self.assertEqual(completion_evidence_policy(raw, roles).reopen_roles,
                          ('worker',))
-        for raw in ({'unexpected': []}, {'reopen_roles': 'worker'}, {'reopen_roles': {}},
-                    {'reopen_roles': ['missing']}, {'reopen_roles': [False]},
-                    {'reopen_roles': ['worker', 'worker']}):
-            with self.subTest(raw=raw), self.assertRaises(ConfigError):
-                completion_evidence_policy(raw, roles)
+        for bad in ('worker', {}, ['missing'], [False], ['worker', 'worker']):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                completion_evidence_policy(dict(base, reopen_roles=bad), roles)
         schema = DEFINITIONS['work_items_reopen'][1]
         args = {'id': 'wi_' + 'a' * 32, 'expected_rev': 1, 'reason': 'Challenge'}
         validate(args, schema)
