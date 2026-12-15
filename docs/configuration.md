@@ -3458,20 +3458,18 @@ for ledger and risk handling.
 
 Under `evidence/ci-requests/`, `<request_id>.dispatch.json` stores
 `request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`,
-`dispatched_at`, `covered` (`[]` for none), and `batch_id` for grouped
-requests. If a grouped member was sent under a different key, its marker
-and outcome must also carry `provider_request_id` (exact singleton or batch
-key) when the publication ID is unchanged.
-
-For a publication rekeyed after dispatch, offline evidence instead supplies
-`provider_publication_id` (distinct lowercase 64-hex dispatch publication
-ID) and `provider_request_id` identically on marker and outcome. Grouped
-members additionally require `batch_workflows` (complete sorted workflow
-set under the request bounds, including this member). That set must yield
+`dispatched_at`, `covered` (`[]` for none), `provider_publication_id`
+(the lowercase 64-hex publication ID at dispatch) and `provider_request_id`
+(the exact provider key). Only grouped members carry `batch_id` and
+`batch_workflows`; both are required for every member. The complete sorted
+workflow set must include this member, satisfy the request bounds and yield
 `batch_id` under the current receipt. With the dispatch publication ID and
-unchanged SHA and attempt, the sent key must recompute as the singleton
-key or, for groups only, the batch or member key for that same set. These
-fields are not role inputs and are forbidden on fresh reservations.
+unchanged SHA and attempt, the provider key must recompute as the singleton
+key or, for groups only, the batch or member key for that same set.
+
+These fields are not role inputs. Fresh and recovered reservations require
+the current publication ID and the exact ledger request ID (singleton or
+member) as provider IDs. Stored evidence has no implicit provider IDs.
 Reconciliation sends the dispatch publication ID and original key, splitting
 shared batch keys into separate queries and refusing ambiguous same-workflow
 correlations. Tool results and ledger references use current durable IDs.

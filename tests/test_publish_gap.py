@@ -3,7 +3,7 @@ import dataclasses
 import json
 from unittest.mock import patch
 
-from support import Fixture
+from support import ci_binding, Fixture
 from test_ci_requests import adapter_settings, runs
 from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
@@ -92,7 +92,7 @@ class PublishGapTests(Fixture):
         pub, sha = head["publication_id"], head["published_sha"]
         identity = request_id(pub, sha, ["other"])
         CiRequests(self.project.root).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": pub, "sha": sha, "workflows": ["other"],
+            **ci_binding(identity, pub), "sha": sha, "workflows": ["other"],
             "dispatched_at": "2026-01-02T00:00:00+00:00", "attempt": 1, "covered": []})
         for builder in (prompt_for, prompt_delta_for):
             for cap in ("vcs_publish", "vcs_request"):

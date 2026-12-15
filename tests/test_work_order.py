@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from support import Fixture, ROOT, without_blocked_age
+from support import ci_binding, Fixture, ROOT, without_blocked_age
 from mizu import work_order as plan
 from mizu_development import open_pages, work_review
 from mizu.errors import Denied
@@ -873,7 +873,7 @@ class CiRequestStateDisplayTests(Fixture):
         # A new validated request changes the visible fact and therefore the generation.
         identity = request_id(receipt["publication_id"], sha, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(
-            identity, {"request_id": identity, "publication_id": receipt["publication_id"],
+            identity, {**ci_binding(identity, receipt["publication_id"]),
                        "sha": sha, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         ctx_after = self.context("worker")
         opening_after = work_review.capture_opening(ctx_after)

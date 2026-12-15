@@ -112,10 +112,11 @@ class ContextVcsRequestToolsMixin:
                     requests.require_all_prior_not_dispatched(
                         publication, sha, workflow, attempt, rows=rows)
                 marker = {"request_id": identity, "publication_id": publication, "sha": sha,
+                          "provider_request_id": identity, "provider_publication_id": publication,
                           "workflows": [workflow], "dispatched_at": dispatched_at, "attempt": attempt,
                           "covered": covered_records}
                 if len(calls) > 1:
-                    marker["batch_id"] = batch
+                    marker.update(batch_id=batch, batch_workflows=sorted(workflows))
                 template[identity] = marker
             return template
 

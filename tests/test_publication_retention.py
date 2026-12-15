@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import mizu.fs
 
-from support import Fixture, bind_delivery, set_project_target
+from support import ci_binding, Fixture, bind_delivery, set_project_target
 from mizu_development import waits
 from mizu.cli import execute, parser
 from mizu import acceptance, ci_requests, ci_waits, publication_retention
@@ -433,7 +433,7 @@ class CollectionTests(RetentionFixture):
         publication_id = pinned["publication_id"]
         identity = request_id(publication_id, pinned["published_sha"], ["ci"])
         CiRequests(self.root).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": publication_id,
+            **ci_binding(identity, publication_id),
             "sha": pinned["published_sha"], "workflows": ["ci"],
             "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         grown = [(identity, "2026-03-01")]
@@ -454,7 +454,7 @@ class CollectionTests(RetentionFixture):
         pinned = self.record(1)
         identity = request_id(pinned["publication_id"], pinned["published_sha"], ["ci"])
         CiRequests(self.root).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": pinned["publication_id"],
+            **ci_binding(identity, pinned["publication_id"]),
             "sha": pinned["published_sha"], "workflows": ["ci"],
             "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         for number in (2, 3):
@@ -730,7 +730,7 @@ class CollectionTests(RetentionFixture):
         pinned = self.record(1)
         identity = request_id(pinned["publication_id"], f"{1:040x}", ["ci"])
         CiRequests(self.root).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": pinned["publication_id"],
+            **ci_binding(identity, pinned["publication_id"]),
             "sha": f"{1:040x}", "workflows": ["ci"],
             "dispatched_at": "2026-03-01T00:00:00+00:00", "attempt": 1, "covered": []})
         other = self.record(2)
@@ -889,7 +889,7 @@ class FailureTests(RetentionFixture):
         identity = request_id(target, "a" * 40, ["ci"])
         with self.assertRaisesRegex(Denied, "Missing CI request seek proof"):
             store.mark_dispatch(identity, {
-                "request_id": identity, "publication_id": target, "sha": "a" * 40,
+                **ci_binding(identity, target), "sha": "a" * 40,
                 "workflows": ["ci"], "dispatched_at": "2026-03-01T00:00:00+00:00",
                 "attempt": 1, "covered": []})
         rows, incomplete = store._rows(strict=True)

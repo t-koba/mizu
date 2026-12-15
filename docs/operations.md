@@ -557,29 +557,27 @@ for sorted workflow names `W`; attempt `N > 1` uses
 actual workflow set and `K` for `[workflow]` at the **same** attempt.
 
 * Use the current receipt for `P`. A standalone action uses `K` as filename
-  stem and `request_id` on marker and outcome, with no `batch_id` and,
-  unless rekeyed as below, no `provider_request_id`.
+  stem and `request_id` on marker and outcome, without batch fields.
 * Each grouped member uses `M = H({"batch":B,"singleton":K})` as filename
-  stem and `request_id` on both records, `workflows: [workflow]` and
-  `batch_id: B`. Preserve the **actual key sent to the provider** on both:
-  unless rekeyed, set `provider_request_id` to `K` or `B` if sent under that
-  key, and omit it for `M`. Verify against dispatch evidence, not filenames. Never merge
-  separate actions at the same attempt or overwrite a standalone action.
-* When the publication ID changes after dispatch, record the **original**
-  dispatch digest as `provider_publication_id` and the exact sent key as
-  `provider_request_id` on each marker and its outcome, including standalone
-  actions. For groups also record `batch_workflows: W` on every member and
-  outcome (complete sorted set, not just unresolved names). Recompute the
-  sent key using that original digest instead of `P`: standalone `K`, grouped
-  `K`, `B` or `M`. Keep the original provenance across further rekeys. Stop
-  on disagreement, ambiguous correlations or records exceeding the bounds.
+  stem and `request_id` on both records, `workflows: [workflow]`,
+  `batch_id: B` and `batch_workflows: W` (complete sorted set, not just
+  unresolved names). Never merge separate actions at the same attempt or
+  overwrite a standalone action.
+* Rewrite **every** existing marker and outcome, even for unchanged receipts,
+  with the original dispatch digest as `provider_publication_id` and the
+  exact sent key as `provider_request_id`. Verify against dispatch evidence,
+  not filenames. Recompute the sent key using that original digest instead
+  of `P`: standalone `K`, grouped `K`, `B` or `M`. Keep the original
+  provenance across further rekeys. Stop on missing evidence, disagreement,
+  ambiguous correlations or records exceeding the bounds.
 * Preserve exact publication, SHA, attempt, timestamps, full wait coverage,
   spend risk and provider run IDs. Write a terminal record only for a proven
   run or positive no-dispatch result for that member. Keep unresolved members
   as markers only. Elapsed time and missing results cannot establish no spend.
 * Preserve any verified pre-call `seek/<P>.reserve.json` and its written
   prefix together, with the complete marker set bound to the same batch and
-  no provider overrides. Never fabricate or delete a pending reservation.
+  explicit provider IDs equal to `P` and the ledger `request_id` (`K` or
+  `M`) on each marker. Never fabricate or delete a pending reservation.
 * Leave only singleton dispatch and terminal files beside `seek/`. Rebuild
   `seek/<P>.json` for each retained receipt with `version: 2`, `publication_id`,
   `entries` and `entries_digest: H(entries)`. Include every marker and any

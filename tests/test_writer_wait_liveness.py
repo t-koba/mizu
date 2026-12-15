@@ -4,7 +4,7 @@ import datetime as dt
 import json
 from unittest.mock import patch
 
-from support import external_wait, Fixture, ScriptDriver, corrupt_history_record
+from support import ci_binding, external_wait, Fixture, ScriptDriver, corrupt_history_record
 from test_ci_waits import CiWaitFixture, SHA
 from mizu.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
@@ -262,7 +262,7 @@ class WriterCiWaitTests(CiWaitFixture):
     def dispatch(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": self.receipt["publication_id"],
+            **ci_binding(identity, self.receipt["publication_id"]),
             "sha": SHA, "workflows": ["ci"], "dispatched_at": now(),
             "attempt": 1, "covered": []})
         return identity
@@ -275,12 +275,12 @@ class WriterCiWaitTests(CiWaitFixture):
         self.block()
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         store = CiRequests(self.project.root, self.config.ci_requests)
-        marker = {"request_id": identity, "publication_id": self.receipt["publication_id"],
+        marker = {**ci_binding(identity, self.receipt["publication_id"]),
                   "sha": SHA, "workflows": ["ci"], "dispatched_at": now(), "attempt": 1,
                   "covered": []}
         store.mark_dispatch(identity, marker)
         store.record_outcome(identity, {
-            "request_id": identity, "publication_id": self.receipt["publication_id"],
+            **ci_binding(identity, self.receipt["publication_id"]),
             "sha": SHA, "workflows": ["ci"], "runs": [], "requested_at": now(),
             "attempt": 1, "covered": [], "outcome": "not_dispatched", "reason_code": "provider_rejected"})
         self.assertIs(_writer_wait_liveness(

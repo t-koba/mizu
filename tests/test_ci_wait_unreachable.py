@@ -15,7 +15,7 @@ from mizu.project import Project
 from mizu.protocol import DEFINITIONS
 from mizu_development.waits import ci_wait_identity
 from mizu_development import open_pages
-from support import index_items
+from support import ci_binding, index_items
 from test_ci_waits import CiWaitFixture, SHA
 
 OTHER = "c" * 40
@@ -100,7 +100,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         vcs.inject_refs(self.project.root, {"published": OTHER, "other-published": SHA})
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
         CiRequests(self.project.root).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": self.receipt["publication_id"],
+            **ci_binding(identity, self.receipt["publication_id"]),
             "sha": SHA, "workflows": ["ci"], "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
         write_json(self.project.root / POLL_STATE_FILE,
                    {"failures": {"published": [{"sha": SHA, "check": "unit"}]}, "successes": {}})

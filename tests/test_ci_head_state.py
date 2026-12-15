@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from support import Fixture
+from support import ci_binding, Fixture
 from mizu import head_state_observation, prompt_sections, queue_facts
 from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
@@ -56,7 +56,7 @@ class CiHeadStateTests(Fixture):
     def request(self, sha, receipt, *, dispatched_at="2026-10-20T00:00:00+00:00"):
         identity = request_id(receipt["publication_id"], sha, ["ci"])
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, {
-            "request_id": identity, "publication_id": receipt["publication_id"],
+            **ci_binding(identity, receipt["publication_id"]),
             "sha": sha, "workflows": ["ci"], "dispatched_at": dispatched_at,
             "attempt": 1, "covered": []})
         return identity

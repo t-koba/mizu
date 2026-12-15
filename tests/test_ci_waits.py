@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import Fixture, ScriptDriver, without_blocked_age, forget_ledger
+from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger
 from mizu import acceptance, ci_requests, ci_waits, delivery_settlement, held_fact_events, vcs
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied, LimitExceeded
@@ -3156,7 +3156,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         publication = self.receipt["publication_id"]
         identity = ci_requests.request_id(publication, SHA, [workflow])
         stamp = "2024-01-01T00:00:00+00:00"
-        marker = {"request_id": identity, "publication_id": publication, "sha": SHA,
+        marker = {**ci_binding(identity, publication), "sha": SHA,
                   "workflows": [workflow], "dispatched_at": stamp,
                   "attempt": 1, "covered": []}
         ledger.mark_dispatch(identity, marker)
@@ -3272,7 +3272,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def _dispatch_marker(self, publication_id, sha, workflows=("unit",), attempt=1):
         from mizu.ci_requests import CiRequests, request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
-        marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
+        marker = {**ci_binding(identity, publication_id), "sha": sha,
                   "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
                   "attempt": attempt, "covered": []}
         CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, marker)
@@ -3457,7 +3457,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
     def _marker_for(self, publication_id, sha, workflows=("unit",), attempt=1):
         from mizu.ci_requests import request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
-        marker = {"request_id": identity, "publication_id": publication_id, "sha": sha,
+        marker = {**ci_binding(identity, publication_id), "sha": sha,
                   "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
                   "attempt": attempt, "covered": []}
         return identity, marker
@@ -3509,7 +3509,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         store.mark_dispatch(first, m1)
         store.mark_dispatch(second, m2)
         store.record_outcome(second, {
-            "request_id": second, "publication_id": pub, "sha": sha,
+            **ci_binding(second, pub), "sha": sha,
             "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 2, "covered": [],
             "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
@@ -3530,7 +3530,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         store.mark_dispatch(first, m1)
         store.mark_dispatch(second, m2)
         store.record_outcome(first, {
-            "request_id": first, "publication_id": pub, "sha": sha,
+            **ci_binding(first, pub), "sha": sha,
             "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
             "attempt": 1, "covered": [],
             "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],

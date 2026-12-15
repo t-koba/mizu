@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import Fixture
+from support import ci_binding, Fixture
 from mizu import vcs
 
 DRIVER = (Path(__file__).resolve().parents[1] / "examples" / "development"
@@ -302,10 +302,10 @@ class CostReadTests(Fixture):
         batch = request_id(pub, SHA, list(workflows))
         for workflow in workflows:
             identity = member_id(request_id(pub, SHA, [workflow]), batch)
-            base = {"request_id": identity, "publication_id": pub, "sha": SHA, "workflows": [workflow],
+            base = {**ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
                     "attempt": 1, "covered": []}
             if len(workflows) > 1:
-                base["batch_id"] = batch
+                base.update(batch_id=batch, batch_workflows=sorted(workflows))
             self.store.mark_dispatch(identity, {**base, "dispatched_at": "2026-07-21T08:59:00+09:00"})
             if resolved:
                 self.store.record_outcome(identity, {**base, "requested_at": "2026-07-21T00:05:00Z",

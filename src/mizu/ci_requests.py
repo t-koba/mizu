@@ -270,7 +270,9 @@ class CiRequests:
             identity = marker.get("request_id")
             if len(canonical(marker)) > RECORD_BYTES:
                 raise LimitExceeded(f"CI dispatch record exceeds {RECORD_BYTES} bytes")
-            if "provider_request_id" in marker or _unresolved_summary(marker, identity) is None:
+            if (_unresolved_summary(marker, identity) is None
+                    or marker["provider_publication_id"] != marker["publication_id"]
+                    or marker["provider_request_id"] != identity):
                 raise Denied("Invalid CI dispatch marker")
             binding = marker["publication_id"], marker["sha"], marker["attempt"]
             if not names:
@@ -613,11 +615,11 @@ class CiRequests:
             if row is None or row["publication_id"] != publication or row["date"] != date:
                 raise Denied("Invalid indexed CI dispatch marker; cannot verify preceding attempts")
             row["owner"] = marker.get("batch_id", identity)
-            origin = marker.get("provider_publication_id", publication)
+            origin = marker["provider_publication_id"]
             if origins.setdefault(row["owner"], origin) != origin:
                 raise Denied("Ambiguous CI provider publication")
             row["provider_publication"] = origin
-            row["provider"] = marker.get("provider_request_id", identity)
+            row["provider"] = marker["provider_request_id"]
             rows[identity] = row
         return rows
 
@@ -1053,13 +1055,8 @@ _CORRELATION = {"batch_id", "provider_request_id", "provider_publication_id", "b
 
 def _valid_provider(record, singleton, batch):
     """Bind the sent key to the same action, even across a receipt rekey."""
-    if "provider_publication_id" not in record:
-        return ("batch_workflows" not in record
-                and ("provider_request_id" not in record
-                     or (batch != singleton and record["provider_request_id"] in (singleton, batch))))
-    original = record["provider_publication_id"]
-    if (not isinstance(original, str) or not _HEX64.fullmatch(original)
-            or original == record["publication_id"]):
+    original = record.get("provider_publication_id")
+    if not isinstance(original, str) or not _HEX64.fullmatch(original):
         return False
     sha, attempt = record["sha"], record["attempt"]
     workflow, = record["workflows"]
