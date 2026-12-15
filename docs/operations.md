@@ -542,14 +542,63 @@ actual workflow set and `K` for `[workflow]` at the **same** attempt.
   clear a block. If identities, bindings, reservations or outcomes conflict
   or cannot be verified, keep the project stopped and resolve externally.
 
-### Queue reader state (current-only)
+### Queue state before installation
 
-Under `queues/<queue>/`, the old `cursors/<principal>.json` (`{"seq": N}`
-meant consumed through `N`) and `woken/` hints are obsolete. Only
-[per-message delivery facts](kernel.md#delivery) record delivery. On first
-access, including intent recovery, the store refuses either directory even
-if empty, or the former conversion marker `queues/delivery-migration.json`
-(`{"at": <instant>}`). It converts nothing.
+**Rewrite externally before installing.** Stop all writers, back up configuration
+and project data together and inventory every project's `queues/` offline.
+Use the originating release to complete outstanding operations where possible.
+Neither installer nor doctor checks conversion progress. The daemon does not
+search retired paths, convert records or schedule migration passes. A successful
+start does not establish that the store is current.
+
+Paths below are relative to `queues/`; `q` denotes a declared queue and sequence
+and operation filenames use 20 decimal digits. Preserve queue names, grants,
+sequence positions, reserved identities, references, delays and delivery evidence.
+
+* Reader state: replace `q/cursors/<principal>.json` (`{seq}` consumed through
+  that position) with proven `q/delivery/<seq>/<principal>.json` facts
+  `{unit, at}`. `q/woken/` hints and `delivery-migration.json` (`{at}`) are not
+  delivery evidence. Retire those paths after reconciliation. Derived `q/skip/`
+  files formerly held `{runs, gates}`; rebuild from facts or omit them. Current
+  files include `until` (last gate deadline or null), plus `ack` for ack runs.
+* Identity: reconcile frozen `ids-legacy/` and `ids/` entries (`{queue, seq}`
+  or pointers with `legacy_at`) against bodies, removals and operation history.
+  Replace them with [current pointers](kernel.md#queue-identity) under `ids/`;
+  `operation` is the original append or replacement number, not the message
+  sequence. Resolve `refs/<id>/to.json` triples `{id, queue, seq}` to include
+  the authenticated `author`. Retire `identity-migration.json` (`{at, done}`
+  with optional `scan`) only after checking all identities and dependencies.
+* Journal: `q/operations/<op>.json` requires `{operation, kind, queue, seq, id,
+  author, at, fingerprint, caller}`; versionless replacements also need
+  `version: 1`, `predecessor_id` and `predecessor_seq`. Preserve exact
+  [request fingerprints and retry semantics](kernel.md#operation-retention),
+  and reconcile `q/operation.json` (`{head, floor, at}`, optional `compact_from`).
+  Resolve unfinished `intent.json` records lacking operation facts or carrying
+  conversion flags. Current append intents are `{message, id_generated, operation}`;
+  removals are `{kind: "remove", message, removed, woken, operation}`. Here
+  `operation` is the complete fact. Never discard a pending intent.
+* Removals: `q/removed/<seq>.json` needs `{by, at, id}`, not just `{by, at}`.
+  A binding with only `author`, `body_digest`, `refs_digest` needs the original
+  `deliver_at` (null only for immediate delivery). Preserve intentionally
+  unbound removals. Reconcile bindings with the journal and any pending intent.
+* Retention: replace `q/retain.json` records lacking `revision` or carrying
+  `legacy_scanned`/`legacy_next` with `{seq, scanned, revision}` and optional
+  `sweep`/`compact_from`. Prove each gap above the prefix by a removal or exact
+  prune marker; a scan boundary alone is insufficient. Reconcile `retire/`
+  and short `{id, queue, seq, id_generated}` intents into `retire-next.d/` or
+  `retire.d/` with required `refs` and `pruned`, plus `replaces` when applicable.
+  Distinguish queue data from conversion files where `retire` or `ids-legacy`
+  is itself a queue name; never remove a whole directory based on its name.
+* Scoped queries: convert `q/query-index.sqlite3` versions 1/2 offline to
+  `user_version=3`. Preserve ordinary `keys` (including tombstones) and
+  `coverage`, reconstruct `witness` counts grouped by field and non-null value,
+  and create matching `live_keys`, `live_coverage`, `live_witness` tables and
+  candidate indexes. Live coverage can start empty for bounded backfill. Do not
+  drop an ordinary index: removed bodies cannot supply lost keys.
+
+Validate the rewritten copy against the backup before switching. If any fact
+cannot be established, keep the project stopped and resolve it externally;
+never guess missing bindings, releases, operation numbers or delivery credits.
 
 ### Work-history queue (current-only)
 
@@ -1411,24 +1460,9 @@ installer changes the agent runtime mode. Promotion switches code only; it
 leaves project data, budgets and side effects unchanged. Services stay stopped
 until you start and arm them explicitly.
 
-`mizu doctor` and the installer (staging, including `--stage-only`, and
-promotion) include an advisory `queue_identity_migration` object. Its
-`projects` map is keyed by project name, not path. Each entry has `status`
-(`pending`, `complete`, `not_started`, `not_applicable` or `unavailable`) and
-nullable `progress`. Pending progress gives `legacy_ids_remaining` and
-`next_sequence_by_queue`; `phase: "not_started"` means the migration has yet
-to record a cursor. The report itself is `available` with an empty map if
-there are no projects, `not_configured` if the installer has no configuration,
-or `unavailable` if it cannot read the configuration for a preview or
-inspect the project inventory.
-
-The report uses local project directories and configured queue names. It
-skips hidden, invalidly named and linked project roots. For each project it
-checks metadata and reads at most one migration record (512-byte record limit),
-not queue messages. It does not retry reads, advance migration, or affect
-doctor success or promotion checks. Use `--stage-only` to inspect progress
-without switching `current`, even on a first install. The running daemon, not
-the installer, owns migration, so progress can change between reports.
+[Prepare queue state before installation](#queue-state-before-installation).
+Use `--stage-only` to preview a staged release without switching `current`,
+even on a first install.
 
 If you want a checkpoint before upgrading, take one yourself with the
 [backup and restore](#バックアップと復元)

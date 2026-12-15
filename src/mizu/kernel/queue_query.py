@@ -64,7 +64,7 @@ from typing import Iterator, Mapping
 from ..errors import Busy, Denied
 from ..fs import atomic_write, canonical, digest, loads_finite, now, safe_read
 from . import query as engine
-from .queues import (MAX_MESSAGE_BYTES, MAX_REFS, QueueField, QueueStore,
+from .queues import (MAX_MESSAGE_BYTES, QueueField, QueueStore,
                      _AuthorKeys, _QueryKeys, _Retention, _instant, allows)
 
 #: Fixed work bounds; only the result limit can be lowered by the caller.
@@ -102,16 +102,6 @@ def _state(store: QueueStore, path: str):
     except ValueError:
         pass
     raise Denied("Corrupt queue query state")
-
-
-def _sequence(store: QueueStore, queue: str, file: str) -> int:
-    state = _state(store, store._relative(queue, file))
-    if state is None:
-        return 0
-    if (not isinstance(state, dict) or set(state) != {"seq"}
-            or type(state["seq"]) is not int or not 0 <= state["seq"] <= engine.INTEGER_LIMIT):
-        raise Denied("Corrupt queue sequence boundary")
-    return state["seq"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -272,13 +262,9 @@ class _SequenceSource:
                 raise Denied("Queue live index points to a missing message")
             fact = _removal_fact(self.store, self.queue, seq)
             if fact is not None:
-                if fact.get("id") is None:
-                    raise Denied("Legacy removal fact is missing its id")
                 row.update(id=fact["id"], removed_by=fact["by"],
                            removed_at=_instant(fact["at"], "removal time"))
-            elif (self.store._pruned(self.queue, seq)
-                  or (self.retention.legacy_next is not None
-                      and self.retention.legacy_next <= seq <= self.retention.legacy_scanned)):
+            elif self.store._pruned(self.queue, seq):
                 # Pruned positions consume a candidate, but never match.
                 row.update(pruned=True)
             else:
@@ -320,13 +306,9 @@ class _SequenceSource:
         if not self.store._present(self.store._body_path(self.queue, seq)):
             fact = _removal_fact(self.store, self.queue, seq)
             if fact is not None:
-                if fact.get("id") is None:
-                    raise Denied("Legacy removal fact is missing its id")
                 row.update(id=fact["id"], removed=True, removed_by=fact["by"],
                            removed_at=_instant(fact["at"], "removal time"))
-            elif (self.store._pruned(self.queue, seq)
-                  or (self.retention.legacy_next is not None
-                      and self.retention.legacy_next <= seq <= self.retention.legacy_scanned)):
+            elif self.store._pruned(self.queue, seq):
                 row["pruned"] = True
             else:
                 raise Denied(f"Unexplained queue sequence gap at {seq}")
@@ -468,54 +450,21 @@ class _ReferencesSource:
             raise
         except Exception as exc:
             raise Denied("Corrupt reference index") from exc
-        if not isinstance(entries, list) or len(entries) > MAX_REFS:
-            raise Denied("Corrupt reference index")
-
         rows = []
         seen_ids: dict[str, tuple[str, int]] = {}
         seen_slots: dict[tuple[str, int], str] = {}
         for entry in entries:
-            if not isinstance(entry, Mapping):
-                raise Denied("Corrupt reference pointer")
-            queue = entry.get("queue")
-            if not isinstance(queue, str) or queue not in self.store.queues:
-                raise Denied("Corrupt reference pointer")
+            queue = entry["queue"]
             declaration = self.store._decl(queue)
             if not allows(declaration.read, self.actor):
                 continue
-            if set(entry) not in ({"id", "queue", "seq"},
-                                  {"id", "queue", "seq", "author"}):
-                raise Denied("Corrupt reference pointer")
-            message_id, seq = entry.get("id"), entry.get("seq")
-            author = entry.get("author")
-            if (not isinstance(message_id, str) or _HEX32.fullmatch(message_id) is None
-                    or type(seq) is not int or not 1 <= seq <= engine.INTEGER_LIMIT):
-                raise Denied("Corrupt reference pointer")
-            if author is not None:
-                try:
-                    author = self.store._actor(author)
-                except Denied as exc:
-                    raise Denied("Corrupt reference pointer") from exc
+            message_id, seq, author = entry["id"], entry["seq"], entry["author"]
             slot = (queue, seq)
             if message_id in seen_ids or slot in seen_slots:
                 if seen_ids.get(message_id) == slot and seen_slots.get(slot) == message_id:
                     raise Denied("Duplicate reference pointer")
                 raise Denied("Conflicting reference pointer")
             seen_ids[message_id], seen_slots[slot] = slot, message_id
-            if author is None:
-                try:
-                    message = self.store._message(queue, seq)
-                except Denied:
-                    raise
-                except Exception as exc:
-                    raise Denied("Corrupt reference target") from exc
-                if (message is None or message.get("id") != message_id
-                        or message.get("queue") != queue or message.get("seq") != seq):
-                    raise Denied("Corrupt reference pointer")
-                try:
-                    author = self.store._actor(message.get("author"))
-                except Denied as exc:
-                    raise Denied("Corrupt reference pointer") from exc
             row = {"to_id": target, "from_id": message_id, "from_queue": queue,
                    "from_seq": seq, "author": author}
             if engine.lookup_predicate_matches(predicate, row):
@@ -914,15 +863,13 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
     # expired facts do not stay query-visible; it records no delivery or wake.
     query_now = _instant(now(), "now")
     with store._locked(no_recovery=True):
-        head = _sequence(store, queue, "head.json")
+        head = store._stored_head(queue)
         unpublished = store.root / store._relative(queue, "messages", f"{head + 1:020d}.json")
         if unpublished.exists() or unpublished.is_symlink():
             raise Denied("Queue contains a message beyond its published head")
         if not inspect_retained:
             try:
-                migration_done, remaining = store._maintain_operations(declaration, query_now)
-                if not migration_done:
-                    raise Busy("Queue identity migration is still discovering dependencies")
+                remaining = store._maintain_operations(declaration, query_now)
                 if declaration.retain_last is not None:
                     store._retain_last(queue, declaration, remaining)
                 else:

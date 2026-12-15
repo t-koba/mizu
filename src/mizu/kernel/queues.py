@@ -7,8 +7,8 @@ Layout under the project root:
   queues/<queue>/prompt_notice/<seq:020d>/<principal>.json  retrieval notice for a handed prompt-budget stub
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
   queues/<queue>/skip/ack.<principal>.json derived acknowledged runs bound to destination revision
-  queues/<queue>/retain.json               prefix, scan, sweep and revision, with bounded
-                                           legacy migration or marker compaction progress
+  queues/<queue>/retain.json               prefix, scan, sweep, revision and marker
+                                           compaction progress
   queues/<queue>/pruned/<seq:020d>.json    exact prune fact, retired with the prefix
   queues/<queue>/replaced/<seq:020d>.json  derived: the id of the message that replaced <seq>
   queues/<queue>/removed/<seq:020d>.json   derived: who removed <seq> and when
@@ -27,18 +27,12 @@ Layout under the project root:
   queues/<queue>/operation.json            operation head, clock and bounded expiry range
   queues/<queue>/dead-{0,1}/<seq>.json      dead identities rotating via dead.json
   queues/ids/<id>.json                     global id -> (queue, seq, operation and retired-ref pins)
-  queues/ids-legacy/                       frozen index drained during identity migration
   queues/replacement-{previous,next}/      id reservations backed by the other live body
-  queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers;
-                                           legacy pointers may omit author, which is unknown
+  queues/refs/<id>/to.json                 bounded {id, queue, seq, author} pointers to referrers
   queues/intent.json                       one in-flight append/removal (crash recovery)
   queues/{retire-next.d,retire.d}/<id>.json durable retirement intents in reserved rotating buckets
   queues/retire-phase.bin                 empty selects retire.d; absent selects retire-next.d
-  queues/retire-conflicts.d/               quarantined duplicates and legacy evidence, never cleanup authority
-  queues/retire/                            legacy source; standard queue-root entries are preserved
-  locks/queues.lock                        serialises writes
-  wake/<role>                              touched on a due append or a declared
-                                           removal wake for a reader of the message
+  queues/retire-conflicts.d/               quarantined duplicates, never cleanup authority
 
 Trust: queue declarations are operator configuration; writers supply only a
 body and are bound to an authenticated principal by the caller. Validation is
@@ -109,35 +103,17 @@ _DELIVERY_KEYS = frozenset({"unit", "at"})
 _NOTICE_KEYS = frozenset({"id", "body_digest", "refs_digest", "at", "unit"})
 _REMOVED_KEYS = frozenset({"by", "at", "id"})
 _BOUND_REMOVED_KEYS = _REMOVED_KEYS | {"binding"}
-_LEGACY_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest"})
-_REMOVAL_BINDING_KEYS = _LEGACY_REMOVAL_BINDING_KEYS | {"deliver_at"}
-#: Facts written before the id was carried inline; pointer lookup is a fallback.
-_LEGACY_REMOVED_KEYS = frozenset({"by", "at"})
-_LEGACY_OPERATION_KEYS = frozenset({
+_REMOVAL_BINDING_KEYS = frozenset({"author", "body_digest", "refs_digest", "deliver_at"})
+_APPEND_INTENT_KEYS = frozenset({"message", "id_generated", "operation"})
+_OPERATION_KEYS = frozenset({
     "operation", "kind", "queue", "seq", "id", "author", "at", "fingerprint", "caller",
 })
 _OPERATION_TARGET_KEYS = frozenset({"predecessor_id", "predecessor_seq"})
 _OPERATION_VERSION = 1
-_SKIP_KEYS = frozenset({"runs", "gates"})
-_SKIP_UNTIL_KEYS = frozenset({"runs", "gates", "until"})
+_SKIP_KEYS = frozenset({"runs", "gates", "until"})
 _RETIRE_BUCKETS = ("retire-next.d", "retire.d")
-_LEGACY_RETIRE_BUCKET = "retire"
-# The legacy bucket collides with a legal queue name. Leave the queue's
-# documented root entries in place while draining only its other entries.
-_QUEUE_ROOT_ENTRIES = frozenset({
-    "cursors", "dead-0", "dead-1", "dead.json", "delivery", "head.json",
-    "messages", "operation.json", "operations", "prompt_notice", "pruned", "query-key.json",
-    "query-generation.json", "query-fence-key.json",
-    "citations.sqlite3", "citations.sqlite3-journal",
-    "query-index.sqlite3", "query-index.sqlite3-journal",
-    "removed", "replaced", "retain.json", "skip", "woken",
-})
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
-_RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "legacy_scanned",
-                             "legacy_next", "compact_from"})
-# Prior versions wrote intents without outgoing refs; accept them so an
-# interrupted removal survives an upgrade and its pointer still retires.
-_LEGACY_RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated"})
+_RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "compact_from"})
 _DELIVERY_UNIT_MAX = 128
 _TYPES = ("string", "integer", "boolean", "instant", "digest", "id", "principal", "list")
 _FIELD_KEYS = frozenset({"type", "required", "max", "min", "values", "item", "max_items"})
@@ -654,8 +630,6 @@ class _Retention:
     scanned: int = 0
     sweep: int = 1
     revision: int = 0
-    legacy_scanned: int | None = None
-    legacy_next: int | None = None
     compact_from: int | None = None
 
 
@@ -724,8 +698,6 @@ class _QueryKeys:
         # and the pinned fence for bounded windows. The durable coverage head
         # may already lie beyond a fence after an unbounded read indexed
         # further; that still covers the fence and must not backfill above it.
-        if retention.legacy_next is not None:
-            raise Busy("Queue retention history is still being reconciled")
         queue, name = declaration.name, field.name
         actual = store._stored_head(queue)
         if type(actual) is not int or not 0 <= actual <= INTEGER_LIMIT:
@@ -843,7 +815,7 @@ class _AuthorKeys:
             self.db.execute("UPDATE author_coverage SET head=? WHERE slot=1", (head,))
 
     def advance_append(self, seq: int) -> None:
-        """Advance only across a contiguous append, never over legacy history."""
+        """Advance only across a contiguous append."""
         covered = self.covered()
         if covered is None and seq == 1:
             self.cover_to(0)
@@ -904,14 +876,12 @@ class QueueStore:
     def __init__(self, root: Path, queues: Mapping[str, Queue]):
         self.root = Path(root)
         self.queues = dict(queues)
-        self._checked_readers: set[str] = set()
         self._idle_prefix: dict[tuple[str, str], _IdlePrefix] = {}
 
     # -- helpers -----------------------------------------------------------------------------
     def _decl(self, queue: Any) -> Queue:
         if not isinstance(queue, str) or queue not in self.queues:
             raise Denied(f"Undeclared queue {queue!r}")
-        self._check_reader_state(queue)
         return self.queues[queue]
 
     @staticmethod
@@ -920,18 +890,6 @@ class QueueStore:
                 or actor == "role:*"):
             raise Denied("Invalid actor principal")
         return actor
-
-    def _check_reader_state(self, queue: str) -> None:
-        # No current writer creates these paths. Check once per store on first use.
-        if queue in self._checked_readers:
-            return
-        root = self.root / "queues"
-        if not self._checked_readers and self._present(root / "delivery-migration.json"):
-            raise Denied("Obsolete queues/delivery-migration.json")
-        for leaf in ("cursors", "woken"):
-            if self._present(root / queue / leaf):
-                raise Denied(f"Obsolete queues/{queue}/{leaf}")
-        self._checked_readers.add(queue)
 
     def _grant(self, queue: Any, actor: Any, *, write: bool) -> Queue:
         declaration, actor = self._decl(queue), self._actor(actor)
@@ -1067,26 +1025,6 @@ class QueueStore:
                     with db:
                         db.execute("BEGIN")
                         _QueryKeys(db).create()
-                        _QueryKeys(db, live=True).create()
-                        db.execute("PRAGMA user_version=3")
-                    sync_dir(path.parent)
-                    sync_dir(path.parent.parent)
-                    version = 3
-                if version in (1, 2):
-                    with db:
-                        db.execute("BEGIN")
-                        if version == 1:
-                            # Count retained keys (including tombstones), not
-                            # messages, to restore the old per-scope witness.
-                            db.execute("CREATE TABLE IF NOT EXISTS witness "
-                                       "(field TEXT NOT NULL, value BLOB NOT NULL, "
-                                       "count INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID")
-                            db.execute("DELETE FROM witness")
-                            db.execute("INSERT INTO witness(field, value, count) "
-                                       "SELECT field, value, COUNT(*) FROM keys "
-                                       "WHERE value IS NOT NULL GROUP BY field, value")
-                        # Existing keys mix bodies and tombstones. Leave them
-                        # intact and start live coverage empty for bounded backfill.
                         _QueryKeys(db, live=True).create()
                         db.execute("PRAGMA user_version=3")
                     sync_dir(path.parent)
@@ -1254,19 +1192,14 @@ class QueueStore:
                 keys.record(seq, message_id, author)
                 keys.advance_append(seq)
 
-    def _author_absent(self, queue: str, seq: int, retention: _Retention) -> None:
+    def _author_absent(self, queue: str, seq: int) -> None:
         """Fail closed like a sequence scan when a retained body is missing."""
         if self._removed_record_present(queue, seq):
             fact = self._removed(queue, seq)
             if fact is None:
                 raise Denied("Corrupt queue removal fact")
-            if fact.get("id") is None:
-                raise Denied("Legacy removal fact is missing its id")
             return
         if self._pruned(queue, seq):
-            return
-        if (retention.legacy_next is not None
-                and retention.legacy_next <= seq <= retention.legacy_scanned):
             return
         raise Denied(f"Unexplained queue sequence gap at {seq}")
 
@@ -1361,13 +1294,13 @@ class QueueStore:
                     if seq <= retention.seq:
                         continue
                     if not self._present(self._body_path(queue, seq)):
-                        self._author_absent(queue, seq, retention)
+                        self._author_absent(queue, seq)
                         continue
                     if self._replaced_by(queue, seq) is not None:
                         continue
                     # Recover the id from a bounded tail, then prefer the
                     # small operation fact for the author so steady
-                    # backfills cost no prefix reads. Expired or legacy
+                    # backfills cost no prefix reads. Expired
                     # pointers fall back to one bounded prefix read.
                     message_id = self._message_suffix_id(queue, seq)
                     pointer = self._id_pointer(message_id)
@@ -1375,8 +1308,8 @@ class QueueStore:
                                             pointer.get("seq")) != (queue, seq):
                         raise Denied("Queue author index does not match its message")
                     author = None
-                    operation = pointer.get("operation")
-                    if type(operation) is int and operation > state["floor"]:
+                    operation = pointer["operation"]
+                    if operation > state["floor"]:
                         fact = self._operation_fact(queue, operation)
                         if fact.get("seq") != seq or fact.get("id") != message_id:
                             raise Denied("Queue author index does not match its message")
@@ -1424,10 +1357,6 @@ class QueueStore:
 
     @contextlib.contextmanager
     def _locked(self, *, no_recovery: bool = False) -> Iterator[None]:
-        # Normal queue operations recover intents after refusing obsolete
-        # reader state. A non-consuming query refuses pending intents because
-        # replay may record delivery; its bounded retention housekeeping runs
-        # under this same lock without recovering that intent.
         mkdir(self.root / "locks")
         with lock(self.root / "locks" / "queues.lock"):
             if no_recovery:
@@ -1462,7 +1391,6 @@ class QueueStore:
         request["kind"] = self._operation_kind(message, removed is not None)
         if removed is not None:
             request["author"] = removed["by"]
-            # Preserve the fingerprint of unbound (including legacy) removals.
             if "binding" in removed:
                 request["binding"] = removed["binding"]
         else:
@@ -1491,11 +1419,11 @@ class QueueStore:
             raise Denied(error)
         version = fact.get("version")
         kind = fact.get("kind")
-        versioned_replace = kind == "replace" and "version" in fact
-        expected = (_LEGACY_OPERATION_KEYS | {"version"} | _OPERATION_TARGET_KEYS
-                    if versioned_replace else _LEGACY_OPERATION_KEYS)
+        replacement = kind == "replace"
+        expected = (_OPERATION_KEYS | {"version"} | _OPERATION_TARGET_KEYS
+                    if replacement else _OPERATION_KEYS)
         if (set(fact) != expected
-                or (versioned_replace and (type(version) is not int or version != _OPERATION_VERSION))
+                or (replacement and (type(version) is not int or version != _OPERATION_VERSION))
                 or fact.get("queue") != queue or kind not in ("append", "replace", "remove")
                 or any(type(fact[k]) is not int or not 1 <= fact[k] <= INTEGER_LIMIT
                        for k in ("operation", "seq"))
@@ -1506,7 +1434,7 @@ class QueueStore:
         _id(fact["id"], "operation id")
         self._actor(fact["author"])
         _instant(fact["at"], "operation time")
-        if versioned_replace:
+        if replacement:
             _id(fact["predecessor_id"], "replacement predecessor id")
             if (fact["predecessor_id"] == fact["id"]
                     or type(fact["predecessor_seq"]) is not int
@@ -1555,7 +1483,7 @@ class QueueStore:
     def _commit_operation(self, fact: dict, message: Mapping | None = None) -> None:
         queue, number = fact["queue"], fact["operation"]
         fact = self._validate_operation(fact, queue)
-        if fact.get("version") == _OPERATION_VERSION and fact["kind"] == "replace":
+        if fact["kind"] == "replace":
             if (message is None or message.get("queue") != queue
                     or message.get("seq") != fact["seq"] or message.get("id") != fact["id"]
                     or message.get("replaces") != fact["predecessor_id"]):
@@ -1689,265 +1617,6 @@ class QueueStore:
         except FileNotFoundError:
             return []
 
-    def _queue_directory_exists(self) -> bool:
-        path = self.root / self._relative()
-        try:
-            entry = path.lstat()
-        except FileNotFoundError:
-            return False
-        if (not stat.S_ISDIR(entry.st_mode)
-                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise Denied("Unsafe queue metadata directory")
-        return True
-
-    def _identity_migration_state(self) -> dict | None:
-        if not self._queue_directory_exists():
-            return None
-        state = self._retention_json(self._relative("identity-migration.json"),
-                                     "Corrupt queue identity migration")
-        if state is None:
-            return None
-        if (not isinstance(state, dict) or set(state) - {"at", "done", "scan"}
-                or not {"at", "done"} <= set(state)
-                or type(state["done"]) is not bool):
-            raise Denied("Corrupt queue identity migration")
-        _instant(state["at"], "identity migration time")
-        scan = state.get("scan")
-        if scan is not None:
-            if not isinstance(scan, dict):
-                raise Denied("Corrupt queue identity migration")
-            for queue, nxt in scan.items():
-                if (not isinstance(queue, str) or not NAME.fullmatch(queue)
-                        or type(nxt) is not int or not 1 <= nxt <= INTEGER_LIMIT + 1):
-                    raise Denied("Corrupt queue identity migration")
-        return state
-
-    def _identity_migration_required(self) -> bool:
-        if not self._queue_directory_exists():
-            return False
-        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
-        if self._present(current) or self._present(legacy):
-            return True
-        return any(self._present(self.root / self._relative(queue, part))
-                   for queue in self.queues for part in ("head.json", "messages"))
-
-    def identity_migration_status(self) -> dict:
-        """Read-only migration state and bounded-scan progress for project status."""
-        state = self._identity_migration_state()
-        legacy = self.root / self._relative("ids-legacy")
-        if state is None:
-            pending = self._identity_migration_required()
-            status = "pending" if pending else "not_started" if self.queues else "not_applicable"
-            progress = ({"phase": "not_started", "legacy_ids_remaining": self._present(legacy),
-                         "next_sequence_by_queue": {}} if pending else None)
-            return {"status": status, "progress": progress}
-        if state["done"]:
-            if self._present(legacy):
-                raise Denied("Unexpected legacy queue identities after migration")
-            return {"status": "complete", "progress": None}
-        scan = state.get("scan")
-        scan = {} if scan is None else scan
-        if any(queue not in self.queues for queue in scan):
-            raise Denied("Corrupt queue identity migration")
-        return {"status": "pending",
-                "progress": {"legacy_ids_remaining": self._present(legacy),
-                             "next_sequence_by_queue": dict(scan)}}
-
-    def _identity_migration_needs_maintenance(self, state: dict | None = None) -> bool:
-        if state is None:
-            state = self._identity_migration_state()
-        if state is None:
-            return self._identity_migration_required()
-        if state["done"]:
-            if self._present(self.root / self._relative("ids-legacy")):
-                raise Denied("Unexpected legacy queue identities after migration")
-            return "scan" in state
-        return True
-
-    def maintain_identity_migration(self, *, now: str | None = None) -> bool:
-        """Advance one bounded identity-discovery pass without queue traffic.
-
-        The project daemon calls this even while the project is paused or
-        disarmed. Ordinary queue operations keep their existing opportunistic
-        progress; this owner path ensures quiet stores cannot stay write-gated.
-        """
-        if not self._identity_migration_needs_maintenance():
-            return True
-        stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        try:
-            with self._locked():
-                state = self._identity_migration_state()
-                if not self._identity_migration_needs_maintenance(state):
-                    return True
-                done, _ = self._migrate_identities(stamp, max(1, MAX_RETENTION_SCAN // 8))
-                return done
-        except Busy:
-            return False
-
-    def _migrate_identities(self, stamp: dt.datetime, budget: int) -> tuple[bool, int]:
-        """Drain the frozen legacy directory and discover captured message high-water.
-
-        Bounded, replayable migration over every captured sequence (including
-        count-retained history): each pass examines at most ``budget`` slots
-        across legacy ids and message sequences. It reconstructs missing id
-        pointers with migration grace, verifies known identities and
-        operation/relationship metadata, and never releases a new caller id
-        until discovery completes.
-        """
-        name = self._relative("identity-migration.json")
-        state = self._identity_migration_state()
-        current, legacy = (self.root / self._relative(part) for part in ("ids", "ids-legacy"))
-        if state is None:
-            if any(path.is_symlink() or (path.exists() and not path.is_dir())
-                   for path in (current, legacy)):
-                raise Denied("Unsafe queue identity directory")
-            if current.exists() and not legacy.exists():
-                current.rename(legacy)
-                sync_dir(legacy.parent)
-            scan = {queue: 1 for queue in sorted(self.queues)}
-            state = {"at": stamp.isoformat(timespec="seconds"), "done": False, "scan": scan}
-            if not legacy.exists() and all(self._stored_head(q) < 1 for q in scan):
-                state["done"] = True
-            atomic_write(self.root / name, canonical(state))
-        scan = state.get("scan")
-        if state["done"]:
-            if self._present(legacy):
-                raise Denied("Unexpected legacy queue identities after migration")
-            if "scan" in state:
-                # The completed roster has no further use; do not bind
-                # retained migration metadata to today's declarations.
-                atomic_write(self.root / name, canonical({"at": state["at"], "done": True}))
-            return True, 0
-        if scan is None:
-            scan = {queue: 1 for queue in sorted(self.queues)}
-            state = {"at": state["at"], "done": False, "scan": scan}
-            atomic_write(self.root / name, canonical(state))
-        if any(queue not in self.queues for queue in scan):
-            raise Denied("Corrupt queue identity migration")
-        for queue in sorted(self.queues):
-            if queue not in scan:
-                scan[queue] = 1
-        drain_budget = max(1, budget // 2)
-        names = self._batch(legacy, drain_budget)
-        for entry in names:
-            path = legacy / entry
-            if entry.startswith(ATOMIC_WRITE_TEMP_PREFIX) and path.is_file() and not path.is_symlink():
-                self._unlink_synced(path)
-                continue
-            if not entry.endswith(".json"):
-                raise Denied("Corrupt legacy queue identity entry")
-            message_id = _id(path.stem, "legacy id")
-            old = self._pointer_at("ids-legacy", message_id)
-            if old is None:
-                raise Denied("Missing legacy queue identity")
-            pointer = self._pointer_at("ids", message_id) or old
-            queue, seq = old["queue"], old["seq"]
-            if (pointer["queue"], pointer["seq"]) != (queue, seq) or seq > self._stored_head(queue):
-                raise Denied("Conflicting legacy queue identity")
-            message = self._message(queue, seq)
-            if message is not None:
-                if message.get("id") != message_id:
-                    raise Denied("Legacy queue identity does not match its body")
-                self._refs(message.get("refs", ()))
-                by = self._replaced_by(queue, seq)
-                if by is not None:
-                    self._link_replacement(by, "previous", message)
-                if message.get("replaces") is not None:
-                    self._link_replacement(message["replaces"], "next", message)
-            else:
-                fact = self._removed(queue, seq)
-                if self._removed_record_present(queue, seq):
-                    if fact is None or fact.get("id", message_id) != message_id:
-                        raise Denied("Conflicting legacy removal fact")
-                    if "id" not in fact:
-                        self._invalidate_query_key(queue)
-                        if seq > self._retained(queue):
-                            self._bump_query_generation(queue)
-                        atomic_write(self.root / self._relative(queue, "removed", f"{seq:020d}.json"),
-                                     canonical({**fact, "id": message_id}))
-            if "operation" not in pointer:
-                pointer = {**pointer, "legacy_at": state["at"]}
-            if current.is_symlink():
-                raise Denied("Unsafe queue identity directory")
-            atomic_write(current / entry, canonical(pointer))
-            sync_dir(current.parent)
-            if message is None and ("legacy_at" in pointer or self._last_operation(pointer)
-                                    <= self._operation_state(queue)["floor"]):
-                self._queue_tombstone(queue, seq, message_id)
-            self._unlink_synced(path)
-        drain_complete = len(names) < drain_budget
-        scan_budget = max(0, budget - len(names))
-        for queue in sorted(self.queues):
-            if scan_budget <= 0:
-                break
-            nxt = scan[queue]
-            head = self._head(queue)
-            while nxt <= head and scan_budget > 0:
-                message = self._message(queue, nxt)
-                if message is not None:
-                    message_id = self._validate_retained_message(message)
-                    pointer = self._id_pointer(message_id)
-                    if pointer is None:
-                        if current.is_symlink():
-                            raise Denied("Unsafe queue identity directory")
-                        self._write_once(self.root / self._relative("ids", message_id + ".json"),
-                                         {"queue": queue, "seq": nxt, "legacy_at": state["at"]})
-                        by = self._replaced_by(queue, nxt)
-                        if by is not None:
-                            self._link_replacement(by, "previous", message)
-                        if message.get("replaces") is not None:
-                            self._link_replacement(message["replaces"], "next", message)
-                    else:
-                        if (pointer["queue"], pointer["seq"]) != (queue, nxt):
-                            raise Denied("Conflicting legacy queue identity")
-                        by = self._replaced_by(queue, nxt)
-                        if by is not None:
-                            self._link_replacement(by, "previous", message)
-                        if message.get("replaces") is not None:
-                            self._link_replacement(message["replaces"], "next", message)
-                else:
-                    if self._removed_record_present(queue, nxt):
-                        fact = self._removed(queue, nxt)
-                        if fact is None:
-                            raise Denied("Corrupt queue removal fact")
-                        if "id" in fact:
-                            message_id = fact["id"]
-                            pointer = self._id_pointer(message_id)
-                            if pointer is None:
-                                if current.is_symlink():
-                                    raise Denied("Unsafe queue identity directory")
-                                self._write_once(self.root / self._relative("ids", message_id + ".json"),
-                                                 {"queue": queue, "seq": nxt, "legacy_at": state["at"]})
-                                enroll = True
-                            else:
-                                if (pointer["queue"], pointer["seq"]) != (queue, nxt):
-                                    raise Denied("Conflicting legacy queue identity")
-                                enroll = "legacy_at" in pointer
-                            # Re-enrol after a crash between the pointer write
-                            # and tombstone write, and accept an existing exact
-                            # tombstone after a crash before migration advances.
-                            if enroll:
-                                self._queue_tombstone(queue, nxt, message_id)
-                scan[queue] = nxt + 1
-                nxt += 1
-                scan_budget -= 1
-        scan_complete = all(scan[q] > self._head(q) for q in sorted(self.queues))
-        used = len(names) + (max(0, budget - len(names)) - scan_budget)
-        if drain_complete and scan_complete:
-            if legacy.exists():
-                try:
-                    legacy.rmdir()
-                    sync_dir(legacy.parent)
-                except OSError as exc:
-                    if exc.errno != errno.ENOTEMPTY:
-                        raise
-                    atomic_write(self.root / name, canonical({**state, "scan": scan}))
-                    return False, used
-            atomic_write(self.root / name, canonical({"at": state["at"], "done": True}))
-            return True, used
-        atomic_write(self.root / name, canonical({**state, "scan": scan}))
-        return False, used
-
     def _dead_phase(self, queue: str) -> int:
         phase = self._retention_json(self._relative(queue, "dead.json"), "Corrupt tombstone cursor")
         if phase is None:
@@ -1961,7 +1630,7 @@ class QueueStore:
 
     @staticmethod
     def _last_operation(pointer: dict) -> int:
-        return pointer.get("removal", pointer.get("operation", 0))
+        return pointer.get("removal", pointer["operation"])
 
     def _queue_tombstone(self, queue: str, seq: int, message_id: str) -> None:
         name = f"{seq:020d}.json"
@@ -1971,8 +1640,7 @@ class QueueStore:
                          {"id": message_id})
 
     def _tombstone_eligible(self, message_id: str, pointer: dict, state: dict,
-                            stamp: dt.datetime, age: dt.timedelta, *,
-                            releasing: tuple[str, str, int] | None = None) -> bool:
+                            *, releasing: tuple[str, str, int] | None = None) -> bool:
         queue, seq = pointer["queue"], pointer["seq"]
         # A removed tail stays visible while any exact outgoing target identity
         # remains, so scoped readers cannot mistake the surviving prefix for a
@@ -1991,24 +1659,22 @@ class QueueStore:
                        and (target["queue"], target["seq"]) == (ref_queue, ref_seq)
                        for ref, ref_queue, ref_seq in pointer.get("retained_refs", ()))
                 or self._replacement_holds(message_id)
-                or ("legacy_at" not in pointer and not {"operation", "removal"} & pointer.keys())
-                or ("legacy_at" in pointer and stamp - _instant(pointer["legacy_at"], "legacy id time") < age)
                 or any(self._pointer_operation(message_id, pointer, key, state) is not None
                        for key in ("operation", "removal"))
                 or seq > self._stored_head(queue)):
             return False
         if not self._removed_record_present(queue, seq):
             return True
-        fact = self._removed(queue, seq)
+        fact = self._removal_proof(queue, seq)
         return (fact is not None and fact.get("id") == message_id
-                and bool({"removal", "legacy_at"} & pointer.keys()))
+                and "removal" in pointer)
 
     def _retire_tombstone(self, queue: str, seq: int, message_id: str, state: dict,
-                          stamp: dt.datetime, age: dt.timedelta, *, dequeue: bool = False) -> bool:
+                          *, dequeue: bool = False) -> bool:
         pointer = self._id_pointer(message_id)
         if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
             return True  # replay after pointer unlink, possibly after id reuse
-        if not self._tombstone_eligible(message_id, pointer, state, stamp, age):
+        if not self._tombstone_eligible(message_id, pointer, state):
             return False
         removed_path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
         if self._present(removed_path):
@@ -2025,8 +1691,7 @@ class QueueStore:
         self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
         return True
 
-    def _sweep_tombstones(self, queue: str, state: dict, stamp: dt.datetime,
-                          age: dt.timedelta, budget: int) -> int:
+    def _sweep_tombstones(self, queue: str, state: dict, budget: int) -> int:
         phase = self._dead_phase(queue)
         directory = self._dead_directory(queue, phase)
         names = self._batch(directory, budget)
@@ -2052,30 +1717,28 @@ class QueueStore:
                     or not 1 <= (seq := int(path.stem)) <= INTEGER_LIMIT):
                 raise Denied("Corrupt identity tombstone")
             message_id = _id(fact["id"], "tombstone id")
-            if not self._retire_tombstone(queue, seq, message_id, state, stamp, age):
+            if not self._retire_tombstone(queue, seq, message_id, state):
                 self._write_once(self._dead_directory(queue, 1 - phase) / entry, fact)
             self._unlink_synced(path)
         return examined
 
     def _maintain_operations(self, declaration: Queue, stamp: dt.datetime,
-                             allowance: int | None = None) -> tuple[bool, int]:
+                             allowance: int | None = None) -> int:
         if allowance is None:
             allowance = MAX_RETENTION_SCAN
         remaining = max(0, allowance)
         quantum = max(1, allowance // 8)
-        done, used = self._migrate_identities(stamp, min(remaining, quantum))
-        remaining -= used
         age = dt.timedelta(days=declaration.operation_retain_days)
         state, used = self._expire_operations(declaration.name, stamp, age, min(remaining, quantum))
         remaining -= used
-        if done:
-            used = self._sweep_tombstones(declaration.name, state, stamp, age, min(remaining, quantum))
-            remaining -= used
-        return done, max(0, remaining)
+        used = self._sweep_tombstones(declaration.name, state, min(remaining, quantum))
+        remaining -= used
+        return max(0, remaining)
 
     # -- writing -----------------------------------------------------------------------------
     def _validate_retained_message(self, message: dict) -> str:
-        if not isinstance(message.get("refs"), list) or not isinstance(message.get("body"), dict):
+        if (not isinstance(message.get("refs"), list) or not isinstance(message.get("body"), dict)
+                or set(message) - {"replaces"} != {"queue", "seq", "id", "author", "at", "deliver_at", "refs", "body"}):
             raise Denied("Corrupt queue message")
         _id(message.get("id"), "message id")
         self._actor(message.get("author"))
@@ -2083,7 +1746,7 @@ class QueueStore:
         _instant(message.get("at"), "message time")
         if message.get("deliver_at") is not None:
             _instant(message["deliver_at"], "deliver_at")
-        if message.get("replaces") is not None:
+        if "replaces" in message:
             _id(message["replaces"], "replaced message id")
         return message["id"]
 
@@ -2098,7 +1761,7 @@ class QueueStore:
             return
         message = intent.get("message")
         if (not can_reuse_lock(self.root / "locks/queues.lock") or not isinstance(message, dict)
-                or intent.get("kind", "append") != "append" or not isinstance(message.get("queue"), str)
+                or set(intent) != _APPEND_INTENT_KEYS or not isinstance(message.get("queue"), str)
                 or message["queue"] == queue
                 or message.get("refs") != [] or "replaces" in message):
             raise Denied("Queue mutation awaits recovery")
@@ -2267,9 +1930,14 @@ class QueueStore:
             db.execute("REPLACE INTO coverage VALUES (1,?,?)", (stamp, total))
 
     def _stored_head(self, queue: str) -> int:
-        stored = self._optional_json(self._relative(queue, "head.json"))
-        value = stored.get("seq") if isinstance(stored, Mapping) else None
-        return value if type(value) is int and value >= 0 else 0
+        error = "Corrupt queue sequence boundary"
+        stored = self._retention_json(self._relative(queue, "head.json"), error, 128)
+        if stored is None:
+            return 0
+        if (set(stored) != {"seq"} or type(stored["seq"]) is not int
+                or not 0 <= stored["seq"] <= INTEGER_LIMIT):
+            raise Denied(error)
+        return stored["seq"]
 
     def _head(self, queue: str) -> int:
         seq = self._stored_head(queue)
@@ -2304,20 +1972,22 @@ class QueueStore:
             raise Denied("Corrupt queue message")
         return dict(message)
 
-    def _pointer_at(self, directory: str, message_id: str) -> dict | None:
-        pointer = self._retention_json(self._relative(directory, message_id + ".json"),
+    def _id_pointer(self, message_id: str) -> dict | None:
+        message_id = _id(message_id, "message id")
+        pointer = self._retention_json(self._relative("ids", message_id + ".json"),
                                        "Corrupt message id index", MAX_ID_POINTER_BYTES)
         if pointer is None:
             return None
         queue, seq = pointer.get("queue"), pointer.get("seq")
         if (not isinstance(queue, str) or not NAME.fullmatch(queue)
                 or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
+                or "operation" not in pointer
                 or set(pointer) - {"queue", "seq", "id_generated", "operation", "removal",
-                                   "legacy_at", "retained_refs"}
-                or ("id_generated" in pointer and type(pointer["id_generated"]) is not bool)
+                                   "retained_refs"}
+                or ("id_generated" in pointer and (pointer["id_generated"] is not True or "removal" in pointer))
                 or any(type(pointer[key]) is not int or not 1 <= pointer[key] <= INTEGER_LIMIT
                        for key in ("operation", "removal") if key in pointer)
-                or ("operation" in pointer and "removal" in pointer
+                or ("removal" in pointer
                     and pointer["operation"] >= pointer["removal"])):
             raise Denied("Corrupt message id index")
         if "retained_refs" in pointer:
@@ -2331,14 +2001,7 @@ class QueueStore:
                         or not isinstance(target[1], str) or not NAME.fullmatch(target[1])
                         or type(target[2]) is not int or not 1 <= target[2] <= INTEGER_LIMIT):
                     raise Denied("Corrupt message id retention references")
-        if "legacy_at" in pointer:
-            _instant(pointer["legacy_at"], "legacy id time")
         return pointer
-
-    def _id_pointer(self, message_id: str) -> dict | None:
-        message_id = _id(message_id, "message id")
-        return (self._pointer_at("ids", message_id)
-                or self._pointer_at("ids-legacy", message_id))
 
     def _message_by_id(self, message_id: str) -> dict | None:
         pointer = self._id_pointer(message_id)
@@ -2380,28 +2043,25 @@ class QueueStore:
 
     @classmethod
     def _removal_binding_matches(cls, message: Mapping, binding: Mapping) -> bool:
-        """Validate old content-only bindings and new bindings with delivery time."""
+        """Validate current bindings with delivery time."""
         expected = cls._removal_binding(message)
-        if binding.keys() == _LEGACY_REMOVAL_BINDING_KEYS:
-            expected.pop("deliver_at")
         return dict(binding) == expected
 
     def _validate_removed(self, fact: Any) -> dict:
         if not isinstance(fact, dict) or fact.keys() not in (
-                _REMOVED_KEYS, _LEGACY_REMOVED_KEYS, _BOUND_REMOVED_KEYS):
+                _REMOVED_KEYS, _BOUND_REMOVED_KEYS):
             raise Denied("Corrupt queue removal fact")
         self._actor(fact["by"])
         _instant(fact["at"], "removal time")
-        if "id" in fact:
-            _id(fact["id"], "removed message id")
+        _id(fact["id"], "removed message id")
         if "binding" in fact:
             binding = fact["binding"]
             if (not isinstance(binding, dict)
-                    or binding.keys() not in (_LEGACY_REMOVAL_BINDING_KEYS, _REMOVAL_BINDING_KEYS)
+                    or binding.keys() != _REMOVAL_BINDING_KEYS
                     or any(not isinstance(binding[key], str) or not _DIGEST.fullmatch(binding[key])
                            for key in ("body_digest", "refs_digest"))):
                 raise Denied("Corrupt queue removal binding")
-            if "deliver_at" in binding and binding["deliver_at"] is not None:
+            if binding["deliver_at"] is not None:
                 _instant(binding["deliver_at"], "removal binding delivery time")
             self._actor(binding["author"])
         return fact
@@ -2409,9 +2069,13 @@ class QueueStore:
     def _removed(self, queue: str, seq: int) -> dict | None:
         """A validated removal fact, or None; corrupt facts license nothing."""
         name = self._relative(queue, "removed", f"{seq:020d}.json")
+        stored = self._retention_json(name, "Corrupt queue removal fact")
+        return self._validate_removed(stored) if stored is not None else None
+
+    def _removal_proof(self, queue: str, seq: int) -> dict | None:
+        """A corrupt fact licenses neither cleanup nor a row in a best-effort listing."""
         try:
-            stored = self._retention_json(name, "Corrupt queue removal fact")
-            return self._validate_removed(stored) if stored is not None else None
+            return self._removed(queue, seq)
         except (Denied, LimitExceeded):
             return None
 
@@ -2435,31 +2099,21 @@ class QueueStore:
         if stored is None:
             return _Retention()
         keys = set(stored)
-        old = keys in ({"seq"}, {"seq", "scanned"}, {"seq", "scanned", "sweep"})
-        if not old and (not {"seq", "scanned", "revision"} <= keys
-                        or keys - _RETENTION_KEYS):
+        if (not {"seq", "scanned", "revision"} <= keys
+                or keys - _RETENTION_KEYS):
             raise Denied(error)
         if any(type(value) is not int for value in stored.values()):
             raise Denied(error)
         prefix = stored["seq"]
-        scanned = stored.get("scanned", prefix)
+        scanned = stored["scanned"]
         if head is None:
             head = self._stored_head(queue)
         sweep = stored.get("sweep", prefix + 1)
         if (not 0 <= prefix <= scanned <= min(head, INTEGER_LIMIT)
                 or not prefix < sweep <= scanned + 1):
             raise Denied(error)
-        if old:
-            return _Retention(prefix, scanned, sweep,
-                              legacy_scanned=scanned if scanned > prefix else None,
-                              legacy_next=prefix + 1 if scanned > prefix else None)
         state = _Retention(**{**stored, "sweep": sweep})
         if (not 1 <= state.revision <= INTEGER_LIMIT
-                or (state.legacy_scanned is None) != (state.legacy_next is None)
-                or (state.legacy_next is not None
-                    and (state.legacy_scanned != scanned
-                         or not prefix < state.legacy_next <= scanned
-                         or state.compact_from is not None))
                 or (state.compact_from is not None
                     and not max(1, prefix - MAX_RETENTION_SCAN + 1) <= state.compact_from <= prefix)):
             raise Denied(error)
@@ -2539,24 +2193,8 @@ class QueueStore:
             # Re-publish the bounded range before unlink: the previous write
             # may have stopped after replacement, before directory sync.
             return self._finish_compaction(queue, self._write_retention(queue, state)), 0
-        if state.legacy_next is not None:
-            if state.revision == 0:
-                state = self._write_retention(queue, state)  # capture the old boundary
-            stop = min(state.legacy_scanned, state.legacy_next + MAX_RETENTION_SCAN - 1)
-            for seq in range(state.legacy_next, stop + 1):
-                if self._message(queue, seq) is not None or self._removed(queue, seq) is not None:
-                    continue
-                if self._removed_record_present(queue, seq):
-                    raise Denied("Corrupt queue removal fact")
-                self._record_pruned(queue, seq)
-            done = stop == state.legacy_scanned
-            state = self._write_retention(queue, self._retention(queue, head),
-                                          legacy_scanned=None if done else state.legacy_scanned,
-                                          legacy_next=None if done else stop + 1)
-            return state, 0
         # Share the remaining record budget with operation maintenance: body
-        # retention uses whatever is left. Legacy root discovery adds only a
-        # fixed pass over standard queue-layout entries.
+        # retention uses whatever is left.
         if allowance is None:
             allowance = MAX_RETENTION_SCAN
         remaining = max(0, allowance)
@@ -2567,36 +2205,22 @@ class QueueStore:
 
     def _proven_gap(self, queue: str, seq: int) -> bool:
         if self._removed_record_present(queue, seq):
-            return self._removed(queue, seq) is not None
+            return self._removal_proof(queue, seq) is not None
         return self._pruned(queue, seq)
 
-    def _is_migration_pending(self) -> bool:
-        """Whether identity discovery still holds history/removed rows."""
-        try:
-            state = self._retention_json(self._relative("identity-migration.json"),
-                                         "Corrupt queue identity migration")
-        except Denied:
-            raise
-        except (ValueError, RecursionError):
-            raise Denied("Corrupt queue identity migration")
-        if state is None:
-            return (self.root / self._relative("ids-legacy")).exists()
-        if not isinstance(state, dict) or type(state.get("done")) is not bool:
-            raise Denied("Corrupt queue identity migration")
-        if not state["done"]:
-            return True
-        return (self.root / self._relative("ids-legacy")).exists()
-
-    def _removed_view(self, message_id: str, actor: str) -> dict | None:
+    def _removed_view(self, message_id: str, actor: str, *, listing: bool = False) -> dict | None:
         """The minimal view of an authorized removal, or None when unresolved."""
         pointer = self._id_pointer(message_id)
         if pointer is None:
             return None
         queue, seq = pointer["queue"], pointer["seq"]
-        fact = self._removed(queue, seq)
-        if (fact is None or fact.get("id") != message_id
-                or not allows(self._decl(queue).read, actor)):
+        if not allows(self._decl(queue).read, actor):
             return None
+        fact = self._removal_proof(queue, seq) if listing else self._removed(queue, seq)
+        if fact is None:
+            return None
+        if fact["id"] != message_id:
+            raise Denied("Corrupt queue removal fact")
         return {"id": message_id, "seq": seq, "queue": queue, "removed": fact}
 
     def _view(self, message: dict) -> dict:
@@ -2665,6 +2289,15 @@ class QueueStore:
             raise Denied("Corrupt reference index") from exc
         if not isinstance(entries, list) or len(entries) > MAX_REFS:
             raise Denied("Corrupt reference index")
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {"id", "queue", "seq", "author"}
+                    or not isinstance(entry["id"], str) or not _ID.fullmatch(entry["id"])
+                    or not isinstance(entry["queue"], str) or not NAME.fullmatch(entry["queue"])):
+                raise Denied("Corrupt reference pointer")
+            if (type(entry["seq"]) is not int or not 1 <= entry["seq"] <= INTEGER_LIMIT
+                    or not isinstance(entry["author"], str) or not PRINCIPAL.fullmatch(entry["author"])
+                    or entry["author"] == "role:*"):
+                raise Denied("Conflicting reference pointer")
         return entries
 
     def _check_expected_ref(self, ref_id: str, expected_ref: tuple, actor: str) -> None:
@@ -2674,21 +2307,12 @@ class QueueStore:
             raise ExpectedReferenceUnavailable("Exact append reference is unavailable")
         self._grant(source["queue"], actor, write=False)
 
-    def _referrer_entries(self, ref_id: str) -> list[tuple[str, str, int, str | None]]:
+    def _referrer_entries(self, ref_id: str) -> list[tuple[str, str, int, str]]:
         """Validate the bounded index against its live message bodies."""
         ids, slots, entries = set(), set(), []
         for entry in self._refs_to(ref_id):
-            if not isinstance(entry, dict) or set(entry) not in (
-                    {"id", "queue", "seq"}, {"id", "queue", "seq", "author"}):
-                raise Denied("Corrupt reference pointer")
-            referrer = _id(entry["id"], "referrer id")
+            referrer, author = entry["id"], entry["author"]
             name, seq = entry["queue"], entry["seq"]
-            if (not isinstance(name, str) or not NAME.fullmatch(name)
-                    or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT):
-                raise Denied("Corrupt reference pointer")
-            author = entry.get("author")
-            if "author" in entry:
-                self._actor(author)
             slot = (name, seq)
             if referrer in ids or slot in slots:
                 raise Denied("Conflicting reference pointer")
@@ -2696,7 +2320,7 @@ class QueueStore:
             refs = None if message is None else message.get("refs")
             if (message is None or message.get("queue") != name or message.get("seq") != seq
                     or not isinstance(refs, list) or ref_id not in refs
-                    or (author is not None and message.get("author") != author)):
+                    or message.get("author") != author):
                 raise Denied("Conflicting reference pointer")
             ids.add(referrer)
             slots.add(slot)
@@ -2722,27 +2346,18 @@ class QueueStore:
         entries = self._refs_to(target)
         message_id, queue, seq = message["id"], message["queue"], message["seq"]
         author = self._actor(message.get("author"))
-        matched = None
+        pointer = {"id": message_id, "queue": queue, "seq": seq, "author": author}
+        matched = False
         for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            same_id = entry.get("id") == message_id
-            same_slot = entry.get("queue") == queue and entry.get("seq") == seq
-            if not (same_id or same_slot):
-                continue
-            if (matched is not None or not (same_id and same_slot)
-                    or type(entry["seq"]) is not int
-                    or ("author" in entry and entry["author"] != author)):
-                raise Denied("Conflicting reference pointer")
-            matched = entry
-        if matched is not None:
-            if "author" in matched:
-                return None
-            matched["author"] = author
-        else:
-            if len(entries) >= MAX_REFS:
-                raise Denied("Reference index is full")
-            entries.append({"id": message_id, "queue": queue, "seq": seq, "author": author})
+            if entry["id"] == message_id or (entry["queue"], entry["seq"]) == (queue, seq):
+                if matched or entry != pointer:
+                    raise Denied("Conflicting reference pointer")
+                matched = True
+        if matched:
+            return None
+        if len(entries) >= MAX_REFS:
+            raise Denied("Reference index is full")
+        entries.append(pointer)
         return entries
 
     def _add_ref(self, target: str, message: dict) -> None:
@@ -2781,7 +2396,7 @@ class QueueStore:
         atomic_write(wake, canonical({"at": clock()}))
 
     def _publish(self, message: dict, stamp: dt.datetime, operation: dict, *,
-                 id_generated: bool, legacy: bool) -> None:
+                 id_generated: bool) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
         path = self.root / self._relative(queue, "messages", f"{seq:020d}.json")
         declaration = self.queues.get(queue)
@@ -2807,12 +2422,7 @@ class QueueStore:
         if id_generated:
             pointer["id_generated"] = True
         path = self.root / self._relative("ids", message_id + ".json")
-        if legacy and (old := self._pointer_at("ids", message_id)):
-            if old != pointer and old != {k: v for k, v in pointer.items() if k != "operation"}:
-                raise Denied("Conflicting legacy append pointer")
-            atomic_write(path, canonical(pointer))
-        else:
-            self._write_once(path, pointer)
+        self._write_once(path, pointer)
         self._index_message(declaration, message, append=True)
         if seq > self._stored_head(queue):
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
@@ -2894,53 +2504,29 @@ class QueueStore:
         intent = self._retention_json(name, "Corrupt queue operation intent", MAX_MESSAGE_BYTES)
         if intent is None:
             return
-        if not isinstance(intent.get("message"), dict):
+        if not isinstance(intent.get("message"), dict) or "operation" not in intent:
             raise Denied("Corrupt queue operation intent")
         kind = intent.get("kind", "append")
         message = intent["message"]
         queue, seq = message.get("queue"), message.get("seq")
         if (not isinstance(queue, str) or not NAME.fullmatch(queue)
-                or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
-                or not isinstance(message.get("body"), dict) or not isinstance(message.get("refs"), list)):
+                or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT):
             raise Denied("Corrupt queue operation intent")
-        self._check_reader_state(queue)
-        message_id = _id(message.get("id"), "operation message id")
-        author = self._actor(message.get("author"))
-        self._refs(message["refs"])
-        _instant(message.get("at"), "message time")
-        if message.get("deliver_at") is not None:
-            _instant(message["deliver_at"], "deliver_at")
-        if message.get("replaces") is not None:
-            _id(message["replaces"], "replaced message id")
+        message_id = self._validate_retained_message(message)
+        author = message["author"]
         removed = intent.get("removed")
         if kind == "remove":
-            if set(intent) - {"operation"} != {"kind", "message", "removed", "woken"}:
+            if set(intent) != {"kind", "message", "removed", "woken", "operation"}:
                 raise Denied("Corrupt queue removal intent")
             self._validate_removed(removed)
             if removed.get("id") != message_id:
                 raise Denied("Corrupt queue removal intent")
-            # Only unbound legacy intents may acquire an operation on replay.
-            if "binding" in removed and ("operation" not in intent
-                                         or not self._removal_binding_matches(message, removed["binding"])):
+            if "binding" in removed and not self._removal_binding_matches(message, removed["binding"]):
                 raise Denied("Queue removal intent has an invalid binding")
             author = removed["by"]
-        elif (kind != "append" or set(intent) - {"kind", "message", "id_generated", "legacy", "operation"}
-              or any(type(intent[key]) is not bool for key in ("id_generated", "legacy") if key in intent)):
+        elif set(intent) != _APPEND_INTENT_KEYS or type(intent["id_generated"]) is not bool:
             raise Denied("Corrupt queue append intent")
-        caller = kind == "append" and not intent.get("id_generated", False)
-        if "operation" not in intent:  # pre-operation-retention intent
-            if kind == "append":
-                try:
-                    self._prepare_publish(message)
-                except Denied:
-                    if (seq > self._stored_head(queue) and self._message(queue, seq) is None
-                            and self._id_pointer(message_id) is None):
-                        self._unlink_synced(path)
-                    raise
-                intent["legacy"] = True
-            stamp = _instant(clock(), "migration time")
-            intent["operation"] = self._new_operation(message, stamp, removed, caller=caller)
-            atomic_write(path, canonical(intent))
+        caller = kind == "append" and not intent["id_generated"]
         operation = self._validate_operation(intent["operation"], queue)
         if (operation["id"] != message_id or operation["seq"] != seq
                 or operation["kind"] != self._operation_kind(message, kind == "remove")
@@ -2953,7 +2539,7 @@ class QueueStore:
             self._prepare_publish(message)
             self._commit_operation(operation, message)
             self._publish(message, _instant(clock(), "now"), operation,
-                          id_generated=not caller, legacy=intent.get("legacy", False))
+                          id_generated=not caller)
         self._unlink_synced(path)
 
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
@@ -3026,13 +2612,11 @@ class QueueStore:
                        "refs": list(ref_ids), "deliver_at": deliver_at, "replaces": replaces}
             if id is not None and self._message_by_id(id) is not None:
                 return self._retry_append(request)
-            migration_done, remaining = self._maintain_operations(declaration, stamp)
+            remaining = self._maintain_operations(declaration, stamp)
             if id is not None:
                 retry = self._retry_append(request)
                 if retry is not None:
                     return retry
-            if not migration_done:
-                raise Busy("Queue identity migration is still discovering dependencies")
             if declaration.retain_last is not None and (deliver is not None or ref_ids):
                 raise Denied(f"Queue {declaration.name} with retain_last does not accept "
                              "refs or delayed messages")
@@ -3409,8 +2993,7 @@ class QueueStore:
         atomic_write(path, canonical(data))
 
     def _skip_index(self, queue: str, actor: str, head: int, *,
-                    stamp: dt.datetime | None = None,
-                    compact: bool = False, ack=None) -> tuple[tuple, tuple]:
+                    stamp: dt.datetime | None = None, ack=None) -> tuple[tuple, tuple]:
         """Validated delivery or acknowledgement runs and delayed gates for one reader.
 
         Each run is ``(start, end)``: every message in it has the selected fact
@@ -3420,8 +3003,7 @@ class QueueStore:
         to empty runs, i.e. a full scan; no fact is inferred from the index.
         When ``stamp`` shows every gate elapsed (``until`` at or before it),
         gates are ignored for this observation without parsing deadlines or
-        rewriting. With ``compact=True`` a legacy file without ``until`` gains
-        one while keeping every gate; no lookup ever drops a gate.
+        rewriting. No lookup ever drops a gate.
         """
         path = self._skip_path(queue, actor, ack)
         try:
@@ -3432,8 +3014,7 @@ class QueueStore:
                     return (), ()
         except (Denied, ValueError, RecursionError):
             return (), ()
-        if (not isinstance(stored, Mapping)
-                or set(stored) not in (_SKIP_KEYS, _SKIP_UNTIL_KEYS)):
+        if not isinstance(stored, Mapping) or set(stored) != _SKIP_KEYS:
             return (), ()
         raw_runs, raw_gates = stored["runs"], stored["gates"]
         if (not isinstance(raw_runs, list) or not isinstance(raw_gates, list)
@@ -3448,19 +3029,12 @@ class QueueStore:
                 return (), ()
             runs.append((item[0], item[1]))
             previous = item[1]
-        legacy = "until" not in stored
-        until_dt: dt.datetime | None = None
-        if not legacy:
-            raw_until = stored["until"]
-            if raw_until is None:
-                until_dt = None
-            elif isinstance(raw_until, str):
-                try:
-                    until_dt = _instant(raw_until, "until")
-                except Denied:
-                    return (), ()
-            else:
-                return (), ()
+        try:
+            until_dt = _instant(stored["until"], "until") if raw_gates else None
+        except Denied:
+            return (), ()
+        if not raw_gates and stored["until"] is not None:
+            return (), ()
         if stamp is not None and until_dt is not None and until_dt <= stamp:
             if _valid_gates(raw_gates, runs, head, parse=False) is None:
                 return (), ()
@@ -3469,8 +3043,6 @@ class QueueStore:
         if checked is None:
             return (), ()
         gates = tuple((seq, deadline) for seq, deadline, _ in checked)
-        if stamp is not None and compact and legacy:
-            self._save_skip(path, runs, gates, ack)
         return tuple(runs), gates
 
     @staticmethod
@@ -3572,14 +3144,14 @@ class QueueStore:
             raise Denied("delivery unit must be a bounded string")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
-            migration_done, remaining = self._maintain_operations(declaration, stamp)
+            remaining = self._maintain_operations(declaration, stamp)
             head = self._head(declaration.name)
             seq = (cursor if cursor is not None
                    else max(self._retained(declaration.name), 0))
             # An explicit cursor pages history: delivered rows are returned.
             ack = declaration.pending_ack(actor)
             index = (self._skip_index(declaration.name, actor, head, ack=ack,
-                                      stamp=stamp, compact=True)
+                                      stamp=stamp)
                      if cursor is None else ((), ()))
             rows, delayed = [], False
             # Bound the page by rows returned, not by positions examined:
@@ -3610,16 +3182,11 @@ class QueueStore:
                 seq = candidate
                 if message is None:
                     # History names a removed message only with its complete
-                    # inline fact; legacy facts without an id never produce a
-                    # partial row.
-                    fact = (self._removed(declaration.name, candidate)
+                    # inline fact.
+                    fact = (self._removal_proof(declaration.name, candidate)
                             if cursor is not None else None)
                     if fact is not None:
-                        message_id = fact.get("id")
-                        if message_id is None:
-                            if not migration_done:
-                                raise Busy("Queue identity migration is still discovering dependencies")
-                            raise Denied("Legacy removal fact is missing its id")
+                        message_id = fact["id"]
                         rows.append({"id": message_id, "seq": candidate,
                                      "queue": declaration.name, "removed": fact})
                     continue
@@ -3629,14 +3196,10 @@ class QueueStore:
                     self._write_delivery(declaration.name, candidate, actor, unit,
                                          stamp.isoformat(timespec="seconds"), message=message)
                 rows.append(self._view(message))
-            # Do not prune an undiscovered legacy body: it may be the only
-            # durable source of an id and its dependencies. Appends already
-            # wait for this migration; keep retention consistent with that hold.
-            if migration_done:
-                if declaration.retain_last is not None:
-                    self._retain_last(declaration.name, declaration, remaining)
-                else:
-                    self._retain(declaration.name, declaration, stamp, remaining)
+            if declaration.retain_last is not None:
+                self._retain_last(declaration.name, declaration, remaining)
+            else:
+                self._retain(declaration.name, declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
 
@@ -3869,22 +3432,6 @@ class QueueStore:
             removed = self._removed_view(message_id, actor)
             if removed is not None:
                 return removed
-            # Reconstruct a missing inline id on demand when the pointer names
-            # this exact slot; history without an id still fails closed below.
-            try:
-                pointer = self._id_pointer(message_id)
-            except Denied:
-                pointer = None
-            if pointer is not None:
-                fact = self._removed(pointer["queue"], pointer["seq"])
-                if fact is not None and "id" not in fact:
-                    self._invalidate_query_key(pointer["queue"])
-                    atomic_write(self.root / self._relative(pointer["queue"], "removed",
-                                                             f"{pointer['seq']:020d}.json"),
-                                 canonical({**fact, "id": message_id}))
-                    return {"id": message_id, "seq": pointer["seq"],
-                            "queue": pointer["queue"],
-                            "removed": {**fact, "id": message_id}}
             raise Denied(f"No message {message_id}")
         return message
 
@@ -4011,8 +3558,8 @@ class QueueStore:
             if direction == "from":
                 ids = sorted(set(message.get("refs", ())))
             else:
-                ids = sorted({entry["id"] for entry in self._refs_to(message["id"])
-                              if isinstance(entry, dict) and isinstance(entry.get("id"), str)})
+                entries = self._refs_to(message["id"])
+                ids = sorted({entry["id"] for entry in entries})
             head = ids[-1] if ids else None
             candidates = [item for item in ids if cursor is None or item > cursor]
             rows, last = [], cursor
@@ -4025,29 +3572,9 @@ class QueueStore:
                 except Denied:
                     continue
                 if referred is None:
-                    removed = self._removed_view(item, actor)
+                    removed = self._removed_view(item, actor, listing=True)
                     if removed is not None:
                         rows.append(removed)
-                        continue
-                    # No silent omission: an authorized removed referrer with a
-                    # present fact must resolve, not disappear.
-                    try:
-                        pointer = self._id_pointer(item)
-                    except Denied:
-                        continue
-                    if pointer is not None:
-                        queue, seq = pointer["queue"], pointer["seq"]
-                        fact = self._removed(queue, seq)
-                        if (fact is not None and fact.get("id") == item
-                                and allows(self._decl(queue).read, actor)):
-                            # Unreachable with the strict view above, kept for
-                            # explicitness.
-                            raise Denied("Legacy removal fact is missing its id")
-                        if (fact is not None and fact.get("id") is None
-                                and allows(self._decl(queue).read, actor)):
-                            if self._is_migration_pending():
-                                raise Busy("Queue identity migration is still discovering dependencies")
-                            raise Denied("Legacy removal fact is missing its id")
                     continue
                 if not allows(self._decl(referred["queue"]).read, actor):
                     continue
@@ -4155,42 +3682,9 @@ class QueueStore:
             pass
         raise Denied("Corrupt retirement phase")
 
-    def _legacy_retire_directory(self) -> Path | None:
-        """Locate the former bucket without treating a declared queue as metadata."""
-        path = self.root / self._relative(_LEGACY_RETIRE_BUCKET)
-        try:
-            entry = path.lstat()
-        except FileNotFoundError:
-            return None
-        if (not stat.S_ISDIR(entry.st_mode)
-                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            return None
-        return path
-
-    def _legacy_retire_entries(self, limit: int) -> list[str]:
-        """Select a bounded batch beyond the standard queue-root layout."""
-        directory = self._legacy_retire_directory()
-        if directory is None or limit <= 0:
-            return []
-        names = []
-        try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if entry.name in _QUEUE_ROOT_ENTRIES:
-                        continue
-                    names.append(entry.name)
-                    if len(names) == limit:
-                        break
-        except OSError:
-            return []  # an ordinary queue directory is not retirement authority
-        return names
-
     def _retire_pending(self, message_id: str) -> bool:
-        if any(self._present(directory / f"{message_id}.json")
-               for directory in self._retire_directories()):
-            return True
-        legacy = self._legacy_retire_directory()
-        return legacy is not None and self._present(legacy / f"{message_id}.json")
+        return any(self._present(directory / f"{message_id}.json")
+                   for directory in self._retire_directories())
 
     def _retire_path(self, message_id: str) -> Path:
         first, second, conflict = (directory / f"{message_id}.json"
@@ -4200,13 +3694,6 @@ class QueueStore:
             raise Denied("Conflicting retirement intents")
         if existing:
             return existing[0]
-        legacy = self._legacy_retire_directory()
-        legacy_path = legacy / f"{message_id}.json" if legacy is not None else None
-        if (legacy_path is not None and self._present(legacy_path)
-                and self._read_retire_intent(legacy_path) is not None):
-            return legacy_path
-        # Unknown files at the former location are not overwritten; new
-        # arrivals never enter the former queue-name collision.
         return first if self._retire_phase() else second
 
     def _write_retire_intent(self, message_id: str, queue: str, seq: int,
@@ -4230,14 +3717,13 @@ class QueueStore:
             if stored != value:
                 if stored is None:
                     raise Denied("Corrupt retirement intent")
-                legacy = "pruned" not in stored and {**stored, "pruned": pruned} == value
                 # A committed explicit remove supersedes an interrupted prune
                 # of the same live body, converting its pointer to a tombstone.
-                explicit = (not pruned and stored.get("pruned", True)
+                explicit = (not pruned and stored["pruned"]
                             and {**stored, "pruned": False, "id_generated": False} == value
                             and self._present(self._body_path(queue, seq))
                             and (self._removed(queue, seq) or {}).get("id") == message_id)
-                if not (legacy or explicit):
+                if not explicit:
                     raise Denied("Conflicting retirement intent")
                 atomic_write(path, canonical(value))
             # A previous pass can stop after publishing or moving the intent.
@@ -4248,8 +3734,8 @@ class QueueStore:
             sync_dir(path.parent.parent)
         return value
 
-    def _read_retire_intent(self, path: Path, *, allow_undeclared: bool = False) -> dict | None:
-        """Validate one intent; undeclared targets are parsed only for preservation."""
+    def _read_retire_intent(self, path: Path) -> dict | None:
+        """Only a validated intent for a declared queue licenses cleanup."""
         if path.suffix != ".json" or not _ID.fullmatch(path.stem):
             return None
         try:
@@ -4258,25 +3744,22 @@ class QueueStore:
         except (Denied, LimitExceeded, ValueError, RecursionError):
             return None
         if (not isinstance(stored, Mapping)
-                or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"replaces"},
-                                       _RETIRE_KEYS - {"replaces", "pruned"}, _LEGACY_RETIRE_KEYS)
-                or ("replaces" in stored and stored["replaces"] is not None
+                or set(stored) not in (_RETIRE_KEYS, _RETIRE_KEYS - {"replaces"})
+                or ("replaces" in stored
                     and (not isinstance(stored["replaces"], str) or not _ID.fullmatch(stored["replaces"])))
                 or stored["id"] != path.stem or not isinstance(stored["queue"], str)
                 or not NAME.fullmatch(stored["queue"])
-                or (not allow_undeclared and stored["queue"] not in self.queues)
+                or stored["queue"] not in self.queues
                 or type(stored["seq"]) is not int or not 1 <= stored["seq"] <= INTEGER_LIMIT
                 or type(stored["id_generated"]) is not bool
-                or type(stored.get("pruned", False)) is not bool):
+                or type(stored["pruned"]) is not bool):
             return None
-        refs = stored.get("refs", [])
+        refs = stored["refs"]
         if (not isinstance(refs, list) or len(refs) > MAX_REFS
                 or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
                        for ref in refs)):
             return None
-        if stored.get("replaces") is None:
-            stored.pop("replaces", None)
-        return {**stored, "refs": refs}
+        return stored
 
     @staticmethod
     def _matches_retire_intent(pointer: Mapping, intent: Mapping) -> bool:
@@ -4287,16 +3770,13 @@ class QueueStore:
     def _retire_pointer(self, intent: Mapping, path: Path) -> None:
         """Reconcile identity retention after retiring a message."""
         message_id = intent["id"]
-        try:
-            pointer = self._id_pointer(message_id)
-        except Denied:
-            return
+        pointer = self._id_pointer(message_id)
         if pointer is not None:
             if not self._matches_retire_intent(pointer, intent):
                 return
-            if not intent.get("pruned", False):
+            if not intent["pruned"]:
                 refs = []
-                for ref in self._refs(intent.get("refs", [])):
+                for ref in self._refs(intent["refs"]):
                     target = self._id_pointer(ref)
                     if target is not None:
                         refs.append([ref, target["queue"], target["seq"]])
@@ -4306,16 +3786,13 @@ class QueueStore:
                         raise Denied("Conflicting message id retention references")
                     if retained is None:
                         pointer = {**pointer, "retained_refs": refs}
-                        directory = ("ids" if self._pointer_at("ids", message_id) is not None
-                                     else "ids-legacy")
-                        atomic_write(self.root / self._relative(directory, message_id + ".json"),
+                        atomic_write(self.root / self._relative("ids", message_id + ".json"),
                                      canonical(pointer))
-            if (intent["id_generated"] and not (self.root / self._relative("ids-legacy")).exists()
+            if (intent["id_generated"]
                     and not self._refs_to(message_id) and not self._replacement_holds(message_id)
                     and not pointer.get("retained_refs")):
                 self._unlink_synced(self.root / self._relative("ids", message_id + ".json"))
-            elif ("legacy_at" in pointer or 0 < self._last_operation(pointer)
-                  <= self._operation_state(intent["queue"])["floor"]):
+            elif self._last_operation(pointer) <= self._operation_state(intent["queue"])["floor"]:
                 self._queue_tombstone(intent["queue"], intent["seq"], message_id)
         self._unlink_synced(path)
 
@@ -4332,12 +3809,11 @@ class QueueStore:
         self._retire_directory(bodies.parent)
         bodies_exist = self._retire_directory(bodies)
         message = self._message(queue, seq)
-        for directory in ("ids", "ids-legacy"):
-            self._retire_directory(self.root / self._relative(directory))
+        self._retire_directory(self.root / self._relative("ids"))
         pointer = self._id_pointer(message_id)
         if pointer is not None and not self._matches_retire_intent(pointer, intent):
             return  # a changed pointer licenses nothing
-        pruned = intent.get("pruned", False)
+        pruned = intent["pruned"]
         if message is not None:
             if pruned and message.get("id") == message_id and self._pruned(queue, seq):
                 # An unfinished prune can be rolled back, never completed
@@ -4360,7 +3836,7 @@ class QueueStore:
         self._finish_retirement(intent)
 
     def _reconcile_retirements(self, limit: int | None = None) -> int:
-        """Drain bounded active buckets and migrate only valid legacy intents."""
+        """Drain bounded active buckets."""
         if limit is None:
             budget = MAX_RETIRE_RECONCILE
         elif type(limit) is not int or limit < 0:
@@ -4369,38 +3845,32 @@ class QueueStore:
             budget = min(MAX_RETIRE_RECONCILE, limit)
         if not budget:
             return 0
-        legacy_budget = min(budget, max(1, budget // 8))
-        legacy_names = self._legacy_retire_entries(legacy_budget)
-        active_budget = budget - len(legacy_names)
         first, second, conflicts = self._retire_directories()
         marker = first.parent / "retire-phase.bin"
         phase = self._retire_phase()
         active, deferred = (second, first) if phase else (first, second)
-        names = []
-        if active_budget:
-            names = self._batch(active, active_budget)
+        names = self._batch(active, budget)
+        if not names:
+            active, deferred = deferred, active
+            names = self._batch(active, budget)
             if not names:
-                active, deferred = deferred, active
-                names = self._batch(active, active_budget)
-                if not names:
-                    if phase:
-                        self._unlink_synced(marker)
-                        phase = False
+                if phase:
+                    self._unlink_synced(marker)
+            else:
+                # A previous pass may have stopped after rename but before sync.
+                phase = 1 - phase
+                for directory in (active, deferred):
+                    if directory.exists():
+                        sync_dir(directory)
+                if phase:
+                    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    sync_dir(marker.parent)
                 else:
-                    # A previous pass may have stopped after rename but before sync.
-                    phase = 1 - phase
-                    for directory in (active, deferred):
-                        if directory.exists():
-                            sync_dir(directory)
-                    if phase:
-                        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                        try:
-                            os.fsync(fd)
-                        finally:
-                            os.close(fd)
-                        sync_dir(marker.parent)
-                    else:
-                        self._unlink_synced(marker)
+                    self._unlink_synced(marker)
 
         def rotate(path: Path, destination: Path) -> None:
             """Move one unresolved entry without replacing any stored evidence."""
@@ -4410,7 +3880,7 @@ class QueueStore:
                 token = secrets.token_hex(16)
                 if path.suffix == ".json" and _ID.fullmatch(path.stem):
                     return conflicts / (path.stem + ".evidence-" + token + ".json")
-                return conflicts / ("legacy-evidence-" + token) / path.name
+                return conflicts / ("evidence-" + token) / path.name
 
             if self._present(destination):
                 if not self._present(conflict_path):
@@ -4433,36 +3903,6 @@ class QueueStore:
             sync_dir(destination.parent)
             sync_dir(path.parent)
 
-        legacy_directory = self._legacy_retire_directory()
-        for name in legacy_names:
-            if legacy_directory is None:
-                break
-            path = legacy_directory / name
-            if not self._present(path):
-                continue
-            intent = self._read_retire_intent(path, allow_undeclared=True)
-            if intent is None:
-                # Unknown entries cannot authorize cleanup. Preserve them
-                # unchanged outside the legacy scan so later intents progress.
-                rotate(path, conflicts / name)
-                continue
-            if any(self._present(directory / name) for directory in (first, second, conflicts)):
-                rotate(path, conflicts / name)
-                continue
-            if intent["queue"] not in self.queues:
-                # Preserve a valid intent whose queue is not currently
-                # configured without granting it cleanup authority.
-                rotate(path, (first if phase else second) / name)
-                continue
-            try:
-                self._replay_retirement(path)
-            except (Denied, LimitExceeded, ValueError, RecursionError):
-                pass  # unsafe state licenses no further cleanup
-            if self._present(path):
-                # The old path may be the root of a declared queue. Move only
-                # the validated intent into the reserved work namespace.
-                rotate(path, (first if phase else second) / name)
-
         for name in names:
             path, other, conflict = (directory / name for directory in (active, deferred, conflicts))
             staging = name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
@@ -4480,7 +3920,7 @@ class QueueStore:
             if not self._present(path):
                 continue
             rotate(path, other)
-        return len(legacy_names) + len(names)
+        return len(names)
 
     def _clear_pruned(self, queue: str, seq: int) -> None:
         if self._pruned(queue, seq):
@@ -4494,10 +3934,10 @@ class QueueStore:
             if directory.exists():
                 sync_dir(directory)
 
-    def _finish_retirement(self, intent: Mapping, *, stamp: dt.datetime | None = None) -> None:
+    def _finish_retirement(self, intent: Mapping) -> None:
         path = self._retire_path(intent["id"])
         queue, seq = intent["queue"], intent["seq"]
-        if intent.get("pruned", False):
+        if intent["pruned"]:
             self._expire_query_keys(queue, seq, seq)
         self._remove_delivery(queue, seq)
         self._remove_prompt_notices(queue, seq)
@@ -4508,7 +3948,7 @@ class QueueStore:
             self._unlink_synced(self._replaced_path(queue, seq))
         if intent.get("replaces") is not None:
             self._unlink_replacement(intent["replaces"], "next", intent)
-        targets = self.queues[queue].expire_with_ref_targets if intent.get("pruned", False) else ()
+        targets = self.queues[queue].expire_with_ref_targets if intent["pruned"] else ()
         for ref in intent["refs"]:
             self._remove_ref(ref, intent["id"])
             if not targets:
@@ -4521,15 +3961,13 @@ class QueueStore:
                 ids = self.root / self._relative("ids")
                 if ids.exists():
                     sync_dir(ids)
-            elif (target := pointer["queue"]) in targets and not self._is_migration_pending():
+            elif (target := pointer["queue"]) in targets:
                 self._retire_tombstone(target, pointer["seq"], ref, self._operation_state(target),
-                                       stamp or _instant(clock(), "now"),
-                                       dt.timedelta(days=self.queues[target].operation_retain_days),
                                        dequeue=True)
         self._retire_pointer(intent, path)
 
     def _remove_message(self, queue: str, seq: int, message: Mapping, *,
-                        pruned: bool = True, stamp: dt.datetime | None = None) -> None:
+                        pruned: bool = True) -> None:
         """Record exact evidence before unlink and keep dependent cleanup replayable."""
         if seq > self._retention(queue).seq and self._present(self._body_path(queue, seq)):
             # Bump before the retire intent and body/marker mutations so a
@@ -4546,12 +3984,10 @@ class QueueStore:
                 or any(not isinstance(ref, str) or not _ID.fullmatch(ref)
                        for ref in refs)):
             raise Denied("Corrupt queue message")
-        try:
-            pointer = self._id_pointer(message_id)
-        except Denied:
-            pointer = None  # never delete a pointer we cannot validate
-        generated = (isinstance(pointer, Mapping) and pointer.get("id_generated") is True
-                     and pointer.get("queue") == queue and pointer.get("seq") == seq)
+        pointer = self._id_pointer(message_id)
+        if pointer is None or (pointer["queue"], pointer["seq"]) != (queue, seq):
+            raise Denied("Message id index does not match its body")
+        generated = pointer.get("id_generated", False)
         replaces = message.get("replaces")
         if replaces is not None:
             _id(replaces, "replaced message id")
@@ -4576,7 +4012,7 @@ class QueueStore:
         if covered:
             # Count retention can leave a referenced body below the prefix.
             self._clear_pruned(queue, seq)
-        self._finish_retirement(intent, stamp=stamp)
+        self._finish_retirement(intent)
 
     def _remove_ref(self, target: str, message_id: str) -> None:
         entries = self._refs_to(target)
@@ -4676,23 +4112,15 @@ class QueueStore:
             if not declaration.expire_with_ref_targets:
                 return False
             releasing = (message["id"], queue, message["seq"])
-            migration_pending = None
             for ref in self._refs(message.get("refs", [])):
                 pointer = self._id_pointer(ref)
                 if pointer is not None and pointer["queue"] not in declaration.expire_with_ref_targets:
                     continue
-                # Do not release a proof while identity migration makes the
-                # target's current tombstone state uncertain.
-                if migration_pending is None:
-                    migration_pending = self._is_migration_pending()
-                if migration_pending:
-                    return True
                 if pointer is None:
                     continue
                 target = pointer["queue"]
-                age = dt.timedelta(days=self.queues[target].operation_retain_days)
                 if not self._tombstone_eligible(ref, pointer, self._operation_state(target),
-                                                stamp, age, releasing=releasing):
+                                                releasing=releasing):
                     return True
             return False
 
@@ -4766,7 +4194,7 @@ class QueueStore:
                             new_prefix = seq
                         tail_examined = seq
                         continue
-                    break  # unexplained post-migration gap holds progress
+                    break  # unexplained gap holds progress
                 status = retirement_status(message, seq)
                 if status != "ready":
                     break
@@ -4781,7 +4209,7 @@ class QueueStore:
                 tail_examined = seq
 
         for message in deletable:
-            self._remove_message(queue, message["seq"], message, stamp=stamp)
+            self._remove_message(queue, message["seq"], message)
 
         final_sweep = max(sweep_cursor, new_prefix + 1)
         if final_sweep > tail_examined:

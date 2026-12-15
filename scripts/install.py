@@ -24,7 +24,7 @@ from mizu.distribution import source_manifest as distribution_manifest
 from mizu.config import load
 from mizu.errors import Busy, Denied, MizuError
 from mizu.fs import canonical, digest, sync_dir, lock, mkdir, now, read_json, reuse_owned_locks, write_json
-from mizu.project import managed_projects, queue_identity_migration_report
+from mizu.project import managed_projects
 
 
 def source_files():
@@ -303,7 +303,6 @@ def promote(args, release: Path):
         if not launcher.is_symlink() or prefix not in launcher.resolve().parents:
             raise Denied("Refusing to replace an unrelated mizu command")
     with stopped(args.config) as (config, projects):
-        migration_report = queue_identity_migration_report(config, projects=projects)
         current = args.prefix / "current"
         recover_link(current)
         old = current.resolve() if current.is_symlink() else None
@@ -325,7 +324,6 @@ def promote(args, release: Path):
             shutil.rmtree(old)
     result = {
         "status": "promoted", "release": str(release),
-        "queue_identity_migration": migration_report,
         "note": "Services remain stopped. Run doctor/smoke, then explicitly start and arm. "
                 "Only code was switched; data, side effects and budgets are unchanged.",
     }
@@ -333,19 +331,6 @@ def promote(args, release: Path):
         result["mode_change"] = {"from": old_mode, "to": new_mode}
         result["note"] += " Agent runtime availability changed; re-run doctor and smoke before arming."
     return result
-
-
-def staged_migration_report(config_file: Path) -> dict:
-    """Read configuration for the preview, without requiring it to stage code."""
-    try:
-        state = _configuration_state(config_file)
-        if state == "missing":
-            return queue_identity_migration_report(None)
-        if state == "file":
-            return queue_identity_migration_report(load(config_file))
-    except (MizuError, OSError, ValueError, TypeError, RuntimeError):
-        pass  # Do not expose config errors that may contain private paths.
-    return {"status": "unavailable", "projects": {}}
 
 
 def stage(args):
@@ -423,8 +408,7 @@ def stage(args):
         if _configuration_state(args.config) == "missing":
             result["configuration"] = configure(args.config, None if args.core_only else json.dumps([node]))
     else:
-        result = {"status": "staged", "release": str(release),
-                  "queue_identity_migration": staged_migration_report(args.config)}
+        result = {"status": "staged", "release": str(release)}
     result["mode"] = "core-only; no agent runtime installed" if args.core_only else "Pi installed; live validation still required"
     return result
 

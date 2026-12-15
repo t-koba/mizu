@@ -121,9 +121,9 @@ def witness(store, wait, *, holder):
         if target["author"] != f"role:{holder}" or not queues._due(target, stamp):
             return "unknown", "target_unavailable"
         # The bounded reverse index validates each direct edge against its
-        # live message. Older entries may omit author, so use the body header.
+        # live message.
         for _, name, seq, author in queues._referrer_entries(target["id"]):
-            if name != target["queue"] or author not in (None, wait["responder"]):
+            if name != target["queue"] or author != wait["responder"]:
                 continue
             if not target["seq"] < seq <= head:
                 raise Denied("Reply outside queue history")

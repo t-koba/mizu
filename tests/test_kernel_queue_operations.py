@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-from mizu.errors import Busy, ConfigError, Denied
+from mizu.errors import ConfigError, Denied
 from mizu.fs import atomic_write, canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 from mizu.kernel import queues as kernel
@@ -81,13 +81,8 @@ class QueueOperations(unittest.TestCase):
 
         fact_path = self.path("notes", "removed", f"{target['seq']:020d}.json")
         self.assertEqual(json.loads(fact_path.read_bytes()), fact)
-        legacy_binding = {key: value for key, value in binding.items() if key != "deliver_at"}
-        legacy_fact = fact | {"binding": legacy_binding}
-        atomic_write(fact_path, canonical(legacy_fact))
-        self.assertEqual(self.store.message(ident(3), "role:reader", now=at(1)),
-                         {"id": ident(3), "seq": target["seq"], "queue": "notes",
-                          "removed": legacy_fact})
-        for invalid in (None, binding | {"author": "role:*"}, binding | {"refs_digest": "A" * 64},
+        for invalid in (None, {k: v for k, v in binding.items() if k != "deliver_at"},
+                        binding | {"author": "role:*"}, binding | {"refs_digest": "A" * 64},
                         binding | {"deliver_at": "not-an-instant"}, binding | {"extra": "field"}):
             with self.subTest(invalid=invalid):
                 atomic_write(fact_path, canonical(fact | {"binding": invalid}))
@@ -114,7 +109,7 @@ class QueueOperations(unittest.TestCase):
             (intent | {"removed": fact | {"binding": None}}, "Corrupt queue removal binding"),
             (intent | {"removed": changed_fact}, "invalid binding"),
             (intent | {"removed": changed_delivery}, "invalid binding"),
-            ({key: value for key, value in intent.items() if key != "operation"}, "invalid binding"),
+            ({key: value for key, value in intent.items() if key != "operation"}, "Corrupt queue operation intent"),
             (intent | {"removed": {key: value for key, value in fact.items() if key != "binding"}},
              "Operation record does not match its intent"),
             (intent | {"removed": changed_fact, "message": message | {"body": other_body}},
@@ -132,23 +127,19 @@ class QueueOperations(unittest.TestCase):
         self.assertFalse(intent_path.exists())
         self.assertEqual(self.store._operation_state("notes")["head"], 2)
 
-    def test_legacy_removals_do_not_acquire_a_binding_on_replay(self):
-        for number, has_operation in enumerate((True, False), 1):
-            with self.subTest(has_operation=has_operation):
-                self.configure(removal_binding=False)
-                message = self.append(number)
-                with (patch.object(self.store, "_recover_remove", side_effect=OSError("after intent")),
-                      self.assertRaisesRegex(OSError, "after intent")):
-                    self.remove(number)
-                intent_path = self.path("intent.json")
-                if not has_operation:
-                    intent = json.loads(intent_path.read_bytes())
-                    del intent["operation"]
-                    atomic_write(intent_path, canonical(intent))
-                self.configure(removal_binding=True)
-                fact = {"by": "host", "at": at(1), "id": message["id"]}
-                self.assertEqual(self.store.message(message["id"], "host", now=at(1))["removed"], fact)
-                self.assertFalse(intent_path.exists())
+    def test_removals_do_not_acquire_a_binding_on_replay(self):
+        # A removal committed without a binding never gains one on replay,
+        # even if the queue later opts into bindings.
+        self.configure(removal_binding=False)
+        message = self.append(1)
+        with (patch.object(self.store, "_recover_remove", side_effect=OSError("after intent")),
+              self.assertRaisesRegex(OSError, "after intent")):
+            self.remove(1)
+        intent_path = self.path("intent.json")
+        self.configure(removal_binding=True)
+        fact = {"by": "host", "at": at(1), "id": message["id"]}
+        self.assertEqual(self.store.message(message["id"], "host", now=at(1))["removed"], fact)
+        self.assertFalse(intent_path.exists())
 
     def test_independent_policy_and_exact_receipt_after_count_prune(self):
         spec = {"write": ["host"], "read": ["host"], "retain_last": 1}
@@ -227,27 +218,6 @@ class QueueOperations(unittest.TestCase):
         self.assertFalse(any(marker.encode() in path.read_bytes()
                              for path in self.root.rglob("*") if path.is_file()))
 
-    def test_legacy_replacement_operation_does_not_infer_missing_predecessor(self):
-        predecessor = self.append(1)
-        replacement = self.append(2, replaces=predecessor["id"])
-        path = self.path("notes", "operations", f"{replacement['seq']:020d}.json")
-        fact = json.loads(path.read_text(encoding="utf-8"))
-        for key in ("version", "predecessor_id", "predecessor_seq"):
-            fact.pop(key, None)
-        atomic_write(path, canonical(fact))
-
-        self.remove(1)
-        self.remove(2)
-        retained = self.store._operation_fact("notes", replacement["seq"])
-        self.assertNotIn("predecessor_id", retained)
-        self.assertNotIn("predecessor_seq", retained)
-        self.assertNotIn("version", retained)
-        self.assertIsNone(self.store._message_by_id(predecessor["id"]))
-        self.assertFalse(self.store._replacement_holds(predecessor["id"]))
-        receipt = self.append(2, replaces=predecessor["id"])
-        self.assertNotIn("predecessor_id", receipt)
-        self.assertNotIn("predecessor_seq", receipt)
-
     def test_retained_retry_rejects_predecessor_identity_not_matching_request(self):
         predecessor = self.append(1)
         replacement = self.append(2, replaces=predecessor["id"])
@@ -266,10 +236,11 @@ class QueueOperations(unittest.TestCase):
         replacement = self.append(2, replaces=predecessor["id"])
         path = self.path("notes", "operations", f"{replacement['seq']:020d}.json")
         fact = json.loads(path.read_text(encoding="utf-8"))
-        fact.pop("predecessor_seq")
-        atomic_write(path, canonical(fact))
-        with self.assertRaisesRegex(Denied, "Corrupt queue operation record"):
-            self.store._operation_fact("notes", replacement["seq"])
+        for missing in ({"predecessor_seq"}, {"version", "predecessor_seq", "predecessor_id"}):
+            with self.subTest(missing=missing):
+                atomic_write(path, canonical({k: v for k, v in fact.items() if k not in missing}))
+                with self.assertRaisesRegex(Denied, "Corrupt queue operation record"):
+                    self.store._operation_fact("notes", replacement["seq"])
 
     def test_replacement_replay_rejects_a_different_predecessor_sequence(self):
         self.append(0)
@@ -348,23 +319,21 @@ class QueueOperations(unittest.TestCase):
 
         state = self.store._operation_state("notes")
         state["floor"] = state["head"]  # Model elapsed operation retention.
-        stamp = dt.datetime.fromisoformat(at(5))
-        age = dt.timedelta(days=2)
         self.assertTrue(self.store._retire_tombstone(
-            "notes", target["seq"], target["id"], state, stamp, age))
+            "notes", target["seq"], target["id"], state))
         self.assertIsNone(self.store._id_pointer(target["id"]))
 
         # A new queue slot reuses the id. The old removal pin names the prior
         # slot, so it cannot keep the removed message or its fact alive.
         replacement_seq = target["seq"] + 2
         atomic_write(self.path("ids", target["id"] + ".json"), canonical({
-            "queue": "notes", "seq": replacement_seq,
+            "queue": "notes", "seq": replacement_seq, "operation": state["head"] + 1,
         }))
         self.assertTrue(self.store._retire_tombstone(
-            "notes", removed["seq"], removed["id"], state, stamp, age))
+            "notes", removed["seq"], removed["id"], state))
         self.assertIsNone(self.store._removed("notes", removed["seq"]))
         self.assertEqual(self.store._id_pointer(target["id"]), {
-            "queue": "notes", "seq": replacement_seq,
+            "queue": "notes", "seq": replacement_seq, "operation": state["head"] + 1,
         })
 
     def test_tombstone_sweep_is_bounded_and_visits_eligible_ids_behind_holds(self):
@@ -476,81 +445,6 @@ class QueueOperations(unittest.TestCase):
             self.read(4)
         self.assertEqual(self.store._operation_state("notes")["floor"], 2)
 
-    def test_idle_identity_migration_owner_creates_no_queue_state(self):
-        root = self.root / "idle-migration"
-        store = QueueStore(root, self.store.queues)
-        self.assertTrue(store.maintain_identity_migration(now=at(1)))
-        self.assertFalse((root / "queues").exists())
-        self.assertFalse((root / "locks").exists())
-
-    def test_identity_migration_owner_rejects_unsafe_queue_root(self):
-        root = self.root / "unsafe-queue-root"
-        root.mkdir()
-        marker = root / "queues"
-        marker.write_text("leave unchanged", encoding="utf-8")
-        store = QueueStore(root, self.store.queues)
-        with self.assertRaisesRegex(Denied, "Unsafe queue metadata directory"):
-            store.maintain_identity_migration(now=at(1))
-        self.assertEqual(marker.read_text(encoding="utf-8"), "leave unchanged")
-
-    def test_identity_migration_owner_progresses_without_queue_traffic(self):
-        self.legacy()
-        status = self.store.identity_migration_status()
-        self.assertEqual(status["status"], "pending")
-        self.assertEqual(status["progress"]["phase"], "not_started")
-
-        with patch.object(kernel, "MAX_RETENTION_SCAN", 8):
-            done = False
-            for steps in range(1, 13):
-                done = self.store.maintain_identity_migration(now=at(2))
-                status = self.store.identity_migration_status()
-                if done:
-                    break
-                self.assertEqual(status["status"], "pending")
-                self.assertIn("next_sequence_by_queue", status["progress"])
-        self.assertTrue(done)
-        self.assertGreater(steps, 1)
-        self.assertEqual(status, {"status": "complete", "progress": None})
-        self.assertFalse(self.store._is_migration_pending())
-
-    def test_completed_identity_migration_does_not_bind_queue_set(self):
-        root = self.root / "removed-declaration"
-        spec = {"write": ["host"], "read": ["host"]}
-        original = QueueStore(root, parse_queues({"active": spec, "unused": spec}))
-        original.append("active", {"n": 1}, "host", id=ident(1), now=at(1))
-        marker = root / "queues" / "identity-migration.json"
-        state = json.loads(marker.read_text())
-        self.assertTrue(state["done"])
-        # Model a completed marker written by the previous format, which kept
-        # the roster after discovery finished.
-        state["scan"] = {"active": 1, "unused": 1}
-        atomic_write(marker, canonical(state))
-
-        reopened = QueueStore(root, parse_queues({"active": spec}))
-        self.assertEqual([row["id"] for row in reopened.read("active", "host", cursor=0, now=at(1))["messages"]],
-                         [ident(1)])
-        self.assertEqual(reopened.append("active", {"n": 2}, "host", id=ident(2), now=at(1))["seq"], 2)
-        with self.assertRaisesRegex(Denied, "Undeclared queue"):
-            reopened.read("unused", "host", now=at(1))
-        self.assertEqual(json.loads(marker.read_text()), {"at": at(1), "done": True})
-        self.assertFalse((root / "queues" / "unused").exists())
-
-    def test_unfinished_identity_migration_rejects_removed_declaration(self):
-        root = self.root / "unfinished-declaration"
-        spec = {"write": ["host"], "read": ["host"]}
-        original = QueueStore(root, parse_queues({"active": spec, "unused": spec}))
-        original.append("active", {"n": 1}, "host", id=ident(1), now=at(1))
-        marker = root / "queues" / "identity-migration.json"
-        state = json.loads(marker.read_text())
-        atomic_write(marker, canonical({"at": state["at"], "done": False,
-                                        "scan": {"active": 1, "unused": 1}}))
-
-        reopened = QueueStore(root, parse_queues({"active": spec}))
-        with self.assertRaisesRegex(Denied, "Corrupt queue identity migration"):
-            reopened.append("active", {"n": 2}, "host", id=ident(2), now=at(1))
-        self.assertEqual(reopened._head("active"), 1)
-        self.assertEqual(reopened._message("active", 1)["id"], ident(1))
-
     def test_live_reference_to_removed_queue_stays_fail_closed(self):
         root = self.root / "referenced-declaration"
         spec = {"write": ["host"], "read": ["host"]}
@@ -564,332 +458,16 @@ class QueueOperations(unittest.TestCase):
             reopened.append("active", {"n": 4}, "host", id=ident(4), refs=[ident(1)], now=at(1))
         self.assertEqual(reopened._head("active"), 2)
 
-    def test_legacy_retirement_bounds_undeclared_intents_per_pass(self):
-        root = self.root / "legacy-retirement"
-        spec = {"write": ["host"], "read": ["host"]}
-        original = QueueStore(root, parse_queues({"notes": spec, "removed": spec}))
-        note = original.append("notes", {"n": 1}, "host", id=ident(1), now=at(1))
-        target = original.append("removed", {"n": 2}, "host", id=ident(2), now=at(1))
-        target_pointer = original._id_pointer(target["id"])
-        store = QueueStore(root, parse_queues({"notes": spec}))
-        legacy = root / "queues" / "retire"
-        legacy.mkdir(parents=True)
-        ordinary = legacy / "head.json"
-        ordinary.write_bytes(b"ordinary queue data")
-        expected = {}
-        for number in range(100):
-            message_id = target["id"] if number == 0 else ident(1000 + number)
-            seq = target["seq"] if number == 0 else number + 1
-            record = {"id": message_id, "queue": "removed", "seq": seq,
-                      "id_generated": number != 0, "refs": [], "pruned": False}
-            raw = canonical(record)
-            (legacy / f"{message_id}.json").write_bytes(raw)
-            expected[f"{message_id}.json"] = raw
-
-        for remaining in range(100, 0, -1):
-            with patch.object(store, "_read_retire_intent",
-                              wraps=store._read_retire_intent) as read:
-                self.assertEqual(store._reconcile_retirements(limit=1), 1)
-                self.assertEqual(read.call_count, 1)
-            candidates = [path for path in legacy.iterdir()
-                          if path.suffix == ".json" and path.stem != "head"]
-            self.assertEqual(len(candidates), remaining - 1)
-
-        self.assertEqual(ordinary.read_bytes(), b"ordinary queue data")
-        first, second, _ = store._retire_directories()
-        moved = {path.name: path.read_bytes() for directory in (first, second) if directory.exists()
-                 for path in directory.iterdir() if path.is_file()}
-        self.assertEqual(moved, expected)
-        self.assertEqual(store._message("notes", note["seq"])["id"], ident(1))
-        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
-        self.assertEqual(store._id_pointer(target["id"]), target_pointer)
-        self.assertTrue(store._retire_pending(target["id"]))
-        with patch.object(store, "_read_retire_intent",
-                          wraps=store._read_retire_intent) as read:
-            self.assertEqual(store._reconcile_retirements(limit=1), 1)
-            self.assertEqual(read.call_count, 1)
-        self.assertEqual(ordinary.read_bytes(), b"ordinary queue data")
-        self.assertEqual(store._message("notes", note["seq"])["id"], ident(1))
-        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
-
-    def test_malformed_legacy_retirement_is_preserved_without_cleanup(self):
-        root = self.root / "malformed-legacy-retirement"
-        spec = {"write": ["host"], "read": ["host"]}
-        original = QueueStore(root, parse_queues({"notes": spec, "removed": spec}))
-        target = original.append("removed", {"n": 1}, "host", id=ident(1), now=at(1))
-        pointer = original._id_pointer(target["id"])
-        store = QueueStore(root, parse_queues({"notes": spec}))
-        legacy = root / "queues" / "retire"
-        legacy.mkdir(parents=True)
-        intent_path = legacy / f"{target['id']}.json"
-        raw = canonical({"id": target["id"], "queue": "removed", "seq": target["seq"],
-                         "id_generated": False, "refs": ["not-an-id"], "pruned": False})
-        intent_path.write_bytes(raw)
-
-        self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        evidence = root / "queues" / "retire-conflicts.d" / intent_path.name
-        self.assertFalse(intent_path.exists())
-        self.assertEqual(evidence.read_bytes(), raw)
-        self.assertEqual(store._message("removed", target["seq"])["id"], target["id"])
-        self.assertEqual(store._id_pointer(target["id"]), pointer)
-        self.assertFalse(any((root / "queues" / bucket / intent_path.name).exists()
-                             for bucket in kernel._RETIRE_BUCKETS))
-
-    def test_legacy_migration_grace_and_missing_replacement_pointer(self):
-        self.legacy()
-        unlink = self.store._unlink_synced
-
-        def interrupt(path):
-            if path.parent.name == "ids-legacy":
-                raise OSError("during legacy migration")
-            return unlink(path)
-
-        with (patch.object(self.store, "_unlink_synced", side_effect=interrupt),
-              self.assertRaisesRegex(OSError, "during legacy migration")):
-            self.read(1)
-        self.reopen()
-        with patch.object(kernel, "MAX_RETENTION_SCAN", 4):
-            with self.assertRaises(Busy):
-                self.append(3, day=1)
-            self.read(1)
-            # Drain plus message high-water discovery needs bounded passes;
-            # drive them all before proving completion.
-            for _ in range(4):
-                self.read(1)
-            # The batches have drained the directory and discovered every
-            # captured sequence; the next pass proves this and still honors
-            # the grace stamped before the interruption.
-            with self.assertRaisesRegex(Denied, "reserved"):
-                self.append(2, day=2)
-            with self.assertRaisesRegex(Denied, "already exists"):
-                self.append(3, day=3)  # a live legacy parent exposes this exact id
-            self.assertIsNone(self.store._id_pointer(ident(2)))
-        self.remove(1, day=3)
-        self.assertEqual(self.append(3, day=3)["seq"], 4)
-
-    def test_inline_legacy_removal_tombstone_enrollment_replays_across_crashes(self):
-        message_id = ident(1)
-        sequence = f"{1:020d}.json"
-
-        def seed(label):
-            root = self.root / label
-            store = QueueStore(root, self.store.queues)
-            atomic_write(root / "queues" / "notes" / "head.json", canonical({"seq": 1}))
-            atomic_write(root / "queues" / "notes" / "removed" / sequence, canonical({
-                "by": "host", "at": at(1), "id": message_id,
-            }))
-            return root, store
-
-        def tombstones(store):
-            return [store._dead_directory("notes", slot) / sequence for slot in (0, 1)
-                    if (store._dead_directory("notes", slot) / sequence).exists()]
-
-        def read(store, day):
-            return store.read("notes", "host", cursor=0, now=at(day))["messages"]
-
-        _, control = seed("legacy-remove-control")
-        removed_view = [{"id": message_id, "seq": 1, "queue": "notes", "removed": {
-            "by": "host", "at": at(1), "id": message_id,
-        }}]
-        self.assertEqual(read(control, 1), removed_view)
-        self.assertEqual(len(tombstones(control)), 1)
-        self.assertEqual(read(control, 2), removed_view)
-        control_pointer = control._id_pointer(message_id)
-        self.assertEqual(control_pointer, {"queue": "notes", "seq": 1, "legacy_at": at(1)})
-        with self.assertRaisesRegex(Denied, "reserved"):
-            control.append("notes", {"n": 1}, "host", id=message_id, now=at(2))
-        self.assertEqual(read(control, 4), [])
-        self.assertIsNone(control._id_pointer(message_id))
-        self.assertIsNone(control._removed("notes", 1))
-        self.assertEqual(control._retention("notes").seq, 1)
-        self.assertEqual(control._head("notes"), 1)
-        control_reused = control.append("notes", {"n": 1}, "host", id=message_id, now=at(4))
-        self.assertEqual(control_reused["seq"], 2)
-
-        for stage in ("before", "after"):
-            with self.subTest(interruption=stage):
-                root, store = seed(f"legacy-remove-{stage}")
-                queue_tombstone = store._queue_tombstone
-
-                def interrupt(*args):
-                    if stage == "after":
-                        queue_tombstone(*args)
-                    raise OSError("interrupted legacy tombstone enrollment")
-
-                with (patch.object(store, "_queue_tombstone", side_effect=interrupt),
-                      self.assertRaisesRegex(OSError, "interrupted legacy tombstone")):
-                    read(store, 1)
-                pointer_path = root / "queues" / "ids" / f"{message_id}.json"
-                self.assertTrue(pointer_path.exists())
-                self.assertEqual(store._id_pointer(message_id), control_pointer)
-                self.assertEqual(len(tombstones(store)), 1 if stage == "after" else 0)
-
-                reopened = QueueStore(root, self.store.queues)
-                self.assertEqual(read(reopened, 2), removed_view)
-                self.assertFalse(reopened._is_migration_pending())
-                self.assertEqual(reopened._id_pointer(message_id), control_pointer)
-                self.assertEqual(len(tombstones(reopened)), 1)
-                self.assertEqual({path.read_bytes() for path in tombstones(reopened)},
-                                 {canonical({"id": message_id})})
-                self.assertEqual(reopened._removed("notes", 1), {
-                    "by": "host", "at": at(1), "id": message_id,
-                })
-                with self.assertRaisesRegex(Denied, "reserved"):
-                    reopened.append("notes", {"n": 1}, "host", id=message_id, now=at(2))
-
-                self.assertEqual(read(reopened, 4), [])
-                self.assertIsNone(reopened._id_pointer(message_id))
-                self.assertIsNone(reopened._removed("notes", 1))
-                self.assertEqual(reopened._retention("notes").seq, 1)
-                self.assertEqual(reopened._head("notes"), 1)
-                self.assertEqual(tombstones(reopened), [])
-                reused = reopened.append("notes", {"n": 1}, "host", id=message_id, now=at(4))
-                self.assertEqual(reused["seq"], 2)
-                self.assertEqual(reused, control_reused)
-
-    def test_old_pending_remove_recovers_without_returning_a_body(self):
-        self.legacy()
-        live = self.store._message("notes", 1)
-        removed = {"by": "host", "at": at(1), "id": ident(1)}
-        atomic_write(self.path("intent.json"), canonical({
-            "kind": "remove", "message": live, "removed": removed, "woken": [],
-        }))
-        with patch.object(kernel, "clock", return_value=at(2)):
-            view = self.store.message(ident(1), "host", now=at(2))
-        self.assertEqual(view, {"id": ident(1), "seq": 1, "queue": "notes", "removed": removed})
-        record = self.store._operation_fact("notes", 1)
-        self.assertEqual((record["kind"], record["at"]), ("remove", at(2)))
-        self.assertFalse(self.path("intent.json").exists())
-        with self.assertRaisesRegex(Denied, "reserved"):
-            self.append(1, day=2)  # no historical append to prove a matching receipt
-
-    def test_corrupt_legacy_id_blocks_discovery_and_release(self):
-        self.legacy()
-        path = self.path("ids", ident(3) + ".json")
-        atomic_write(path, b'{"queue":"notes","seq":false}\n')
-        with self.assertRaisesRegex(Denied, "Corrupt message id index"):
-            self.read(1)
-        self.reopen()
-        with self.assertRaisesRegex(Denied, "Corrupt message id index"):
-            self.append(2, day=4)
-        self.assertIsNotNone(self.store._id_pointer(ident(2)))
-        self.assertTrue(self.path("ids-legacy", path.name).exists())
-
-    def test_body_retention_waits_for_legacy_identity_discovery(self):
-        ids = [ident(number) for number in range(1, 7)]
-        for seq, message_id in enumerate(ids, 1):
-            atomic_write(self.path("notes", "messages", f"{seq:020d}.json"), canonical({
-                "id": message_id, "queue": "notes", "seq": seq, "author": "host",
-                "at": at(1), "deliver_at": None, "refs": [], "body": {"n": seq},
-            }))
-        atomic_write(self.path("notes", "head.json"), canonical({"seq": len(ids)}))
-        self.store = QueueStore(self.root, parse_queues({"notes": {
-            "write": ["host"], "read": ["host"], "retain_last": 1,
-            "operation_retain_days": 2,
-        }}))
-
-        with patch.object(kernel, "MAX_RETENTION_SCAN", 8):
-            self.store.read("notes", "host", cursor=0, now=at(3))
-            # The first migration pass discovers only sequence 1. Count
-            # retention must not prune the as-yet undiscovered identities.
-            self.assertIsNone(self.store._id_pointer(ids[1]))
-            self.assertTrue(all(self.store._message("notes", seq) is not None
-                                for seq in range(1, len(ids) + 1)))
-            for _ in range(10):
-                self.store.read("notes", "host", cursor=0, now=at(3))
-            self.assertFalse(self.store._is_migration_pending())
-            self.assertEqual(self.store._id_pointer(ids[1]), {
-                "queue": "notes", "seq": 2, "legacy_at": at(3),
-            })
-            with self.assertRaisesRegex(Denied, "reserved"):
-                self.store.append("notes", {"n": 99}, "host", id=ids[1], now=at(3))
-
-    def test_legacy_live_message_without_pointer_blocks_duplicate(self):
-        mid = "a" * 32
-        atomic_write(self.path("notes", "messages", f"{1:020d}.json"), canonical({
-            "id": mid, "queue": "notes", "seq": 1, "author": "host", "at": at(1),
-            "deliver_at": None, "refs": [], "body": {"n": 1},
-        }))
-        atomic_write(self.path("notes", "head.json"), canonical({"seq": 1}))
-        self.assertIsNone(self.store._id_pointer(mid))
-        res = self.store.append("notes", {"n": 1}, "host", id=mid, now=at(1))
-        self.assertEqual(res["seq"], 1)
-        self.assertFalse(self.path("notes", "messages", f"{2:020d}.json").exists())
-        with self.assertRaisesRegex(Denied, "different content"):
-            self.store.append("notes", {"n": 2}, "host", id=mid, now=at(1))
-        self.assertFalse(self.path("notes", "messages", f"{2:020d}.json").exists())
-        with patch.object(kernel, "MAX_RETENTION_SCAN", 4):
-            for _ in range(6):
-                self.store.read("notes", "host", cursor=0, now=at(1))
-            res = self.store.append("notes", {"n": 1}, "host", id=mid, now=at(1))
-            self.assertEqual(res["seq"], 1)
-
-    def test_legacy_message_scan_interruption_and_corruption(self):
-        mid = "b" * 32
-        atomic_write(self.path("notes", "messages", f"{1:020d}.json"), canonical({
-            "id": mid, "queue": "notes", "seq": 1, "author": "host", "at": at(1),
-            "deliver_at": None, "refs": [], "body": {"n": 1},
-        }))
-        atomic_write(self.path("notes", "head.json"), canonical({"seq": 1}))
-        orig = self.store._write_once
-
-        def interrupt(path, value):
-            if path.name == mid + ".json":
-                raise OSError("during message discovery")
-            return orig(path, value)
-
-        with patch.object(self.store, "_write_once", side_effect=interrupt):
-            with self.assertRaisesRegex(OSError, "during message discovery"):
-                self.store.append("notes", {"n": 1}, "host", id=mid, now=at(1))
-        self.reopen()
-        res = self.store.append("notes", {"n": 1}, "host", id=mid, now=at(1))
-        self.assertEqual(res["seq"], 1)
-        self.assertFalse(self.path("notes", "messages", f"{2:020d}.json").exists())
-        # Force re-discovery so the corrupt captured sequence must fail closed.
-        self.path("identity-migration.json").unlink()
-        atomic_write(self.path("notes", "messages", f"{2:020d}.json"), canonical({
-            "id": "c" * 32, "queue": "notes", "seq": 2, "author": "host", "at": at(1),
-            "deliver_at": None, "refs": "bad", "body": {"n": 2},
-        }))
-        atomic_write(self.path("notes", "head.json"), canonical({"seq": 2}))
-        with self.assertRaisesRegex(Denied, "Corrupt"):
-            self.store.append("notes", {"n": 9}, "host", id=ident(9), now=at(1))
-        self.assertFalse(self.path("notes", "messages", f"{3:020d}.json").exists())
-
-    def test_removed_legacy_slot_history_has_no_partial_row(self):
-        self.legacy()
-        with patch.object(kernel, "MAX_RETENTION_SCAN", 4):
-            try:
-                rows = self.read(1)
-            except Busy:
-                pass
-            else:
-                for row in rows:
-                    if "removed" in row:
-                        self.assertIn("id", row["removed"])
-                        self.assertEqual(row["removed"]["id"], row["id"])
-            for _ in range(6):
-                try:
-                    self.read(1)
-                except Busy:
-                    continue
-            rows = self.read(1)
-            removed = [r for r in rows if r.get("seq") == 2]
-            self.assertEqual(len(removed), 1)
-            self.assertEqual(removed[0]["id"], ident(2))
-            self.assertEqual(removed[0]["removed"], {"by": "host", "at": at(1), "id": ident(2)})
-
     def test_combined_cleanup_shares_single_scan_budget(self):
         for number in range(1, 6):
             self.append(number, day=1)
         self.append(6, day=1, refs=[ident(1), ident(2), ident(3)])
         for number in range(1, 4):
             self.remove(number, day=1)
-        import datetime as dt
         with patch.object(kernel, "MAX_RETENTION_SCAN", 8):
             decl = self.store.queues["notes"]
             stamp = dt.datetime.fromisoformat(at(3))
-            done, remaining = self.store._maintain_operations(decl, stamp, allowance=8)
+            remaining = self.store._maintain_operations(decl, stamp, allowance=8)
             used_maintain = 8 - remaining
             self.assertLessEqual(used_maintain, 8)
             state, body_budget = self.store._prepare_retention("notes", self.store._head("notes"),
@@ -901,14 +479,3 @@ class QueueOperations(unittest.TestCase):
                 # No nested scan proportional to MAX_REFS*MAX_REFS: three outgoing
                 # refs must not multiply into dozens of index reads.
                 self.assertLessEqual(refs.call_count, 8)
-
-    def legacy(self):
-        atomic_write(self.path("notes", "messages", f"{1:020d}.json"), canonical({
-            "id": ident(1), "queue": "notes", "seq": 1, "author": "host", "at": at(1),
-            "deliver_at": None, "refs": [], "body": {"n": 1},
-        }))
-        atomic_write(self.path("notes", "head.json"), canonical({"seq": 3}))
-        atomic_write(self.path("notes", "replaced", f"{1:020d}.json"), canonical({"by": ident(3)}))
-        atomic_write(self.path("notes", "removed", f"{2:020d}.json"), canonical({"by": "host", "at": at(1)}))
-        for number in (1, 2):
-            atomic_write(self.path("ids", ident(number) + ".json"), canonical({"queue": "notes", "seq": number}))

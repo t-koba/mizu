@@ -68,49 +68,47 @@ def instant(days):
 
 
 def seed_messages(root, queue, first, count, *, author, body, refs=()):
-    """Commit an exact wide range of messages without per-append lock and fsync.
+    """Commit an exact wide range of current messages without per-append locks.
 
     The boundary tests below need one past PAGE_MAX delivered messages, a full
     MAX_REFS index and one past MAX_RETENTION_SCAN messages. Writing those same
     immutable files and derived indexes in bulk keeps the widths intact while
-    avoiding hundreds of individually durable appends.
+    avoiding hundreds of individually durable appends. Seeds write only
+    current shapes: id pointers carry their operation pin, reference
+    pointers carry their author, and no extra store state is needed.
     """
     directory = root / "queues" / queue / "messages"
     mkdir(directory)
     entries = []
     ids = root / "queues" / "ids"
     mkdir(ids)
+    operations = root / "queues" / queue / "operations"
+    mkdir(operations)
     for seq in range(first, first + count):
         message = {"queue": queue, "seq": seq, "id": f"{seq:032x}", "author": author,
                    "at": NOW, "deliver_at": None, "refs": list(refs), "body": body(seq)}
         (directory / f"{seq:020d}.json").write_bytes(canonical(message))
-        atomic_write(ids / f"{seq:032x}.json", canonical({"queue": queue, "seq": seq}))
+        # Current id pointer: every live identity carries its operation pin.
+        atomic_write(ids / f"{seq:032x}.json",
+                     canonical({"queue": queue, "seq": seq, "operation": seq}))
+        # Current operation fact for the same append.
+        request = {"queue": queue, "id": message["id"], "kind": "append",
+                   "author": author, "body": message["body"], "refs": list(refs),
+                   "deliver_at": None, "replaces": None}
+        fingerprint = digest(canonical(request))
+        atomic_write(operations / f"{seq:020d}.json",
+                     canonical({"operation": seq, "kind": "append", "queue": queue,
+                                "seq": seq, "id": message["id"], "author": author,
+                                "at": NOW, "fingerprint": fingerprint, "caller": True}))
         if refs:
-            entries.append({"id": message["id"], "queue": queue, "seq": seq})
+            entries.append({"id": message["id"], "queue": queue, "seq": seq,
+                            "author": author})
     atomic_write(root / "queues" / queue / "head.json",
                  canonical({"seq": first + count - 1}))
+    atomic_write(root / "queues" / queue / "operation.json",
+                 canonical({"head": first + count - 1, "floor": 0, "at": NOW}))
     if refs:
         atomic_write(root / "queues" / "refs" / refs[0] / "to.json", canonical(entries))
-    # Bulk seeds bypass per-append identity discovery; record the seeded high-water
-    # as discovered so new appends are not held for already-known ids.
-    try:
-        heads = {}
-        for child in (root / "queues").iterdir():
-            head_path = child / "head.json"
-            if child.is_dir() and not child.is_symlink() and head_path.exists():
-                try:
-                    heads[child.name] = __import__("json").loads(head_path.read_text())["seq"] + 1
-                except Exception:
-                    continue
-        heads[queue] = first + count
-        for name in list(heads):
-            if name in ("ids", "ids-legacy", "refs", "retire-conflicts.d",
-                        *queue_module._RETIRE_BUCKETS):
-                del heads[name]
-        atomic_write(root / "queues" / "identity-migration.json",
-                     canonical({"at": NOW, "done": True, "scan": heads}))
-    except Exception:
-        pass
 
 
 def retirement_bucket(root, phase=1):
@@ -131,7 +129,7 @@ def seed_deliveries(root, queue, actor, count):
 def stable_retirement_entries(root, examined=None):
     """Make a restart see the same leading names without changing the batch code."""
     buckets = {root / "queues" / name
-               for name in (*queue_module._RETIRE_BUCKETS, queue_module._LEGACY_RETIRE_BUCKET)}
+               for name in (*queue_module._RETIRE_BUCKETS,)}
     scandir = queue_module.os.scandir
 
     @contextlib.contextmanager
@@ -375,9 +373,9 @@ class QueueStoreTests(unittest.TestCase):
         guard = self.tail_options(target)
         request = {"id": "cd" * 16, **guard}
         first = self.store.append("notes", {}, "role:alpha", **request)
-        # A cross-queue referrer, including a legacy pointer, is not a successor.
+        # A cross-queue referrer is not a successor.
         index = self.root / "queues" / "refs" / target["id"] / "to.json"
-        atomic_write(index, canonical([{key: first[key] for key in ("id", "queue", "seq")}]))
+        atomic_write(index, canonical([{key: first[key] for key in ("id", "queue", "seq", "author")}]))
         self.assertEqual(self.store.append("notes", {}, "role:alpha", **request), first)
         second = self.store.append("notes", {}, "role:alpha", **guard)
         self.assertEqual(second["seq"], 2)
@@ -959,9 +957,6 @@ class QueueStoreTests(unittest.TestCase):
         stored = json.loads(path.read_text())
         self.assertEqual(stored["until"], EVEN_LATER)
         self.assertEqual([gate[0] for gate in stored["gates"]], seqs)
-        # Simulate legacy state for the one-time upgrade.
-        atomic_write(path, canonical({"runs": stored["runs"], "gates": stored["gates"]}))
-        self.assertNotIn("until", json.loads(path.read_text()))
 
         # (a) Before the deadline every gate is still recorded and still blocks.
         self._indexed_lookups(store, "tasks", "role:alpha", NOW)
@@ -969,12 +964,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual((before["count"], before["through"], before["more"]), (0, 0, True))
         page = store.read("tasks", "role:alpha", now=NOW)
         self.assertEqual((page["next"], page["delayed"]), (0, True))
-        # One lookup upgraded legacy state, preserving every gate.
-        upgraded = json.loads(path.read_text())
-        self.assertEqual(upgraded["until"], EVEN_LATER)
-        self.assertEqual([gate[0] for gate in upgraded["gates"]], seqs)
-        self.assertEqual(upgraded["runs"], stored["runs"])
-        upgraded_bytes = path.read_bytes()
+        original_bytes = path.read_bytes()
         # The retention path without a stamp still sees all gates unfiltered.
         self.assertEqual(store._skip_index("tasks", "role:alpha", 5)[1],
                          tuple((seq, LATER) for seq in seqs[:3])
@@ -989,7 +979,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertFalse(store.due("tasks", "role:alpha", now=LATER))
         self.assertIsNone(store.next_delivery("tasks", "role:alpha", now=LATER))
         self.assertEqual([gate[0] for gate in json.loads(path.read_text())["gates"]], seqs)
-        self.assertEqual(path.read_bytes(), upgraded_bytes)
+        self.assertEqual(path.read_bytes(), original_bytes)
 
         def lookups(stamp):
             return (store.pending("tasks", "role:alpha", newest=2, now=stamp),
@@ -1005,7 +995,7 @@ class QueueStoreTests(unittest.TestCase):
                 parsed.append(value)
             return real(value, where)
 
-        # (b) At the max deadline the upgraded until lets repeated observations
+        # (b) At the max deadline until lets repeated observations
         # skip parsing gate deadlines while seeing the same facts as a full scan.
         with patch.object(queue_module, "_instant", side_effect=counting):
             first = lookups(EVEN_LATER)
@@ -1013,17 +1003,17 @@ class QueueStoreTests(unittest.TestCase):
             for _ in range(3):
                 self.assertEqual(lookups(EVEN_LATER), first)
             self.assertEqual(parsed, [])
-        self.assertEqual(path.read_bytes(), upgraded_bytes)
+        self.assertEqual(path.read_bytes(), original_bytes)
         self.assertEqual(json.loads(path.read_text())["until"], EVEN_LATER)
         self.assertEqual([gate[0] for gate in json.loads(path.read_text())["gates"]], seqs)
         self._indexed_lookups(store, "tasks", "role:alpha", EVEN_LATER)
         self.assertEqual((first[0]["count"], first[0]["through"]), (1, 5))
         self.assertEqual([m["seq"] for m in first[0]["messages"]], [5])
         runs, gates = store._skip_index("tasks", "role:alpha", 5,
-                                        stamp=real(EVEN_LATER, "now"), compact=True)
+                                        stamp=real(EVEN_LATER, "now"))
         self.assertEqual(runs, ((1, 4),))
         self.assertEqual(gates, ())
-        self.assertEqual(path.read_bytes(), upgraded_bytes)
+        self.assertEqual(path.read_bytes(), original_bytes)
 
         # (c) An earlier explicit now after a later one still sees the gates.
         self._indexed_lookups(store, "tasks", "role:alpha", NOW)
@@ -1046,19 +1036,16 @@ class QueueStoreTests(unittest.TestCase):
             with self.subTest(payload=payload[:60]):
                 atomic_write(path, payload)
                 self.assertEqual(store._skip_index("tasks", "role:alpha", 5,
-                                                   stamp=stamp, compact=True), ((), ()))
+                                                   stamp=stamp), ((), ()))
                 self._indexed_lookups(store, "tasks", "role:alpha", LATER)
                 self.assertEqual(path.read_bytes(), payload)
 
     def test_lookup_projections_never_write_queue_state(self):
-        """Read projections stay read-only even on a legacy skip index."""
+        """Read projections stay read-only with delayed gates."""
         store = QueueStore(self.root / "readonly", self.queues)
         delayed = store.append("tasks", BODY, "operator", now=NOW, deliver_at=LATER)
         store.record_delivery("tasks", delayed["seq"], "role:alpha", "opening",
                               now=NOW, handed=True)
-        path = self.root / "readonly" / "queues" / "tasks" / "skip" / "role_alpha.json"
-        stored = json.loads(path.read_text())
-        atomic_write(path, canonical({"runs": stored["runs"], "gates": stored["gates"]}))
         before = {child: child.read_bytes() for child in self.root.rglob("*")
                   if child.is_file()}
 
@@ -1071,7 +1058,6 @@ class QueueStoreTests(unittest.TestCase):
         after = {child: child.read_bytes() for child in self.root.rglob("*")
                  if child.is_file()}
         self.assertEqual(after, before)
-        self.assertNotIn("until", json.loads(path.read_text()))
 
     def test_corrupt_skip_index_fails_closed_to_a_full_scan(self):
         """Malformed derived state never licenses skipping undelivered rows."""
@@ -1156,7 +1142,12 @@ class QueueStoreTests(unittest.TestCase):
         entries = json.loads(index.read_bytes())
         self.assertEqual(entries, [{key: row[key] for key in ("id", "queue", "seq", "author")}
                                    for row in (referring, other)])
-        del entries[1]["author"]  # readers accept mixed new and legacy pointers
+        # Current pointers always carry their author; a missing author fails closed.
+        broken = [dict(entries[0]), dict(entries[1])]
+        del broken[1]["author"]
+        atomic_write(index, canonical(broken))
+        with self.assertRaises(Denied):
+            self.store.refs(target["id"], "to", "role:alpha")
         atomic_write(index, canonical(entries))
         self.assertEqual(self.store.message(target["id"], "role:alpha"), target)
         to = self.store.refs(target["id"], "to", "role:alpha")
@@ -1457,21 +1448,22 @@ class QueueStoreTests(unittest.TestCase):
                          "read")
         self.assertEqual(self.store.append("checks", {}, "host", now=NOW)["seq"], MAX_REFS + 2)
 
-    def test_poisoned_intent_is_discarded_without_wedging_the_store(self):
+    def test_blocked_recovery_preserves_the_intent(self):
         target = self.store.append("notes", {}, "role:alpha")
-        # A full ref index is the precondition for discarding the poisoned
-        # intent; seed the exact MAX_REFS entries directly.
         seed_messages(self.root, "notes", 2, MAX_REFS, author="role:alpha",
                       body=lambda seq: {"n": seq - 2}, refs=[target["id"]])
         intent = self.root / "queues" / "intent.json"
         poison = {"queue": "notes", "seq": MAX_REFS + 2, "id": "f" * 32,
                   "author": "role:alpha", "at": "2026-01-01T00:00:00+00:00",
                   "deliver_at": None, "refs": [target["id"]], "body": {}}
-        atomic_write(intent, canonical({"message": poison}))
-        with self.assertRaisesRegex(Denied, "Reference index is full"):
-            self.store.read("notes", "role:alpha", limit=1)
-        self.assertFalse(intent.exists())
-        self.assertEqual(self.store.append("notes", {}, "role:alpha")["seq"], MAX_REFS + 2)
+        operation = self.store._new_operation(poison, dt.datetime.fromisoformat(NOW), caller=True)
+        pending = canonical({"message": poison, "id_generated": False, "operation": operation})
+        atomic_write(intent, pending)
+        for store in (self.store, QueueStore(self.root, self.queues)):
+            with self.assertRaisesRegex(Denied, "Reference index is full"):
+                store.read("notes", "role:alpha", limit=1)
+            self.assertEqual(intent.read_bytes(), pending)
+            self.assertIsNone(store._message("notes", poison["seq"]))
 
     def test_delayed_intent_for_removed_queue_recovers_without_wedging(self):
         # Both sides of the delivery instant: a due replay must also finish
@@ -1483,7 +1475,10 @@ class QueueStoreTests(unittest.TestCase):
                 message = {"queue": "checks", "seq": 1, "id": "b" * 32, "author": "host",
                            "at": "2026-01-01T00:00:00+00:00", "deliver_at": deliver_at,
                            "refs": [], "body": {}}
-                atomic_write(atomic, canonical({"message": message}))
+                original = QueueStore(root, self.queues)
+                operation = original._new_operation(message, dt.datetime.fromisoformat(message["at"]), caller=True)
+                atomic_write(atomic, canonical({"message": message, "id_generated": False,
+                                                "operation": operation}))
                 reduced = QueueStore(root, parse_queues({"notes": DECLARATIONS["notes"]}))
                 self.assertEqual(reduced.read("notes", "role:alpha")["messages"], [])
                 self.assertFalse(atomic.exists())
@@ -1500,17 +1495,29 @@ class QueueStoreTests(unittest.TestCase):
         intent = self.root / "queues" / "intent.json"
         index = self.root / "queues" / "refs" / first["id"] / "to.json"
         body = self.root / "queues" / "notes" / "messages" / f"{message['seq']:020d}.json"
-        # An older writer persisted the message and the legacy pointer before stopping.
-        atomic_write(intent, canonical({"message": message}))
+        # An interrupted writer persisted the message and the current pointer
+        # before stopping; recovery completes the same append.
+        operation = self.store._new_operation(message, dt.datetime.fromisoformat(message["at"]), caller=True)
+        atomic_write(intent, canonical({"message": message, "id_generated": False,
+                                        "operation": operation}))
         atomic_write(body, canonical(message))
-        legacy = {key: message[key] for key in ("id", "queue", "seq")}
-        atomic_write(index, canonical([legacy]))
+        current = {key: message[key] for key in ("id", "queue", "seq")}
+        current["author"] = "role:alpha"
+        atomic_write(index, canonical([current]))
+        # The id pointer is written by recovery; pre-seed it as current.
+        atomic_write(self.root / "queues" / "ids" / (message["id"] + ".json"),
+                     canonical({"queue": message["queue"], "seq": message["seq"],
+                                "operation": operation["operation"]}))
+        atomic_write(self.root / "queues" / "notes" / "operations" / "00000000000000000002.json",
+                     canonical(operation))
+        atomic_write(self.root / "queues" / "notes" / "operation.json",
+                     canonical({"head": 2, "floor": 0, "at": message["at"]}))
         resumed = QueueStore(self.root, self.queues)
         page = resumed.read("notes", "role:alpha", cursor=0)
         self.assertEqual(page["head"], 2)
         self.assertEqual([m["id"] for m in page["messages"]], [first["id"], message["id"]])
         self.assertFalse(intent.exists())
-        expected = [{**legacy, "author": "role:alpha"}]
+        expected = [current]
         self.assertEqual(json.loads(index.read_bytes()), expected)
         self.assertEqual(resumed.append("notes", {}, "role:alpha", id=message["id"],
                                         refs=[first["id"]]), message)
@@ -1647,6 +1654,18 @@ class QueueStoreTests(unittest.TestCase):
         store.read("events", "role:alpha", now=NOW)
         self.assertFalse(pinned_dir.exists())
 
+    def test_corrupt_id_index_cannot_authorize_retirement(self):
+        message = self.store.append("notes", {}, "host", now=NOW)
+        path = self.root / "queues/ids" / (message["id"] + ".json")
+        pointer = json.loads(path.read_bytes())
+        del pointer["operation"]
+        atomic_write(path, canonical(pointer))
+        with self.assertRaisesRegex(Denied, "Corrupt message id index"):
+            self.store._remove_message("notes", message["seq"], message)
+        self.assertEqual(self.store._message("notes", message["seq"]), message)
+        self.assertEqual(json.loads(path.read_bytes()), pointer)
+        self.assertFalse(self.store._retire_pending(message["id"]))
+
     def test_generated_id_pointers_retire_with_count_retained_messages(self):
         """Whole retained storage stays bounded, not just the message bodies."""
         raw = copy.deepcopy(DECLARATIONS)
@@ -1713,8 +1732,10 @@ class QueueStoreTests(unittest.TestCase):
         store = QueueStore(root, parse_queues(raw))
         recovered = {"queue": "events", "seq": 1, "id": "b" * 32, "author": "host",
                      "at": NOW, "deliver_at": None, "refs": [], "body": {"n": 1}}
+        operation = store._new_operation(recovered, dt.datetime.fromisoformat(NOW))
         atomic_write(root / "queues" / "intent.json",
-                     canonical({"message": recovered, "id_generated": True}))
+                     canonical({"message": recovered, "id_generated": True,
+                                "operation": operation}))
         resumed = QueueStore(root, parse_queues(raw))
         resumed.append("events", {"n": 2}, "host", now=NOW)  # triggers recovery + prune
         self.assertFalse((root / "queues" / "ids" / ("b" * 32 + ".json")).exists())
@@ -1834,7 +1855,7 @@ class QueueStoreTests(unittest.TestCase):
                          / f"{live['seq']:020d}.json").exists())
         self.assertEqual(reopened.message(live["id"], "role:alpha"), live)
 
-    def test_retirement_buckets_avoid_queue_names_and_replay_legacy_intents(self):
+    def test_retirement_buckets_avoid_queue_names(self):
         root = self.root / "retire-queue-name"
         declarations = {**DECLARATIONS, "retire": {"write": ["host"], "read": ["host", "role:alpha"]}}
         store = QueueStore(root, parse_queues(declarations))
@@ -1854,17 +1875,11 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
         self.assertEqual(store.message(note["id"], "role:alpha"), note)
         self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
-
         with (patch.object(store, "_finish_retirement", side_effect=OSError("interrupt retirement")),
               self.assertRaisesRegex(OSError, "interrupt retirement")):
             store._remove_message("notes", note["seq"], note)
         intent = store._retire_path(note["id"])
-        legacy = root / "queues" / "retire" / f"{note['id']}.json"
-        if intent != legacy:
-            legacy.write_bytes(intent.read_bytes())
-            intent.unlink()
-        self.assertTrue(legacy.exists())
-
+        self.assertTrue(intent.exists())
         self.assertEqual(store._reconcile_retirements(limit=1), 1)
         self.assertFalse(store._retire_pending(note["id"]))
         self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
@@ -1874,143 +1889,8 @@ class QueueStoreTests(unittest.TestCase):
                           / f"{note['seq']:020d}.json").exists())
         self.assertTrue((root / "queues" / "retire" / "messages"
                          / f"{retire_message['seq']:020d}.json").exists())
-
-        unresolved = "f" * 32
-        atomic_write(root / "queues" / "ids" / f"{unresolved}.json", canonical({
-            "queue": "notes", "seq": 99, "id_generated": True,
-        }))
-        old_intent = legacy.parent / f"{unresolved}.json"
-        atomic_write(old_intent, canonical({
-            "id": unresolved, "queue": "notes", "seq": 98,
-            "id_generated": True, "refs": [],
-        }))
-        self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        self.assertFalse(old_intent.exists())
-        copies = [retirement_bucket(root, phase) / old_intent.name for phase in (0, 1)
-                  if (retirement_bucket(root, phase) / old_intent.name).exists()]
-        self.assertEqual(len(copies), 1)
-        self.assertEqual(copies[0].read_bytes(), canonical({
-            "id": unresolved, "queue": "notes", "seq": 98,
-            "id_generated": True, "refs": [],
-        }))
-        self.assertTrue(store._retire_pending(unresolved))
-        self.assertEqual(store.message(retire_message["id"], "host"), retire_message)
-        self.assertEqual(store.message(unrelated["id"], "role:alpha"), unrelated)
-
-    def test_legacy_discovery_bounds_public_work_and_preserves_queue_state(self):
-        root = self.root / "retire-legacy-bounded"
-        declarations = {
-            **DECLARATIONS,
-            "notes": {**DECLARATIONS["notes"], "remove": ["host"]},
-            "retire": {"write": ["host"], "read": ["host"]},
-        }
-        store = QueueStore(root, parse_queues(declarations))
-        retired = store.append("retire", {}, "host", id="9" * 32, now=NOW)
-        unrelated = store.append("notes", {}, "host", id="1" * 32, now=NOW)
-        legacy_target = store.append("notes", {}, "host", id="f" * 32, now=NOW)
-        active_target = store.append("notes", {}, "host", id="e" * 32, now=NOW)
-        unrelated_pointer = store._id_pointer(unrelated["id"])
-
-        for message in (legacy_target, active_target):
-            with (patch.object(store, "_finish_retirement",
-                               side_effect=OSError("interrupt retirement")),
-                  self.assertRaisesRegex(OSError, "interrupt retirement")):
-                store._remove_message("notes", message["seq"], message)
-
-        legacy = root / "queues" / "retire"
-        intent = store._retire_path(legacy_target["id"])
-        legacy_intent = legacy / intent.name
-        legacy_intent.write_bytes(intent.read_bytes())
-        intent.unlink()
-        noise = {f"!unrecognized-{number:02d}": f"evidence {number}".encode()
-                 for number in range(12)}
-        evidence = root / "queues" / "retire-conflicts.d"
-        evidence.mkdir(parents=True, exist_ok=True)
-        collision = next(iter(noise))
-        (evidence / collision).write_bytes(b"older evidence")
-        for name, raw in noise.items():
-            (legacy / name).write_bytes(raw)
-
-        examined = []
-        with (stable_retirement_entries(root, examined),
-              patch.object(queue_module, "MAX_RETIRE_RECONCILE", 8)):
-            for number in range(len(noise) + 1):
-                examined.clear()
-                store.append("notes", {}, "host", id=f"{1000 + number:032x}", now=NOW)
-                # One legacy entry and the active intent are the only work
-                # entries; the eligible legacy intent is reached after the
-                # unrelated evidence has been moved out of the scan root.
-                self.assertLessEqual(len(examined), len(queue_module._QUEUE_ROOT_ENTRIES) + 2,
-                                     examined)
-                if number == 0:
-                    self.assertFalse(store._retire_pending(active_target["id"]))
-                    self.assertTrue(store._retire_pending(legacy_target["id"]))
-                if not store._retire_pending(legacy_target["id"]):
-                    break
-            else:
-                self.fail("eligible legacy retirement did not progress past unknown entries")
-
-        self.assertFalse(legacy_intent.exists())
-        self.assertFalse(store._retire_pending(legacy_target["id"]))
-        self.assertIsNone(store._message("notes", legacy_target["seq"]))
-        self.assertIsNone(store._message("notes", active_target["seq"]))
-        self.assertEqual(store._message("notes", unrelated["seq"])["id"], unrelated["id"])
-        self.assertEqual(store._id_pointer(unrelated["id"]), unrelated_pointer)
-        self.assertEqual(store._message("retire", retired["seq"])["id"], retired["id"])
-        self.assertEqual((evidence / collision).read_bytes(), b"older evidence")
-        for name, raw in noise.items():
-            if name == collision:
-                copies = [path for path in evidence.rglob(name)
-                          if path.is_file() and path.parent != evidence]
-                self.assertEqual((evidence / name).read_bytes(), b"older evidence")
-                self.assertEqual(len(copies), 1)
-                self.assertEqual(copies[0].read_bytes(), raw)
-            else:
-                self.assertEqual((evidence / name).read_bytes(), raw)
-
-    def test_malformed_legacy_entry_does_not_starve_later_intent_after_reopen(self):
-        root = self.root / "retire-malformed-prefix"
-        declarations = {**DECLARATIONS,
-                        "retire": {"write": ["host"], "read": ["host"]}}
-        queues = parse_queues(declarations)
-        store = QueueStore(root, queues)
-        store.append("retire", {}, "host", id="9" * 32, now=NOW)
-        malformed = store.append("notes", {}, "host", id="a" * 32, now=NOW)
-        target = store.append("notes", {}, "host", id="b" * 32, now=NOW)
-        malformed_pointer = store._id_pointer(malformed["id"])
-        with (patch.object(store, "_finish_retirement",
-                           side_effect=OSError("interrupt retirement")),
-              self.assertRaisesRegex(OSError, "interrupt retirement")):
-            store._remove_message("notes", target["seq"], target)
-
-        legacy = root / "queues" / "retire"
-        active_intent = store._retire_path(target["id"])
-        legacy_intent = legacy / active_intent.name
-        legacy_intent.write_bytes(active_intent.read_bytes())
-        active_intent.unlink()
-        malformed_path = legacy / f"{malformed['id']}.json"
-        malformed_bytes = b"not a retirement intent"
-        malformed_path.write_bytes(malformed_bytes)
-
-        for expected_name in (malformed_path.name, legacy_intent.name):
-            store = QueueStore(root, queues)  # recovery must survive a reopen
-            examined = []
-            with stable_retirement_entries(root, examined):
-                self.assertEqual(store._reconcile_retirements(limit=1), 1)
-            self.assertEqual(examined, [expected_name])
-            if expected_name == malformed_path.name:
-                self.assertFalse(malformed_path.exists())
-                self.assertEqual((root / "queues" / "retire-conflicts.d"
-                                  / malformed_path.name).read_bytes(), malformed_bytes)
-                self.assertEqual(store._message("notes", malformed["seq"])["id"],
-                                 malformed["id"])
-                self.assertEqual(store._id_pointer(malformed["id"]), malformed_pointer)
-                self.assertTrue(legacy_intent.exists())
-            else:
-                self.assertFalse(legacy_intent.exists())
-                self.assertFalse(store._retire_pending(target["id"]))
-                self.assertIsNone(store._message("notes", target["seq"]))
-
+        # Without a declared ``retire`` queue, the frozen path fails closed
+        # without reading it.
     def test_retirement_reconciliation_cleans_staging_names_before_bounded_intents(self):
         root = self.root / "retire-staging"
         store = QueueStore(root, self.queues)
@@ -2053,7 +1933,7 @@ class QueueStoreTests(unittest.TestCase):
             if message_id != live:
                 atomic_write(queues / "ids" / f"{message_id}.json", b"not json" if message_id == corrupt
                              else canonical({"queue": "notes", "seq": 99 if message_id == mismatch else seq,
-                                             "id_generated": True}))
+                                             "operation": seq, "id_generated": True}))
 
         rename = queue_module.rename_exclusive
 
@@ -2085,7 +1965,7 @@ class QueueStoreTests(unittest.TestCase):
             # Once the unsafe pointer is repaired, replay removes the intent
             # directly from the other bucket without consuming the live one.
             atomic_write(queues / "ids" / f"{mismatch}.json", canonical({
-                "queue": "notes", "seq": 2, "id_generated": True,
+                "queue": "notes", "seq": 2, "operation": 2, "id_generated": True,
             }))
             for message_id in (live, mismatch):
                 examined.clear()
@@ -2104,14 +1984,15 @@ class QueueStoreTests(unittest.TestCase):
         duplicate, eligible = "a" * 32, "b" * 32
         for seq, message_id in enumerate((duplicate, eligible), 1):
             atomic_write(queues / "ids" / f"{message_id}.json", canonical({
-                "queue": "notes", "seq": seq, "id_generated": True,
+                "queue": "notes", "seq": seq, "operation": seq, "id_generated": True,
             }))
             atomic_write(retirement_bucket(root) / f"{message_id}.json", canonical({
                 "id": message_id, "queue": "notes", "seq": seq, "id_generated": True, "refs": [],
+                "pruned": False,
             }))
-        legacy = retirement_bucket(root) / f"{duplicate}.json"
-        original = legacy.read_bytes()
-        alternate = retirement_bucket(root, 0) / legacy.name
+        primary = retirement_bucket(root) / f"{duplicate}.json"
+        original = primary.read_bytes()
+        alternate = retirement_bucket(root, 0) / primary.name
         atomic_write(alternate, original)
         atomic_write(phase, b"invalid")
         with self.assertRaisesRegex(Denied, "Corrupt retirement phase"):
@@ -2162,11 +2043,11 @@ class QueueStoreTests(unittest.TestCase):
         original = {}
         for seq, message_id in enumerate((*frozen, eligible), 1):
             atomic_write(queues / "ids" / f"{message_id}.json", canonical({
-                "queue": "notes", "seq": seq, "id_generated": True,
+                "queue": "notes", "seq": seq, "operation": seq, "id_generated": True,
             }))
             body = canonical({
                 "id": message_id, "queue": "notes", "seq": seq,
-                "id_generated": True, "refs": [],
+                "id_generated": True, "refs": [], "pruned": False,
             })
             atomic_write(retirement_bucket(root) / f"{message_id}.json", body)
             if message_id in frozen:
@@ -2221,10 +2102,10 @@ class QueueStoreTests(unittest.TestCase):
         ids = ("a" * 32, "b" * 32)
         for message_id, seq in zip(ids, (1, 2)):
             atomic_write(pointers / (message_id + ".json"),
-                         canonical({"queue": "notes", "seq": seq, "id_generated": True}))
+                         canonical({"queue": "notes", "seq": seq, "operation": seq, "id_generated": True}))
             atomic_write(retire / (message_id + ".json"),
                          canonical({"id": message_id, "queue": "notes", "seq": seq,
-                                    "id_generated": True, "refs": []}))
+                                    "id_generated": True, "refs": [], "pruned": False}))
         with patch("mizu.kernel.queues.MAX_RETIRE_RECONCILE", 1):
             self.assertEqual(store._reconcile_retirements(limit=50), 1)
             self.assertEqual(len(list(retire.glob("*.json"))), 1)
@@ -2241,7 +2122,7 @@ class QueueStoreTests(unittest.TestCase):
         orphan = "d" * 32
         atomic_write(retire / (orphan + ".json"),
                      canonical({"id": orphan, "queue": "notes", "seq": 3,
-                                "id_generated": True, "refs": []}))
+                                "id_generated": True, "refs": [], "pruned": False}))
         store._reconcile_retirements()
         self.assertFalse((retire / (orphan + ".json")).exists())
 
@@ -2249,12 +2130,13 @@ class QueueStoreTests(unittest.TestCase):
         # tombstone, and its outgoing refs are finished idempotently.
         caller_id, target_id = "c" * 32, "e" * 32
         atomic_write(pointers / (caller_id + ".json"),
-                     canonical({"queue": "notes", "seq": 5}))
+                     canonical({"queue": "notes", "seq": 5, "operation": 5}))
         atomic_write(root / "queues" / "refs" / target_id / "to.json",
-                     canonical([{"id": caller_id, "queue": "notes", "seq": 5}]))
+                     canonical([{"id": caller_id, "queue": "notes", "seq": 5,
+                                 "author": "host"}]))
         atomic_write(retire / (caller_id + ".json"),
                      canonical({"id": caller_id, "queue": "notes", "seq": 5,
-                                "id_generated": False, "refs": [target_id]}))
+                                "id_generated": False, "refs": [target_id], "pruned": False}))
         store._reconcile_retirements()
         self.assertFalse((retire / (caller_id + ".json")).exists())
         self.assertTrue((pointers / (caller_id + ".json")).exists())
@@ -2262,36 +2144,6 @@ class QueueStoreTests(unittest.TestCase):
         store._reconcile_retirements()  # repeated passes leave no phantom or orphan
         self.assertEqual(store._refs_to(target_id), [])
         self.assertEqual(list(retire.glob("*.json")), [])
-
-    def test_legacy_retire_intent_still_retires_its_pointer(self):
-        """An intent written before outgoing refs were recorded survives an upgrade."""
-        root = self.root / "retire-legacy"
-        store = QueueStore(root, self.queues)
-        pointers, retire = root / "queues" / "ids", retirement_bucket(root)
-        legacy_id = "a" * 32
-        pointer = pointers / (legacy_id + ".json")
-        intent = retire / (legacy_id + ".json")
-        atomic_write(pointer, canonical({"queue": "notes", "seq": 1,
-                                         "id_generated": True}))
-        atomic_write(intent, canonical({"id": legacy_id, "queue": "notes", "seq": 1,
-                                        "id_generated": True}))
-        store._reconcile_retirements()
-        self.assertFalse(pointer.exists())
-        self.assertFalse(intent.exists())
-        store._reconcile_retirements()  # no orphan after repeated passes
-        self.assertFalse(pointer.exists())
-        self.assertFalse(intent.exists())
-
-        # A prune interrupted before unlink can also reuse matching older evidence.
-        message = store.append("notes", {}, "host", now=NOW)
-        live_id, seq = message["id"], message["seq"]
-        atomic_write(retire / f"{live_id}.json", canonical({"id": live_id, "queue": "notes",
-                                                           "seq": seq, "id_generated": True}))
-        self.assertEqual(store._reconcile_retirements(limit=1), 1)
-        self.assertEqual(store._retire_path(live_id).parent.name, queue_module._RETIRE_BUCKETS[0])
-        store._remove_message("notes", seq, message)
-        self.assertIsNone(store._message("notes", seq))
-        self.assertFalse(store._retire_pending(live_id))
 
     def test_malformed_retire_intent_licenses_no_deletion(self):
         root = self.root / "retire-unsafe"
@@ -2302,26 +2154,26 @@ class QueueStoreTests(unittest.TestCase):
         cases = [
             {"id": "1" * 32, "queue": "notes", "seq": 1},  # no generated marker or refs
             {"id": "2" * 32, "queue": "notes", "id_generated": True,
-             "refs": []},  # no seq
+             "pruned": False, "refs": []},  # no seq
             {"id": "3" * 32, "queue": "notes", "seq": 2, "id_generated": True,
-             "refs": []},  # wrong seq
+             "pruned": False, "refs": []},  # wrong seq
             {"id": "4" * 32, "queue": "missing", "seq": 1, "id_generated": True,
-             "refs": []},
+             "pruned": False, "refs": []},
             {"id": "5" * 32, "queue": "notes", "seq": 1, "id_generated": True,
-             "refs": [], "extra": 1},
+             "pruned": False, "refs": [], "extra": 1},
             {"id": "7" * 32, "queue": "notes", "seq": 1, "id_generated": True,
-             "refs": ["not-an-id"]},
+             "pruned": False, "refs": ["not-an-id"]},
             {"id": "8" * 32, "queue": "notes", "seq": 1, "id_generated": True,
-             "refs": "ab" * 16},
+             "pruned": False, "refs": "ab" * 16},
             {"id": "9" * 32, "queue": "notes", "seq": 1, "id_generated": "yes",
-             "refs": []},
+             "pruned": False, "refs": []},
         ]
         for index, intent in enumerate(cases):
             message_id = intent["id"]
             with self.subTest(index=index):
                 pointer = pointers / (message_id + ".json")
                 atomic_write(pointer, canonical({"queue": "notes", "seq": 1,
-                                                 "id_generated": True}))
+                                                 "operation": 1, "id_generated": True}))
                 path = retire / (message_id + ".json")
                 atomic_write(path, canonical(intent))
                 store._reconcile_retirements()
@@ -2329,7 +2181,7 @@ class QueueStoreTests(unittest.TestCase):
                 self.assertEqual(store._retire_path(message_id).read_bytes(), canonical(intent))
         broken = "6" * 32
         atomic_write(pointers / (broken + ".json"),
-                     canonical({"queue": "notes", "seq": 1, "id_generated": True}))
+                     canonical({"queue": "notes", "seq": 1, "operation": 1, "id_generated": True}))
         atomic_write(retire / (broken + ".json"), b"not json")
         store._reconcile_retirements()
         self.assertTrue((pointers / (broken + ".json")).exists())
@@ -2338,14 +2190,14 @@ class QueueStoreTests(unittest.TestCase):
         # A well-formed intent over a caller-supplied tombstone is unsafe, and
         # so is one over a pointer whose body is still live.
         caller_id = "a" * 32
-        atomic_write(pointers / (caller_id + ".json"), canonical({"queue": "notes", "seq": 1}))
+        atomic_write(pointers / (caller_id + ".json"), canonical({"queue": "notes", "seq": 1, "operation": 1}))
         atomic_write(retire / (caller_id + ".json"),
                      canonical({"id": caller_id, "queue": "notes", "seq": 1,
-                                "id_generated": True, "refs": []}))
+                                "id_generated": True, "refs": [], "pruned": False}))
         live_intent = retire / (live["id"] + ".json")
         atomic_write(live_intent, canonical({"id": live["id"], "queue": "notes",
                                              "seq": live["seq"], "id_generated": True,
-                                             "refs": []}))
+                                             "refs": [], "pruned": False}))
         store._reconcile_retirements()
         self.assertTrue((pointers / (caller_id + ".json")).exists())
         self.assertTrue((pointers / (live["id"] + ".json")).exists())
@@ -2353,50 +2205,13 @@ class QueueStoreTests(unittest.TestCase):
         self.assertTrue(store._retire_path(caller_id).is_file())
         # A caller intent naming the wrong body is unsafe even with valid refs.
         wrong = "b" * 32
-        atomic_write(pointers / (wrong + ".json"), canonical({"queue": "notes", "seq": 9}))
+        atomic_write(pointers / (wrong + ".json"), canonical({"queue": "notes", "seq": 9, "operation": 9}))
         atomic_write(retire / (wrong + ".json"),
                      canonical({"id": wrong, "queue": "notes", "seq": 1,
-                                "id_generated": False, "refs": []}))
+                                "id_generated": False, "refs": [], "pruned": False}))
         store._reconcile_retirements()
         self.assertTrue((pointers / (wrong + ".json")).exists())
         self.assertTrue(store._retire_path(wrong).is_file())
-
-    def test_obsolete_reader_state_is_refused_without_conversion(self):
-        queue = self.root / "queues" / "tasks"
-        cursor = queue / "cursors" / "role_alpha.json"
-        atomic_write(cursor, canonical({"seq": 1}))
-        with self.assertRaisesRegex(Denied, "queues/tasks/cursors"):
-            self.store.due("tasks", "role:alpha", now=NOW)
-        self.assertTrue(cursor.exists())
-        cursor.unlink()
-        cursor.parent.rmdir()
-        (queue / "woken").mkdir()
-        with self.assertRaisesRegex(Denied, "queues/tasks/woken"):
-            self.store.append("tasks", BODY, "host", now=NOW)
-        marker = queue.parent / "delivery-migration.json"
-        atomic_write(marker, canonical({"at": NOW}))
-        with self.assertRaisesRegex(Denied, r"delivery-migration\.json"):
-            self.store.read("notes", "role:alpha", now=NOW)
-
-    def test_reader_checks_are_local_but_include_the_recovery_target(self):
-        root = self.root / "queues"
-        mkdir(root / "tasks" / "cursors")
-        with patch.object(self.store, "_present", wraps=self.store._present) as present:
-            for _ in range(2):
-                self.store.read("notes", "role:alpha", now=NOW)
-        probes = [path for (path,), _ in present.call_args_list
-                  if path.name in {"delivery-migration.json", "cursors", "woken"}]
-        self.assertCountEqual(probes, [root / "delivery-migration.json",
-                                       root / "notes/cursors", root / "notes/woken"])
-        intent = root / "intent.json"
-        pending = canonical({"message": {"queue": "tasks", "seq": 1, "id": "a" * 32,
-                                         "author": "host", "at": NOW, "deliver_at": None,
-                                         "refs": [], "body": BODY}})
-        atomic_write(intent, pending)
-        with self.assertRaisesRegex(Denied, "queues/tasks/cursors"):
-            self.store.read("notes", "role:alpha", now=NOW)
-        self.assertEqual(intent.read_bytes(), pending)
-        self.assertFalse((root / "tasks/head.json").exists())
 
     def test_pending_returns_oldest_page_and_drains_in_order(self):
         total = PAGE_DEFAULT + 7
@@ -2849,7 +2664,8 @@ class QueueAuthorityTests(unittest.TestCase):
         # A pointer left in a 'to' index to a removed body still names it,
         # without exposing a body or crediting delivery.
         atomic_write(self.root / "queues" / "refs" / reply["id"] / "to.json",
-                     canonical([{"id": target["id"], "queue": "erased", "seq": target["seq"]}]))
+                     canonical([{"id": target["id"], "queue": "erased", "seq": target["seq"],
+                                 "author": "operator"}]))
         rows = self.store.refs(reply["id"], "to", "role:alpha", unit="probe")["messages"]
         self.assertEqual(rows, [view])
         self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
@@ -2866,24 +2682,6 @@ class QueueAuthorityTests(unittest.TestCase):
         self.assertFalse(self.store.delivered("erased", target["seq"], "role:alpha"))
         # The ordinary undelivered path crosses the gap without a removed row.
         self.assertEqual(self.store.read("erased", "role:alpha", now=NOW)["messages"], [])
-
-    def test_legacy_removal_fact_still_names_its_message_in_history(self):
-        target = self.store.append("erased", BODY, "operator", id="ef" * 16, now=OLD)
-        legacy = {"by": "operator", "at": LATER}
-        path = self.root / "queues" / "erased" / "removed" / f"{target['seq']:020d}.json"
-        self.store.remove(target["id"], "operator", now=LATER)
-        atomic_write(path, canonical(legacy))
-        # History without an inline id never returns a partial row.
-        with self.assertRaisesRegex(Denied, "missing its id"):
-            self.store.read("erased", "role:alpha", cursor=0, now=NOW)
-        # A by-id read reconstructs the inline id on demand and returns a
-        # complete row.
-        view = self.store.message(target["id"], "role:alpha", now=NOW)
-        self.assertEqual(view, {"id": target["id"], "seq": target["seq"],
-                               "queue": "erased",
-                               "removed": {**legacy, "id": target["id"]}})
-        page = self.store.read("erased", "role:alpha", cursor=0, now=NOW)
-        self.assertEqual(page["messages"], [view])
 
     def test_corrupt_removal_fact_id_does_not_hide_later_rows(self):
         first = self.store.append("erased", BODY, "operator", now=OLD)
@@ -2918,12 +2716,11 @@ class QueueAuthorityTests(unittest.TestCase):
                     self.store.message(message_id, "role:alpha")
                 rows = self.store.refs(reply["id"], "from", "role:alpha")["messages"]
                 self.assertEqual(rows, [])  # a corrupt fact is absent, not a body
+        # Current removal facts always carry their id; a fact without one
+        # fails closed and never reconstructs a row.
         atomic_write(path, canonical({"by": "operator", "at": NOW}))
-        self.assertEqual(self.store.message(message_id, "role:alpha")["removed"],
-                         {"by": "operator", "at": NOW, "id": message_id})
-        self.assertEqual(self.store.refs(reply["id"], "from", "role:alpha")["messages"][0],
-                         {"id": message_id, "seq": message["seq"], "queue": "erased",
-                          "removed": {"by": "operator", "at": NOW, "id": message_id}})
+        with self.assertRaises(Denied):
+            self.store.message(message_id, "role:alpha")
 
 
 class QueueConfiguration(Fixture):

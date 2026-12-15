@@ -28,8 +28,6 @@ from .ledger import Ledger
 from .work_items import WorkItems
 
 
-
-
 def session_persistence_scope(config: Config, role_name: str | None) -> str:
     """Classify whether every, some, or no role profile can retain a session.
 
@@ -252,39 +250,22 @@ class Project(ProjectSettings):
     def effective_verification(self, snapshot):
         return self.effective_verification_projection(snapshot)[0]
 
-    def queue_identity_migration_status(self) -> dict:
-        """Read-only, fail-closed progress for the per-project identity migration."""
-        try:
-            return self.kernel_queues.identity_migration_status()
-        except (MizuError, OSError, ValueError, TypeError, RecursionError) as exc:
-            reason = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
-            return {"status": "unavailable", "reason": reason[:256] or type(exc).__name__}
-
-    def queue_status(self, migration: dict | None = None) -> dict:
+    def queue_status(self) -> dict:
         """Per declared queue sequence and due facts; never acknowledges."""
         store = self.kernel_queues
-        migration = self.queue_identity_migration_status() if migration is None else migration
-        migration_status = migration.get("status")
         result = {}
         for name, queue in self.config.queues.items():
             row = {"head": store._head(name)}
             if allows(queue.read, "operator"):
-                if migration_status == "pending":
+                try:
+                    facts = store.pending(name, "operator", newest=0)
+                    row.update(operator_due=facts["count"], operator_due_more=facts["more"],
+                               operator_due_status="current")
+                except (MizuError, OSError, ValueError, TypeError) as exc:
+                    detail = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
                     row.update(operator_due=None, operator_due_more=None,
-                               operator_due_status="migration_pending")
-                elif migration_status == "unavailable":
-                    row.update(operator_due=None, operator_due_more=None,
-                               operator_due_status="unavailable")
-                else:
-                    try:
-                        facts = store.pending(name, "operator", newest=0)
-                        row.update(operator_due=facts["count"], operator_due_more=facts["more"],
-                                   operator_due_status="current")
-                    except (MizuError, OSError, ValueError, TypeError) as exc:
-                        detail = str(exc) if isinstance(exc, MizuError) else type(exc).__name__
-                        row.update(operator_due=None, operator_due_more=None,
-                                   operator_due_status="unavailable",
-                                   operator_due_error=detail[:256] or type(exc).__name__)
+                               operator_due_status="unavailable",
+                               operator_due_error=detail[:256] or type(exc).__name__)
             result[name] = row
         return result
 
@@ -356,7 +337,6 @@ class Project(ProjectSettings):
         except _scoped_pause.UnreadablePauseState:
             scoped_pauses = []
             scoped_pause_unreadable = True
-        queue_migration = self.queue_identity_migration_status()
         return {"project": self.name, "control": self.control(), "snapshot": snapshot["id"],
                 "code_digest": snapshot["code_digest"], "created_at": snapshot["created_at"],
                 "outcome": snapshot["outcome"], "summary": snapshot["summary"],
@@ -392,8 +372,7 @@ class Project(ProjectSettings):
                 "selection": project_status(self.config, self),
                 "health": {p.stem: read_json(p) for p in (self.root / "health").glob("*.json") if not p.is_symlink()},
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
-                "queue_identity_migration": queue_migration,
-                "queues": self.queue_status(migration=queue_migration),
+                "queues": self.queue_status(),
                 **work_status,
                 "budget": {"used_requests": budget["used"], "limit_requests": budget["limit"],
                            "shared_used_requests": budget["shared_used"],
@@ -715,42 +694,6 @@ def managed_projects(config: Config) -> list[Path]:
         return []
     return sorted(path for path in directory.iterdir()
                   if not path.name.startswith(".") and path.is_dir() and not path.is_symlink())
-
-
-def queue_identity_migration_report(config: Config | None, *, projects: list[Path] | None = None) -> dict:
-    """Observe migration progress without opening Projects or taking project locks.
-
-    Promotion can supply the inventory it already used for its stop checks.
-    This report is advisory and uses only safe project names and queue facts.
-    """
-    if config is None:
-        return {"status": "not_configured", "projects": {}}
-
-    def real_directory(path: Path) -> bool:
-        entry = path.lstat()
-        return (stat.S_ISDIR(entry.st_mode)
-                and not getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-    try:
-        if not all(real_directory(path) for path in (config.data, config.data / "projects")):
-            return {"status": "unavailable", "projects": {}}
-        if projects is None:
-            projects = managed_projects(config)
-    except FileNotFoundError:
-        projects = []
-    except OSError:
-        return {"status": "unavailable", "projects": {}}
-
-    states = {}
-    for root in projects:
-        if not ID.fullmatch(root.name):
-            continue
-        try:
-            if real_directory(root):
-                states[root.name] = QueueStore(root, config.queues).identity_migration_status()
-        except (MizuError, OSError, ValueError, TypeError, RecursionError):
-            states[root.name] = {"status": "unavailable", "progress": None}
-    return {"status": "available", "projects": states}
 
 
 def _project_root(config: Config, name: str, smoke_root: Path | None) -> Path:

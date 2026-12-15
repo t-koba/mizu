@@ -70,24 +70,18 @@ class QueueTools(Fixture):
                                           queues=parse_queues(QUEUES))
         self.project = Project(self.config, self.project.name)
 
-    def test_project_status_reports_pending_identity_migration_progress(self):
-        queues = {**QUEUES, "notes": {**QUEUES["notes"],
-                                      "read": [*QUEUES["notes"]["read"], "operator"]}}
-        config = dataclasses.replace(self.config, queues=parse_queues(queues))
+    def test_queue_status_distinguishes_due_from_unavailable(self):
+        notes = {**QUEUES["notes"], "read": [*QUEUES["notes"]["read"], "operator"]}
+        config = dataclasses.replace(self.config, queues=parse_queues({**QUEUES, "notes": notes}))
         project = Project(config, self.project.name)
         store = project.kernel_queues
-        store.append("notes", {"title": "legacy"}, "operator")
-        atomic_write(project.root / "queues" / "identity-migration.json", canonical({
-            "at": "2026-12-04T00:00:00+00:00", "done": False, "scan": {"notes": 1},
-        }))
-
-        status = project.status()
-        migration = status["queue_identity_migration"]
-        self.assertEqual(migration["status"], "pending")
-        self.assertEqual(migration["progress"]["next_sequence_by_queue"], {"notes": 1})
-        self.assertTrue(migration["progress"]["legacy_ids_remaining"] is False)
-        self.assertEqual(status["queues"]["notes"]["operator_due_status"], "migration_pending")
-        self.assertIsNone(status["queues"]["notes"]["operator_due"])
+        store.append("notes", {"title": "waiting"}, "role:worker")
+        row = project.queue_status()["notes"]
+        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("current", 1))
+        with patch.object(store, "pending", side_effect=Denied("Corrupt retained queue boundary")):
+            row = project.queue_status()["notes"]
+        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("unavailable", None))
+        self.assertEqual(row["operator_due_error"], "Corrupt retained queue boundary")
 
     def granted(self, name="worker"):
         return self.context(name)
@@ -97,7 +91,7 @@ class QueueTools(Fixture):
                 / (actor.replace(":", "_") + ".json"))
         return read_json(path)["unit"]
 
-    def legacy_indexed_queue(self):
+    def unindexed_queue(self):
         return QueueStore(self.project.root, {**self.config.queues, "indexed": dataclasses.replace(
             self.config.queues["indexed"], query_indexes=(), query_live_indexes=())})
 
@@ -130,10 +124,10 @@ class QueueTools(Fixture):
         self.assertFalse((self.project.root / "queues/indexed/query-index.sqlite3").exists())
 
     def test_scoped_query_backfills_exactly_and_never_serves_a_partial_page(self):
-        legacy = self.legacy_indexed_queue()
-        legacy.append("indexed", {"tag": "target"}, "operator")
+        unindexed = self.unindexed_queue()
+        unindexed.append("indexed", {"tag": "target"}, "operator")
         for _ in range(MAX_QUERY_INDEX_SCAN):
-            last = legacy.append("indexed", {"tag": "other"}, "operator")
+            last = unindexed.append("indexed", {"tag": "other"}, "operator")
         store = self.project.kernel_queues
         ctx = self.granted()
         with patch.object(store, "_message", wraps=store._message) as reads:
@@ -150,20 +144,15 @@ class QueueTools(Fixture):
             self.assertEqual([row["seq"] for row in ctx.handle("queue_query", self.scoped())["rows"]], [1])
             self.assertEqual(reads.call_count, 2)  # last backfill position, then the matching row
 
-    def test_live_scope_backfills_a_legacy_index_without_losing_tombstone_keys(self):
-        store = self.project.kernel_queues
+    def test_live_scope_backfills_empty_coverage_without_losing_tombstone_keys(self):
+        ordinary = dataclasses.replace(self.config.queues["indexed"], query_live_indexes=())
+        store = QueueStore(self.project.root, {**self.config.queues, "indexed": ordinary})
         older = store.append("indexed", {"tag": "target"}, "operator")
         store.remove(older["id"], "role:worker")
         live = store.append("indexed", {"tag": "target"}, "operator")
         for _ in range(MAX_QUERY_INDEX_SCAN - 1):
             store.append("indexed", {"tag": "other"}, "operator")
-        path = store.root / "queues/indexed/query-index.sqlite3"
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute("DROP TABLE live_keys")
-            db.execute("DROP TABLE live_coverage")
-            db.execute("DROP TABLE live_witness")
-            db.execute("PRAGMA user_version=2")
-
+        store = self.project.kernel_queues
         ctx = self.granted()
         with patch.object(store, "_message", wraps=store._message) as reads:
             with self.assertRaisesRegex(Busy, "backfill is incomplete"):
@@ -175,10 +164,10 @@ class QueueTools(Fixture):
                          [(live["seq"], False), (older["seq"], True)])
 
     def test_scoped_query_refuses_historical_removal_without_key_until_retired(self):
-        legacy = self.legacy_indexed_queue()
+        unindexed = self.unindexed_queue()
         created = "2030-01-01T00:00:00+00:00"
-        old = legacy.append("indexed", {"tag": "indeterminate"}, "operator", now=created)
-        legacy.remove(old["id"], "role:worker", now=created)
+        old = unindexed.append("indexed", {"tag": "indeterminate"}, "operator", now=created)
+        unindexed.remove(old["id"], "role:worker", now=created)
         ctx = self.granted()
         with patch("mizu.kernel.queue_query.now", return_value=created):
             with self.assertRaisesRegex(Denied, "cannot scope a historical removal"):
@@ -196,10 +185,10 @@ class QueueTools(Fixture):
             "queue_query", self.scoped())["rows"]], [message["seq"]])
         path = store.root / "queues/indexed/query-index.sqlite3"
         self.assertTrue(path.exists())
-        legacy = self.legacy_indexed_queue()
-        legacy.append("indexed", {"tag": "target"}, "operator")
+        unindexed = self.unindexed_queue()
+        unindexed.append("indexed", {"tag": "target"}, "operator")
         self.assertFalse(path.exists())
-        self.project._kernel_queues = legacy
+        self.project._kernel_queues = unindexed
         with self.assertRaises(Denied):
             self.granted().handle("queue_query", self.scoped())
 
@@ -902,101 +891,6 @@ class QueueTools(Fixture):
                 with self.assertRaisesRegex(Denied, "sequence gap"):
                     ctx.handle("queue_query", args)
 
-    def test_query_migrates_captured_legacy_window_in_replayable_batches(self):
-        ctx, store = self.granted(), self.project.kernel_queues
-        stamp = "2026-03-05T00:00:00Z"
-        queue = self.project.root / "queues" / "notes"
-        rows = [store.append("notes", {"title": str(seq)}, "operator", now=stamp)
-                for seq in range(1, 8)]
-        with patch("mizu.kernel.queues.clock", return_value=stamp):
-            ctx.handle("queue_remove", {"id": rows[3]["id"]})
-        for seq in (2, 6):
-            (queue / "messages" / f"{seq:020d}.json").unlink()
-        path = queue / "retain.json"
-        atomic_write(path, canonical({"seq": 1, "scanned": 6, "sweep": 4}))
-        args = {"queue": "notes", "query": {"select": ["seq"], "limit": 1, "count": True}}
-        real_message = store._message
-
-        def interrupted(name, seq):
-            if seq == 3:
-                raise OSError("migration interrupted")
-            return real_message(name, seq)
-
-        with (patch("mizu.kernel.queues.MAX_RETENTION_SCAN", 2),
-              patch("mizu.kernel.queue_query.now", return_value=stamp)):
-            # A corrupt body is not an absent legacy slot.
-            body = queue / "messages" / f"{3:020d}.json"
-            contents = body.read_bytes()
-            atomic_write(body, b"null")
-            with self.assertRaisesRegex(Denied, "Corrupt queue message"):
-                ctx.handle("queue_query", args)
-            self.assertFalse(store._pruned("notes", 3))
-            atomic_write(body, contents)
-
-            with patch.object(store, "_message", side_effect=interrupted):
-                with self.assertRaisesRegex(Denied, "housekeeping failed"):
-                    ctx.handle("queue_query", args)
-            state = read_json(path)
-            self.assertEqual((state["legacy_next"], state["legacy_scanned"]), (2, 6))
-            self.assertTrue(store._pruned("notes", 2))
-            self.assertFalse(store._pruned("notes", 6))
-
-            with patch.object(store, "_message", wraps=real_message) as reads:
-                first = ctx.handle("queue_query", {**args, "query": {"select": ["seq"]}})
-            self.assertEqual([row["seq"] for row in first["rows"]], [7, 5, 4, 3])
-            # Two housekeeping reads, then the six descending query candidates.
-            self.assertEqual([call.args[1] for call in reads.call_args_list], [2, 3, 7, 6, 5, 4, 3, 2])
-            self.assertEqual(read_json(path)["legacy_next"], 4)
-            self.assertFalse(store._pruned("notes", 6))  # still explained by the captured boundary
-
-            # Mint a continuation for an unfinished count before
-            # advancing migration over 4 and 5, where no marker is needed.
-            with patch.object(store, "_retain"), patch("mizu.kernel.queue_query.MAX_ROWS", 2):
-                counted = ctx.handle("queue_query", args)
-                self.assertIsNone(counted["count"])
-                self.assertIsNotNone(counted["next"])
-            key_path = store._query_key_path("notes")
-            key = key_path.read_bytes()
-            with patch("mizu.kernel.queue_query.MAX_ROWS", 2):
-                with self.assertRaisesRegex(Denied, "stale"):
-                    ctx.handle("queue_query", {**args, "cursor": counted["next"]})
-            self.assertEqual(key_path.read_bytes(), key)  # progress alone staled the count cursor
-            self.assertEqual(read_json(path)["legacy_next"], 6)
-            self.assertFalse(store._pruned("notes", 4))
-            self.assertIsNotNone(store._message("notes", 5))
-
-            state = read_json(path)
-            (queue / "messages" / f"{3:020d}.json").unlink()  # live when classified
-            with self.assertRaisesRegex(Denied, "sequence gap at 3"):
-                ctx.handle("queue_query", {"queue": "notes"})
-            final = read_json(path)
-            self.assertNotIn("legacy_scanned", final)
-            self.assertNotIn("legacy_next", final)
-            self.assertEqual((final["seq"], final["scanned"], final["sweep"]), (1, 6, 4))
-            self.assertGreater(final["revision"], state["revision"])
-            self.assertTrue(store._pruned("notes", 6))
-            self.assertFalse(store._pruned("notes", 3))
-
-    def test_query_needs_a_captured_legacy_boundary_to_trust_a_gap(self):
-        ctx, store = self.granted(), self.project.kernel_queues
-        stamp = "2026-03-05T00:00:00Z"
-        first = store.append("notes", {"title": "first"}, "operator", now=stamp)
-        missing = store.append("notes", {"title": "missing"}, "operator", now=stamp)
-        store.append("notes", {"title": "last"}, "operator", now=stamp)
-        path = (self.project.root / "queues" / "notes" / "messages"
-                / f"{missing['seq']:020d}.json")
-        path.unlink()
-        progress = self.project.root / "queues" / "notes" / "retain.json"
-        self.assertFalse(progress.exists())
-        for state in (None, {"seq": first["seq"]}):
-            with self.subTest(state=state):
-                if state is not None:
-                    atomic_write(progress, canonical(state))
-                with patch("mizu.kernel.queue_query.now", return_value=stamp):
-                    with self.assertRaisesRegex(Denied, f"sequence gap at {missing['seq']}"):
-                        ctx.handle("queue_query", {"queue": "notes"})
-        self.assertIsNotNone(store._message("notes", first["seq"]))
-
     def test_query_unexplained_gap_holds_retention_progress(self):
         """An unexplained gap fails closed and holds retention progress."""
         ctx, store = self.granted(), self.project.kernel_queues
@@ -1145,8 +1039,7 @@ class QueueTools(Fixture):
         base = {"seq": 0, "scanned": 1, "revision": 1}
         states = [None, {"seq": 0, "sweep": 1}, {"seq": 0, "scanned": 1, "sweep": 3},
                   {**base, "revision": True}, {**base, "scanned": 2},
-                  {**base, "legacy_next": 1}, {**base, "legacy_next": 0, "legacy_scanned": 1},
-                  {**base, "legacy_next": 1, "legacy_scanned": 0}, {**base, "compact_from": 1}]
+                  {**base, "unknown": 1}, {**base, "compact_from": 1}]
         with patch("mizu.kernel.queue_query.now", return_value=stamp):
             for raw in [*map(canonical, states), b'{"seq":1,"seq":0}']:
                 with self.subTest(raw=raw):
@@ -1621,60 +1514,6 @@ class QueueTools(Fixture):
                     [row["seq"] for row in searcher.handle("queue_query", args)["rows"]],
                     [target["seq"]])
 
-    def test_query_recovers_legacy_pointers_without_history_scan(self):
-        """Legacy pointers resolve author from one exact readable referrer."""
-        ctx, store = self.granted("searcher"), self.project.kernel_queues
-        stamp = "2026-01-01T00:00:00+00:00"
-        query_at = "2026-01-02T00:00:00+00:00"
-        with patch("mizu.kernel.queues.clock", return_value=stamp):
-            target = store.append("notes", {"title": "target"}, "operator", now=stamp)
-            notes = store.queues["notes"]
-            with patch.dict(store.queues, notes=dataclasses.replace(
-                    notes, read=(*notes.read, "operator"))):
-                referrer = store.append("sealed", {"title": "reply"}, "operator",
-                                        now=stamp, refs=[target["id"]])
-            path = (self.project.root / "queues" / "refs" / target["id"] / "to.json")
-            entries = read_json(path)
-            self.assertEqual(len(entries), 1)
-            self.assertIn("author", entries[0])
-            del entries[0]["author"]
-            atomic_write(path, canonical(entries))
-        where = {"op": "exists", "relation": "references", "on": {"id": "to_id"},
-                 "where": {"op": "eq", "field": "author", "value": "operator"}}
-        args = {"queue": "notes", "query": {"where": where, "select": ["seq"]}}
-        with patch("mizu.kernel.queue_query.now", return_value=query_at):
-            with patch("mizu.kernel.queues.clock", return_value=query_at):
-                with patch.object(store, "_message", wraps=store._message) as counted:
-                    rows = ctx.handle("queue_query", args)["rows"]
-                    exact_reads = [call for call in counted.call_args_list
-                                   if call.args[:2] == ("sealed", referrer["seq"])]
-                    self.assertEqual(len(exact_reads), 1)
-        self.assertEqual([row["seq"] for row in rows], [target["seq"]])
-        # Query observation recovers metadata without mutating the legacy file.
-        self.assertNotIn("author", read_json(path)[0])
-        # Corrupt authorized pointers fail closed.
-        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
-                                       "seq": "oops", "author": "operator"}]))
-        with patch("mizu.kernel.queue_query.now", return_value=query_at):
-            with patch("mizu.kernel.queues.clock", return_value=query_at):
-                with self.assertRaisesRegex(Denied, "Corrupt reference pointer"):
-                    ctx.handle("queue_query", args)
-        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
-                                       "seq": referrer["seq"], "author": "operator",
-                                       "extra": "unexpected"}]))
-        with patch("mizu.kernel.queue_query.now", return_value=query_at):
-            with patch("mizu.kernel.queues.clock", return_value=query_at):
-                with self.assertRaisesRegex(Denied, "Corrupt reference pointer"):
-                    ctx.handle("queue_query", args)
-        atomic_write(path, canonical([{"id": referrer["id"], "queue": "sealed",
-                                       "seq": referrer["seq"], "author": "operator"},
-                                      {"id": referrer["id"], "queue": "sealed",
-                                       "seq": 999, "author": "operator"}]))
-        with patch("mizu.kernel.queue_query.now", return_value=query_at):
-            with patch("mizu.kernel.queues.clock", return_value=query_at):
-                with self.assertRaisesRegex(Denied, "Conflicting reference pointer"):
-                    ctx.handle("queue_query", args)
-
     def test_query_filters_indexed_authors_before_the_shared_row_budget(self):
         """A bounded target index may exceed the result budget without a false denial."""
         ctx, store = self.granted("searcher"), self.project.kernel_queues
@@ -1938,6 +1777,19 @@ class BoundedQueueWindows(Fixture):
         self.config = dataclasses.replace(self.config, roles=roles,
                                           queues=parse_queues(QUEUES))
         self.project = Project(self.config, self.project.name)
+
+    def test_queue_status_distinguishes_due_from_unavailable(self):
+        notes = {**QUEUES["notes"], "read": [*QUEUES["notes"]["read"], "operator"]}
+        config = dataclasses.replace(self.config, queues=parse_queues({**QUEUES, "notes": notes}))
+        project = Project(config, self.project.name)
+        store = project.kernel_queues
+        store.append("notes", {"title": "waiting"}, "role:worker")
+        row = project.queue_status()["notes"]
+        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("current", 1))
+        with patch.object(store, "pending", side_effect=Denied("Corrupt retained queue boundary")):
+            row = project.queue_status()["notes"]
+        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("unavailable", None))
+        self.assertEqual(row["operator_due_error"], "Corrupt retained queue boundary")
 
     def granted(self, name="worker"):
         return self.context(name)
@@ -2210,11 +2062,11 @@ class BoundedQueueWindows(Fixture):
         ctx = self.granted()
         # Append without an index so backfill is the only indexer: this keeps
         # coverage behind the head and makes above-fence reads observable.
-        legacy = QueueStore(self.project.root, {**self.config.queues, "indexed": dataclasses.replace(
+        unindexed = QueueStore(self.project.root, {**self.config.queues, "indexed": dataclasses.replace(
             self.config.queues["indexed"], query_indexes=(), query_live_indexes=())})
         with patch("mizu.kernel.queues.clock", return_value="2026-01-01T00:00:00+00:00"):
             for _ in range(5):
-                legacy.append("indexed", {"tag": "pinned"}, "operator",
+                unindexed.append("indexed", {"tag": "pinned"}, "operator",
                               now="2026-01-01T00:00:00+00:00")
         where = {"op": "le", "field": "seq", "value": 3}
         scope = {"field": "body.tag", "value": "pinned"}

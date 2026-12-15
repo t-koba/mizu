@@ -37,8 +37,7 @@ Rules for kernel code:
   outcome causes. Instructions about behaviour belong to role policy files.
 - The kernel does no work on a fixed idle cadence. A daemon sleeps until a
   message arrives in a queue that wakes it or the earliest delayed message
-  becomes due. The one-time bounded queue-identity migration is an explicit
-  exception: while pending, its owner schedules maintenance passes. External
+  becomes due. External
   systems that cannot notify the host are observed by a driver; the cost of an
   unchanged observation is one bounded driver call.
 
@@ -286,10 +285,9 @@ live sources before changing destinations.
   `refs` array, each encoded separately as canonical JSON (sorted keys,
   compact UTF-8, trailing newline). The binding is part of the removal
   intent's fingerprint, and replay verifies it against the captured message.
-  It adds no body, reference list, access or retention. Existing content-only
-  bindings remain readable as committed; they are not upgraded and cannot
-  prove delivery timing that they did not retain. Unbound older tombstones
-  never acquire a binding.
+  It adds no body, reference list, access or retention. With the default
+  setting the binding is absent. Replay preserves the committed choice even
+  if configuration subsequently changes.
   A queue may declare `remove_wake = true` (default `false`) to wake only
   readers on its `wake` list who already received the message. Other authorized
   readers can still read the removal fact.
@@ -420,20 +418,15 @@ a body, retention writes a prune intent and an exact
 missing proof for an already-absent body or cancels an uncompleted prune without
 unlinking a live body. Explicit removals use their own removal fact instead.
 
-Query skips an absent slot above the prefix only with a removal fact, an exact
-prune fact, or a captured legacy boundary. Pruned slots consume a query candidate
+Query skips an absent slot above the prefix only with a removal fact or an exact
+prune fact. Pruned slots consume a query candidate
 but never match; unexplained gaps and malformed evidence fail closed. The prefix
 and its pending compaction range are written durably before redundant markers
 are removed by sequence. An interrupted pass replays just that range. Marker and
 progress changes advance the revision and stale existing continuations,
 including unfinished counts.
 
-On upgrade, a previous `scanned` high-water is captured as `legacy_scanned`.
-Bounded batches classify the range from `legacy_next`, recording exact markers
-for missing bodies that lack removal facts and leaving live bodies intact.
-Only the unprocessed part can still use the captured boundary as proof. Once
-processed, the compatibility range is retired; older `{seq}`-only files retain
-their prefix but supply no evidence above it. Each pass handles at most one
+Each pass handles at most one
 bounded window of sequence work. A young or undelivered message, an unexplained
 gap, or a `role:*` grant still holds forward scanning.
 
@@ -460,9 +453,8 @@ include the queue, actor, resolved id, body, ordered refs, exact `deliver_at`
 string and `replaces` id; JSON object key order is immaterial. Version-1
 replacement facts also store the predecessor's exact `predecessor_id` and
 `predecessor_seq`; commit and replay match these to the request and resolved
-message. Versionless replacement facts from older stores remain readable but
-their predecessor is unknown: readers never infer it from a body or relationship
-index, and a partial version-1 target is corrupt. The shared intent replays the
+message. Missing version or predecessor fields invalidate the replacement
+record. The shared intent replays the
 same record and message, index, delivery and wake effects under the queue lock.
 Wake files are repeatable hints, not additional events.
 
@@ -472,8 +464,7 @@ set) while the body exists. If only the original operation is retained, it
 returns `{id, queue, seq, operation, kind, at}`: `seq` is the original message
 sequence, `operation` is its operation sequence, `kind` is `append` or
 `replace`, and `at` is the recorded operation time. A version-1 replacement
-receipt also includes `predecessor_id` and `predecessor_seq`; a legacy receipt
-omits them because its target is unknown. This receipt contains no body and
+receipt also includes `predecessor_id` and `predecessor_seq`. This receipt contains no body and
 supplies no delivery or query row. Different requests for a reserved
 id are refused; if neither body nor operation proves a match, retries also
 fail closed while the identity remains reserved. Once released, reuse is a
@@ -492,13 +483,11 @@ stale; changing only the operation journal does not change the query view.
 
 Append, remove, page, by-id, ref and query access drive cleanup under the queue
 lock, with no timer. Retained-record work for one access never exceeds
-`MAX_RETENTION_SCAN` (256): operation maintenance (identity drain and message
-high-water discovery, operation expiry, tombstone sweep) shares its remaining
+`MAX_RETENTION_SCAN` (256): operation maintenance (operation expiry,
+tombstone sweep) shares its remaining
 budget with body retention, which also reconciles retirements within the same
 bound. A coupled expiry check inspects only the examined source's bounded
-outgoing refs and exact target metadata; it never scans a target queue. Legacy
-root discovery adds only the fixed standard queue-root layout entries plus its
-allocated scan batch, independent of retained message count.
+outgoing refs and exact target metadata; it never scans a target queue.
 A live exact-request retry need not do housekeeping. Held identities and
 blocked retirement intents rotate behind unexamined work, so neither can
 starve later cleanup. The
@@ -509,43 +498,32 @@ an already-quarantined ID move to unique evidence in
 keeping the ID reserved via the stable marker. The active buckets are
 `queues/retire-next.d/` and
 `queues/retire.d/`, names that cannot overlap configured queue directories.
-New intents enter the other bucket. Upgrade replay uses the same bounded
-budget to inspect non-layout entries in the former `queues/retire/` bucket;
-the finite standard queue-root files and directories are left untouched when
-`retire` is a declared queue. Structurally valid intents for declared queues
-replay, and valid intents for undeclared queues move intact into a reserved
-bucket without replay authority. Malformed intents and non-intent entries move unchanged into
-`retire-conflicts.d/` so they cannot pin discovery or authorize cleanup. That
-directory is preserved evidence, not a cleanup source. Only a
+New intents enter the other bucket. Unresolved entries, including malformed
+intents and intents for undeclared queues, rotate intact without replay
+authority. Conflicting copies are preserved in `retire-conflicts.d/`, never
+used as a cleanup source. Only a
 validated intent for a declared queue licenses cleanup. Conflicting copies
 hold the id for repair rather than overriding one another. Expiry and id
 release may lag until enough accesses have driven those passes.
 
-On upgrade, a frozen legacy id index is drained in bounded, replayable batches
-while looking up both generations, and every captured message sequence
-(including count-retained history) is scanned with the remaining budget to
-reconstruct missing pointers with migration grace and verify known identities
-and operation/relationship metadata. Discovery rebuilds both replacement
-dependencies, even when the other endpoint's pointer is already gone. An old
-body can prove an exact retry, but a bare legacy tombstone cannot mint a
-receipt: its grace age starts at migration. Body pruning pauses until dependency
-discovery finishes, so migration cannot lose an undiscovered identity. No ids
-are released and new caller ids return busy until discovery finishes. History
-never returns a partial row while discovery is pending; legacy facts without an
-inline id fail closed. The in-progress roster is validated against declarations
-and an unfinished migration fails closed if that roster changes. On completion
-the roster is discarded; older completed markers discard it on first use, so
-completed migration metadata does not pin later declarations. Removed queues
-remain inaccessible, and live references to them still fail closed. Old pending
-intents with known requests replay into the journal; corrupt or conflicting
-metadata never licenses reuse or an unexplained gap.
+Removed queues remain inaccessible, and live references to them still fail
+closed. A failed replay leaves the mutation intent in place for retry or
+external repair; corrupt metadata never licenses reuse or an unexplained gap.
 
-The resident project daemon advances one bounded identity-discovery pass
-independently of queue traffic, including while the project is paused or
-disarmed. A pending scan schedules another pass after one second; normal queue
-operations may also advance it. Project status reports the migration state and
-next sequence cursors, and marks operator due counts unavailable while the
-migration still holds queue history behind its write gate.
+### Queue identity
+
+Under `queues/`, `ids/<id>.json` stores `{queue, seq, operation}`. Generated
+ids also carry `id_generated: true` until explicit removal, which adds
+`removal` (the later operation number). Removed sources can retain exact
+`retained_refs` triples `[id, queue, seq]`. Operation numbers remain even
+after journal expiry. `refs/<id>/to.json` lists `{id, queue, seq, author}`
+entries. A removal fact in `<queue>/removed/<seq>.json` requires `{by, at, id}`
+and may include the complete binding described above. Point reads and queries
+reject corrupt facts; best-effort history and reference listings omit invalid
+facts rather than returning partial rows. They never prove a gap for cleanup.
+
+The store reads only current records. It neither inventories nor converts
+previous layouts. [Rewrite queue state before installation](operations.md#queue-state-before-installation).
 
 ## Host writers
 
@@ -692,10 +670,9 @@ evaluation; their nested filters are scalar only:
   answered). Fields are `to_id`,
   `from_id`, `from_queue`, `from_seq` and `author`. Only referrers whose queue
   read grant allows the caller are included; pending referrers stay
-  discoverable but expose no body and credit no delivery. Legacy pointers
-  missing `author` are recovered by one exact `(queue, seq)` referrer read
-  (no queue-history scan); unreadable entries are skipped before any read and
-  corrupt or ambiguous authorized entries fail closed.
+  discoverable but expose no body and credit no delivery. Entries missing
+  `author` fail closed; corrupt or ambiguous authorized entries also fail
+  closed.
 * `deliveries` lists the requesting actor's own delivery facts by default,
   using `_delivery(queue, seq, principal)` point lookups without creating facts
   or scanning queue history. Join with
@@ -756,7 +733,7 @@ Each scoped request checks at most 64 sequence positions when backfilling its
 source. An incomplete backfill returns busy without a partial page; retry.
 An unexplained gap refuses either source. A proven historical removal whose
 key is unknown blocks ordinary scopes for that field but does not block live
-scopes. Upgrading an existing index preserves its ordinary keys and backfills
+scopes. Adding live scopes preserves existing ordinary keys and backfills
 live fields from retained messages. Keep the index with the queue files: a
 removed body's key may exist only there. Dropping all configured indexes
 retires the index file on the next queue mutation. Rebuilding an indexed
@@ -846,7 +823,7 @@ despite later appends above it. The token lives in
 `queues/<queue>/query-generation.json` as `{incarnation, generation}` and its
 counter advances before retroactive sequence-content changes (explicit removals,
 retention pruning, tombstone expiry/pruning, predecessor `replaced_by` changes
-from replacement appends and legacy removal upgrades); ordinary appends without
+from replacement appends); ordinary appends without
 predecessor mutation, deliveries or reference-index updates never advance it.
 Deleting the generation file cannot repeat a previously issued revision: the
 replacement file carries a fresh random incarnation, so old tokens and cursors
