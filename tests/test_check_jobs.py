@@ -708,6 +708,7 @@ class JobTests(Fixture):
         # Pin environment explicitly: ordinary fixtures have an unpinned image.
         value = check_jobs.raw_read(self.project, first['id'])
         value['environment'] = 'b' * 64
+        value['environment_bounds'] = check_jobs._configured_input_bounds(self.project)
         from mizu.acceptance import write_job
         # Keep receipt binding valid by using an ordinary completed experiment.
         value.pop('acceptance_scope', None); value.pop('acceptance_receipt_id', None)
