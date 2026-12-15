@@ -108,7 +108,7 @@ class RetainedDeliveryTests(Fixture):
         with patch("mizu.acceptance._current_scope", return_value=bound):
             completed = self.step("done", snapshot_id=snapshot["id"])
         self.assertEqual(completed["verification"], reference)
-        with patch.object(self.store, "effective_verification", side_effect=AssertionError("reselection")):
+        with patch.object(self.store, "effective_verification_projection", side_effect=AssertionError("reselection")):
             self.assertEqual(self.store.get(self.item["id"]), completed)
         self.assertEqual(canonical(self.project.snapshots.get(snapshot["id"])), original)
         path = self.project.root / "evidence/acceptance/local" / (reference["receipt_id"] + ".json")
@@ -134,7 +134,8 @@ class RetainedDeliveryTests(Fixture):
         wrong = {**bound, "commands": ["different"]}
         with patch("mizu.acceptance._current_scope", return_value=wrong), self.assertRaises(Denied):
             self.step("done", snapshot_id=snapshot["id"])
-        with patch.object(self.store, "effective_verification", return_value={**reference, "code_digest": "a" * 64}):
+        with patch.object(self.store, "effective_verification_projection",
+                          return_value=({**reference, "code_digest": "a" * 64}, None)):
             with self.assertRaises(Denied):
                 self.step("done", snapshot_id=snapshot["id"])
 

@@ -335,8 +335,7 @@ def _present(path) -> bool:
 
 
 class WorkItems:
-    def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, effective_verification=None,
-                 record_kinds=None,
+    def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  wait_settings=dict,
                  ci_wait_settings=None, ci_request_roles=None, roles=None,
@@ -356,9 +355,6 @@ class WorkItems:
                                      else PublicationEvidence())
         self.completion_evidence = (completion_evidence if completion_evidence is not None
                                     else completion.CompletionEvidence())
-        self.effective_verification = effective_verification
-        # Optional proof+diagnostic callback; legacy proof-only callers keep
-        # their existing contract. The selected callback runs once per attempt.
         self.effective_verification_projection = effective_verification_projection
         self._ledger = ledger
         self._ledger.attach(ITEMS, self)

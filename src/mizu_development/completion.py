@@ -187,15 +187,10 @@ def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
             or verification.get("source") == "retained_acceptance"
             or verification.get("passed") is not True
             or verification.get("code_digest") != snapshot["code_digest"]):
-        diagnostic = None
-        if store.effective_verification is not None:
-            # Explicit proof-only callbacks remain authoritative for
-            # standalone callers and existing project integrations.
-            verification = store.effective_verification(snapshot)
-        elif store.effective_verification_projection is not None:
-            verification, diagnostic = store.effective_verification_projection(snapshot)
+        if store.effective_verification_projection is None:
+            verification, diagnostic = None, None
         else:
-            verification = None
+            verification, diagnostic = store.effective_verification_projection(snapshot)
         if (not isinstance(verification, dict) or verification.get("passed") is not True
                 or verification.get("code_digest") != snapshot["code_digest"]):
             message = f"{policy}: Completion snapshot must have passing digest-bound verification"

@@ -42,8 +42,7 @@ class CompletionContractTests(Fixture):
         doing = self.change(self.item(), "doing")
         evidence = {"statement": "Reviewed the result", "other": [None, False, {"value": 2.5}]}
         store = self.project.work_items
-        store.effective_verification = Mock(side_effect=AssertionError("No verification callback"))
-        store.effective_verification_projection = store.effective_verification
+        store.effective_verification_projection = Mock(side_effect=AssertionError("No verification callback"))
         with patch.object(store.snapshots, "get", side_effect=AssertionError("No snapshot")), \
              patch.object(store.snapshots, "binding", side_effect=AssertionError("No snapshot")):
             done = self.change(doing, "done", evidence=evidence)
@@ -56,7 +55,7 @@ class CompletionContractTests(Fixture):
         self.assertEqual(done["completion_evidence"], evidence)
         for key in ("snapshot_id", "verification", "delivered_tree", "verification_scope"):
             self.assertIsNone(done[key])
-        store.effective_verification.assert_not_called()
+        store.effective_verification_projection.assert_not_called()
 
     def test_default_and_other_roles_remain_strict(self):
         for overrides in ({}, {"worker": HOLDER_ATTESTATION}):
@@ -219,7 +218,7 @@ class CompletionContractTests(Fixture):
             self.change(dropped, "done", snapshot_id=snapshot["id"])
         # The action itself must reject an embedded result, not rely on replay.
         items = self.project.work_items
-        with patch.object(items, "effective_verification", return_value=snapshot["verification"]), \
+        with patch.object(items, "effective_verification_projection", return_value=(snapshot["verification"], None)), \
                 patch.object(items, "_commit_transition", side_effect=AssertionError("reached commit")), \
                 self.assertRaisesRegex(Denied, "retained"):
             self.change(dropped, "done", snapshot_id=snapshot["id"])
