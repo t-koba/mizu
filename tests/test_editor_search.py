@@ -11,7 +11,7 @@ from support import Fixture
 from mizu.cli import _cmd_editor_export
 from mizu.config import (Editor, MAX_EDITOR_SEARCH_MATCH_CHARS, TOML_INTEGER_MAX, load)
 from mizu.editor import (Capsule, EDITOR_SEARCH_RESPONSE_BYTES, EDITOR_SEARCH_SETTINGS_BYTES,
-                         export, serve)
+                         export, export_public_source, serve)
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, PREVIEW_BYTES, READ_PAGE_CHARS, canonical, digest, lock, read_json, write_json
 
@@ -43,7 +43,7 @@ class EditorSearchTests(Fixture):
             with self.assertRaisesRegex(ConfigError, 'editor'):
                 load(self.file)
 
-    def test_cli_export_round_trip_legacy_and_single_writer(self):
+    def test_cli_export_round_trip_and_single_writer(self):
         policy = Editor(search_max_bytes=9, search_max_matches=2, search_match_chars=3)
         cfg = dataclasses.replace(self.config, editor=policy)
         bundle = self.root / 'bundle'
@@ -64,7 +64,8 @@ class EditorSearchTests(Fixture):
             _cmd_editor_export(cfg, self.project, args)
         self.assertEqual(Capsule(bundle, self.root / 'outbox').editor, policy)
         (bundle / 'editor-search.json').unlink()
-        self.assertEqual(Capsule(bundle, self.root / 'outbox').editor, Editor())
+        with self.assertRaises(Denied):
+            Capsule(bundle, self.root / 'outbox')
         self.assertEqual(capsule.editor, policy)
         failed = self.root / 'failed'
         with patch.object(self.project.snapshots, 'materialize', side_effect=Denied('fixture failure')):
@@ -73,7 +74,7 @@ class EditorSearchTests(Fixture):
         self.assertFalse(failed.exists())
         self.assertEqual(list(self.root.glob('.export-*')), [])
 
-    def test_present_settings_fail_closed(self):
+    def test_settings_fail_closed(self):
         bundle = self.root / 'bundle'
         export(self.project, bundle)
         settings = bundle / 'editor-search.json'
@@ -94,6 +95,8 @@ class EditorSearchTests(Fixture):
                 with self.assertRaises((Denied, LimitExceeded)):
                     Capsule(bundle, self.root / 'outbox')
         settings.unlink()
+        with self.assertRaises(Denied):
+            Capsule(bundle, self.root / 'outbox')
         settings.mkdir()
         with self.assertRaises(Denied):
             Capsule(bundle, self.root / 'outbox')
@@ -124,11 +127,13 @@ class EditorSearchTests(Fixture):
         code.mkdir(parents=True)
         entries = {}
         for name, value in files.items():
-            entries[name] = {'bytes': len(value), 'sha256': digest(value)}
+            entries[name] = {'bytes': len(value), 'sha256': digest(value),
+                             'executable': False}
             (code / name).write_bytes(value)
-        snapshot = {'files': entries}
+        snapshot = {'files': entries, 'code_digest': digest(canonical(entries))}
         snapshot['id'] = digest(canonical(snapshot))
         write_json(bundle / 'snapshot.json', snapshot)
+        write_json(bundle / 'public_source.json', export_public_source(snapshot))
         write_json(bundle / 'editor-search.json', dataclasses.asdict(policy))
         return Capsule(bundle, self.root / 'outbox')
 

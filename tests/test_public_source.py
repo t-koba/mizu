@@ -302,8 +302,13 @@ class EditorExportProjectionTests(Fixture):
             with self.subTest(alteration=alteration):
                 with self.assertRaisesRegex(Denied, "^Bundle public-source integrity failure$"):
                     Capsule(bundle, self.project.root / "spool/editor")
+        duplicated = json.dumps(good, sort_keys=True).rstrip("}") + ', "snapshot": "duplicate"}'
+        path.write_text(duplicated, encoding="utf-8")
+        with self.subTest(alteration="duplicate-key"):
+            with self.assertRaisesRegex(Denied, "^Bundle public-source integrity failure$"):
+                Capsule(bundle, self.project.root / "spool/editor")
 
-    def test_unreadable_projection_is_not_treated_as_a_legacy_bundle(self):
+    def test_unreadable_projection_is_refused(self):
         bundle = self.root / "bundle-unsafe-projection"
         export(self.project, bundle)
         (bundle / "public_source.json").unlink()
@@ -311,7 +316,7 @@ class EditorExportProjectionTests(Fixture):
         with self.assertRaises(Denied):
             Capsule(bundle, self.project.root / "spool/editor")
 
-    def test_tampered_projection_refused_and_legacy_bundle_reports_none(self):
+    def test_tampered_and_missing_projection_refused(self):
         bundle = self.root / "bundle-tamper"
         export(self.project, bundle)
         capsule = Capsule(bundle, self.project.root / "spool/editor")
@@ -321,11 +326,11 @@ class EditorExportProjectionTests(Fixture):
         (bundle / "public_source.json").write_text(json.dumps(tampered), encoding="utf-8")
         with self.assertRaisesRegex(Denied, "public-source integrity"):
             Capsule(bundle, self.project.root / "spool/editor")
-        legacy = self.root / "bundle-legacy"
-        export(self.project, legacy)
-        (legacy / "public_source.json").unlink()
-        legacy_capsule = Capsule(legacy, self.project.root / "spool/editor")
-        self.assertIsNone(legacy_capsule.call("get_status", {})["public_source"])
+        missing = self.root / "bundle-missing"
+        export(self.project, missing)
+        (missing / "public_source.json").unlink()
+        with self.assertRaises(Denied):
+            Capsule(missing, self.project.root / "spool/editor")
 
 
 if __name__ == "__main__":

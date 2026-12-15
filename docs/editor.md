@@ -12,11 +12,15 @@ mizu editor export demo /private-exports/demo-001
 ```
 
 The export includes snapshot metadata, source files, the goal, compact state,
-anchored changes, bounded history and effective search settings
+anchored changes, bounded history, the versioned public-source projection
+identity (`public_source.json`) and effective search settings
 (`editor-search.json`). It does not include live writable code, all private
 conversations, operator credentials or control-plane APIs. Start a
 new export for a new question that requires newer state. An export never changes
-under an existing question.
+under an existing question. Every bundle carries `public_source.json` and
+`editor-search.json`; the capsule refuses a bundle with a missing, unreadable,
+oversized or mismatched projection or search settings, and `get_status` always
+serves that explicit identity.
 
 Build an operator-reviewed image containing the chosen stock Editor CLI and
 Python 3.11 or later. Pin its digest. Its own vendor-specific MCP registration
@@ -49,7 +53,7 @@ malformed entries, and a dedicated volume quota is needed for total bytes.
 
 | Tool | Function |
 |---|---|
-| `get_status` | Snapshot ID, time, goal, state, actual recorded verification |
+| `get_status` | Snapshot ID, time, goal, state, actual recorded verification, explicit public-source projection identity |
 | `list_files` | List exported paths |
 | `read_file` | Bounded safe read with hash verification |
 | `search_files` | Literal bounded text search; no executable regex or shell |
@@ -75,10 +79,10 @@ lines retain their line numbers and are clipped to the configured excerpt size.
 The search tool description states the effective policy for this export.
 
 `editor-search.json` is a strict JSON object with exactly those three integer
-fields; export writes it in the same atomic staging tree as the snapshot. Only
-absence selects legacy defaults (8 MiB / 50 / 1,000). Present malformed, incomplete,
-unknown-key, duplicate-key, out-of-range, oversized (above the fixed 4 KiB read
-cap), linked or otherwise unsafe settings fail closed. Exports are immutable;
+fields; export writes it in the same atomic staging tree as the snapshot. A missing,
+unsafe, unreadable, oversized (above the fixed 4 KiB read cap), malformed, incomplete,
+unknown-key, duplicate-key, out-of-range or linked settings file fails closed; there
+are no legacy defaults. Exports are immutable;
 changing config requires a new export and does not change a running capsule.
 
 Canonical search results, including `skipped` path names, are accumulated only

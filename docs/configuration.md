@@ -1330,9 +1330,10 @@ access. Omitted fields keep these defaults:
 Booleans, nonintegers, unknown keys and non-table values are refused. These are
 configured policy defaults: choose scan work, result count and excerpt length
 for the exported project. `mizu editor export` captures the effective values in
-strict `editor-search.json` inside its atomic immutable export. Only legacy
-bundles missing the file use current defaults; unsafe or malformed present files
-are refused. Config changes affect new exports only. See [Editor](editor.md) for
+strict `editor-search.json` inside its atomic immutable export. A missing, unsafe,
+unreadable, oversized, malformed, incomplete, unknown-key, duplicate-key, out-of-range
+or linked file is refused; there are no legacy defaults. Config changes affect new
+exports only. See [Editor](editor.md) for
 the settings-file schema, truncation and MCP transport behavior.
 
 ## Fixed mechanism bounds

@@ -114,52 +114,37 @@ class Capsule:
         body = {k: v for k, v in self.snapshot.items() if k != "id"}
         if digest(canonical(body)) != self.snapshot.get("id"):
             raise Denied("Bundle manifest integrity failure")
-        # Missing is the only legacy case. An unsafe, unreadable, oversized or
-        # malformed projection must fail closed rather than being mistaken for
-        # an older bundle with no projection metadata. lstat distinguishes an
-        # absent entry without following a symlink; safe_read then pins/validates
-        # any present entry and propagates every refusal.
+        # Every bundle carries the explicit projection identity and search
+        # settings. A missing, unsafe, unreadable, oversized or malformed
+        # file fails closed. Both files are read directly with safe_read,
+        # which pins/validates each entry and propagates every refusal.
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("Duplicate bundle key")
+            return result
         try:
-            (self.bundle / "public_source.json").lstat()
-        except FileNotFoundError:
-            raw = None
-        else:
-            raw = safe_read(self.bundle, "public_source.json", BUNDLE_MANIFEST_BYTES)
-        self.public_source = None
-        if raw is not None:
-            try:
-                candidate = loads_finite(raw)
-            except ValueError as exc:
-                raise Denied("Bundle public-source integrity failure") from exc
-            if (not isinstance(candidate, dict)
-                    or candidate.get("snapshot") != self.snapshot.get("id")
-                    or candidate.get("code_digest") != self.snapshot.get("code_digest")
-                    or not isinstance(candidate.get("projection_digest"), str)):
-                raise Denied("Bundle public-source integrity failure")
-            expected = export_public_source(self.snapshot)
-            if (set(candidate) != set(expected)
-                    or any(type(candidate[key]) is not type(value) or candidate[key] != value
-                           for key, value in expected.items())):
-                raise Denied("Bundle public-source integrity failure")
-            self.public_source = candidate
+            candidate = loads_finite(
+                safe_read(self.bundle, "public_source.json", BUNDLE_MANIFEST_BYTES),
+                object_pairs_hook=unique)
+        except ValueError as exc:
+            raise Denied("Bundle public-source integrity failure") from exc
+        expected = export_public_source(self.snapshot)
+        if (not isinstance(candidate, dict)
+                or set(candidate) != set(expected)
+                or any(type(candidate[key]) is not type(value) or candidate[key] != value
+                       for key, value in expected.items())):
+            raise Denied("Bundle public-source integrity failure")
+        self.public_source = candidate
         try:
-            (self.bundle / "editor-search.json").lstat()
-        except FileNotFoundError:
-            self.editor = Editor()
-        else:
-            raw = safe_read(self.bundle, "editor-search.json", EDITOR_SEARCH_SETTINGS_BYTES)
-            try:
-                def unique(pairs):
-                    result = dict(pairs)
-                    if len(result) != len(pairs):
-                        raise ValueError("Duplicate editor-search key")
-                    return result
-                settings = loads_finite(raw, object_pairs_hook=unique)
-                if not isinstance(settings, dict) or set(settings) != set(dataclasses.asdict(Editor())):
-                    raise ValueError("Expected all editor-search settings")
-                self.editor = editor_settings(settings)
-            except (ValueError, ConfigError) as exc:
-                raise Denied("Invalid bundle editor-search settings") from exc
+            settings = loads_finite(
+                safe_read(self.bundle, "editor-search.json", EDITOR_SEARCH_SETTINGS_BYTES),
+                object_pairs_hook=unique)
+            if not isinstance(settings, dict) or set(settings) != set(dataclasses.asdict(Editor())):
+                raise ValueError("Expected all editor-search settings")
+            self.editor = editor_settings(settings)
+        except (ValueError, ConfigError) as exc:
+            raise Denied("Invalid bundle editor-search settings") from exc
         mkdir(self.outbox)
 
     def tools(self) -> list[dict]:
@@ -191,8 +176,7 @@ class Capsule:
                     "history": loads_finite(safe_read(self.bundle, "history.json", BUNDLE_CHANGES_BYTES))}
         if name == "get_status":
             status = {k: self.snapshot[k] for k in ("id", "created_at", "code_digest", "goal", "state", "outcome", "summary", "verification")}
-            # Legacy bundles predate the projection file and report None;
-            # current bundles carry the explicit projection identity.
+            # Every bundle carries the explicit projection identity.
             status["public_source"] = self.public_source
             return status
         if name == "list_files":
