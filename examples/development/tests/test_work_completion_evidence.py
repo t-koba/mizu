@@ -1,9 +1,11 @@
-"""Bounded acceptance/refusal and runtime-parity cover for completion evidence."""
+"""Completion evidence bounds and replay."""
 import hashlib
 import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+
+from mizu_development.completion import MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
@@ -11,58 +13,10 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_completion_evidence as userland
     import work_view
 
-from mizu_development import completion
-from mizu.errors import Denied
-
-
-def _result(call):
-    try:
-        return ("accepted", call())
-    except (Denied, userland.CompletionEvidenceError):
-        return ("refused", None)
-
-
 def proof_body(bundle, *, status="done"):
     payload = canonical(bundle)
     return {"status": status, "proof": hashlib.sha256(payload).hexdigest(),
             "proof_bundle": payload.decode("utf-8")}
-
-
-class KernelParityTests(unittest.TestCase):
-    def assert_same_result(self, userland_call, runtime_call):
-        self.assertEqual(_result(userland_call), _result(runtime_call))
-
-    def test_attestation_acceptance_refusal_and_boundaries_match(self):
-        self.assertEqual(userland.MAX_EVIDENCE_BYTES, completion.MAX_EVIDENCE_BYTES)
-        self.assertEqual(userland.MAX_EVIDENCE_DEPTH, completion.MAX_EVIDENCE_DEPTH)
-
-        nested_ok = None
-        for _ in range(userland.MAX_EVIDENCE_DEPTH - 1):
-            nested_ok = [nested_ok]
-        nested_bad = [nested_ok]
-        exact = {"statement": "a" * (userland.MAX_EVIDENCE_BYTES - 17)}
-        oversized = {"statement": "a" * (userland.MAX_EVIDENCE_BYTES - 16)}
-        accepted = [
-            {"statement": "done"},
-            {"statement": "é", "attachment": {"items": [1, True, None]}},
-            {"statement": "ok", "attachment": nested_ok},
-            exact,
-        ]
-        refused = [
-            None, [], {"statement": "  "},
-            {"statement": "ok", "value": float("inf")},
-            {1: "bad", "statement": "ok"},
-            {"statement": "ok", "attachment": nested_bad},
-            oversized,
-        ]
-        for evidence in accepted + refused:
-            with self.subTest(evidence=repr(evidence)[:80]):
-                self.assert_same_result(
-                    lambda: userland.validate_attestation(evidence),
-                    lambda: completion.validate_attestation(evidence))
-        self.assert_same_result(
-            lambda: userland.validate_attestation({"statement": "ok"}, maximum_bytes=1),
-            lambda: completion.validate_attestation({"statement": "ok"}, maximum_bytes=1))
 
 
 class AttestationTests(unittest.TestCase):
@@ -104,29 +58,30 @@ class AttestationTests(unittest.TestCase):
 
     def test_depth_boundary(self):
         nested_ok = None
-        for _ in range(userland.MAX_EVIDENCE_DEPTH - 1):
+        for _ in range(MAX_EVIDENCE_DEPTH - 1):
             nested_ok = [nested_ok]
         userland.validate_attestation({"statement": "ok", "attachment": nested_ok})
-        nested_bad = None
-        for _ in range(userland.MAX_EVIDENCE_DEPTH):
-            nested_bad = [nested_bad]
         with self.assertRaisesRegex(
                 userland.CompletionEvidenceError, "finite JSON within format depth"):
             userland.validate_attestation(
-                {"statement": "ok", "attachment": nested_bad})
+                {"statement": "ok", "attachment": [nested_ok]})
 
     def test_byte_ceiling_boundary(self):
-        # canonical({"statement": "a" * n}) is 17 + n bytes; solve the ceiling directly.
-        n = userland.MAX_EVIDENCE_BYTES - 17
-        exact = {"statement": "a" * n}
-        self.assertEqual(len(canonical(exact)), userland.MAX_EVIDENCE_BYTES)
-        userland.validate_attestation(exact)
-        oversized = {"statement": "a" * (n + 1)}
-        self.assertGreater(len(canonical(oversized)),
-                           userland.MAX_EVIDENCE_BYTES)
+        evidence = {"statement": ""}
+        evidence["statement"] = "a" * (MAX_EVIDENCE_BYTES - len(canonical(evidence)))
+        userland.validate_attestation(evidence)
+        evidence["statement"] += "a"
         with self.assertRaisesRegex(
                 userland.CompletionEvidenceError, "exceeds maximum_evidence_bytes"):
-            userland.validate_attestation(oversized)
+            userland.validate_attestation(evidence)
+
+    def test_configured_limit_counts_utf8_bytes(self):
+        evidence = {"statement": "é"}
+        size = len(canonical(evidence))
+        userland.validate_attestation(evidence, maximum_bytes=size)
+        with self.assertRaisesRegex(
+                userland.CompletionEvidenceError, "exceeds maximum_evidence_bytes"):
+            userland.validate_attestation(evidence, maximum_bytes=size - 1)
 
 
 class CompletionBundleTests(unittest.TestCase):

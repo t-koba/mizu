@@ -1,16 +1,12 @@
 """Versioned completion contracts for development work queue writing and replay."""
 from __future__ import annotations
 
-import math
-
-from mizu.fs import canonical
+from mizu.errors import Denied
+from mizu_development.completion import MAX_EVIDENCE_BYTES, validate_inline
 
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 HOLDER_ATTESTATION = "holder_attestation_v1"
 POLICIES = (VERIFIED_SNAPSHOT, HOLDER_ATTESTATION)
-# Durable format ceilings, not deployment budgets. Replay never consults config.
-MAX_EVIDENCE_BYTES = 65536
-MAX_EVIDENCE_DEPTH = 32
 
 
 class CompletionEvidenceError(Exception):
@@ -19,38 +15,10 @@ class CompletionEvidenceError(Exception):
 
 def validate_attestation(evidence, maximum_bytes=MAX_EVIDENCE_BYTES):
     """Validate finite JSON without coercing or dropping any attachment fields."""
-    def visit(value, depth):
-        if depth > MAX_EVIDENCE_DEPTH:
-            raise ValueError
-        if type(value) is dict:
-            for key, child in value.items():
-                if type(key) is not str:
-                    raise ValueError
-                visit(child, depth + 1)
-        elif type(value) is list:
-            for child in value:
-                visit(child, depth + 1)
-        elif type(value) is float:
-            if not math.isfinite(value):
-                raise ValueError
-        elif value is not None and type(value) not in (str, int, bool):
-            raise ValueError
-
-    if not isinstance(evidence, dict):
-        raise CompletionEvidenceError(f"{HOLDER_ATTESTATION}: evidence object is required")
     try:
-        visit(evidence, 0)
-        size = len(canonical(evidence))
-    except (ValueError, TypeError, RecursionError, UnicodeError):
-        raise CompletionEvidenceError(
-            f"{HOLDER_ATTESTATION}: evidence must be finite JSON within format depth") from None
-    if size > maximum_bytes:
-        raise CompletionEvidenceError(
-            f"{HOLDER_ATTESTATION}: evidence exceeds maximum_evidence_bytes")
-    statement = evidence.get("statement")
-    if not isinstance(statement, str) or not statement.strip():
-        raise CompletionEvidenceError(
-            f"{HOLDER_ATTESTATION}: evidence.statement is required")
+        validate_inline(evidence, ("statement",), maximum_bytes, HOLDER_ATTESTATION)
+    except Denied as exc:
+        raise CompletionEvidenceError(str(exc)) from None
 
 
 def recorded_policy(record):
