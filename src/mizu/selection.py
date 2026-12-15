@@ -345,16 +345,6 @@ class State:
                 raise ValueError('unsafe or oversized file')
             state = read_json(self.path)
             bounded(state)
-            if state.get('version') == 1 and type(state['version']) is int:
-                if set(state) != {'version', 'observations', 'blocks', 'history'}:
-                    raise ValueError('invalid legacy fields')
-                state = {**empty, **state, 'version': 2}
-                try:
-                    bounded(state)
-                except ConfigError:
-                    # A full legacy file cannot accommodate new ledger fields.
-                    # Retain it unchanged and expose a read-time capacity latch.
-                    state['exhausted'] = True
             if set(state) != set(empty) or type(state['version']) is not int or state['version'] != 2:
                 raise ValueError('invalid version/fields')
             for field in ('observations', 'blocks', 'history', 'contributions', 'receipts', 'events'):

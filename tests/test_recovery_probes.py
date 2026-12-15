@@ -107,14 +107,8 @@ class RecoveryProbeTests(SelectionFixture):
         legacy = {'version': 1, 'observations': {}, 'history': {},
                   'blocks': {'group:shared': {'created_at': 1000, 'until': 1200, 'run': 'legacy'}}}
         write_json(self.store.path, legacy)
-        self.assertEqual(self.store.read()['version'], 2)
-        self.assertEqual(self.store.read()['contributions'], {})
-        self.assertEqual(read_json(self.store.path)['version'], 1)  # reads do not migrate on disk
-        self.first = self.decision(self.role)
-        self.assertEqual(self.first['profile'], 'alternate')
-        self.store.result(self.first, run='completed', at=1001)
-        self.assertEqual(read_json(self.store.path)['version'], 2)
-        self.assertEqual(self.store.read()['blocks'], legacy['blocks'])
+        with self.assertRaisesRegex(ConfigError, 'Unreadable or corrupt selection state'):
+            self.store.read()
 
     def test_selection_state_rejects_unknown_schema_versions(self):
         self.setup_selection()
