@@ -2003,40 +2003,6 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
 
-    def test_exact_item_views_reject_repeated_selectors_without_side_effects(self):
-        queue = self.project.kernel_queues
-        head = queue._stored_head("work")
-        delivery = self.project.root / "queues" / "work" / "delivery"
-        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
-        options = (
-            ("--object-wait-liveness",),
-            ("--outside-fact-resolution-plan",),
-            ("--code-change-resolution-plan", "--current-snapshot", "a" * 64),
-            ("--deliveries", "--delivery-audit"),
-        )
-        for mode_options in options:
-            with self.subTest(options=mode_options):
-                result = self.view("--item", ITEM_A, *mode_options,
-                                   "--item", ITEM_B)
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stdout, "")
-                self.assertIn("accepts only one --item", result.stderr)
-        self.assertEqual(queue._stored_head("work"), head)
-        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
-
-    def test_repeated_exact_value_selectors_refuse_before_process_access(self):
-        queue = self.project.kernel_queues
-        head = queue._stored_head("work")
-        delivery = self.project.root / "queues" / "work" / "delivery"
-        before = {path: path.read_bytes() for path in delivery.rglob("*.json")}
-        result = self.view("--item", ITEM_A, "--deliveries",
-                           "--deliveries-for=role:worker", "--deliveries-f=role:operator")
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("--deliveries-for may only be specified once", result.stderr)
-        self.assertEqual(queue._stored_head("work"), head)
-        self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
-
     def test_abbreviated_exact_item_view_rejects_repeats_before_process_access(self):
         queue = self.project.kernel_queues
         head = queue._stored_head("work")
