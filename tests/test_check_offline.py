@@ -35,11 +35,10 @@ CHECK = load_script('check')
 CHILD = load_script('check_unittest')
 INSTALLER = load_script('install')
 
-#: The core job's per-cell scope expression, in the order the expression
-#: names them: the Windows cell, the Linux cell that also installs, and the
-#: default POSIX cell.
-CORE_SCOPE_EXPRESSION = ("timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || "
-                         "(matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 120 || 60) }}")
+#: The core job's plain per-cell scope: every core cell shares the same
+#: 60-minute cap. The Linux/3.13 full suite plus the installer, sdist and OCI
+#: steps run once in the durable-contract job instead of a 120-minute cell.
+CORE_SCOPE_EXPRESSION = "timeout-minutes: 60"
 
 
 def write_adapter(base: Path, deps, installed: dict):
@@ -296,17 +295,19 @@ class CheckTimeoutTests(unittest.TestCase):
         self.assertGreaterEqual(scopes['posix'] * 60,
                                 CHECK.modelled_gate_seconds(CHECK._unittest_timeout_seconds()))
 
-    def test_core_installer_cell_scope_holds_the_gate_path_and_oci_step(self):
-        # The Linux cell runs the source gate as its own separate step; the
-        # installer stages without it, so its contribution is zero. The scope
-        # holds the gate's bounded path plus the separate OCI step's 600 s cap:
-        # 3246 + 600 = 3846 s inside the 7200 s cell.
-        scopes = self._core_cell_scopes()
+    def test_durable_job_scope_holds_the_gate_path_and_oci_step(self):
+        # The durable job runs the source gate as its own separate step; the
+        # installer and sdist stage without it, so their contribution is zero.
+        # The scope holds the gate's bounded path plus the separate OCI step's
+        # 600 s cap: 3246 + 600 = 3846 s inside the 70-minute job.
         oci = self._oci_step_timeout()
         required = (CHECK.core_cell_scope_seconds(CHECK._unittest_timeout_seconds(), 0)
                     + oci)
         self.assertEqual(required, 3246 + 600)
-        self.assertGreaterEqual(scopes['linux_installer'] * 60, required)
+        workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+        match = re.search(r'durable-contract:.*?timeout-minutes: (\d+)', workflow, re.S)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(int(match.group(1)) * 60, required)
 
     def test_later_phase_counts_the_children_the_gate_actually_runs(self):
         # The later phase runs one child per check: the transport suite,
@@ -468,18 +469,16 @@ class CheckTimeoutTests(unittest.TestCase):
         self.assertFalse(passed & expected)
 
     def _core_cell_scopes(self) -> dict:
-        """Read the core job's per-cell scopes from the workflow.
+        """Read the core job's shared per-cell scope from the workflow.
 
-        The expression names the Windows cell, the Linux cell that also
-        installs, and the default POSIX cell, in that order.
+        Every core cell shares the same plain 60-minute cap.
         """
         workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         self.assertIn(CORE_SCOPE_EXPRESSION, workflow)
-        match = re.search(r'timeout-minutes: \$\{\{ (.+) \}\}', workflow)
-        self.assertIsNotNone(match)
-        minutes = [int(value) for value in re.findall(r'(?:&&|\|\|) (\d+)', match.group(1))]
-        self.assertEqual(len(minutes), 3)
-        return {'windows': minutes[0], 'linux_installer': minutes[1], 'posix': minutes[2]}
+        core = workflow.split('  core:\n', 1)[1].split('  platform-compatibility:\n', 1)[0]
+        self.assertIn('    timeout-minutes: 60\n', core)
+        self.assertNotIn("matrix.python == '3.13'", core)
+        return {'windows': 60, 'posix': 60}
 
     def _oci_step_timeout(self) -> int:
         """Read the separate OCI integration step's own workflow cap."""
@@ -2392,7 +2391,7 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
     def test_offline_steps_run_exactly_once_per_matrix_cell(self):
         workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
         gate = workflow.split('name: Offline core and transport contracts', 1)[1].split(
-            '      - name: Core installer', 1)[0]
+            '      - name: Upload per-test timings', 1)[0]
 
         def condition(section):
             for line in section.splitlines():
@@ -2694,8 +2693,29 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
         self.assertIn(shard_command, workflow)
         self.assertIn("format('--test-shard {0}', matrix.shard)", compatibility)
         self.assertIn('--allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests', workflow)
-        self.assertIn("- name: Core installer and CLI lifecycle\n        if: runner.os == 'Linux' && matrix.python == '3.13'", workflow)
-        self.assertIn('run: ./scripts/test-install.sh\n', workflow)
+        durable = workflow.split('  durable-contract:\n', 1)[1].split('  delegation-recovery-smoke:', 1)[0]
+        self.assertIn('- name: Core installer and CLI lifecycle\n', durable)
+        self.assertNotIn("matrix.python == '3.13'", durable.split('- name: Core installer and CLI lifecycle', 1)[1].split('- name: Upload per-test timings', 1)[0])
+        installer = durable.split('- name: Core installer and CLI lifecycle', 1)[1].split('- name:', 1)[0]
+        self.assertNotIn('if: ', installer)
+        self.assertIn('run: ./scripts/test-install.sh\n', durable)
+        unwaived_at = durable.index('- name: Unwaived offline and durable contracts')
+        installer_at = durable.index('- name: Core installer and CLI lifecycle')
+        oci_at = durable.index('- name: Rootless OCI persistent exec integration')
+        sdist_at = durable.index('- name: Source distribution build')
+        self.assertLess(unwaived_at, installer_at)
+        self.assertLess(installer_at, oci_at)
+        self.assertLess(oci_at, sdist_at)
+        oci = durable.split('- name: Rootless OCI persistent exec integration', 1)[1].split('- name:', 1)[0]
+        self.assertNotIn('if: ', oci)
+        self.assertIn('timeout-minutes: 10', oci)
+        self.assertIn('run: python scripts/package.py --output dist\n', durable)
+        sdist = durable.split('- name: Source distribution build', 1)[1].split('- name:', 1)[0]
+        self.assertNotIn('if: ', sdist)
+        core = workflow.split('  core:\n', 1)[1].split('  platform-compatibility:\n', 1)[0]
+        self.assertNotIn('- name: Core installer and CLI lifecycle', core)
+        self.assertNotIn('- name: Rootless OCI persistent exec integration', core)
+        self.assertNotIn('- name: Source distribution build', core)
         self.assertIn('  durable-contract:', workflow)
         self.assertIn('run: python scripts/check.py --report private-validation/durable.json', workflow)
         self.assertIn('  delegation-recovery-smoke:', workflow)

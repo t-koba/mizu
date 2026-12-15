@@ -12,18 +12,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   core:
-    # Linux runs the full suite on every supported Python (3.14 as two stable-ID
-    # shards); Linux/3.13 also stages the installer, builds the sdist and runs
-    # rootless OCI. macOS and Windows run the full suite on newest Python;
-    # oldest-version platform-only behavior is covered by the focused
-    # compatibility job below.
+    # Linux runs the full suite on 3.11/3.12 (3.14 as two stable-ID shards).
+    # The Linux/3.13 full suite plus the installer, sdist build and rootless
+    # OCI steps run once in the durable-contract job below. macOS and Windows
+    # run the full suite on newest Python; oldest-version platform-only
+    # behavior is covered by the focused compatibility job below.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' && 120 || 60) }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        python: ["3.11", "3.12", "3.13"]
+        python: ["3.11", "3.12"]
         # Split the full Windows suite into six stable-ID shards and Ubuntu 3.14
         # into two default-count shards to stay within the child timeout.
         include:
@@ -75,28 +75,6 @@ jobs:
         # the authoritative network-enabled job below provisions both adapters.
         # Every cell publishes sanitized per-test timing evidence.
         run: python scripts/check.py ${{ matrix.shard && format('--test-shard {0} ', matrix.shard) || '' }}${{ matrix.os == 'windows-latest' && matrix.shard && '--test-shard-count 6 ' || '' }}--report private-validation/offline.json --test-timings private-validation/test-timings.json --allow-not-run node-durable-contract-tests,node-pi-sdk-contract-tests,node-pi-reasoning-replay-tests,node-pi-namespace-tests --fail-fast
-      - name: Core installer and CLI lifecycle
-        if: runner.os == 'Linux' && matrix.python == '3.13'
-        # The installer runs no source suite: it stages the tree and verifies
-        # installation-owned state. The offline suite above stays a separate step.
-        run: ./scripts/test-install.sh
-      - name: Rootless OCI persistent exec integration
-        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'
-        # Trusted test host only: no runtime/socket is exposed to role sandboxes.
-        # This bounded addition uses the existing cell's scope, not a new job.
-        timeout-minutes: 10
-        run: |
-          # A shared-runner apt mirror can stall past one 60s bound. Retry the
-          # idempotent list refresh once at the same bound; with bash -e the
-          # step still fails closed if both attempts time out.
-          timeout 60 sudo apt-get update || timeout 60 sudo apt-get update
-          timeout 90 sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
-          trap 'timeout 60 sh -c "podman ps -aq --filter label=io.mizu.project | xargs -r podman rm --force"' EXIT
-          IMAGE=$(timeout 210 ./scripts/build-sandbox.sh --base docker.io/library/python:3.13-slim-bookworm)
-          MIZU_OCI_IMAGE="$IMAGE" timeout 150 python -m unittest discover -s tests -p test_persistent_exec_oci.py -v
-      - name: Source distribution build
-        if: runner.os == 'Linux' && matrix.python == '3.13'
-        run: python scripts/package.py --output dist
       - name: Upload per-test timings
         # Evidence only: the versioned summary and hash-bound detail pages
         # hold sanitized test IDs plus durations/completion and minimal
@@ -171,12 +149,14 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   durable-contract:
-    # Authoritative durable coverage: the pinned Pi SDK is provisioned here in
-    # a network-enabled setup step, then the whole gate runs unwaived and
-    # offline. Absent or mismatched dependencies fail this required job. The
-    # waivers in the matrix jobs and the installer staging gate are scoped
-    # fallbacks for environments that cannot provision; their receipts record
-    # the waiver, and promotion still requires this job green.
+    # Authoritative durable coverage on a single ubuntu-24.04/Python 3.13 host:
+    # the pinned Pi SDK is provisioned here in a network-enabled setup step,
+    # then the whole gate runs unwaived and offline. This job also hosts the
+    # installer, sdist build and rootless OCI steps after the unwaived gate.
+    # Absent or mismatched dependencies fail this required job. The waivers
+    # in the matrix jobs are scoped fallbacks for environments that cannot
+    # provision; their receipts record the waiver, and promotion still
+    # requires this job green.
     runs-on: ubuntu-24.04
     # The authoritative scope holds the modelled gate path (3246 s). Any
     # pinned-adapter install is charged to that path's 1200 s later-phase
@@ -205,6 +185,24 @@ jobs:
         # as the matrix cells, so its suite cost is measured where the
         # promotion gate is decided.
         run: python scripts/check.py --report private-validation/durable.json --test-timings private-validation/test-timings.json --fail-fast
+      - name: Core installer and CLI lifecycle
+        # The installer runs no source suite: it stages the tree and verifies
+        # installation-owned state. The offline suite above stays a separate step.
+        run: ./scripts/test-install.sh
+      - name: Rootless OCI persistent exec integration
+        # Trusted test host only: no runtime/socket is exposed to role sandboxes.
+        timeout-minutes: 10
+        run: |
+          # A shared-runner apt mirror can stall past one 60s bound. Retry the
+          # idempotent list refresh once at the same bound; with bash -e the
+          # step still fails closed if both attempts time out.
+          timeout 60 sudo apt-get update || timeout 60 sudo apt-get update
+          timeout 90 sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          trap 'timeout 60 sh -c "podman ps -aq --filter label=io.mizu.project | xargs -r podman rm --force"' EXIT
+          IMAGE=$(timeout 210 ./scripts/build-sandbox.sh --base docker.io/library/python:3.13-slim-bookworm)
+          MIZU_OCI_IMAGE="$IMAGE" timeout 150 python -m unittest discover -s tests -p test_persistent_exec_oci.py -v
+      - name: Source distribution build
+        run: python scripts/package.py --output dist
       - name: Upload per-test timings
         # Evidence only for the bound review: sanitized test IDs, durations
         # and minimal runtime metadata, never failure details or output

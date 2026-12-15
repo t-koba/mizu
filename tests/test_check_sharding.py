@@ -332,7 +332,7 @@ class WindowsShardWorkflowTests(unittest.TestCase):
         self.assertIn('    runs-on: ${{ matrix.os }}\n', core)
         self.assertNotRegex(core, r'(?m)^    name:')
         core_matrix = core.split('      matrix:\n', 1)[1].split('    steps:\n', 1)[0]
-        self.assertIn('python: ["3.11", "3.12", "3.13"]', core_matrix)
+        self.assertIn('python: ["3.11", "3.12"]', core_matrix)
         self.assertNotIn('exclude:', core_matrix)
         for os_name, count in (('ubuntu-24.04', 2), ('windows-latest', 6)):
             shards = re.findall(r'- os: ' + re.escape(os_name) + r'\n            python: "([\d.]+)"\n'

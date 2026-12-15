@@ -408,13 +408,18 @@ class PersistentLifecycleTests(Fixture):
     def test_real_oci_workflow_is_one_bounded_cell_without_scope_growth(self):
         from support import ROOT
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        durable = workflow.split('  durable-contract:\n', 1)[1].split('  delegation-recovery-smoke:', 1)[0]
+        self.assertIn('      - name: Rootless OCI persistent exec integration', durable)
+        core = workflow.split('  core:\n', 1)[1].split('  platform-compatibility:\n', 1)[0]
+        self.assertNotIn('Rootless OCI persistent exec integration', core)
         section = workflow.split('      - name: Rootless OCI persistent exec integration', 1)[1].split('      - name:', 1)[0]
-        self.assertIn("if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'", section)
+        self.assertNotIn('if: ', section)
+        self.assertNotIn("matrix.python == '3.13'", section)
         self.assertEqual(workflow.count('test_persistent_exec_oci.py'), 1)
         self.assertIn('timeout-minutes: 10', section)
         self.assertIn('timeout 150 python -m unittest', section)
         self.assertIn('scripts/build-sandbox.sh', section)
         self.assertNotIn('sudo podman', section)
-        self.assertLessEqual(3246 + 3300 + 600, 120 * 60)
+        self.assertLessEqual(3246 + 600, 70 * 60)
         from test_check_offline import CORE_SCOPE_EXPRESSION
         self.assertIn(CORE_SCOPE_EXPRESSION, workflow)
