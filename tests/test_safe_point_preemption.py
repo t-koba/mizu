@@ -3,7 +3,7 @@ import dataclasses
 import sys
 from unittest.mock import patch
 
-from support import Fixture, ROOT
+from support import Fixture, ROOT, ScriptDriver
 from mizu.continuations import ready
 from mizu.errors import Denied
 from mizu.drivers import DriverCheckpoint
@@ -48,6 +48,17 @@ class SafePointPreemptionTests(Fixture):
         self.assertEqual(intent["source_run"], result["run"])
         self.assertEqual(intent["snapshot"], snapshot["id"])
         self.assertNotEqual(intent["successor"], result["run"])
+
+        # The new configuration no longer offers the source label. The
+        # committed successor still runs once, under the new finish contract.
+        worker = dataclasses.replace(config.roles["worker"], finish_outcomes=("wait",),
+                                     outcome_effects={"continuation": ()})
+        changed = dataclasses.replace(config, roles={**config.roles, "worker": worker})
+        restarted = Project(changed, project.name)
+        successor = Engine(changed, driver=ScriptDriver()).run(restarted, "worker", event_trigger=True)
+        self.assertEqual(successor["run"], intent["successor"])
+        self.assertEqual(successor["finish"]["outcome"], "wait")
+        self.assertIsNone(ready(restarted.snapshots, "worker"))
 
     def test_unpublished_prepared_intent_is_not_runnable(self):
         config, project = self.configured("seal-continue")
@@ -303,6 +314,9 @@ class SafePointPreemptionTests(Fixture):
                 Engine(config).run(project, 'worker')
         marker = safe_point.read(project.snapshots)
         self.assertEqual(marker['snapshot'], project.snapshots.get()['id'])
+        worker = dataclasses.replace(config.roles['worker'], finish_outcomes=('wait',),
+                                     outcome_effects={'continuation': ()})
+        config = dataclasses.replace(config, roles={**config.roles, 'worker': worker})
         restarted = Project(config, 'sample')
         other = self.other_writer(config, restarted)
         with patch.object(other, '_dispatch', side_effect=RuntimeError('admitted after commitment')):

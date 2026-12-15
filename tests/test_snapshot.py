@@ -33,7 +33,7 @@ class SnapshotAuthorTests(unittest.TestCase):
         self.assertEqual(read_json(self.records()[0])["author"], "worker")
         self.assertNotEqual(authored["id"], self.create()["id"])
 
-    def test_system_snapshots_keep_their_exact_existing_shape(self):
+    def test_system_snapshots_pin_effects_without_an_author(self):
         system = self.create()
         self.assertNotIn("author", system)
         self.assertNotIn("author", self.store.get(system["id"]))
@@ -41,7 +41,7 @@ class SnapshotAuthorTests(unittest.TestCase):
         self.assertNotIn("author", self.create(author=None))
         self.assertEqual(set(system), {"files", "code_digest", "skipped", "bytes", "reserved",
                                        "created_at", "goal", "goal_digest", "state", "run",
-                                       "outcome", "summary", "verification", "wake_at",
+                                       "outcome", "finish_effects", "summary", "verification", "wake_at",
                                        "wake_generation", "parent", "ancestry", "id"})
 
     def test_non_identifier_authors_are_refused_without_writing_a_record(self):

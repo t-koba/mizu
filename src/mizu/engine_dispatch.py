@@ -13,7 +13,7 @@ from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
-from .config import failure_reaction, outcome_effects
+from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest
 from .role_admission import _on_change_observed, _progress_self_admits
@@ -157,7 +157,7 @@ class EngineDispatchMixin:
         # Only publishers consume snapshot-wide goal/run-wait input.
         goal_changed = role.workspace == "write" and digest(project.goal.encode()) != snapshot["goal_digest"]
         _dispatch_now = time.time()
-        prior_wait_expired = (snapshot.get("outcome") in outcome_effects(self.config, role).waiting
+        prior_wait_expired = (recorded_finish_effects(snapshot)["waiting"]
                               and snapshot.get("wake_at") is not None
                               and _dispatch_now >= snapshot["wake_at"])
         next_task = _writer_next_task(project, snapshot, role_name) if role.workspace == "write" else None

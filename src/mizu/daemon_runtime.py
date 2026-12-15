@@ -18,7 +18,8 @@ from . import admission, check_jobs, ci_waits, daemon_wake, editor, queue_facts
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from .ci_polling import _live_ci_branches, poll_ci
 from .config import (
-    DAEMON_POLICIES, Config, load, outcome_effects, role_daemon_spacing_seconds,
+    DAEMON_POLICIES, Config, load, recorded_finish_effects,
+    role_daemon_spacing_seconds,
     role_event_poll_seconds,
 )
 from .errors import Busy, ConfigError, Denied, MizuError
@@ -273,9 +274,8 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
             # admission, which still honours a due wait.
             snapshot = project.snapshots.get()
             wake_at = snapshot.get("wake_at")
-            role = getattr(config, "roles", {}).get(role_name)
             if (control.get("armed") and not control.get("paused")
-                    and snapshot.get("outcome") in outcome_effects(config, role).waiting
+                    and recorded_finish_effects(snapshot)["waiting"]
                     and type(wake_at) in (int, float) and math.isfinite(wake_at)
                     and wake_at > now_wall):
                 candidates.append(now_mono + (wake_at - now_wall))

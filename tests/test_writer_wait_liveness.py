@@ -526,8 +526,7 @@ class WriterParkingTests(Fixture):
                 self.project, snapshot, self.config.roles["worker"])[0])
             # The configured fresh-session allowance is reached and retained;
             # it never becomes its own admission.
-            self.assertEqual(no_progress_recovery_due(
-                snapshot["progress"], "wait", self.config, "worker"), expected >= 2)
+            self.assertEqual(no_progress_recovery_due(snapshot, self.config, "worker"), expected >= 2)
 
     def test_parked_writer_ignores_ready_set_change_but_accepts_operator_wake(self):
         self.ready("parked ready")
@@ -599,7 +598,7 @@ class WriterParkingTests(Fixture):
             self.assertEqual(_ready_work_observation(
                 self.project, parked, self.config.roles["worker"]), (False, False))
             self.assertFalse(should_run(self.project, parked, role_name="worker"))
-        self.assertTrue(no_progress_recovery_due(progress, "wait", self.config, "worker"))
+        self.assertTrue(no_progress_recovery_due(parked, self.config, "worker"))
         idle = idle_with_open_work(parked)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "no_ready_work")

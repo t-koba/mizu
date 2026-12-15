@@ -30,7 +30,7 @@ class ContinuationFixture(Fixture):
             "started_at": "2020-01-01T00:00:00+00:00"})
         snapshot = self.store.create(self.store.capture_files(self.project.workspace),
             goal=current["goal"], state="state", run=source, outcome=outcome,
-            summary="yield", parent=current["id"])
+            summary="yield", author=role, parent=current["id"])
         return source, snapshot
 
     def prepare(self, source, snapshot, role="worker"):
@@ -132,6 +132,21 @@ class ContinuationTests(ContinuationFixture):
         self.prepare(source, snapshot)
         self.store.publish(snapshot)
         self.assertEqual(c.ready(self.store, "worker")["source_run"], source)
+
+    def test_publication_uses_prepared_pin_but_still_requires_a_writer(self):
+        source, snapshot = self.seal()
+        intent = self.prepare(source, snapshot)
+        roles = dict(self.config.roles)
+        worker = roles.pop("worker")
+        for current in (roles, dict(roles, worker=dataclasses.replace(worker, workspace="read"))):
+            self.store.config = dataclasses.replace(self.config, roles=current)
+            with self.assertRaises(Denied):
+                self.store.publish(snapshot)
+        roles["worker"] = dataclasses.replace(worker, finish_outcomes=("wait",),
+                                              outcome_effects={"continuation": ()})
+        self.store.config = dataclasses.replace(self.config, roles=roles)
+        self.store.publish(snapshot)
+        self.assertEqual(c.ready(self.store, "worker")["successor"], intent["successor"])
 
     def test_non_continue_seals_cannot_prepare(self):
         for outcome in ("done", "wait", "blocked", "bounded", "cancel", "final"):
@@ -438,7 +453,8 @@ class PreparedReconciliationTests(ContinuationFixture):
                  "error": "publication refused", "finished_at": now(),
                  "publication": "not_published", "durability": "confirmed"}
         result = {**error, "snapshot": snapshot["id"],
-                  "finish": {"outcome": "continue", "summary": "yield", "state": "state"}}
+                  "finish": {"outcome": "continue", "summary": "yield", "state": "state",
+                             "finish_effects": snapshot["finish_effects"]}}
         write_json(directory / "error.json", error)
         write_json(directory / "result.json", result)
         return row, snapshot, directory
@@ -532,6 +548,8 @@ class PreparedReconciliationTests(ContinuationFixture):
             ("wrong output", started, {**result, "snapshot": started["snapshot"]}, error),
             ("missing output", started, {k: v for k, v in result.items() if k != "snapshot"}, error),
             ("wrong finish", started, {**result, "finish": {"outcome": "wait"}}, error),
+            ("missing effects", started, {**result, "finish": {
+                k: v for k, v in result["finish"].items() if k != "finish_effects"}}, error),
             ("malformed finish", started, {**result, "finish": []}, error),
             ("successful result", started, {**result, "status": "completed"}, error),
             ("mismatched error", started, result, {**error, "error": "different failure"}),
@@ -1364,7 +1382,8 @@ class ChainedContinuationTests(ContinuationFixture):
                  "publication": "not_published", "durability": "confirmed"}
         write_json(directory / "error.json", error)
         write_json(directory / "result.json", {**error, "snapshot": seal["id"],
-            "finish": {"outcome": "continue", "summary": "next yield", "state": "state"}})
+            "finish": {"outcome": "continue", "summary": "next yield", "state": "state",
+                       "finish_effects": seal["finish_effects"]}})
         original = c.pointer_at(self.store.root)
         evidence = {p.name: p.read_bytes() for p in directory.iterdir()}
         with patch.object(c, "publish_pointer", side_effect=OSError("before cleanup")):
@@ -1395,7 +1414,8 @@ class ChainedContinuationTests(ContinuationFixture):
         write_json(directory / "result.json", {
             "run": child["source_run"], "role": "worker", "status": "prepared",
             "snapshot": seal["id"], "finished_at": now(),
-            "finish": {"outcome": "continue", "summary": "next yield", "state": "state"}})
+            "finish": {"outcome": "continue", "summary": "next yield", "state": "state",
+                       "finish_effects": seal["finish_effects"]}})
         self.assertFalse(c.reconcile_prepared(self.store, "worker"))
         c.recover(self.store, parent)
         self.assertEqual(c.pending(self.store, "worker"), child)

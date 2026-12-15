@@ -156,6 +156,25 @@ class OutcomeEffects:
         """Obsolete: ready facts are recorded at finish, never required."""
         return ()
 
+    def pin(self, outcome: str) -> dict:
+        """Bind the resolved effects to the actual seal, including a host bound."""
+        return {"outcome": outcome, **{key: outcome in getattr(self, key) for key in FINISH_EFFECT_NAMES}}
+
+
+NONTERMINAL_EFFECTS = ("progress", "no_progress", "continuation", "idle", "waiting")
+FINISH_EFFECT_NAMES = (*NONTERMINAL_EFFECTS, "terminal")
+
+
+def recorded_finish_effects(record: dict) -> dict:
+    """A missing pin is not evidence of a nonterminal finish."""
+    outcome, value = record.get("outcome"), record.get("finish_effects")
+    if (not is_outcome_name(outcome) or not isinstance(value, dict)
+            or len(value) != len(FINISH_EFFECT_NAMES) + 1 or value.get("outcome") != outcome
+            or any(type(value.get(key)) is not bool for key in FINISH_EFFECT_NAMES)
+            or (value["terminal"] and any(value[key] for key in NONTERMINAL_EFFECTS))):
+        raise Denied("Invalid or missing pinned finish effects; rewrite externally")
+    return value
+
 
 #: Shared-fragment `include` bounds (fixed mechanism, not knobs per ADR-006).
 MAX_INCLUDE_DEPTH = 8
@@ -2382,7 +2401,7 @@ def load(file: Path) -> Config:
                   input_files=input_files)
     for role in (None, *roles.values()):
         effects = outcome_effects(config, role)
-        for effect in ("progress", "no_progress", "continuation", "idle", "waiting"):
+        for effect in NONTERMINAL_EFFECTS:
             overlap = set(effects.terminal).intersection(getattr(effects, effect))
             if overlap:
                 scope = f"roles.{role.name}" if role else "limits"

@@ -89,7 +89,7 @@ class FinishOutcomeContractTests(Fixture):
         """The done description names the facts that actually gate re-admission."""
         role = replace(self.config.roles["consult"], workspace="write")
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
-        base = dict(armed=True, outcome="done", continuation_ready=False,
+        base = dict(armed=True, terminal=True, progress_eligible=True, continuation_ready=False,
                     goal_changed=False, operator_woke=False,
                     consumer_wake="", ci_wait_due=False, messages_due=False)
         closed = evaluate_daemon(DaemonFacts(**base))

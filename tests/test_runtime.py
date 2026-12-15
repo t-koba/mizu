@@ -627,7 +627,7 @@ class EngineTests(Fixture):
         second = self.project.snapshots.get()
         self.assertEqual(second["outcome"], "wait")
         self.assertEqual(second["progress"]["no_progress_count"], 2)
-        self.assertTrue(no_progress_recovery_due(second["progress"], "wait", config, "worker"))
+        self.assertTrue(no_progress_recovery_due(second, config, "worker"))
         # A due rotation is diagnostic on a parked snapshot, never an admission.
         self.assertFalse(should_run(self.project, second, role_name="worker", config=config))
         self.assertEqual(self.project.status()["progress"]["recovery"]["status"], "due")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                proposal_waits, reviews)
-from .config import BOUND_OUTCOME, outcome_effects
+from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json
 from .protocol import _writer_continuation_contract
@@ -52,7 +52,7 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
 def _writer_handoff(project, snapshot, role_name):
     """Resolve a typed writer handoff without judging its progress.
 
-    Returns ``(step, None)`` for a configured outcome and valid next step, or
+    Returns ``(step, None)`` for a pinned continuation and valid next step, or
     ``(None, reason)`` for malformed/unbound structure. Repeated steps and
     progress signals do not gate readiness; the daemon enforces its declared
     spacing between runs. Reads at most one parent and changes no authority.
@@ -61,10 +61,11 @@ def _writer_handoff(project, snapshot, role_name):
     role_config = roles.get(role_name) if isinstance(roles, dict) else None
     if role_config is None or getattr(role_config, "workspace", None) != "write":
         return None, "role is not writable"
-    effects = outcome_effects(project.config, role_config)
-    if snapshot.get("outcome") not in effects.continuation:
-        return None, (f"outcome {snapshot.get('outcome')!r} is not in the configured "
-                      f"continuation outcomes {effects.continuation}")
+    try:
+        if not recorded_finish_effects(snapshot)["continuation"]:
+            return None, "outcome has no recorded continuation effect"
+    except Denied as exc:
+        return None, str(exc)
     step_value = snapshot.get("next_step")
     if step_value is None:
         return None, "no next_step was given"
@@ -106,13 +107,12 @@ class ContextFinishMixin:
         role = roles.get(self.role.name) if isinstance(roles, dict) else None
         role = role or self.role
         finish.record_held_facts(self, role, roles)
-        self._validate_writer_handoff(finished, role)
+        self._validate_writer_handoff(finished)
         finish.record_ready_inventory(self)
 
-    def _validate_writer_handoff(self, finished, role):
+    def _validate_writer_handoff(self, finished):
         """Require a readable parent and typed step only for a continuation."""
-        outcome = finished["outcome"]
-        if "bound" in finished or outcome not in outcome_effects(self.config, role).continuation:
+        if "bound" in finished or not finished["finish_effects"]["continuation"]:
             return
         try:
             self.project.snapshots.get(self.snapshot["id"])
@@ -128,6 +128,8 @@ class ContextFinishMixin:
             raise Denied(self._handoff_refusal("next_step is malformed")) from None
 
     def _op_finish(self, args: dict) -> dict:
+        if "finish_effects" in args:
+            raise Denied("finish_effects is host-recorded at seal, not model-supplied")
         if args["outcome"] not in self.role.finish_outcomes:
             raise Denied(f"Role {self.role.name} does not allow finish outcome {args['outcome']!r}")
         if not args["summary"].strip():
@@ -211,10 +213,13 @@ class ContextFinishMixin:
                    self.config.limits.maximum_wait_seconds)
         if self.bound_hit is not None:
             args = {**args, "outcome": seal, "bound": self.bound_hit}
+        # Host-recorded effective effects at action: the seal outcome resolved
+        # under the sealing role's current configuration. Never model-supplied.
+        args = {**args, "finish_effects": effects.pin(seal)}
         if self.role.workspace == "write":
             from mizu_development import open_pages
             self._record_writer_finish_facts(args)
-            if args["outcome"] in effects.waiting:
+            if args["finish_effects"]["waiting"]:
                 args["wait_liveness"] = open_pages._writer_wait_liveness(
                     self.project, self.role, releases=releases)
         self.close_exec()

@@ -15,7 +15,7 @@ from . import (check_jobs, ci_waits, failure_events, held_fact_events,
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
-from .config import failure_reaction, is_outcome_name, outcome_effects
+from .config import failure_reaction, recorded_finish_effects
 from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
@@ -30,17 +30,17 @@ if TYPE_CHECKING:
 
 def _progress_self_admits(record, config, role_name, current_time=None) -> bool:
     """Only validated, role-specific continuation evidence can self-admit."""
-    roles = getattr(config, "roles", None)
-    role_config = roles.get(role_name) if isinstance(roles, dict) else None
-    if record.get("outcome") not in outcome_effects(config, role_config).progress:
+    try:
+        if not recorded_finish_effects(record)["progress"]:
+            return False
+    except Denied:
         return False
     progress = record.get("progress")
     if not isinstance(progress, dict) or progress.get("role") != role_name:
         return False
     # Only an explicit self-admission is progress. A reevaluate disposition
     # is an evidence gap and must never admit a run.
-    return progress_disposition(progress, record["outcome"], config, role_name,
-                                current_time).startswith("self_admit_")
+    return progress_disposition(record, config, role_name, current_time).startswith("self_admit_")
 
 def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
                         project=None, config=None, role_name="") -> bool:
@@ -177,11 +177,12 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
     control = project.control()
     effective = config if config is not None else getattr(project, "config", None)
     role = effective.roles.get(role_name) if effective is not None and role_name is not None else None
+    if role_name is not None and role is None:
+        return False
     observer = role is not None and role.workspace != "write"
     role_record = _role_cursor(project, role_name) if observer else snapshot
     if role_name is not None and check_jobs.waiting(project, role_name):
         return False
-    effects = outcome_effects(effective, role)
     facts = _scheduling.DaemonFacts(
         armed=bool(control.get("armed")),
         paused=_scoped_pause.gate_paused(project, role_name, current_time=current_time,
@@ -189,9 +190,6 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                                        facts=lambda: observed_facts(project)),
         draining=bool(control.get("draining")),
         messages_due=None,
-        # Named writers hand off via a validated step, independently of progress.
-        progress_outcomes=effects.continuation if role is not None and not observer else effects.progress,
-        terminal_outcomes=effects.terminal,
     )
     decision = _scheduling.evaluate(facts)
     if (decision.ready is None and role_name in project.roles and role is not None
@@ -244,10 +242,19 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 if queue_facts.due(project, name):
                     value = True
                     break
-        elif needed == "outcome":
-            value = role_record.get("outcome")
-            if not is_outcome_name(value):
-                value = ""
+        elif needed == "terminal":
+            # An observer without a cursor has not finished yet. A named
+            # finish without a valid pin cannot authorize ordinary events.
+            if observer and not role_record:
+                value = False
+            else:
+                try:
+                    effects = recorded_finish_effects(role_record)
+                except Denied:
+                    return False
+                value = effects["terminal"]
+                gate = "continuation" if role is not None and not observer else "progress"
+                facts = dataclasses.replace(facts, progress_eligible=effects[gate])
         elif needed == "routed_events_due":
             # The daemon and the event gate read the same held-fact truth.
             held_due = _held_fact_due(project, role_name, effective)
@@ -269,14 +276,14 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             except Exception:
                 value = False
         elif needed == "wait_expired":
-            value = (not observer and snapshot.get("outcome") in effects.waiting
+            value = (not observer and effects["waiting"]
                      and snapshot.get("wake_at") is not None
                      and current_time >= snapshot["wake_at"])
         elif needed == "progress_admits":
             if observer:
                 value = _progress_self_admits(role_record, effective, role_name, current_time)
             elif role_name is None:
-                value = role_record.get("outcome") in effects.continuation
+                value = effects["continuation"]
             else:
                 value = bool(_writer_next_task(project, snapshot, role_name))
         else:

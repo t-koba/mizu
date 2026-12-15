@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 
 from mizu import held_fact_events
-from mizu.config import outcome_effects
+from mizu.config import recorded_finish_effects
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
 from mizu.work_items import MAX_OPEN_PAGE_ROWS
@@ -124,7 +124,7 @@ def record_ready_inventory(context):
         context.ready_work_signature = inventory["signature"]
 
 
-def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = None) -> dict:
+def idle_with_open_work(snapshot: dict) -> dict:
     """Project the recorded idle-with-open-work diagnostic from durable facts.
 
     Only writer seals qualify. Never consult the live ledger or expose rows.
@@ -157,9 +157,11 @@ def idle_with_open_work(snapshot: dict, config=None, role_name: str | None = Non
 
     role, has_progress = progress["role"], progress["has_progress"]
     ready_work = progress["ready_work"]
-    roles = getattr(config, "roles", None)
-    role_config = roles.get(role_name or role) if isinstance(roles, dict) else None
-    if outcome not in outcome_effects(config, role_config).idle:
+    try:
+        effects = recorded_finish_effects(snapshot)
+    except Denied:
+        return result("invalid_finish_effects", role, has_progress, ready_work)
+    if not effects["idle"]:
         return result("outcome_not_applicable", role, has_progress, ready_work)
     if has_progress:
         return result("has_progress", role, has_progress, ready_work)

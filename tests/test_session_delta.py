@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from support import Fixture, ScriptDriver
+from mizu.config import outcome_effects
 from mizu.errors import ConfigError, Denied
 from mizu.engine_config import effective, session_generation, session_record, save_session
 from mizu.fs import read_json
@@ -393,7 +394,8 @@ class SessionDeltaTests(Fixture):
         progress = progress_record({}, "worker", ctx.config.limits.progress_signals, {}, "continue",
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
-        ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress}
+        ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress,
+                        "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")}
         _, mode, _, rotation, _ = session_prompt(ctx, ctx.role, ctx.run_dir)
         self.assertEqual(mode, "delta")
         self.assertIsNone(rotation)
@@ -420,7 +422,8 @@ class SessionDeltaTests(Fixture):
                                    ready_work=None, ready_work_signature=None,
                                    ready_inventory={"status": "unknown"})
         progress["no_progress_count"] = 2
-        ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress}
+        ctx.snapshot = {**ctx.snapshot, "outcome": "continue", "progress": progress,
+                        "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")}
         _, mode, _, rotation, _ = session_prompt(ctx, ctx.role, ctx.run_dir)
         self.assertEqual(mode, "full")
         self.assertIn("no-progress units 2", rotation["reason"])

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from . import continuations
-from .config import BOUND_OUTCOME, is_outcome_name
+from .config import BOUND_OUTCOME, is_outcome_name, recorded_finish_effects
 from .errors import Denied
 from .fs import DIGEST, ID, lock, publish_pointer, read_json, sync_dir, write_json
 
@@ -68,6 +68,8 @@ def _target(store, row):
             or target.get('run') != row['run'] or target.get('parent') != row['base']
             or any(target.get(k) != finish.get(k) for k in ('outcome', 'summary', 'state'))):
         raise Denied('Safe-point seal binding mismatch')
+    if recorded_finish_effects(finish) != target['finish_effects']:
+        raise Denied('Safe-point seal binding mismatch')
     return target, 'bound' in finish
 
 
@@ -83,7 +85,7 @@ def _inspect(store, row, pointer):
     if row['snapshot'] == current['id']:
         target, bounded = _target(store, row)
         matching = [r for r in rows if r['source_run'] == row['run']]
-        if not bounded and continuations.continues(store, row['role'], target['outcome']):
+        if not bounded and continuations.continues(store, row['role'], target):
             if (len(matching) != 1 or matching[0]['role'] != row['role']
                     or matching[0]['snapshot'] != target['id'] or matching[0]['state'] != 'committed'):
                 raise Denied('Safe-point continuation commitment is unconfirmed')
@@ -105,7 +107,7 @@ def guard(store, role):
     """After FIFO/execution admission, reconcile or block before workspace use.
 
     Only an exact current publication plus its durable seal and (for a
-    configured continuation outcome) atomic committed continuation can
+    pinned continuation outcome) atomic committed continuation can
     retire a marker left after publication.
     No history-only or result-sidecar claim is publication proof.
     """

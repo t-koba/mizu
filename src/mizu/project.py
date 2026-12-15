@@ -320,21 +320,19 @@ class Project(ProjectSettings):
         progress = snapshot.get("progress")
         progress_count = progress.get("no_progress_count", 0) if isinstance(progress, dict) else 0
         progress_role = progress.get("role") if isinstance(progress, dict) else None
-        recovery_threshold_due = no_progress_recovery_due(
-            progress, snapshot["outcome"], self.config, progress_role)
+        recovery_threshold_due = no_progress_recovery_due(snapshot, self.config, progress_role)
         session_scope = session_persistence_scope(self.config, progress_role)
         recovery_status = ("not_due" if not recovery_threshold_due else
                            "due" if session_scope == "persistent" else
                            "not_applicable" if session_scope == "ephemeral" else
                            "conditional" if session_scope == "conditional" else "unknown")
-        progress_disposition_value = progress_disposition(
-            progress, snapshot["outcome"], self.config, progress_role)
+        progress_disposition_value = progress_disposition(snapshot, self.config, progress_role)
         # Recorded-at-finish diagnostic: no live ledger read, so later work
         # creation, drops, or due transitions cannot retroactively mark the
         # old run idle. The observation was bound into the progress record
         # when this snapshot was created.
         from mizu_development.finish import idle_with_open_work
-        idle_diagnostic = idle_with_open_work(snapshot, self.config, progress_role)
+        idle_diagnostic = idle_with_open_work(snapshot)
         try:
             self.work_items.require_native_writer()
         except Denied:

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from contextlib import contextmanager
 
 from support import Fixture, ScriptDriver
-from mizu.config import DEFAULT_PROGRESS_OUTCOMES
+from mizu.config import outcome_effects
 from mizu.runtime import Engine, should_run
 from mizu.scheduling import (
     DaemonFacts,
@@ -20,7 +20,7 @@ def _daemon(**overrides):
     base = {
         "armed": True, "paused": False, "draining": False,
         "goal_changed": False, "operator_woke": False,
-        "consumer_wake": "", "ci_wait_due": False, "outcome": "continue",
+        "consumer_wake": "", "ci_wait_due": False, "terminal": False, "progress_eligible": True,
         "messages_due": False, "routed_events_due": False, "ci_due": False,
         "wait_expired": False, "progress_admits": True,
     }
@@ -80,43 +80,32 @@ class DaemonEvaluatorTests(unittest.TestCase):
         self.assertEqual((decision.ready, decision.needed), (None, "ci_wait_due"))
         facts = dataclasses.replace(facts, ci_wait_due=False)
         decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "outcome"))
+        self.assertEqual((decision.ready, decision.needed), (None, "terminal"))
         # Queue wake is already collected; it short-circuits outcome collection.
         queued = dataclasses.replace(facts, messages_due=True)
         self.assertEqual((evaluate_daemon(queued).ready,
                           evaluate_daemon(queued).reason), (True, "queue"))
         facts = dataclasses.replace(facts, messages_due=False)
-        facts = dataclasses.replace(facts, outcome="done")
+        facts = dataclasses.replace(facts, terminal=True)
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.reason, decision.needed),
                          (False, "done", None))
         # Non-done readiness collects each signal only after its predecessors.
-        facts = dataclasses.replace(facts, outcome="wait")
+        facts = dataclasses.replace(facts, terminal=False, progress_eligible=True)
         for name in ("routed_events_due", "ci_due", "wait_expired"):
             decision = evaluate_daemon(facts)
             self.assertEqual((decision.ready, decision.needed), (None, name))
             facts = dataclasses.replace(facts, **{name: False})
-        for outcome in ("wait", "continue"):
-            decision = evaluate_daemon(dataclasses.replace(facts, outcome=outcome))
-            self.assertEqual((decision.ready, decision.needed), (None, "progress_admits"))
+        self.assertEqual(evaluate_daemon(facts).needed, "progress_admits")
 
-    def test_progress_outcomes_gate_comes_from_facts(self):
-        self.assertEqual(DEFAULT_PROGRESS_OUTCOMES, ("continue", "bounded", "wait"))
-        admitted = _daemon(outcome="wait")
-        self.assertEqual(admitted.progress_outcomes, DEFAULT_PROGRESS_OUTCOMES)
-        self.assertEqual((evaluate_daemon(admitted).ready, evaluate_daemon(admitted).reason),
-                         (True, "progress"))
-        for facts in (
-                dataclasses.replace(admitted, progress_outcomes=("continue",)),
-                dataclasses.replace(_daemon(outcome="continue"), progress_outcomes=("wait",)),
-                dataclasses.replace(admitted, progress_outcomes=())):
-            with self.subTest(outcome=facts.outcome, outcomes=facts.progress_outcomes):
-                decision = evaluate_daemon(facts)
-                self.assertEqual((decision.ready, decision.reason), (False, "outcome"))
+    def test_progress_gate_comes_from_facts(self):
+        self.assertEqual(evaluate_daemon(_daemon()).reason, "progress")
+        decision = evaluate_daemon(_daemon(progress_eligible=False))
+        self.assertEqual((decision.ready, decision.reason), (False, "outcome"))
 
     def test_consumer_wake_precedes_outcomes_but_not_control_or_explicit_wakes(self):
-        for outcome in ("done", "wait", "continue", "bounded"):
-            facts = _daemon(consumer_wake="ready_work", outcome=outcome, progress_admits=False)
+        for terminal in (True, False):
+            facts = _daemon(consumer_wake="ready_work", terminal=terminal, progress_admits=False)
             self.assertEqual(evaluate(facts).reason, "ready_work")
             self.assertTrue(evaluate(facts).ready)
             for gates in ({"armed": False}, {"paused": True}, {"draining": True}):
@@ -268,6 +257,7 @@ class SchedulingParityTests(Fixture):
         from mizu.project import Project
         waiter = self.resolved_dependency()
         parked = dict(self.project.snapshots.get(), outcome="done",
+                      finish_effects=outcome_effects(self.config).pin("done"),
                       wake_generation=self.project.control()["wake_generation"])
         saved = (self.config, self.project)
         try:
@@ -293,6 +283,7 @@ class SchedulingParityTests(Fixture):
         project = self.project
         waiter = self.resolved_dependency()
         parked = dict(project.snapshots.get(), outcome="done",
+                      finish_effects=outcome_effects(self.config).pin("done"),
                       wake_generation=project.control()["wake_generation"])
         path = project.root / "project.toml"
         original = path.read_text()
@@ -385,19 +376,34 @@ class SchedulingParityTests(Fixture):
             outcome_effects={"continuation": ("resume",), "terminal": ("closed",), "waiting": ("later",)})
         config = self.project.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role})
 
-        def seal(ctx, *_):
-            ctx.handle("finish", {"outcome": "later", "summary": "pending", "state": "saved", "wait_seconds": 60})
+        def publish(outcome, **extra):
+            def seal(ctx, *_):
+                if outcome == "closed":
+                    ctx.verification = {"passed": True, "code_digest": ctx.snapshot["code_digest"]}
+                ctx.handle("finish", {"outcome": outcome, "summary": "pending", "state": "saved", **extra})
+            Engine(config, driver=ScriptDriver(seal)).run(self.project, "worker")
+            return self.project.snapshots.get()
 
-        engine = Engine(config, driver=ScriptDriver(seal))
-        engine.run(self.project, "worker")
-        snap = self.project.snapshots.get()
+        snap = publish("later", wait_seconds=60)
         deadline = snap["wake_at"]
+        with patch("mizu.engine_dispatch.time.time", return_value=deadline):
+            state = Engine(self.config)._dispatch_state(self.project, "worker", self.config.roles["worker"],
+                                                        event_trigger=False)
+            self.assertTrue(state["prior_wait_expired"])
+        handoff = publish("resume", next_step="collect")
+        live = publish("done")
+        closed = publish("closed")
+        # The original deployment treats done as terminal, not closed; it
+        # has none of the new handoff/deadline labels.
+        self.project.config = self.config
         self.assertFalse(should_run(self.project, snap, deadline - 1, "worker"))
         self.assertTrue(should_run(self.project, snap, deadline, "worker"))
-        with patch("mizu.engine_dispatch.time.time", return_value=deadline):
-            self.assertTrue(engine._dispatch_state(self.project, "worker", role, event_trigger=False)["prior_wait_expired"])
-        handoff = dict(snap, outcome="resume", next_step="collect")
         self.assertTrue(should_run(self.project, handoff, role_name="worker"))
         with patch("mizu.role_admission._role_events_due", return_value=True):
-            self.assertFalse(should_run(self.project, dict(snap, outcome="closed"), role_name="worker"))
-            self.assertTrue(should_run(self.project, dict(snap, outcome="done"), role_name="worker"))
+            self.assertTrue(should_run(self.project, live, role_name="worker"))
+            self.assertFalse(should_run(self.project, closed, role_name="worker"))
+            missing = {k: v for k, v in closed.items() if k != "finish_effects"}
+            self.assertFalse(should_run(self.project, missing, role_name="worker"))
+            for invalid in (None, live["finish_effects"], dict(closed["finish_effects"], terminal=1),
+                            dict(closed["finish_effects"], terminal=False, extra=True)):
+                self.assertFalse(should_run(self.project, dict(closed, finish_effects=invalid), role_name="worker"))

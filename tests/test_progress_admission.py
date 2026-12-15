@@ -4,7 +4,7 @@ import datetime as dt
 import time
 
 from support import Fixture, ScriptDriver, delivered_ack_tokens
-from mizu.config import DEFAULT_PROGRESS_SIGNALS, load, role_no_progress_backoff_seconds, role_progress_signals
+from mizu.config import DEFAULT_PROGRESS_SIGNALS, load, outcome_effects, role_no_progress_backoff_seconds, role_progress_signals
 from mizu.errors import ConfigError, Denied
 from mizu.explain import explain
 from mizu.fs import canonical, digest, now, read_json, write_json
@@ -74,6 +74,10 @@ class ProgressConfigTests(Fixture):
 
 
 class ProgressFixture(Fixture):
+    def sealed(self, progress):
+        effects = outcome_effects(self.config, self.config.roles[progress["role"]])
+        return {"progress": progress, "outcome": "continue", "finish_effects": effects.pin("continue")}
+
     def _record(self, *, role="worker", selected=None, count=1, signals=None, stamp=None):
         writer = self.config.roles[role].workspace == "write"
         record = _progress_record(
@@ -190,14 +194,16 @@ class ProgressAdmissionTests(ProgressFixture):
             next_step="Add the test.", parent=base["id"])
         self.project.snapshots.publish(parent)
         snapshot = {"outcome": "continue", "next_step": "Add the test.",
-                    "parent": parent["id"]}
+                    "parent": parent["id"],
+                    "finish_effects": outcome_effects(self.project.config, self.project.config.roles["worker"]).pin("continue")}
         self.assertEqual(_writer_next_task(self.project, snapshot, "worker"),
                          "Add the test.")
 
     def test_next_handoff_is_independent_of_progress_signals(self):
         base = self._baseline()
         snapshot = {"outcome": "continue", "next_step": "Add the test.",
-                    "parent": base["id"]}
+                    "parent": base["id"],
+                    "finish_effects": outcome_effects(self.config, self.config.roles["worker"]).pin("continue")}
         original = self.project.config
         try:
             for signals in ((), ("state",), ("tool",), DEFAULT_PROGRESS_SIGNALS):
@@ -311,7 +317,7 @@ class ProgressAdmissionTests(ProgressFixture):
                 ready_work_signature=record["ready_work_signature"],
                 ready_inventory=record["ready_inventory"])
             self.assertEqual(record["no_progress_count"], count)
-        self.assertTrue(no_progress_recovery_due(record, "continue", config))
+        self.assertTrue(no_progress_recovery_due(self.sealed(record), config))
 
         def native_then_edit(ctx, base):
             ctx.handle("_engine_tool", {"name": "native", "invocation_id": "edit-path"})
@@ -387,7 +393,15 @@ class ProgressAdmissionTests(ProgressFixture):
         narrowed = dataclasses.replace(
             self.config,
             limits=dataclasses.replace(self.config.limits, progress_outcomes=("wait",)))
-        self.assertFalse(should_run(self.project, parked, config=narrowed))
+        self.assertTrue(should_run(self.project, parked, config=narrowed))
+        self.project.snapshots.config = narrowed
+        self.project.config = narrowed
+        try:
+            resealed = self._parked_snapshot(count=1, outcome="continue")
+        finally:
+            self.project.snapshots.config = self.config
+            self.project.config = self.config
+        self.assertFalse(should_run(self.project, resealed, config=narrowed))
 
     def test_read_only_backoff_does_not_dispatch_empty_writer(self):
         old_stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=120)).isoformat(timespec="microseconds")
@@ -473,7 +487,7 @@ class ProgressAdmissionTests(ProgressFixture):
                                   ready_work=None, ready_work_signature=None, ready_inventory=None)
         for progress in (dict(parked["progress"], has_progress=True), cursor,
                          dict(parked["progress"], wait_resolution_tokens=[])):
-            self.assertEqual(progress_disposition(progress, "continue", self.config, "worker"),
+            self.assertEqual(progress_disposition(self.sealed(progress), self.config, "worker"),
                              "reevaluate")
             body = {key: value for key, value in parked.items() if key != "id"}
             body["progress"] = progress
@@ -527,11 +541,11 @@ class ProgressAdmissionTests(ProgressFixture):
         config = dataclasses.replace(self.config, limits=limits)
         # Only the read-only role uses the configured delay for self-admission.
         for elapsed in (61, 7200):
-            self.assertEqual(progress_disposition(worker_record, "continue", config, "worker", epoch + elapsed),
+            self.assertEqual(progress_disposition(self.sealed(worker_record), config, "worker", epoch + elapsed),
                              "not_applicable")
-        self.assertEqual(progress_disposition(searcher_record, "continue", config, "searcher", epoch + 61),
+        self.assertEqual(progress_disposition(self.sealed(searcher_record), config, "searcher", epoch + 61),
                          "parked_no_progress")
-        self.assertEqual(progress_disposition(searcher_record, "continue", config, "searcher", epoch + 3601),
+        self.assertEqual(progress_disposition(self.sealed(searcher_record), config, "searcher", epoch + 3601),
                          "self_admit_backoff")
         parked = self._parked_snapshot(count=1, stamp=stamp)
         self.assertFalse(should_run(self.project, parked, current_time=epoch + 7200,
@@ -593,7 +607,7 @@ class PerRoleProgressSignalsTests(ProgressFixture):
                                  signals={**{n: False for n in PROGRESS_SIGNALS}, "tool": True})
         self.assertFalse(tool_only["has_progress"])
         for record in (state_only, tool_only):
-            self.assertEqual(progress_disposition(record, "continue", config, "worker"),
+            self.assertEqual(progress_disposition(self.sealed(record), config, "worker"),
                              "not_applicable")
 
     def test_empty_override_disables_qualification(self):
@@ -602,13 +616,13 @@ class PerRoleProgressSignalsTests(ProgressFixture):
         crowded = self._record(role="worker", selected=(), count=1,
                                signals={n: True for n in PROGRESS_SIGNALS})
         self.assertFalse(crowded["has_progress"])
-        self.assertEqual(progress_disposition(crowded, "continue", config, "worker"),
+        self.assertEqual(progress_disposition(self.sealed(crowded), config, "worker"),
                          "not_applicable")
         mismatched_empty = self._record(role="worker", selected=(), count=2)
-        self.assertFalse(no_progress_recovery_due(mismatched_empty, "continue", self.config))
+        self.assertFalse(no_progress_recovery_due(self.sealed(mismatched_empty), self.config))
         due = validate_progress({**self._record(role="worker", selected=(), count=2),
                                  "no_progress_count": 2})
-        self.assertTrue(no_progress_recovery_due(due, "continue", config))
+        self.assertTrue(no_progress_recovery_due(self.sealed(due), config))
         snapshot = self._recorded_run(custom_config=config)
         self.assertEqual(snapshot["progress"]["selected"], [])
         self.assertFalse(snapshot["progress"]["has_progress"])
@@ -633,18 +647,18 @@ class PerRoleProgressSignalsTests(ProgressFixture):
     def test_disposition_and_recovery_follow_effective_list(self):
         config = self._with_role_signals("worker", ("state",))
         tool_only = self._record(count=0, signals={**dict.fromkeys(PROGRESS_SIGNALS, False), "tool": True})
-        self.assertEqual(progress_disposition(tool_only, "continue", self.config, "worker"),
+        self.assertEqual(progress_disposition(self.sealed(tool_only), self.config, "worker"),
                          "not_applicable")
-        self.assertEqual(progress_disposition(tool_only, "continue", config, "worker"),
+        self.assertEqual(progress_disposition(self.sealed(tool_only), config, "worker"),
                          "reevaluate")
-        self.assertEqual(progress_disposition(tool_only, "continue", self.config, "searcher"),
+        self.assertEqual(progress_disposition(self.sealed(tool_only), self.config, "searcher"),
                          "reevaluate")
         # Recovery requires the stored selection to match the effective list.
         mismatched = self._record(role="worker", selected=list(DEFAULT_PROGRESS_SIGNALS), count=2)
-        self.assertFalse(no_progress_recovery_due(mismatched, "continue", config))
+        self.assertFalse(no_progress_recovery_due(self.sealed(mismatched), config))
         matched = self._record(role="worker", selected=("state",), count=2)
-        self.assertTrue(no_progress_recovery_due(matched, "continue", config))
-        self.assertTrue(no_progress_recovery_due(mismatched, "continue", self.config))
+        self.assertTrue(no_progress_recovery_due(self.sealed(matched), config))
+        self.assertTrue(no_progress_recovery_due(self.sealed(mismatched), self.config))
 
 
 if __name__ == "__main__":
@@ -669,6 +683,18 @@ class ReadOnlyProgressTests(Fixture):
             ctx.handle("finish", args)
         return Engine(self.config, driver=ScriptDriver(finish)).run(
             self.project, "reviewer", **kwargs)
+
+    def test_observer_handoff_survives_removing_label_and_effects(self):
+        role = dataclasses.replace(self.config.roles["reviewer"], progress_signals=("state",))
+        self.config.roles["reviewer"] = role
+        self.run_observer()
+        self.assertTrue(self.cursor()["progress"]["has_progress"])
+        self.config.roles["reviewer"] = dataclasses.replace(
+            role, finish_outcomes=("wait",), progress_outcomes=(),
+            outcome_effects={"continuation": (), "no_progress": ()})
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
+        self.assertEqual(self.run_observer(outcome="wait")["status"], "completed")
+        self.assertEqual(self.run_observer(outcome="wait")["skipped"], "unchanged")
 
     def test_bounded_continuations_use_role_policy_and_saturating_counter(self):
         self.config.roles["reviewer"] = dataclasses.replace(
@@ -714,7 +740,7 @@ class ReadOnlyProgressTests(Fixture):
         self.assertEqual(self.run_observer(event_trigger=True)["skipped"], "no-event")
 
     def test_invalid_observer_progress_cannot_self_admit(self):
-        self.run_observer(outcome="wait")
+        self.run_observer()
         cursor = self.cursor()
         current = cursor["progress"]
         self.assertEqual(current["schema"], 3)
@@ -724,7 +750,7 @@ class ReadOnlyProgressTests(Fixture):
         validate_progress(seal, writer=True)
         for progress in ({}, seal, dict(current, ready_work=True), dict(current, schema=2)):
             write_json(self.project.root / "observed" / "reviewer.json",
-                       dict(cursor, outcome="continue", progress=progress))
+                       dict(cursor, progress=progress))
             self.assertEqual(self.run_observer()["skipped"], "unchanged")
             self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
 

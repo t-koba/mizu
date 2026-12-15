@@ -372,7 +372,59 @@ outcomes subject to unchanged-input continuation and recovery, `continuation`
 selects writer handoff and read-only allowance, `idle` selects the
 idle-with-open-work diagnostic, and `waiting` selects outcomes with writer
 deadlines and eligibility for owned check waits. By default only `wait`
-has this effect: `blocked` needs a separate wake, with no timer. `accepts_ready` is an obsolete compatibility key: ready work is
+has this effect: `blocked` needs a separate wake, with no timer.
+
+The host pins the effective effects for the actual sealed name (after any
+bound substitution). `finish_effects` is not a finish argument. It is an
+exact object: `outcome` must equal the enclosing outcome ID and all six
+other fields must be booleans. A terminal pin excludes all other effects.
+For example, under the defaults:
+
+```json
+{"outcome": "continue", "progress": true, "no_progress": true,
+ "continuation": true, "idle": true, "waiting": false, "terminal": false}
+```
+
+The same pin accompanies that finish wherever written: at the top level of
+`runs/<run>/finish-intent.json`, inside `runs/<run>/result.json`'s `finish`,
+on the writer or review-receipt snapshot and on the read-only role's
+`observed/<role>.json` completion cursor. Writer observation pointers have no
+outcome or pin. Snapshots created without a unit finish (initial root, backup,
+consultation or delegation input) pin creation-time project effects, with
+role overrides only for an explicitly named author.
+
+Removing a label or changing its mapping affects new finishes only. Historical
+handoffs, terminal suppression, deadlines, progress eligibility, recovery and
+idle diagnostics use the pin. Current role grants, signal selection, allowance,
+backoff and normal admission checks still apply. An existing safe-point intent
+requires a writable role, not a fresh grant of its original outcome. Missing,
+invalid or mismatched evidence is not a nonterminal finish: snapshot reads
+reject it and a named cursor cannot pass the terminal gate or self-admit.
+Independent higher-priority wakes retain their ordering.
+
+**External rewrite required before using unpinned state.** Stop all writers
+and readers and work on an offline copy. For each old outcome-bearing record
+above, establish the exact original outcome, sealing role (if any) and
+then-effective policy, including defaults, includes and overrides. Use only
+verified contemporaneous evidence. Set each bit by membership of the actual
+outcome in that effect's list, using `progress_outcomes` for `progress`.
+Require identical pins across copies of a seal. Never infer flags from a
+label, step, timer or current configuration. If evidence is incomplete or
+conflicting, stop; a new finish cannot repair historical evidence.
+
+Rebuild snapshots in dependency order, translating parent, ancestry and
+review references before hashing the body without `id`. IDs are SHA-256 hex
+of Mizu canonical JSON (sorted keys, compact UTF-8, final newline). Rename
+snapshot files accordingly. Rebuild ordered history lists and their digest
+filenames and update `current.json`. Translate **all** dependent references
+and recompute derived identities, including continuation successors (formula
+[below](#internal-writer-continuation-registry)), run directories and bindings,
+fences, cursors, receipts and indexes. Preserve commitment and execution state;
+never fabricate or reissue external evidence. If any binding cannot be
+preserved and verified, do not activate the rewrite. Validate the complete
+store and switch it as a unit; there is no runtime conversion or fallback.
+
+`accepts_ready` is an obsolete compatibility key: ready work is
 recorded for every finish and never gates one. The `ready_check` API property
 is always empty; it is not a configuration setting. Ready work and progress
 are observed facts, not kernel verdicts,
@@ -1326,19 +1378,16 @@ cache measurement; a choice observation alone cannot attribute a cache benefit.
 ## Internal writer-continuation registry
 
 `mizu.continuations` provides preparation, atomic commit proof and single-use
-Engine admission for an **internal host-owned intent**. Ordinary `continue`
-seals, drain/deadline wrap-up and model arguments never create intents. There
-is no public tool, configuration knob, quantum or yield trigger. Safe-point
-preemption remains unavailable; this is its admission substrate only.
+Engine admission for an **internal host-owned intent**. Ordinary finishes,
+drain/deadline wrap-up and model arguments never create intents.
 
-The internal host API is intended for a future scheduler-owned yield marker:
-
-1. While owning the writer's role/workspace exclusions, create its normal
-   immutable `continue` snapshot. Call `prepare` before publishing, binding the
-   enabled writer's role, source run and exact snapshot ID. Its `started.json`
-   must name that role and current input snapshot; the new snapshot must name
-   that source run, outcome `continue`, and current parent. Other outcomes,
-   already-published seals and mismatched input identities are refused.
+1. At a cooperative safe point, while owning the writer's role/workspace
+   exclusions, create the immutable seal. For an unbounded continuation
+   (default `continue`), call `prepare` before publishing. A new intent
+   requires a role-selectable outcome with the pinned continuation effect.
+   Its `started.json` must name the writer and current input snapshot; the
+   new snapshot must name that source run and current parent. Already-published
+   seals and mismatched input identities are refused.
 2. Normal `Snapshots.publish` changes the matching entry from `prepared` to
    `committed` in **the same atomic `current.json` replacement** that commits
    the snapshot/history pointer. A prepared result, existing manifest or
@@ -1398,7 +1447,7 @@ The internal host API is intended for a future scheduler-owned yield marker:
 An executing continuation successor can prepare one same-role child intent.
 The parent row must be `reserved`, its `successor` must equal the child's
 `source_run`, and its durable `started.json` must carry the parent's exact
-continuation identity. The child still needs a new `continue` seal based on
+continuation identity. The child still needs a new continuation seal based on
 its own started input and the current head. Unrelated same-role preparation
 is refused; a second child or deeper pending chain is refused.
 
@@ -1500,9 +1549,9 @@ default-disabled by `[limits].safe_point_yield_quantum = 0`. A nonzero quantum
 permits an opportunity only at a supported, quiescent driver checkpoint when a
 live FIFO waiter is observed; the observation does not admit or prioritize any
 request. The host obtains one finish-only seal and preserves its chosen outcome.
-Only a published `continue` seal has a prepared continuation intent, written
+Only an unbounded continuation seal gets an intent, prepared
 before normal snapshot publication and committed by that publication's atomic
 pointer update. Failed seals or preparations never authorize a handoff; prepared
 but unpublished entries remain unrunnable and pinned, and this design provides
-no lossy repair/cancel API. Final and wait outcomes are not requeued. Ordinary
+no lossy repair/cancel API. Non-continuation outcomes are not requeued. Ordinary
 `continue`, FIFO admission, drain and deadline behavior remain unchanged.

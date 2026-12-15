@@ -15,7 +15,7 @@ import time
 from copy import deepcopy
 
 from mizu import held_fact_events
-from mizu.config import outcome_effects, role_no_progress_backoff_seconds, role_progress_signals
+from mizu.config import recorded_finish_effects, role_no_progress_backoff_seconds, role_progress_signals
 from mizu.errors import Denied
 from mizu.fs import DIGEST, ID, canonical
 
@@ -151,12 +151,15 @@ def progress_projection(value: dict | None) -> dict | None:
     return projected
 
 
-def progress_disposition(value: dict | None, outcome: str, config=None,
-                         role_name: str | None = None, current_time: float | None = None) -> str:
+def progress_disposition(record: dict, config, role_name: str | None = None,
+                         current_time: float | None = None) -> str:
     """Describe progress-based self-admission, not overall run readiness.
 
-    Writer handoffs are validated independently of progress.
+    Writer handoffs are validated independently of progress. Historical
+    no-progress/continuation facts use the recorded pin, never today's
+    mapping; a missing pin is an evidence gap and never admits.
     """
+    value = record.get("progress")
     if value is None:
         return "missing_progress"
     try:
@@ -169,8 +172,8 @@ def progress_disposition(value: dict | None, outcome: str, config=None,
             return "reevaluate"
         if writer:
             return "not_applicable"
-        effects = outcome_effects(config, role_config)
-        if outcome not in effects.no_progress or outcome not in effects.continuation:
+        effects = recorded_finish_effects(record)
+        if not effects["no_progress"] or not effects["continuation"]:
             return "not_applicable"
         allowance = limits.no_progress_continuations
         # Effective per-role timer: roles.<name>.no_progress_backoff_seconds
@@ -190,14 +193,15 @@ def progress_disposition(value: dict | None, outcome: str, config=None,
         return "reevaluate"
 
 
-def no_progress_recovery_due(value: dict | None, outcome: str, config,
-                             role_name: str | None = None) -> bool:
+def no_progress_recovery_due(record: dict, config, role_name: str | None = None) -> bool:
     """Whether a matching no-progress finish requires a fresh session next time.
 
     This is an admission-independent signal: it never schedules a run. A
     persistent session rotates only when another trigger already admits a
-    unit, so recovery cannot create a no-progress spin.
+    unit, so recovery cannot create a no-progress spin. Historical
+    no-progress uses the recorded pin, never today's mapping.
     """
+    value = record.get("progress")
     if value is None:
         return False
     try:
@@ -205,7 +209,8 @@ def no_progress_recovery_due(value: dict | None, outcome: str, config,
         limits = config.limits
         role = value["role"] if role_name is None else role_name
         role_config = config.roles.get(role)
-        if role_config.workspace != "write" or outcome not in outcome_effects(config, role_config).no_progress:
+        effects = recorded_finish_effects(record)
+        if role_config.workspace != "write" or not effects["no_progress"]:
             return False
         selected = role_progress_signals(config, role_config)
         return (value["role"] == role

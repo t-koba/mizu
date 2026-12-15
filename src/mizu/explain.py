@@ -234,8 +234,7 @@ def _snapshot(project, config=None, role_name: str | None = None) -> dict:
         "created_at": snapshot["created_at"], "outcome": snapshot["outcome"],
         "wake_at": snapshot.get("wake_at"),
         "progress": progress_projection(snapshot.get("progress")),
-        "progress_disposition": progress_disposition(
-            snapshot.get("progress"), snapshot["outcome"], config, role_name),
+        "progress_disposition": progress_disposition(snapshot, config, role_name),
     }}
 
 

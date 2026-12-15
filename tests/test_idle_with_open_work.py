@@ -33,7 +33,7 @@ class IdleWithOpenWorkTests(Fixture):
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state="Parked", run=None, outcome=outcome,
             summary="Parked test", wake_at=4102444800 if outcome == "wait" else None, wake_generation="test-wake",
-            progress=progress, parent=current["id"])
+            progress=progress, author="worker", parent=current["id"])
         self.project.snapshots.publish(snapshot)
         return self.project.snapshots.get()
 
@@ -55,7 +55,7 @@ class IdleWithOpenWorkTests(Fixture):
             self.project.snapshots.capture_files(self.project.workspace),
             goal=self.project.goal, state=state, run=None, outcome="continue",
             summary="Baseline sync",
-            wake_generation=wake, progress=progress, parent=snapshot["id"])
+            wake_generation=wake, progress=progress, author="worker", parent=snapshot["id"])
         self.project.snapshots.publish(created)
         return self.project.snapshots.get()
 
@@ -92,16 +92,24 @@ class IdleWithOpenWorkTests(Fixture):
 
     def test_idle_effect_comes_from_project_and_role_configuration(self):
         snap = self.park("bounded", has_progress=False, ready_work=True)
-        self.assertFalse(idle_with_open_work(snap, self.config, "worker")["active"])
+        self.assertFalse(idle_with_open_work(snap)["active"])
         project = dataclasses.replace(
             self.config,
             limits=dataclasses.replace(self.config.limits,
                                        outcome_effects={"idle": ("bounded",)}))
-        self.assertTrue(idle_with_open_work(snap, project, "worker")["active"])
+        # Changed policy applies only after a real seal under that policy.
+        with patch.object(self.project.snapshots, "config", project):
+            resealed = self.park("bounded", has_progress=False, ready_work=True)
+        self.assertTrue(idle_with_open_work(resealed)["active"])
+        # A later role override does not reinterpret the recorded pin; only a
+        # new seal under the override loses the effect.
         role = dataclasses.replace(project.roles["worker"], outcome_effects={"idle": ()})
         roles = dict(project.roles, worker=role)
-        self.assertFalse(idle_with_open_work(snap, dataclasses.replace(project, roles=roles),
-                                             "worker")["active"])
+        narrowed = dataclasses.replace(project, roles=roles)
+        with patch.object(self.project.snapshots, "config", narrowed):
+            self.assertTrue(self.status_idle()["active"])
+            resealed_narrow = self.park("bounded", has_progress=False, ready_work=True)
+        self.assertFalse(idle_with_open_work(resealed_narrow)["active"])
 
     def test_bounded_never_marks_idle_even_with_recorded_ready_work(self):
         snap = self.park("bounded", has_progress=False, ready_work=True)
@@ -116,7 +124,10 @@ class IdleWithOpenWorkTests(Fixture):
             self.config,
             limits=dataclasses.replace(self.config.limits,
                                        outcome_effects={"terminal": (), "idle": ("done",)}))
-        self.assertTrue(idle_with_open_work(snap, configured, "worker")["active"])
+        # Changed policy applies only after a real seal under that policy.
+        with patch.object(self.project.snapshots, "config", configured):
+            resealed = self.park("done", has_progress=False, ready_work=True)
+        self.assertTrue(idle_with_open_work(resealed)["active"])
         idle = idle_with_open_work(snap)
         self.assertFalse(idle["active"])
         self.assertEqual(idle["reason"], "outcome_not_applicable")

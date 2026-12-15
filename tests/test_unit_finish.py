@@ -3,7 +3,7 @@ import dataclasses
 from unittest.mock import patch
 
 from mizu import held_fact_events
-from mizu.config import load
+from mizu.config import load, outcome_effects
 from mizu.errors import Denied
 from mizu.protocol import _writer_continuation_contract
 from mizu.runtime import Engine
@@ -38,6 +38,9 @@ class UnitFinishTests(Fixture):
         self.assertIsNone(ctx.finished)
         self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
         return str(caught.exception)
+
+    def test_finish_effects_cannot_be_supplied_by_model(self):
+        self.assertIn("host-recorded", self.refusal(finish_effects=outcome_effects(self.config).pin("continue")))
 
     def test_disallowed_outcome(self):
         self.assert_finish_denied("does not allow finish outcome", outcome="bounded")
@@ -79,7 +82,8 @@ class UnitFinishTests(Fixture):
         self.ready()
         ctx = self.context()
         with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue"})
+            ctx._record_writer_finish_facts({"outcome": "continue",
+                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
         message = str(caught.exception)
         self.assertIn("no next_step was given", message)
         self.assertIn(HANDOFF_REFUSAL + " no next_step was given.", message)
@@ -159,7 +163,8 @@ class UnitFinishTests(Fixture):
         self.ready()
         ctx = self.context()
         with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue"})
+            ctx._record_writer_finish_facts({"outcome": "continue",
+                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
         message = str(caught.exception)
         contract = _writer_continuation_contract(
             ("continue", "wait", "blocked", "done"), self.config, self.config.roles["worker"])
@@ -181,7 +186,8 @@ class UnitFinishTests(Fixture):
             self.config, roles={**self.config.roles, "worker": narrowed})
         ctx.bound_hit = "drain"
         with self.assertRaises(Denied) as caught:
-            ctx._record_writer_finish_facts({"outcome": "continue"})
+            ctx._record_writer_finish_facts({"outcome": "continue",
+                "finish_effects": outcome_effects(ctx.config, ctx.role).pin("continue")})
         message = str(caught.exception)
         self.assertEqual(message.count("Finish effects:"), 1)
         self.assertIn("Finish effects: continue=[", message)

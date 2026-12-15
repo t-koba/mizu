@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import dataclasses
 
-from .config import outcome_effects
-
 
 @dataclasses.dataclass(frozen=True)
 class DaemonFacts:
@@ -43,16 +41,13 @@ class DaemonFacts:
     messages_due: bool | None = False
     # A recorded review verdict held for the author of the reviewed snapshot.
     has_held_fact: bool = False
-    outcome: str | None = None
+    terminal: bool | None = None
+    progress_eligible: bool = False
     routed_events_due: bool | None = None
     ci_due: bool | None = None
     wait_expired: bool | None = None
     # Runtime resolves writer next-step readiness or the observer progress policy.
-    # Unscoped diagnostic callers retain the legacy permissive behavior.
     progress_admits: bool | None = None
-    # Supplied from configuration by the caller; gates progress self-admission.
-    progress_outcomes: tuple[str, ...] = outcome_effects(None).progress
-    terminal_outcomes: tuple[str, ...] = outcome_effects(None).terminal
 
 
 @dataclasses.dataclass(frozen=True)
@@ -153,9 +148,9 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="messages_due")
     if facts.messages_due:
         return DaemonDecision(ready=True, reason="queue")
-    if facts.outcome is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="outcome")
-    if facts.outcome in facts.terminal_outcomes:
+    if facts.terminal is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="terminal")
+    if facts.terminal:
         # A completed objective ignores ordinary events/CI/wait/progress.
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:
@@ -170,7 +165,7 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="wait_expired")
     if facts.wait_expired:
         return DaemonDecision(ready=True, reason="wait")
-    if facts.outcome not in facts.progress_outcomes:
+    if not facts.progress_eligible:
         return DaemonDecision(ready=False, reason="outcome")
     if facts.progress_admits is None:
         return DaemonDecision(ready=None, reason="collecting", needed="progress_admits")

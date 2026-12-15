@@ -72,15 +72,16 @@ def record(context, finished):
     check(review)
     source = context.snapshot
     captured = {key: source[key] for key in ("files", "code_digest", "skipped", "bytes")}
-    waiting = config.outcome_effects(context.config, context.role).waiting
+    effects = config.recorded_finish_effects(finished)
     receipt = context.project.snapshots.create(
         captured, goal=context.goal, state=finished.get("state", ""),
         run=context.run_dir.name, outcome=finished["outcome"], summary=finished["summary"],
         wake_at=(time.time() + finished["wait_seconds"]
-                 if finished["outcome"] in waiting else None),
+                 if effects["waiting"] else None),
         wake_generation=context.wake_generation,
         next_step=finished.get("next_step"), parent=source["id"], review=review,
-        author=context.role.name)
+        author=context.role.name,
+        finish_effects=effects)
     write_json(context.run_dir / "review.json",
                {"snapshot": receipt["id"], "review": review}, exclusive=True)
     # Additive wake fact: a verdict wakes the author of the reviewed snapshot.

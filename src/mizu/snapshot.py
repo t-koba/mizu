@@ -16,6 +16,7 @@ from pathlib import Path
 from mizu_development.progress import validate_next_step, validate_progress
 
 from . import platform as _platform
+from .config import outcome_effects, recorded_finish_effects
 from .errors import CaptureLimitExceeded, Denied, LimitExceeded, SnapshotConflict
 from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write, canonical, digest, lock, mkdir, now, publish_pointer, read_json, safe_read, safe_read_info, safe_read_stream, write_json, relative_parts
 from .distribution import is_private_name
@@ -32,6 +33,7 @@ def _validate_record_fields(record: dict) -> None:
         validate_next_step(record["next_step"])
     if "progress" in record:
         validate_progress(record["progress"], writer=True)
+    recorded_finish_effects(record)
 
 
 class SnapshotNotDescendant(Denied):
@@ -389,7 +391,7 @@ class Snapshots:
                outcome: str, summary: str, verification: dict | None = None,
                wake_at: float | None = None, wake_generation: str = "",
                progress: dict | None = None, next_step: str | None = None, review: dict | None = None,
-               author: str | None = None,
+               author: str | None = None, finish_effects: dict | None = None,
                parent: str | None | object = _CURRENT_PARENT) -> dict:
         """Persist an immutable capture; publication is a separate CAS operation.
 
@@ -421,6 +423,12 @@ class Snapshots:
                   "parent": parent}
         if author is not None:
             record["author"] = author
+        if finish_effects is None:
+            # Non-finish captures (including the bootstrap root) have no unit seal.
+            role = self.config.roles.get(author) if self.config is not None and author else None
+            finish_effects = outcome_effects(self.config, role).pin(outcome)
+        record["finish_effects"] = finish_effects
+        recorded_finish_effects(record)
         if progress is not None:
             record["progress"] = progress
         if review is not None:

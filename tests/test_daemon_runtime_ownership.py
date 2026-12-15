@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from support import Fixture
 from mizu import daemon_runtime, runtime
 from mizu.errors import Busy
+from mizu.config import outcome_effects
 
 
 class DaemonRuntimeOwnershipTests(Fixture):
@@ -481,7 +482,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
 
         class Snaps:
             # The real shape: the outcome is in `outcome`; `state` is the role's free-text note.
-            state = {"outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall - 5.0}
+            state = {"outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall - 5.0,
+                     "finish_effects": outcome_effects(self.config).pin("wait")}
 
             @classmethod
             def get(cls):
@@ -506,7 +508,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
             # Future wait while paused: unactionable, block on a real change.
-            Snaps.state = {"outcome": "wait", "state": "Now: waiting for CI.", "wake_at": wall + 30.0}
+            Snaps.state["wake_at"] = wall + 30.0
             Stub.control_value = {"armed": True, "paused": True}
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
@@ -519,7 +521,8 @@ class DaemonRuntimeOwnershipTests(Fixture):
             self.assertEqual(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0), 1030.0)
             # Only a wait outcome sets that deadline, whatever the free-text state says.
-            Snaps.state = {"outcome": "continue", "state": "wait", "wake_at": wall + 30.0}
+            Snaps.state = {"outcome": "continue", "state": "wait", "wake_at": wall + 30.0,
+                           "finish_effects": outcome_effects(self.config).pin("continue")}
             self.assertIsNone(daemon_runtime._wake_deadline(
                 self.config, project, "sample", "worker", 0.0))
 
@@ -671,7 +674,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
             class Snaps:
                 @classmethod
                 def get(cls):
-                    return {"outcome": "continue", "state": "Now: waiting for CI."}
+                    return {"outcome": "continue", "finish_effects": outcome_effects(self.config).pin("continue"), "state": "Now: waiting for CI."}
 
             class Stub:
                 snapshots = Snaps()
@@ -723,7 +726,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
         class Snaps:
             @classmethod
             def get(cls):
-                return {"outcome": "continue", "state": "Now."}
+                return {"outcome": "continue", "finish_effects": outcome_effects(self.config).pin("continue"), "state": "Now."}
 
         class Stub:
             snapshots = Snaps()
