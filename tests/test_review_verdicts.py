@@ -246,12 +246,16 @@ class ReviewVerdictTests(PublishFixture):
         self.assertEqual(read_json(saved), {"snapshot": receipt["id"], "review": expected})
         with self.assertRaisesRegex(Denied, "Immutable object conflict"):
             write_json(saved, {}, exclusive=True)
-        # Existing cursors used `snapshot` for the receipt; the gate still
-        # validates that exact source while new writes keep the fields apart.
+        # A legacy-shaped cursor naming the receipt in `snapshot` without
+        # `review_receipt` is not a current review and no longer authorizes.
         legacy = dict(observed)
         legacy["snapshot"] = receipt["id"]
         del legacy["review_receipt"]
         write_json(self.project.root / "observed" / "reviewer.json", legacy)
+        with self.assertRaises(Denied):
+            reviews.cursor_review(self.project, self.config, "reviewer", legacy, source)
+        self.denied()
+        write_json(self.project.root / "observed" / "reviewer.json", observed)
         publication = self.publish()
         self.assertTrue(publication["published"])
         self.assertEqual(publication["review"], [read_json(saved)])
@@ -344,16 +348,16 @@ class ReviewVerdictTests(PublishFixture):
         self.assertIn("-VALUE = 2", current["diff"])
         self.assertIn("+VALUE = 7", current["diff"])
 
-        # Read old cursors where the snapshot field named the receipt itself;
-        # validate that receipt and recover its exact reviewed input as base.
+        # A legacy-shaped cursor naming the receipt in `snapshot` without
+        # `review_receipt` is malformed and must not recover the old base.
         legacy = dict(cursor)
         legacy["snapshot"] = legacy["review_receipt"]
         del legacy["review_receipt"]
         write_json(cursor_path, legacy)
-        migrated = self.context("reviewer").handle("diff", {})
-        self.assertEqual(migrated["base_snapshot"], source["id"])
-        self.assertIn("-VALUE = 2", migrated["diff"])
-        self.assertIn("+VALUE = 7", migrated["diff"])
+        with self.assertRaises(Denied):
+            reviews.cursor_review(self.project, self.config, "reviewer", legacy, source)
+        stale = self.context("reviewer").handle("diff", {})
+        self.assertNotEqual(stale["base_snapshot"], source["id"])
 
     def test_missing_legacy_and_changes_requested_never_approve(self):
         self.denied()

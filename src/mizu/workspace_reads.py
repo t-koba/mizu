@@ -52,10 +52,9 @@ def observed_diff_base(context: Context, *, max_bytes: int) -> str | None:
             or not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest)):
         return None
     try:
-        if "review" in cursor or "review_receipt" in cursor:
+        if "review_receipt" in cursor:
             review = _reviews.check(cursor.get("review"))
-            receipt_id = (cursor.get("review_receipt") if "review_receipt" in cursor
-                          else snapshot_id)
+            receipt_id = cursor.get("review_receipt")
             if not isinstance(receipt_id, str) or not DIGEST.fullmatch(receipt_id):
                 return None
             receipt = context.project.snapshots.get(receipt_id)
@@ -63,9 +62,11 @@ def observed_diff_base(context: Context, *, max_bytes: int) -> str | None:
             if (receipt.get("id") != receipt_id or receipt.get("review") != review
                     or receipt.get("parent") != source_id or receipt.get("run") != review["run"]
                     or receipt.get("code_digest") != code_digest
-                    or ("review_receipt" in cursor and snapshot_id != source_id)):
+                    or snapshot_id != source_id):
                 return None
             snapshot_id = source_id
+        elif "review" in cursor:
+            return None
         record = context.project.snapshots.get(snapshot_id)
     except (OSError, ValueError, Busy, Denied, LimitExceeded):
         return None

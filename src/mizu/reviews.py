@@ -109,19 +109,14 @@ def cursor_review(project, config, expected_role: str, cursor, source):
     if (not isinstance(source_id, str) or not DIGEST.fullmatch(source_id)
             or not isinstance(code_digest, str) or not DIGEST.fullmatch(code_digest)):
         raise Denied("Invalid review source")
-    has_receipt_cursor = "review_receipt" in cursor
-    receipt_id = cursor.get("review_receipt") if has_receipt_cursor else cursor.get("snapshot")
+    receipt_id = cursor.get("review_receipt")
     if not isinstance(receipt_id, str) or not DIGEST.fullmatch(receipt_id):
         raise Denied("Invalid review receipt reference")
     receipt = project.snapshots.get(receipt_id)
     review = check(receipt.get("review"))
     reviewed = review["reviewed_snapshot"]
-    # Legacy cursors named the receipt in `snapshot`; current ones name the
-    # reviewed source and hold the receipt separately. The receipt's parent
-    # still binds both to the reviewed source.
-    cursor_source = reviewed if has_receipt_cursor else receipt_id
     if (receipt.get("id") != receipt_id or cursor.get("review") != review
-            or cursor.get("snapshot") != cursor_source or receipt.get("parent") != reviewed
+            or cursor.get("snapshot") != reviewed or receipt.get("parent") != reviewed
             or cursor.get("code_digest") != code_digest
             or review["role"] != expected_role or receipt.get("run") != review["run"]
             or receipt.get("code_digest") != code_digest):

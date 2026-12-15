@@ -58,7 +58,6 @@ def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
 
     State-only republications do not schedule ordinary ``on_change`` roles.
     Review cursors name the reviewed source, not the separate receipt snapshot.
-    Legacy typed cursors remain verifiable through the shared review validator.
     """
     try:
         if not isinstance(cursor, dict):
