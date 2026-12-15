@@ -1233,11 +1233,11 @@ class WaitResolutionTests(Fixture):
         data = {'checks': [{'check': 'unit', 'sha': 'b' * 40, 'state': 'success'}]}
         ci_waits.poll(self.config, self.project, {}, now=1000, interval=15,
                       reader=lambda *args: data)
-        evidence = ci_waits.evidence(self.store, item)
+        evidence = ci_waits.terminal_evidence(self.store, item)
         self.assertIsNotNone(evidence)
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), item)
-        self.assertEqual(ci_waits.evidence(self.store, item), evidence)
+        self.assertEqual(ci_waits.terminal_evidence(self.store, item), evidence)
         unrelated = self.store.create(actor='worker', idempotency_key='other', title='Other')['record']['work_item']
         blocked = self.store.transition(unrelated['id'], expected_rev=1, actor='worker', status='blocked')
         self.reconcile()

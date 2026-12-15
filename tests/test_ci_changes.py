@@ -82,7 +82,7 @@ class CiChangesTests(CiWaitFixture):
             self.assertLessEqual(result["polled"], 2)
             seen.update(row["sha"] for row in self.calls("status"))
         self.assertEqual(seen, {f"{i:040x}" for i in range(5)})
-        self.assertTrue(all(ci_waits.evidence(self.store, item) for item in items))
+        self.assertTrue(all(ci_waits.terminal_evidence(self.store, item) for item in items))
         self.assertIsNone(self.tick(advance=False))
         self.assertEqual(self.trace, [])
         self.assertNotIn("ci_changes_cursor", self.state)
@@ -101,8 +101,8 @@ class CiChangesTests(CiWaitFixture):
         self.status = "success"
         self.assertEqual(self.tick()["observed"], 2)  # shared exact-target response
         self.assertEqual(len(self.calls("status")), 1)
-        self.assertTrue(ci_waits.evidence(self.store, item))
-        self.assertTrue(ci_waits.evidence(self.store, new))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, item))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, new))
 
     def test_idle_empty_page_skips_response_traversal(self):
         items = [self.block(str(i), wait=self.make_wait(i)) for i in range(2)]
@@ -134,8 +134,8 @@ class CiChangesTests(CiWaitFixture):
         self.assertEqual((result["polled"], result["observed"]), (2, 3))
         self.assertEqual({(r["branch"], r["sha"]) for r in self.calls("status")},
                          {("published", SHA), ("published", f"{1:040x}")})
-        self.assertTrue(all(ci_waits.evidence(self.store, item) for item in items))
-        self.assertIsNone(ci_waits.evidence(self.store, other))
+        self.assertTrue(all(ci_waits.terminal_evidence(self.store, item) for item in items))
+        self.assertIsNone(ci_waits.terminal_evidence(self.store, other))
 
     def test_fanout_drain_survives_restart_does_not_commit_past_tail(self):
         items = [self.block(str(i), wait=self.make_wait(i)) for i in range(5)]
@@ -159,7 +159,7 @@ class CiChangesTests(CiWaitFixture):
         self.assertEqual(seen, {f"{i:040x}" for i in range(5)})
         self.assertEqual(self.state["ci_changes_cursor"], self.next_cursor)
         self.assertIsNone(self.state["ci_changes_pending"])
-        self.assertTrue(all(ci_waits.evidence(self.store, item) for item in items))
+        self.assertTrue(all(ci_waits.terminal_evidence(self.store, item) for item in items))
 
     def test_unsupported_malformed_truncated_and_overbudget_fall_back_once(self):
         for i in range(5):
@@ -235,7 +235,7 @@ class CiChangesTests(CiWaitFixture):
             with self.subTest(extra=extra):
                 self.assertEqual(self.tick(adapter)["observed"], 0)
                 self.assertEqual(len(self.calls("status")), 1)
-                self.assertIsNone(ci_waits.evidence(self.store, item))
+                self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
 
     def test_changed_revision_during_adapter_call_cannot_create_evidence(self):
         item = self.block()
@@ -271,7 +271,7 @@ class CiChangesTests(CiWaitFixture):
         self.status = "success"
         self.assertEqual(self.tick()["observed"], 1)
         self.assertEqual(len(self.calls("status")), 1)
-        self.assertTrue(ci_waits.evidence(self.store, item))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, item))
 
     def test_enrollment_interleaves_with_repeated_invalidations_at_one_target_bound(self):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
@@ -326,7 +326,7 @@ class CiChangesTests(CiWaitFixture):
         self.assertFalse(ci_waits._path(self.store, item).exists())
         self.subjects = []
         self.assertEqual(self.tick()["observed"], 1)
-        self.assertTrue(ci_waits.evidence(self.store, item))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, item))
 
     def test_new_receipt_and_pinned_publication_branch_enroll_without_subject(self):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "ci_branch": "published"})
@@ -346,7 +346,7 @@ class CiChangesTests(CiWaitFixture):
         self.subjects = ["ci-status:published"]
         self.status = "success"
         self.assertEqual(self.tick()["observed"], 1)
-        self.assertTrue(ci_waits.evidence(self.store, item))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, item))
 
     def test_quiet_page_fingerprint_skips_all_waiter_traversal(self):
         self.block()
@@ -449,7 +449,7 @@ class CiChangesTests(CiWaitFixture):
         self.status = "success"
         result = self.tick()
         self.assertEqual(result["observed"], 1)
-        self.assertTrue(ci_waits.evidence(self.store, item))
+        self.assertTrue(ci_waits.terminal_evidence(self.store, item))
         self.assertNotEqual(before, ci_waits._Enrollment.retry_generation(self.store))
         self.subjects = []
         with self.traversal_spies() as (items, enrollment, _):
@@ -551,7 +551,7 @@ class ChangePublicationSafetyTests(CiWaitFixture):
         before = observations()
         self.assertEqual(set(before), {item["id"] + ".json" for item in items})
         for item in items:
-            self.assertIsNone(ci_waits.evidence(self.store, item))
+            self.assertIsNone(ci_waits.terminal_evidence(self.store, item))
             self.assertEqual(len(read_json(directory / (item["id"] + ".json"))["observed"]), 1)
 
         changes = Mock(return_value={"subjects": [], "next_cursor": "stationary"})
@@ -587,7 +587,7 @@ class ChangePublicationSafetyTests(CiWaitFixture):
         result, reader = self.poll(rows=self.rows(sha="d" * 40))
         self.assertEqual(result["observed"], 1)
         reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": "d" * 40})
-        self.assertEqual(ci_waits.evidence(self.store, item)[0]["payload"]["observed_snapshot"]["snapshot_id"],
+        self.assertEqual(ci_waits.terminal_evidence(self.store, item)[0]["payload"]["observed_snapshot"]["snapshot_id"],
                          child["id"])
 
     def test_changed_candidate_during_status_read_cannot_publish(self):

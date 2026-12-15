@@ -396,9 +396,9 @@ def _items(store, *, visible_to=None, include_blocked_since=False):
             yield item
 
 
-def _path(store, item, suffix="result"):
+def _path(store, item):
     identifier(item["id"])
-    return store.root / "evidence" / "ci-waits" / f"{item['id']}.{item['rev']}.{suffix}.json"
+    return store.root / "evidence" / "ci-waits" / f"{item['id']}.{item['rev']}.result.json"
 
 
 def _read(store, item):
@@ -703,7 +703,7 @@ def readiness_events(state):
 
 # CI and declared host publication outcomes remain source authorities.
 # SharedRecords owns only immutable envelopes,
-# manifests and explicit per-role receipts; legacy auto-acks are never imported.
+# manifests and explicit per-role receipts.
 
 
 _NOTICE_FIELDS = frozenset({"kind", "trust", "work_item", "rev", "holder",
@@ -781,7 +781,7 @@ def _cancel_observation(shared, item):
 def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
     """Yield current notice then terminal envelopes, independently validated."""
     builders = (lambda: _notice_observation(store, item, receipt_keys=receipt_keys),
-                lambda: evidence(store, item, sync=sync))
+                lambda: terminal_evidence(store, item, sync=sync))
     for build in builders:
         try:
             observed = build()
@@ -789,7 +789,7 @@ def _delivery_candidates(store, item, *, sync=False, receipt_keys=None):
             # Missing or invalid evidence suppresses only this route; it cannot
             # prevent independent admissions or another waiter's delivery.
             continue
-        if observed is None or observed[1] is _LEGACY_ACKNOWLEDGED:
+        if observed is None:
             continue
         yield observed
 
@@ -828,7 +828,7 @@ def retire_waiter(store, item, *, replay=False):
                 identity = _delivery_id(item["id"], item["rev"])
                 if shared._read(shared.record_name(identity), RECORD_BYTES) is None:
                     continue
-                observed = _terminal_observation(store, item)
+                observed = terminal_evidence(store, item)
             if observed is None or not isinstance(observed[1], str):
                 continue
             if replay:
@@ -855,44 +855,6 @@ def _envelope(item, event):
             "payload": event}
 
 
-_LEGACY_ACKNOWLEDGED = object()
-
-
-def _legacy_acknowledged(shared, envelope):
-    """Do not redeliver a receipted result under an older snapshot identity."""
-    event = envelope["payload"]
-    if "snapshot_relation" not in event:
-        return False
-    subject = envelope["subject"]
-    base = _delivery_id(subject["work_item"], subject["rev"])
-    current = {key: value for key, value in event.items()
-               if key not in {"evidence_digest", "ancestry_distance"}}
-    if "ancestry_distance" in event:
-        prior = {**current, "evidence_digest": digest(canonical(current))}
-        variants = [({**envelope, "id": base + ":snapshot-relation-v1", "payload": prior},
-                     "Snapshot-proof shared CI evidence differs from its prior version")]
-        current = {key: value for key, value in current.items() if key != "snapshot_relation"}
-        variants.append(({**envelope, "id": base,
-                          "payload": {**current, "evidence_digest": digest(canonical(current))}},
-                         "Legacy shared CI evidence differs from its source"))
-    else:
-        current = {key: value for key, value in current.items() if key != "snapshot_relation"}
-        variants = [({**envelope, "id": base,
-                      "payload": {**current, "evidence_digest": digest(canonical(current))}},
-                     "Legacy shared CI evidence differs from its source")]
-    for legacy, error in variants:
-        identity = legacy["id"]
-        if shared._read(shared.record_name(identity), RECORD_BYTES) is not None:
-            _, computed = shared.get(identity)
-            if computed != digest(canonical(legacy)):
-                raise Denied(error)
-            return shared.received(subject["holder"], identity, computed)
-        if shared._read(shared._receipt_name(subject["holder"], identity),
-                        RECEIPT_BYTES) is not None:
-            raise Denied("Legacy shared CI receipt has no record")
-    return False
-
-
 def _existing(shared, envelope):
     # Read-only eligibility/wake checks must not create records. Exact replay
     # also handles a previous create-only write whose directory sync failed.
@@ -904,12 +866,10 @@ def _existing(shared, envelope):
     if shared._read(shared._receipt_name(envelope["subject"]["holder"], envelope["id"]),
                     RECEIPT_BYTES) is not None:
         raise Denied("Shared CI receipt has no record")
-    if _legacy_acknowledged(shared, envelope):
-        return _LEGACY_ACKNOWLEDGED
     return None
 
 
-def _terminal_observation(store, item, *, sync=False):
+def terminal_evidence(store, item, *, sync=False):
     event = _evidence(store, item, sync=sync)
     if event is None:
         return None
@@ -917,28 +877,6 @@ def _terminal_observation(store, item, *, sync=False):
     envelope = _envelope(item, event)
     shared._validate(envelope)
     return envelope, _existing(shared, envelope)
-
-
-def terminal_evidence(store, item, *, sync=False):
-    """Current immutable terminal result, whether or not its notice was acked."""
-    observed = _terminal_observation(store, item, sync=sync)
-    if observed is None:
-        return None
-    envelope, existing = observed
-    return envelope, None if existing is _LEGACY_ACKNOWLEDGED else existing
-
-
-def evidence(store, item, *, sync=False):
-    """Current notification candidate, suppressing receipted legacy identity.
-
-    Readiness and delivery use this view to avoid redelivery. Terminal
-    settlement uses :func:`terminal_evidence` so acknowledgement cannot erase
-    the durable CI outcome.
-    """
-    observed = _terminal_observation(store, item, sync=sync)
-    if observed is None or observed[1] is _LEGACY_ACKNOWLEDGED:
-        return None
-    return observed
 
 
 def unreachable(store, item):
@@ -965,7 +903,7 @@ def unreachable(store, item):
 
 
 def _shared_ack_corrupt(store, item):
-    observed = evidence(store, item)
+    observed = terminal_evidence(store, item)
     if observed is None or observed[1] is None:
         return False
     envelope, computed = observed

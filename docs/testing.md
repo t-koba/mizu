@@ -512,7 +512,7 @@ binding before finish intent, exact registration consumption and same-timestamp
 re-registration, restart/backup/restore and idempotent/interrupted writes, result/publication
 failure, full/delta prompts, malformed registration IDs, UTF-8 byte bounds and
 corrupt/unsafe receipt paths. CI waiter results now carry explicit shared-record
-tokens; omitted selections replay, legacy per-item acknowledgements are ignored,
+tokens; omitted selections replay, there are no per-item acknowledgement files,
 and finishing by itself is deliberately not handling. Fake role handlers share
 `support.delivered_ack_tokens`.
 

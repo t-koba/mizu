@@ -1067,7 +1067,7 @@ class CiWaitTests(CiWaitFixture):
             self.assertEqual([row["check"] for row in event["checks"]], [name])
             self.assertEqual(event["conclusion"], conclusion)
             self.assertEqual(self.store.get(item["id"]), item)
-        self.assertIsNone(ci_waits.evidence(self.store, pending))
+        self.assertIsNone(ci_waits.terminal_evidence(self.store, pending))
         self.assertNotEqual(ci_waits._evidence(self.store, first)["evidence_digest"],
                             ci_waits._evidence(self.store, second)["evidence_digest"])
 
@@ -1087,7 +1087,7 @@ class CiWaitTests(CiWaitFixture):
                 self.assertEqual(result["observed"], 0)
                 self.assertLessEqual(len(result["errors"]), self.config.vcs["poll_max_ci_wait_targets"])
                 self.assertEqual(self.state["ci_wait_cursor"], ["published", SHA])
-                self.assertTrue(all(ci_waits.evidence(self.store, item) is None for item in items))
+                self.assertTrue(all(ci_waits.terminal_evidence(self.store, item) is None for item in items))
 
     def test_bounded_rotation_throttle_errors_and_shared_state(self):
         for i in range(5):
@@ -1219,7 +1219,7 @@ class CiWaitTests(CiWaitFixture):
         entry, = context.ci_wait_manifest
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "worker", entry.record_id, entry.record_digest))
-        self.assertFalse(ci_waits._path(self.store, item, "ack").exists())
+        self.assertEqual(list((self.project.root / "evidence" / "ci-waits").glob("*.ack.json")), [])
         self.assertEqual(read_json(path), record)
         self.assertEqual(event["conclusion"], "success")
 
@@ -1251,17 +1251,6 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(path.read_bytes(), corrupted)
         for item in (bad, good, third):
             self.assertEqual(self.store.get(item["id"]), item)
-
-    def test_status_ignores_legacy_ack_files_and_reports_shared_source_only(self):
-        item = self.block()
-        self.poll()
-        legacy = ci_waits._path(self.store, item, "ack")
-        legacy.write_bytes(b"not json")
-        result = ci_waits.status_diagnostics(self.store, "worker", self.receipt,
-                                            {"checks": self.rows()})
-        self.assertNotIn("acknowledgement", result["items"][0])
-        self.assertEqual(len(ci_waits.pending(self.store, "worker")), 1)
-        self.assertEqual(legacy.read_bytes(), b"not json")
 
     def test_evidence_io_errors_are_local_and_poll_errors_are_bounded(self):
         bad = [self.block("unreadable-" + str(i)) for i in range(4)]
@@ -1983,66 +1972,6 @@ class PublicationCiWaitTests(CiWaitFixture):
                                      snapshot_id=child['id'])
         self.assertEqual(done['status'], 'done')
 
-
-    def test_legacy_acked_snapshot_event_is_not_redelivered_under_relation_identity(self):
-        item = self.block()
-        self.receipt_for()
-        self.poll_until_observed()
-        path = ci_waits._path(self.store, item)
-        source = read_json(path)
-        source.pop("snapshot_relation")
-        write_json(path, source)  # a valid pre-relation immutable result
-        event = ci_waits._evidence(self.store, item)
-        self.assertEqual(event["snapshot_relation"], "exact")
-        legacy_event = {key: value for key, value in event.items()
-                        if key != "snapshot_relation"}
-        legacy = ci_waits._envelope(item, legacy_event)
-        shared = ci_waits.shared_store(self.store)
-        record_digest = shared.put(legacy, writer="host.ci")
-        manifest = shared.freeze("worker", [legacy["id"]])
-        shared.acknowledge("worker", [{"role": "worker", "record_id": legacy["id"],
-                                        "record_digest": record_digest,
-                                        "ack_token": manifest[0].ack_token}],
-                           manifest=manifest)
-
-        events, _ = ci_waits.delivery(self.store, "worker")
-        # The legacy terminal identity stays acked; only the distinct publication
-        # notice is a new event.
-        self.assertEqual([event["kind"] for event in events], ["publication_recorded"])
-
-        current = self.store.get(item["id"])
-        self.assertIsNone(ci_waits.evidence(self.store, current, sync=False))
-        terminal = ci_waits.terminal_evidence(self.store, current, sync=False)
-        self.assertIsNotNone(terminal)
-        live = waits.liveness(self.store, current["wait"], self.project.snapshots.get(), item=current)
-        payload = terminal[0]["payload"]
-        expected = (payload["conclusion"] if payload["kind"] == "ci"
-                    else payload["outcome"]["outcome"])
-        self.assertEqual((live["state"], live["reason"], live["outcome"]),
-                         ("terminal", "receipt_route_terminal", expected))
-
-    def test_pending_legacy_snapshot_event_is_reissued_with_relation_identity(self):
-        item = self.block()
-        self.receipt_for()
-        self.poll_until_observed()
-        path = ci_waits._path(self.store, item)
-        source = read_json(path)
-        source.pop("snapshot_relation")
-        write_json(path, source)  # a valid pre-relation immutable result
-        event = ci_waits._evidence(self.store, item)
-        legacy_event = {key: value for key, value in event.items()
-                        if key != "snapshot_relation"}
-        legacy = ci_waits._envelope(item, legacy_event)
-        shared = ci_waits.shared_store(self.store)
-        shared.put(legacy, writer="host.ci")
-
-        events, _ = ci_waits.delivery(self.store, "worker")
-        terminal = [event for event in events if event["kind"] == "ci"]
-        self.assertEqual(len(terminal), 1)
-        self.assertEqual(terminal[0]["snapshot_relation"], "exact")
-        self.assertNotEqual(terminal[0]["record_id"], legacy["id"])
-        self.assertTrue(terminal[0]["record_id"].endswith(":snapshot-relation-v1"))
-        self.assertIn("publication_recorded", [event["kind"] for event in events])
 
     def test_disabled_descendants_preserve_exact_resolution_and_evidence_shape(self):
         item = self.block()
@@ -2876,7 +2805,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         adapter.assert_not_called()
         # A reused observation would still see the old receipt and freeze it.
         with self.assertRaises(Denied):
-            ci_waits.evidence(self.store, item)
+            ci_waits.terminal_evidence(self.store, item)
 
     def test_poll_cannot_skip_candidate_validation(self):
         self.block()

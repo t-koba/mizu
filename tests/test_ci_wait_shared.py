@@ -49,7 +49,7 @@ class SharedCiWaitTests(CiWaitFixture):
     def receipts(self):
         return list((self.project.root / "shared-record-receipts").rglob("*.json"))
 
-    def test_default_route_uses_explicit_receipts_and_ignores_legacy_ack_files(self):
+    def test_default_route_uses_explicit_receipts(self):
         original = self.file.read_text()
         example = (_Path(__file__).resolve().parents[1] / "config/config.example.toml").read_text()
         self.assertNotIn("ci_wait_shared_records", original)
@@ -67,16 +67,13 @@ class SharedCiWaitTests(CiWaitFixture):
         event = context.wait_events[0]
         self.assertIn("ack_token", event)
         self.assertEqual(self.pending(), context.wait_events)
-        legacy_path = ci_waits._path(self.store, item, "ack")
-        legacy_ack = {"role": "worker", "evidence_digest": event["evidence_digest"],
-                      "acknowledged_at": "2025-01-01T00:00:00+00:00"}
-        legacy_path.write_bytes(canonical(legacy_ack))
-        self.assertEqual(self.pending(), context.wait_events)
         self.assertEqual(self.receipts(), [])
         self.complete(context, [])
         self.assertEqual(self.pending(), context.wait_events)
         self.assertEqual(self.receipts(), [])
-        self.assertEqual(legacy_path.read_bytes(), canonical(legacy_ack))
+        self.complete(context, [event["ack_token"]])
+        self.assertEqual(len(self.pending()), 0)
+        self.assertEqual(len(self.receipts()), 1)
 
     def test_payload_time_order_holder_and_readonly_wake(self):
         items = [self.block(str(i)) for i in range(3)]
@@ -221,7 +218,7 @@ class SharedCiWaitTests(CiWaitFixture):
                     self.page()
                 self.complete(context, tokens)  # the frozen ack reads no ledger
         self.assertEqual(len(self.receipts()), 1)
-        self.assertFalse(ci_waits._path(self.store, item, "ack").exists())
+        self.assertEqual(list((self.project.root / "evidence" / "ci-waits").glob("*.ack.json")), [])
 
     def test_missing_publication_receipt_does_not_hide_another_waiter(self):
         missing = self.block("missing")
@@ -314,8 +311,6 @@ class SharedCiWaitTests(CiWaitFixture):
             with self.assertRaises((Denied, OSError)):
                 status()
             path.unlink()
-        # Legacy corruption is ignored; only shared receipts have authority.
-        ci_waits._path(self.store, item, "ack").write_bytes(b'not json')
         self.assertNotIn("acknowledgement", status()["items"][0])
         self.assertEqual(len(self.pending()), 1)
 

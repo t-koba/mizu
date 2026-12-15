@@ -351,9 +351,9 @@ existing shared store for receipt-pinned CI results. Snapshot-bound results
 with a host-verified `snapshot_relation` use the versioned identity
 `ci-wait:<item>:<blocked-rev>:snapshot-relation-v1`; strict-descendant results
 also carrying a durable verified `ancestry_distance` use
-`ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`. Prior receipted identities
-are checked so an already acknowledged event is not delivered again under a
-new identity. Both use writer `host.ci`, subject `{work_item, rev, holder}` and blocked-revision
+`ci-wait:<item>:<blocked-rev>:snapshot-proof-v2`. Only the exact current
+identity is read; superseded snapshot identities are distinct records.
+Both use writer `host.ci`, subject `{work_item, rev, holder}` and blocked-revision
 `updated_at` event time. The payload is exactly the validated external-untrusted
 terminal source event including its evidence digest and, for snapshot-bound
 results, the exact/strict-descendant relation and any ancestry-distance proof.
@@ -375,7 +375,7 @@ check set and terminal evidence remain domain authority, unlike the shared
 store's source-independent generic receipt operation. Stale selected sources
 write no CI receipt. Omitted/empty/partial selections never handle other rows;
 bounded/bound-hit units and finishes waiting for another check write no CI receipt.
-Legacy auto-ack files are not read or mapped; a still-current result without
+A still-current result without
 a SharedRecords receipt is replayed. The shared store owns the only active CI-wait
 receipts, and existing backup/restore includes both generic directories. See
 [the full source contract](scheduling.md#exact-sha-work-item-ci-waits) for

@@ -988,12 +988,15 @@ Only the matching current blocked holder receives this evidence, in full and
 delta prompt `wait_events` and the run's `wait-events.json` (at most ten CI
 records per run, separately from other waits). Reopened/replaced waits or a
 changed holder do not receive old evidence. Each eligible result is projected
-into the existing SharedRecords store as `ci.wait`, writer `host.ci`, identity
-`ci-wait:<item>:<blocked-rev>`, with the blocked revision's `updated_at` as event
-time. Only current eligible sources without an exact explicit generic receipt
+into the existing SharedRecords store as `ci.wait`, writer `host.ci`, with the blocked
+revision's `updated_at` as event time. Receipt-pinned results use identity
+`ci-wait:<item>:<blocked-rev>`; cancellations append `:cancelled`, publication
+notices use `:publication-delivered-v1`, snapshot-bound results use
+`:snapshot-relation-v1`, and strict-descendant results carrying a durable
+`ancestry_distance` use `:snapshot-proof-v2`. Only current eligible sources without an exact explicit generic receipt
 enter the oldest-first bounded page (ten rows or the existing generic 1 MiB
 frame measured against the actual serialized `wait_events` prompt contribution).
-Legacy per-item auto-ack files are not imported or rewritten; still-current
+Still-current
 results without a shared receipt replay. Current WorkItems history, the
 completed Publication receipt, exact wait digest, holder and declared check
 set are revalidated for each new delivery.
@@ -1025,9 +1028,9 @@ pending. Missing or mismatched retained envelopes fail closed. Bounded/bound-hit
 units and finishes registering another check wait write no wait receipts.
 
 Status diagnostics remain holder-only, bounded and read-only; they report a
-corrupt shared receipt only after validating the current source evidence. Legacy
-per-item acknowledgement files are ignored, including malformed or unsafe files,
-because they are not authority on this route. Invalid or unreadable result
+corrupt shared receipt only after validating the current source evidence. There
+are no per-item acknowledgement files; only SharedRecords receipts are
+authority on this route. Invalid or unreadable result
 evidence still fails closed for that waiter and does not block unrelated
 waiters. Invalid ledger/seed/history or shared receipt bindings fail the whole
 scan. Records and receipts use existing backup/restore coverage. Interrupted

@@ -179,7 +179,7 @@ mizu cleanup demo
   `work-item-receipts.backup/` require [external handling](#notice-receipt-retirement))
 - `runs/`, `sessions/`: タスク実行記録とセッションログ ★
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
-- `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果・ack、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
+- `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
 - `check-jobs/`: 非同期チェックの上限付き live cache とコマンド証跡（backup対象外：job、raw log、wait 記録は eviction や restore 後に失われることがあります）
 - `ledger.sqlite3`: 作業項目の現在状態インデックス（backup対象外：履歴から導出され、
   restore 後や欠落・旧スキーマ時はレコードロックを取る最初の処理が自動で再構築します）
@@ -472,6 +472,13 @@ Role-to-role information belongs in declared [queues](kernel.md#queues).
 There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records externally
 before installation. Prepare [CI evidence](#ci-evidence-before-installation) offline.
+Inventory `evidence/ci-waits/*.result.json` with `shared-records/` and
+`shared-record-receipts/` offline as the live CI-wait delivery state. Before startup, rewrite superseded snapshot notices externally to the
+[current identities](scheduling.md), recomputing envelope digests and updating
+receipt and manifest references together. Preserve only explicit role receipts
+proven against the same source and blocked revision. Never promote `*.ack.json`
+auto-acks to receipts; archive those files outside the store. Without an exact
+receipt a current notice can replay. Startup does not certify preparation.
 
 ### Retained acceptance before installation
 
