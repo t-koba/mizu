@@ -102,10 +102,11 @@ def _detail(item, creator):
     verification = None
     if snapshot_completion(item):
         proof = item.get("verification")
-        if (not isinstance(proof, dict) or not isinstance(proof.get("code_digest"), str)):
+        if (not isinstance(proof, dict) or type(proof.get("passed")) is not bool
+                or proof.get("code_digest") != row["delivered_tree"]):
             raise Denied("Closed done item lacks snapshot evidence")
         verification = {"sha256": digest(canonical(proof)),
-                        "passed": True, "code_digest": proof["code_digest"]}
+                        "passed": proof["passed"], "code_digest": proof["code_digest"]}
     row.update(event=f"{SOURCE}:{item['id']}:{item['rev']}", source=SOURCE,
                type=item["status"], terminal_at=item["updated_at"],
                transition=item.get("transition"), creator=creator,

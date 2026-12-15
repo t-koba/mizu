@@ -1,14 +1,13 @@
 """Optional top-level projections of stored events, before wait expansion."""
 from mizu.errors import Denied
 from mizu.kernel.queues import QueueField
-from .completion import POLICIES
+from .completion import MAX_POLICY_CHARS
 
 SUPPORTED = {
     "status": QueueField("status", "string", max=7,
                          values=("open", "doing", "blocked", "done", "dropped")),
     "actor": QueueField("actor", "string", max=63),  # mizu.fs.ID
-    "completion_policy": QueueField("completion_policy", "string", max=max(map(len, POLICIES)),
-                                    values=POLICIES),
+    "completion_policy": QueueField("completion_policy", "string", max=MAX_POLICY_CHARS),
 }
 
 

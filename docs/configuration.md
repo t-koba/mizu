@@ -49,7 +49,7 @@ fields are these exact declarations (the example enables `status`):
 ```toml
 status = {type = "string", max = 7, values = ["open", "doing", "blocked", "done", "dropped"]}
 actor = {type = "string", max = 63}
-completion_policy = {type = "string", max = 21, values = ["verified_snapshot_v1", "holder_attestation_v1"]}
+completion_policy = {type = "string", max = 64}
 ```
 
 A declared non-null top-level field moves from the canonical `record` string
@@ -451,13 +451,12 @@ append; refusal changes nothing, and stale revisions require a fresh read.
 This is an inline audited attachment, not external evidence storage: do not put
 secrets or private paths in it.
 
-New done records retain `completion_policy` and `completion_evidence` in by-ID
-and history reads. Replay validates the **recorded** contract, never current
-policy; its fixed 65536-byte/32-level format ceilings keep accepted history
-valid when the deployment budget is lowered. A `done` record without the
-explicit `completion_policy`/`completion_evidence` pair uses the old implicit
-completion form and is refused; rewrite old history externally before
-installation.
+Native `done` records require both `completion_policy` and `completion_evidence`.
+Replay checks the policy ID (`[a-z0-9][a-z0-9_.-]{0,63}`) and finite JSON
+object or null (65536 canonical bytes, depth 32), not the recorded or current
+contract. Attached proofs must match immutable snapshots and any retained
+receipt, regardless of label. Use the declaration above when lifting the ID;
+rewrite implicit history externally [before installation](operations.md#work-history-queue-current-only).
 
 This changes **work-item completion only**, not the separate writer
 `mizu_finish(outcome="done")` passing-verification gate, seals, acknowledgements,

@@ -567,11 +567,19 @@ the queue. A leftover `work-items/` directory is refused, not imported.
    `verification_scope` and `delivered_tree`, even when values are null.
    Pre-schema events and bindings with `delivery.scope_digest` are invalid.
    Preserve scope text and exact `{snapshot_id, code_digest, binding_rev}`
-   bindings. Only `done` has `completion_policy` and `completion_evidence`.
-   For implicit snapshot completions use `verified_snapshot_v1` and null
-   only after verifying the prior exact binding, delivered tree and passing
-   snapshot proof or retained acceptance receipt. Never infer a missing half
-   of a pair or fabricate evidence.
+   bindings. Only `done` has `completion_policy` and `completion_evidence`
+   (a [bounded ID and finite object or null](configuration.md#work-item-completion-evidence)).
+   Preserve historical proof even without a prior binding. Replay checks it
+   against the immutable snapshot and any receipt, not the policy label. Never
+   invent a binding, infer a missing half of a pair or fabricate evidence.
+   For implicit completions establish the rule in force from contemporaneous
+   records and assign its distinct ID, with null for absent inline evidence.
+   Verification at completion alone is not `verified_snapshot_v1`: preserve
+   the original proof and leave `delivery` null if no binding occurred.
+   If the rule or evidence cannot be established, keep the history offline.
+   If lifting `completion_policy`, replace the former string declaration
+   (`max=21`, `values=["verified_snapshot_v1", "holder_attestation_v1"]`)
+   with `max=64` and no `values`. The derived items index rebuilds on next use.
 4. **Rebind proofs.** Preserve wait baselines and receipt pins. Recompute
    affected object proofs and [compact requests and results](configuration.md#work-item-wait-resolution).
    Only blocked registrations with waits use `wait_request`; doing waits and

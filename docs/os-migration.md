@@ -164,13 +164,11 @@ Work creation, successors and completion evidence (transferred):
   The blocked-work guard matches pre-lock CI hints against the locked wait;
   replay checks the recorded transition, not current liveness.
 
-- `mizu_development.completion` selects the actor's contract for new requests,
-  constructs delivery bindings and completion evidence under the host's locks,
-  and validates recorded contracts independently of current settings. Replay
-  checks exact snapshot or retained receipt proof even on status projections;
-  holder attestations do not rely on inherited deliveries. Native `done`
-  revisions require both `completion_policy` and `completion_evidence`;
-  replay refuses either omission. Before installing, follow the
+- `mizu_development.completion` applies the actor's contract only to new
+  requests. Native `done` history requires a bounded `completion_policy` ID
+  and `completion_evidence` object or null. Replay checks attached proofs
+  against immutable snapshots and receipts independently of the label,
+  without requiring or inventing a prior binding. Before installing, follow the
   [work-history rewrite contract](operations.md#work-history-queue-current-only).
 - `mizu_development.notices` selects eligible terminal and held resolution
   heads, validates routes and builds bodies for live changes. The host

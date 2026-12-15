@@ -5,11 +5,13 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger
 from mizu import acceptance, storage
+from mizu_development import lifecycle, notices
 from mizu_development.completion import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, MAX_EVIDENCE_BYTES
 from mizu.config import CompletionEvidence
 from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu.project import Project
+from mizu.work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
 
 
 class CompletionContractTests(Fixture):
@@ -90,20 +92,25 @@ class CompletionContractTests(Fixture):
         self.assertEqual(done["actor"], "worker")
         self.assertIsNone(done["holder"])
         self.assertEqual(self.project.work_items.explain(done["id"])["history"][-2], dropped)
-        tampered = {**done, "reason": None}
-        self.assert_replay_denied(tampered)
+        self.assert_replay_accepted({**done, "reason": None})
 
     def assert_replay_denied(self, record):
         corrupt_history_record(self.project, record["id"], record["rev"], record=record)
         with self.assertRaises(Denied):
             self.project.work_items.get(record["id"])
 
-    def test_replay_refuses_policy_evidence_actor_and_state_tampering(self):
+    def assert_replay_accepted(self, record):
+        corrupt_history_record(self.project, record["id"], record["rev"], record=record)
+        self.assertEqual(self.project.work_items.get(record["id"]), record)
+
+    def test_replay_checks_format_not_completion_policy(self):
         _, done = self.attested()
-        for changes in ({"completion_policy": "unknown_v1"},
-                        {"completion_policy": VERIFIED_SNAPSHOT},
-                        {"completion_evidence": {"statement": " "}},
-                        {"completion_evidence": None}, {"actor": "reviewer"},
+        for changes in ({"completion_policy": ""},
+                        {"completion_policy": "UNKNOWN"},
+                        {"completion_policy": "x" * 65},
+                        {"completion_policy": None},
+                        {"completion_policy": 123},
+                        {"completion_evidence": []},
                         {"snapshot_id": "a" * 64}, {"verification": {}},
                         {"delivered_tree": "b" * 64}, {"verification_scope": "c" * 64},
                         {"status": "open"}, {"status": "dropped"}):
@@ -113,8 +120,14 @@ class CompletionContractTests(Fixture):
             tampered = dict(done)
             del tampered[key]
             self.assert_replay_denied(tampered)
-        corrupt_history_record(self.project, done["id"], done["rev"], record=done)
-        self.assertEqual(self.project.work_items.get(done["id"]), done)
+        for changes in ({"completion_policy": "unknown_v1"},
+                        {"completion_policy": VERIFIED_SNAPSHOT},
+                        {"completion_evidence": {"statement": " "}},
+                        {"completion_evidence": None},
+                        {"completion_evidence": {"note": "retired without statement"}},
+                        {"actor": "reviewer"}):
+            with self.subTest(changes=changes):
+                self.assert_replay_accepted({**done, **changes})
 
     def test_replay_uses_recorded_contract_not_new_policy_or_smaller_budget(self):
         _, done = self.attested()
@@ -193,6 +206,12 @@ class CompletionContractTests(Fixture):
         dropped = self.change(binding, "dropped", reason="Mistaken disposition")
         with self.assertRaisesRegex(Denied, "verified_snapshot_v1:.*passing digest-bound verification"):
             self.change(dropped, "done", snapshot_id=snapshot["id"])
+        # The action itself must reject an embedded result, not rely on replay.
+        items = self.project.work_items
+        with patch.object(items, "effective_verification", return_value=snapshot["verification"]), \
+                patch.object(items, "_commit_transition", side_effect=AssertionError("reached commit")), \
+                self.assertRaisesRegex(Denied, "retained"):
+            self.change(dropped, "done", snapshot_id=snapshot["id"])
         # Retain a synthetic valid local acceptance receipt, independent of the embedded proof.
         self.config = dataclasses.replace(self.config,
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
@@ -203,11 +222,25 @@ class CompletionContractTests(Fixture):
             "code_digest": snapshot["code_digest"], "scope": scope, "passed": True,
             "producer": {"kind": "verify", "id": "a" * 32, "run": "a" * 32},
             "commands": [{"id": "b" * 32, "exit_code": 0, "reason": "exited"}]})
+        failed = {"source": "retained_acceptance", "receipt_id": receipt_id, "passed": False,
+                  "code_digest": captured["code_digest"]}
+        with patch.object(items, "effective_verification_projection", return_value=(failed, None)), \
+                patch.object(items, "_commit_transition", side_effect=AssertionError("reached commit")), \
+                self.assertRaisesRegex(Denied, "passing"):
+            self.change(dropped, "done", snapshot_id=snapshot["id"])
         done = self.change(dropped, "done", snapshot_id=snapshot["id"])
         self.assertEqual(done["completion_policy"], VERIFIED_SNAPSHOT)
         self.assertIsNone(done["completion_evidence"])
         self.assertEqual(done["verification"]["receipt_id"], receipt_id)
-        self.assertEqual(self.project.work_items.explain(done["id"])["item"], done)
+        with patch.object(store, "binding", wraps=store.binding) as manifest, \
+                patch.object(items, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
+            self.assertEqual(items.explain(done["id"])["item"], done)
+            manifest.assert_called_once_with(snapshot["id"])
+            receipt.assert_called_once_with(receipt_id)
+        relabeled = {**done, "completion_policy": HOLDER_ATTESTATION}
+        self.assert_replay_accepted(relabeled)
+        self.assert_replay_denied({**relabeled, "verification_scope": None})
+        self.assert_replay_accepted({**done, "verification": snapshot["verification"], "verification_scope": None})
         legacy = dict(done)
         del legacy["completion_policy"], legacy["completion_evidence"]
         corrupt_history_record(self.project, done["id"], done["rev"], record=legacy)
@@ -216,7 +249,6 @@ class CompletionContractTests(Fixture):
             self.project.work_items.get(done["id"])
         # The warm item projection is invalidated with the history: a rebuilt
         # index still refuses the old form, and audit reports it as corrupt.
-        from support import forget_ledger
         forget_ledger(self.project.root)
         with self.assertRaisesRegex(Denied, "Done requires completion_policy and completion_evidence"):
             self.project.work_items.get(done["id"])
@@ -224,6 +256,33 @@ class CompletionContractTests(Fixture):
         self.assertFalse(report["consistent"])
         self.assertEqual(report["corrupt_count"], 1)
         self.assertIn("Done requires completion_policy and completion_evidence", report["corrupt"][0]["error"])
+
+    def test_retired_pre_binding_proof_preserves_failed_result_and_checks_immutable_source(self):
+        queues = {**self.config.queues, HISTORY_QUEUE: _HISTORY_MAX_DECL}
+        self.project = Project(dataclasses.replace(self.config, queues=queues), self.project.name)
+        store = self.project.snapshots
+        captured = store.capture_files(self.project.workspace)
+        proof = {"passed": False, "code_digest": captured["code_digest"]}
+        snapshot = store.create(captured, goal="Goal", state="State", run="run-1", outcome="done",
+                                summary="Retired proof", verification=proof)
+        store.publish(snapshot)
+        doing = self.change(self.item(), "doing")
+        done = lifecycle.successor(doing, "done", "worker", None, None)
+        done.update(snapshot_id=snapshot["id"], verification=proof, delivered_tree=captured["code_digest"],
+                    completion_policy="retired." + "x" * 56, completion_evidence={"note": "kept verbatim"})
+        items = self.project.work_items
+        items._append_history(done["id"], done["rev"], done)
+        forget_ledger(self.project.root)
+        self.assertEqual(items.get(done["id"]), done)
+        self.assertEqual(items.explain(done["id"], limit=1)["item"], done)
+        self.assertEqual(items.page_closed_readonly()["items"][0]["completion_policy"], done["completion_policy"])
+        detail = notices.detail_payload(items, done)
+        self.assertIs(detail["verification"]["passed"], False)
+        self.assertEqual(storage.audit(self.project)["references"]["work_item_snapshots"], 1)
+        for changes in ({"delivered_tree": "c" * 64}, {"verification_scope": "d" * 64},
+                        {"verification": {**proof, "passed": True}}, {"verification": {**proof, "passed": 0}}):
+            with self.subTest(changes=changes):
+                self.assert_replay_denied({**done, **changes})
 
     def test_tool_attaches_evidence_and_rejects_caller_actor_or_policy(self):
         self.configure(by_role={"worker": HOLDER_ATTESTATION})

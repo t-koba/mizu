@@ -15,7 +15,7 @@ from mizu.fs import canonical, digest
 from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
 from mizu.publication import Publication
-from mizu_development.completion import validate_retained
+from mizu_development.completion import validate_completion
 
 
 class CIAcceptanceTests(Fixture):
@@ -213,10 +213,14 @@ class CIAcceptanceTests(Fixture):
     def test_wrong_snapshot_receipt_cannot_be_used_for_done(self):
         receipt_id = self.retain()
         proof = acceptance.effective(self.project, self.snapshot)
-        with self.assertRaises(Denied):
-            validate_retained(self.project.work_items, proof, self.snapshot['code_digest'],
-                digest(canonical(acceptance.get(self.project.root, receipt_id)['scope'])), 'f' * 64)
-        self.assertIsNone(acceptance.effective(self.project, {**self.snapshot, 'id': 'f' * 64}))
+        record = {'status': 'done', 'snapshot_id': self.snapshot['id'], 'verification': proof,
+                  'delivered_tree': self.snapshot['code_digest'],
+                  'verification_scope': digest(canonical(acceptance.get(self.project.root, receipt_id)['scope']))}
+        validate_completion(self.project.work_items, record)
+        other = {**self.snapshot, 'id': 'f' * 64}
+        with patch.object(self.project.snapshots, 'binding', return_value=other), self.assertRaises(Denied):
+            validate_completion(self.project.work_items, {**record, 'snapshot_id': other['id']})
+        self.assertIsNone(acceptance.effective(self.project, other))
 
     def test_provenance_and_partial_scope_fail_closed(self):
         scope = ci_acceptance.bound(self.project, self.snapshot, self.local)

@@ -584,15 +584,23 @@ Attestation does not invent a snapshot or verification: `snapshot_id`,
 `delivery` stays as history, not proof; completion skips snapshot verification
 callbacks. The strict contract rejects non-null inline evidence.
 
-All done revisions record `completion_policy` and `completion_evidence`.
-Both delivery and completion replay dispatch on that recorded policy, never
-current configuration. Missing or partial pairs are refused.
-Attestation replay checks finite JSON, string keys, depth 32, a fixed durable
-65536-byte canonical format ceiling, holder/correction attribution and null
-snapshot fields. Writes additionally enforce the configured attachment budget
-(default 8192 bytes). Lowering that budget cannot invalidate accepted history.
-Unknown contracts and malformed evidence fail closed, with contract/condition
-errors that do not echo payloads.
+Native `done` revisions alone require both `completion_policy` and
+`completion_evidence`. Replay checks a deployment ID (`[a-z0-9][a-z0-9_.-]{0,63}`)
+and null or a finite JSON object (string keys, depth 32, 65536 canonical
+bytes). It does not reapply the allowlist, attachment budget, statement,
+holder or correction rules. These govern new requests only.
+
+A snapshot proof is either entirely absent or checked independently of
+policy and delivery. A retired policy can have recorded proof before binding
+existed. Replay matches the snapshot ID, delivered tree and verification
+code digest against the immutable manifest. Embedded results must match
+exactly, including a boolean `passed` that can be false; retained acceptance
+is always positive and requires the receipt and scope described above.
+History pages check all completion proofs, even off-page, and only current
+and selected delivery manifests. Warm index reads do not replay history;
+audit checks all references. Storage retains proof snapshots even without a
+binding. Closed rows carry policy and snapshot/tree IDs when present;
+notices also summarize the actual verification result.
 
 `work_items_reopen` is a separate default-disabled capability/tool. The runtime
 requires both that explicit role capability and the authenticated actor in

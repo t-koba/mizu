@@ -8,20 +8,16 @@ OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 TERMINALS = ("done", "dropped")
 STATUSES = ("open", "doing", "blocked", *TERMINALS)
 MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
-DELIVERY_EVENT_FIELDS = SEED_FIELDS | {"actor", "transition", "reason", "wait", "snapshot_id",
-                                     "verification", "delivered_tree", "scope", "blocked_since",
-                                     "delivery_schema", "delivery", "verification_scope"}
+_RESET = {**dict.fromkeys(completion.PROOF_FIELDS), "delivery_schema": 1}
+DELIVERY_EVENT_FIELDS = SEED_FIELDS | _RESET.keys() | {
+    "actor", "transition", "reason", "wait", "scope", "blocked_since", "delivery"}
+_REQUEST_FIELDS = (DELIVERY_EVENT_FIELDS - _RESET.keys() - {"status", "transition"}
+                   | {"from"})
 
 
 def manual_holder(current, status, actor):
     return (actor if status == "doing" else
             (current["holder"] or actor) if status == "blocked" else None)
-
-
-_RESET = {"snapshot_id": None, "verification": None, "delivered_tree": None,
-          "delivery_schema": 1, "verification_scope": None}
-_REQUEST_FIELDS = (DELIVERY_EVENT_FIELDS - _RESET.keys() - {"status", "transition"}
-                   | {"from"})
 
 
 def expand_request(message, item_id, ordinal):
@@ -54,11 +50,6 @@ def successor(current, status, actor, holder, reason, *, stamp=None):
     return record
 
 
-def _check_holder(previous, status, actor, policy):
-    completion.check_holder(previous, status, actor, policy)
-    _check_open_holder(previous, actor)
-
-
 def _check_open_holder(previous, actor):
     if previous["status"] == "open" and previous["holder"] not in (None, actor):
         raise Denied("Held-open work belongs to its holder")
@@ -71,7 +62,8 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
     publication_wait = (status in ("blocked", "doing") and waits.needs_publication_lock(wait))
 
     def build(current):
-        _check_holder(current, status, actor, policy)
+        completion.check_holder(current, status, actor, policy, reason)
+        _check_open_holder(current, actor)
         holder = manual_holder(current, status, actor)
         registered = None
         if wait is not None:
@@ -158,7 +150,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                               "completion_policy", "completion_evidence", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
-    policy = completion.stored_policy(record)
+    completion.validate_pair(record)
     if "smoke_refs" in previous and "smoke_refs" not in record:
         raise Denied("A transition cannot remove its smoke reference field")
     if record["blocked_since"] != waits.blocked_start(previous, record):
@@ -179,8 +171,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                 or record.get("scope") != previous.get("scope")
                 or any(key in record for key in ("completion_policy", "completion_evidence", "wait_resolution"))
                 or any(record.get(key) is not None for key in
-                       ("holder", "wait", "snapshot_id", "verification", "delivered_tree",
-                        "verification_scope", "delivery", "blocked_since"))):
+                       ("holder", "wait", "delivery", "blocked_since", *completion.PROOF_FIELDS))):
             raise Denied("Invalid audited completion reopen marker or state")
     validate_origin(record["origin"], stored=True)
     status = record["status"]
@@ -194,7 +185,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
                     or (record.get("wait") or {}).get("smoke_refs", []) !=
                        (previous.get("wait") or {}).get("smoke_refs", []))
-    binding, delivery_snapshot = completion.validate_delivery(
+    binding = completion.validate_delivery(
         store, previous, record, verify_snapshots=verify_snapshots)
     release = (status == previous["status"] == "open" and previous["holder"] is not None
                and record["holder"] is None and "wait_resolution" not in record)
@@ -203,7 +194,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
             or (status == previous["status"] and not scope_changed and not refs_changed
                 and not binding and not release and not wait_changed)):
         raise Denied("Invalid work-item status transition")
-    _check_holder(previous, status, actor, policy)
+    _check_open_holder(previous, actor)
     if "wait_resolution" in record:
         validate_resolution(store, previous, record, allow_missing_proof=allow_missing_proof)
     elif record["holder"] != manual_holder(previous, status, actor):
@@ -217,8 +208,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
         raise Denied("Invalid work-item revision chain")
     reason = record["reason"]
     if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-        raise Denied(f"{policy}: Work-item reason must be nonempty text" if status == "done"
-                     else "Work-item reason must be nonempty text")
+        raise Denied("Work-item reason must be nonempty text")
     if status == "dropped" and reason is None:
         raise Denied("Dropping a work item requires a reason")
     if status in ("blocked", "doing") and record["wait"] is not None:
@@ -229,7 +219,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                 raise
     elif record["wait"] is not None:
         raise Denied("Only blocked or doing work items carry waits")
-    completion.validate_completion(store, previous, record, policy, delivery_snapshot)
+    completion.validate_completion(store, record)
 
 
 def retirement_request(item_id, expected_rev, status, actor, reason):

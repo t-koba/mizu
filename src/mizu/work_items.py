@@ -554,14 +554,9 @@ class WorkItems:
                       verify_current_delivery: bool = False, blocked_waiter=None, superseded_ci=None) -> tuple:
         since = None
         current = None
-        previous = None
-        last_transition = None
         retirement = {}
         for current in self._iter_chain(item_id, history_revisions=history_revisions, retirement=retirement,
                                         verify_snapshots=verify_snapshots, superseded_ci=superseded_ci):
-            if previous is not None:
-                last_transition = (previous, current)
-            previous = current
             if blocked_waiter is not None:
                 if current["status"] == "open":
                     blocked_waiter.clear()
@@ -572,9 +567,7 @@ class WorkItems:
         terminal = retirement["record"]
         if (verify_current_delivery and not verify_snapshots and terminal is None
                 and current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None):
-            if last_transition is None:
-                raise Denied("Current delivery lacks a validated transition")
-            completion.validate_delivery(self, *last_transition)
+            completion.validate_page(self, current)
         return (retirement["head"],
                 None if terminal else since, waits.blocked_since(current))
 
@@ -781,9 +774,9 @@ class WorkItems:
 
         ``after_rev`` is an exclusive revision cursor (0..MAX_REVISIONS); the
         immutable seed is revision 1. The full chain is replayed and validated
-        even after the page fills or its response byte budget is reached. Snapshot
-        manifests are checked only for current returned evidence and selected
-        history rows.
+        even after the page fills or its response byte budget is reached. Completion
+        proofs are always checked; delivery manifests are checked for the
+        current item and selected history rows.
         """
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
@@ -802,14 +795,9 @@ class WorkItems:
             row_budget = MAX_HISTORY_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
             current = None
             since = None
-            previous = None
-            last_transition = None
             retirement = {}
             for record in self._iter_chain(item_id,
                                           retirement=retirement, verify_snapshots=False):
-                if previous is not None:
-                    last_transition = (previous, record)
-                previous = record
                 current = record
                 since = (since or record["updated_at"]) if record["status"] == "doing" else None
                 revision = record["rev"]
@@ -828,7 +816,7 @@ class WorkItems:
             if after_rev > current["rev"]:
                 raise Denied("Work-item history cursor is ahead of current revision")
             terminal = retirement["record"]
-            completion.validate_page(self, current, last_transition, history)
+            completion.validate_page(self, current, history)
             current = retirement["head"]
             if terminal:
                 since = None
@@ -1216,8 +1204,8 @@ class WorkItems:
         ``status`` (``done`` or ``dropped``), ``origin``, ``rev``,
         ``updated_at``, ``actor``, a bounded ``reason_preview`` with
         ``reason_truncated`` when a reason is stored, ``snapshot_id``
-        and ``delivered_tree`` (the bound snapshot and code digest for verified
-        completion, both null for attestation or ``dropped``). Rows are
+        and ``delivered_tree`` (null without attached proof), and for ``done``
+        the recorded ``completion_policy``. Rows are
         at most 8192 canonical bytes and the complete response at most 1 MiB.
         """
         return self._page_closed_impl(limit=limit, readonly=True)
