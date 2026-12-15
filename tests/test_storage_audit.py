@@ -147,20 +147,8 @@ class StorageAuditTests(Fixture):
         self.assertEqual(set(reclaim(project, apply=True)["snapshots"]),
                          {f"snapshots/{sid}.json" for sid in (parent, child)})
 
-    def test_unseeded_work_items_block_reclaim_without_recovery(self):
-        # No runtime old history: a legacy directory fails closed and a damaged
-        # queue message fails closed via the real retained message.
+    def test_damaged_work_history_blocks_reclaim_without_recovery(self):
         import uuid
-        legacy = self.project.root / "work-items" / ("wi_" + "0" * 32)
-        legacy.mkdir(parents=True)
-        self.assertEqual(audit(self.project)["work_item_events_skipped_sample"],
-                         ["queues/work_history"])
-        with self.assertRaises(Denied):
-            reclaim(self.project, apply=True)
-        self.assertEqual(list(legacy.iterdir()), [])
-        # Remove the legacy directory to exercise real queue-message damage.
-        import shutil
-        shutil.rmtree(self.project.root / "work-items")
         item = self.project.work_items.create(
             idempotency_key=uuid.uuid4().hex, title="Queue damage",
             actor="worker")["record"]["work_item"]

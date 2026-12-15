@@ -417,8 +417,7 @@ class SmokeRetentionTests(unittest.TestCase):
         self.assertEqual(payload.read_text(), 'not a retention commit')
 
     def test_queue_message_damage_fails_closed_without_runtime_old_history(self):
-        # Queue authority: real retained message damage fails closed; legacy
-        # directories never authorize history.
+        # Queue authority: real retained message damage fails closed.
         self.pair()
         _, store = self.owner()
         created = store.create(idempotency_key='damage', title='Pinned', actor='worker',
@@ -440,15 +439,8 @@ class SmokeRetentionTests(unittest.TestCase):
                                             store.root))
         finally:
             message_path.write_bytes(raw)
-        # Intact history replays; a legacy directory fails closed instead.
+        # Intact history replays.
         self.assertEqual(self.run_retention()['pinned'], [self.a])
-        (store.root / "work-items").mkdir()
-        try:
-            with self.assertRaises(Denied):
-                list(retention.native_owners(retention.Metadata(self.data),
-                                            store.root))
-        finally:
-            (store.root / "work-items").rmdir()
 
     def test_work_item_transition_inherits_or_explicitly_releases_refs(self):
         self.pair()

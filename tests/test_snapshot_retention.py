@@ -363,7 +363,7 @@ class SnapshotRetentionTests(Fixture):
         self.assertEqual(self.collect()['status'], 'refused')
         self.assertTrue(self.path(old).exists())
 
-    def test_oversized_records_invalid_times_and_item_history_refuse_gc(self):
+    def test_oversized_records_and_invalid_times_refuse_gc(self):
         old = self.snapshot()
         # An oversized run-reference record hides which runs retain snapshots.
         bad = self.project.root / 'runs/invalid/started.json'
@@ -374,8 +374,6 @@ class SnapshotRetentionTests(Fixture):
             malformed = self.snapshot(time_value=value)
             self.assertEqual(self.collect()['status'], 'refused')
             self.path(malformed).unlink()
-        write_json(self.project.root / 'work-items/unknown/2.json', {})
-        self.assertEqual(self.collect()['status'], 'refused')
         self.assertTrue(self.path(old).exists())
 
     def test_nonblocking_exclusions_and_busy_does_not_consume_cadence(self):

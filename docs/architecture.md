@@ -504,8 +504,7 @@ never revalidate history.
 
 Direct creation calls a lock-held `WorkItems.create` preflight: title,
 optional description and scope, opaque origin validation, safe empty item slot
-and exact ID binding. Preflight writes no seed; a leftover `work-items/`
-directory is refused (rewrite old history externally before installation). Direct creation appends
+and exact ID binding. Preflight writes no seed. Direct creation appends
 ordinal 1 to `queues/work_history`; a pre-existing queue record for the ID is
 refused. Committed
 retries use a shared storage/chain validator.
@@ -1005,8 +1004,8 @@ uses O(limit) row memory over the `queues/work_history` inventory; there is no
 temporary-file scan and no `limits.history_temporaries`. Interrupted queue
 appends are recovered through the queue intent before validation. Unsafe or
 malformed committed queue history, seeds, or state fail closed. No orphan file
-is promoted and no alias is recovered; a leftover `work-items/` directory is
-refused; rewrite old history externally before installation. No list index is maintained. Paging is a live view across calls, not a
+is promoted and no alias is recovered. No list index is maintained.
+Paging is a live view across calls, not a
 transaction snapshot. The exclusive last-key cursor avoids offset shifts when
 an earlier row closes, but new IDs that sort at or before the cursor may be
 absent from that continuation; an

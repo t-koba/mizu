@@ -679,7 +679,7 @@ never guess missing bindings, releases, operation numbers or delivery credits.
 Pause and back up data and configuration with the previous release, stop all
 writers and finish any interrupted upgrade with that release. Translate old
 history **externally before installation**, including old records already in
-the queue. A leftover `work-items/` directory is refused, not imported.
+the queue. A leftover `work-items/` directory is ignored, not imported.
 
 1. **Preserve active reminders.** The retired `doing`/`blocked` wait
    `{kind: "deadline", at, smoke_refs?}` is inert stored data, not a timer.

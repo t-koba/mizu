@@ -274,21 +274,14 @@ class AutomaticSmokeRetentionTests(unittest.TestCase):
                 self.assertEqual(self.state.read_bytes(), raw)
                 self.assertTrue(old.is_dir())
 
-    def test_incomplete_refs_and_scan_bounds_refuse_before_deletion(self):
+    def test_scan_bounds_refuse_before_deletion(self):
         old = self.pair()
-        bad = self.data / "projects/owner/work-items/bad.json"
-        bad.parent.mkdir(parents=True)
-        bad.write_bytes(b"{")
-        result = self.maintain()
-        self.assertEqual(result, {"checked_at": CLOCK, "status": "refused", "error": "Denied"})
-        self.assertTrue(old.is_dir())
-        self.assertEqual(self.maintain(), {"status": "not-due"})
-        bad.unlink()
-        self.state.unlink()
-        (self.data / "projects/second").mkdir()
+        (self.data / "projects/owner").mkdir(parents=True, exist_ok=True)
+        (self.data / "projects/second").mkdir(parents=True, exist_ok=True)
         self.project.config.limits.smoke_retention_projects = 1
         self.assertEqual(self.maintain()["error"], "LimitExceeded")
         self.assertTrue(old.is_dir())
+        self.assertEqual(self.maintain(), {"status": "not-due"})
 
     def test_failures_are_bounded_best_effort_but_cancellation_propagates(self):
         old = self.pair()

@@ -386,7 +386,7 @@ Exact retries return the original creation record with `created: false`, even
 after valid transitions or origin revision changes; they validate stored history
 without rechecking the live origin. Changed requests with the same key are denied,
 and retries do not count as tool progress. First commits preflight the seed and refuse nonempty or unsafe item slots,
-including existing queue history; no existing `work_history` record is overwritten, and a leftover `work-items/` directory is refused as an old form.
+including existing queue history; no existing `work_history` record is overwritten.
 An origin is opaque provenance and never acquires an inferred submitter for
 terminal routing.
 See [the runtime and persistence contract](architecture.md) for validation,

@@ -155,8 +155,8 @@ nothing here specially.
    (exact `[queues.work_history]` declaration in `config/config.example.toml`
    and `queues.toml`: host-only, `retain_days = 0`, no replacement; schema
    `item`/`ordinal`/`record` plus optional [typed event fields](../../docs/configuration.md),
-   here `status`). A leftover `work-items/` directory is refused as an old
-   form (see `docs/operations.md#work-history-queue-current-only`): rewrite
+   here `status`). A leftover `work-items/` directory is ignored
+   (see `docs/operations.md#work-history-queue-current-only`): rewrite
    old history externally before installation while writers are stopped.
    Direct seeds use `work_items_create` (`title`,
    `idempotency_key`, opaque `origin`); `imported` ordinal-1 records are

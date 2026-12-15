@@ -116,8 +116,6 @@ def _queue_read_stable(root: Path, *, blocking=True):
 
 
 def _check_source(root, queues):
-    if _present(root / "work-items"):
-        raise Denied("Unsupported old work-items/ directory; translate history externally before installation")
     if HISTORY_QUEUE in queues or _present(root / "queues" / HISTORY_QUEUE):
         _history_decl(queues)
     elif _present(root / "queues/intent.json"):
