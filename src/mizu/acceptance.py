@@ -89,12 +89,36 @@ def valid_cache_diagnostics(diagnostics):
                     for item in diagnostics))
 
 
+def valid_environment_bounds(bounds):
+    return (isinstance(bounds, dict) and set(bounds) == {'files', 'bytes'}
+            and all(type(value) is int and 1 <= value <= MAX_CHECK_INPUT_BOUND
+                    for value in bounds.values()))
+
+
+def validate_request(job):
+    """Validate retained identity on both indexed and direct reads."""
+    cached = 'cache_request' in job
+    if cached or 'request_sequence' in job:
+        sequence = job.get('request_sequence')
+        request = job.get('cache_request')
+        if (job.get('kind') != 'verify' or not _digest(request)
+                or type(sequence) is not int or not 0 <= sequence <= MAX_CHECK_REQUEST_SEQUENCE
+                or job['id'] != digest(canonical({'cache_request': request, 'sequence': sequence}))):
+            raise InvalidProducer(job['id'], 'job_schema')
+    if any((cached or key in job) and type(job.get(key)) is not bool
+           for key in ('fresh', 'inputs_bound_required')):
+        raise InvalidProducer(job['id'], 'job_schema')
+    if ((cached or job.get('environment') is not None or 'environment_bounds' in job)
+            and not valid_environment_bounds(job.get('environment_bounds'))):
+        raise InvalidProducer(job['id'], 'job_schema')
+
+
 def read_job(project, job_id):
     if not _digest(job_id):
         raise Denied('Invalid acceptance job ID')
     job = _producer_read(project, job_id, 'job')
     # Validate every field consumed by sorting, filtering, summaries and the
-    # one-hop subscription overlay. Missing legacy fields retain their defaults.
+    # one-hop subscription overlay.
     strings = ('role', 'run', 'kind', 'status', 'created_at', 'finished_at', 'error',
                'purpose')
     identities = ('code_digest', 'execution', 'environment', 'cache_input', 'shared_key',
@@ -111,17 +135,8 @@ def read_job(project, job_id):
     if ('cache_input_empty' in job
             and (job.get('kind') != 'verify' or not _digest(job.get('cache_input')))):
         raise InvalidProducer(job_id, 'job_schema')
-    if ('request_sequence' in job
-            and (type(job['request_sequence']) is not int or not 0 <= job['request_sequence'] <= MAX_CHECK_REQUEST_SEQUENCE
-                 or job.get('kind') != 'verify' or not _digest(job.get('cache_request'))
-                 or job_id != digest(canonical({'cache_request': job['cache_request'],
-                                                'sequence': job['request_sequence']})))):
-        raise InvalidProducer(job_id, 'job_schema')
+    validate_request(job)
     if not valid_cache_diagnostics(job.get('cache_diagnostics', [])):
-        raise InvalidProducer(job_id, 'job_schema')
-    if 'fresh' in job and type(job['fresh']) is not bool:
-        raise InvalidProducer(job_id, 'job_schema')
-    if 'inputs_bound_required' in job and type(job['inputs_bound_required']) is not bool:
         raise InvalidProducer(job_id, 'job_schema')
     if ('cache_binding_pending' in job
             and (type(job['cache_binding_pending']) is not int or job['cache_binding_pending'] != 1 or not _digest(job.get('cache_request')) or job.get('kind') != 'verify'
@@ -131,19 +146,8 @@ def read_job(project, job_id):
                  or job.get('acceptance_scope') is not None or job.get('acceptance_receipt_id') is not None
                  or job.get('status') not in ('queued', 'refused', 'cancelled', 'interrupted'))):
         raise InvalidProducer(job_id, 'job_schema')
-    if 'cache_request' in job:
-        if (not _digest(job['cache_request']) or job.get('kind') != 'verify'
-                or not project.config.sandbox.check_cache_paths):
-            raise InvalidProducer(job_id, 'job_schema')
-        if type(job.get('fresh')) is not bool:
-            raise InvalidProducer(job_id, 'job_schema')
-        _bounds = job.get('environment_bounds')
-        if (not isinstance(_bounds, dict) or set(_bounds) != {'files', 'bytes'}
-                or any(type(_value) is not int or not 1 <= _value <= MAX_CHECK_INPUT_BOUND
-                       for _value in _bounds.values())):
-            raise InvalidProducer(job_id, 'job_schema')
-        if type(job.get('inputs_bound_required')) is not bool:
-            raise InvalidProducer(job_id, 'job_schema')
+    if 'cache_request' in job and not project.config.sandbox.check_cache_paths:
+        raise InvalidProducer(job_id, 'job_schema')
     scratch = job.get('scratch_paths', [])
     if (not isinstance(scratch, list) or len(scratch) > 32
             or any(not isinstance(name, str) or len(name) > 255

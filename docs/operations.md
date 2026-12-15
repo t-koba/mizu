@@ -473,6 +473,36 @@ There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records and
 legacy resolution sidecars externally before installation.
 
+### Check-job request migration
+
+There is no in-place migration for obsolete check-job shapes. Translate
+externally in a staging copy before installation; Mizu never reconstructs a
+sequence or substitutes current configuration for retained bounds.
+
+Old (refused): a configured-cache `verify` job whose ID is
+`H({"cache_request":R,"sequence":N})` for `N` in `0..1024` but with no
+`request_sequence` field; and/or a bound `environment` with no
+`environment_bounds` record. `H` is lowercase SHA-256 hex over canonical JSON
+(sorted keys, compact UTF-8, literal non-ASCII, trailing LF).
+
+Current: configured-cache `verify` submissions (including automatic
+subscriptions) store `cache_request` (digest R), `request_sequence` (integer
+N, `0..2^63-1`, same ID formula), `fresh` and `inputs_bound_required`
+(booleans). The first sequence is zero; subsequent allocation uses the
+indexed maximum retained for R plus one. An explicit join subscription has
+neither request field, even when it copies a cache binding.
+
+Every cache request and every job with a bound `environment` digest stores
+`environment_bounds` (`{"files":F,"bytes":B}`, integers `1..2^40`). With
+`environment: null`, only cache requests require bounds.
+
+Recover N by verifying the old ID against R and the historical sequence
+range externally. Restore missing bounds only from contemporaneous evidence,
+never from today's configuration. If required fields cannot be established,
+keep the affected jobs and dependent subscriptions offline and submit fresh
+demands after installation. Invalid records are excluded from discovery and
+block configured-cache allocation and replay.
+
 ### Budget ledger migration
 
 Stop all writers sharing `data_dir`, back up `data/budget/` and inventory

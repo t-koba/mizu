@@ -156,7 +156,7 @@ class _CheckJobs(Domain):
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-CHECK_JOBS = _CheckJobs("check_jobs", 11, _TABLES)
+CHECK_JOBS = _CheckJobs("check_jobs", 12, _TABLES)
 
 
 def entry_key(name: str) -> str:

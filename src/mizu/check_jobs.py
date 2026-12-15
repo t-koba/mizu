@@ -19,12 +19,12 @@ import time
 import math
 from pathlib import Path
 from .admission import check_slot_exclusion
-from .config import MAX_CHECK_INPUT_BOUND, MEBIBYTE_BYTES, outcome_effects
+from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, SCRIPT_MAX
 from .ledger import generation as _domain_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
-from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, _digest, write_job
+from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, _digest, valid_environment_bounds, validate_request, write_job
 
 
 class _SharedCheckCaptureRefused(Exception):
@@ -98,9 +98,6 @@ MAX_CHECK_CAPTURE_ERROR_BYTES = 256
 MAX_COMMAND_EVIDENCE_ID_HEX_CHARS = 32
 #: Bound command-evidence IDs returned by one logs listing.
 MAX_COMMAND_EVIDENCE_LIST_ROWS = 32
-#: Request sequence is stored in SQLite's signed 64-bit integer domain.
-#: Legacy cache requests were allocated from sequences 0..1024 before indexing.
-LEGACY_CHECK_REQUEST_SEQUENCE_COUNT = 1025
 _COMMAND_EVIDENCE_ID = re.compile(
     rf'[a-f0-9]{{{MAX_COMMAND_EVIDENCE_ID_HEX_CHARS}}}\Z')
 #: Bound transient memory while hashing one frozen check input.
@@ -148,6 +145,7 @@ def raw_read(project, job_id):
     value = read_retained_json(project, f'check-jobs/{job_id}/job.json')
     if not isinstance(value, dict) or value.get('id') != job_id:
         raise Denied('Check job unavailable')
+    validate_request(value)
     return value
 
 
@@ -213,9 +211,7 @@ def _configured_input_bounds(project):
 
 def _mount_fingerprint(project, bounds):
     """Fingerprint local dependencies within validated, explicit traversal bounds."""
-    if (not isinstance(bounds, dict) or set(bounds) != {'files', 'bytes'}
-            or any(type(value) is not int or not 1 <= value <= MAX_CHECK_INPUT_BOUND
-                   for value in bounds.values())):
+    if not valid_environment_bounds(bounds):
         return None
     config = project.config
     if config.sandbox.network != 'none' or not re.fullmatch(r'(?:.*@)?sha256:[a-f0-9]{64}', config.sandbox.image):
@@ -310,11 +306,11 @@ def execution_environment(project, job):
     """Revalidate with the bounds that originally bound this job's environment.
 
     Reuse policy may change after submission, but validation must stay bounded.
-    Legacy records without bounds use current configuration; malformed retained
-    bounds fail closed, never falling back to configuration or an unbounded scan.
-    Bounds are validation metadata, not execution identity or sharing inputs.
+    Missing or malformed retained bounds fail closed, never falling back to
+    current configuration or an unbounded scan. Bounds are validation metadata,
+    not execution identity or sharing inputs.
     """
-    return _mount_fingerprint(project, job.get('environment_bounds', _configured_input_bounds(project)))
+    return _mount_fingerprint(project, job.get('environment_bounds'))
 
 
 class CacheOwned(Busy):
@@ -843,8 +839,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     cache_request = digest(canonical(request_identity))
 
     def request_slot():
-        # Query only this exact request and its active physical source. The old
-        # request-ID format had a bounded legacy sequence space; new records
+        # Query only this exact request and its active physical source. Records
         # persist their sequence so future allocation is one indexed lookup.
         from . import acceptance
         from .acceptance import _jobs
@@ -860,11 +855,8 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 "ORDER BY j.created_at,j.id LIMIT 2", (cache_request,)).fetchall()
             latest = db.execute(
                 "SELECT request_sequence FROM check_jobs WHERE valid=1 AND cache_request=? "
-                "AND request_sequence IS NOT NULL ORDER BY request_sequence DESC LIMIT 1",
+                "ORDER BY request_sequence DESC LIMIT 1",
                 (cache_request,)).fetchone()
-            legacy_ids = ([] if latest else db.execute(
-                "SELECT id FROM check_jobs WHERE valid=1 AND cache_request=? "
-                "AND request_sequence IS NULL", (cache_request,)).fetchall())
 
         matches = []
         for job_id, raw, sequence in active:
@@ -912,26 +904,9 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
         if matches:
             return matches[0][0], True, matches[0][1]
 
-        if latest:
-            sequence = latest[0]
-            if type(sequence) is not int or sequence < 0:
-                raise Denied('Invalid check request sequence')
-        else:
-            # Prior versions allowed exactly 1025 deterministic candidates.
-            # This one-time bounded reconstruction is only for legacy records;
-            # new records carry request_sequence in the indexed row.
-            prior_ids = {row[0] for row in legacy_ids}
-            sequence = -1
-            found = set()
-            for candidate in range(LEGACY_CHECK_REQUEST_SEQUENCE_COUNT):
-                candidate_id = digest(canonical({'cache_request': cache_request,
-                                                 'sequence': candidate}))
-                if candidate_id in prior_ids:
-                    sequence = candidate
-                    found.add(candidate_id)
-            if found != prior_ids:
-                raise Denied('Invalid legacy check request identity')
-        sequence += 1
+        if latest and (type(latest[0]) is not int or latest[0] < 0):
+            raise Denied('Invalid check request sequence')
+        sequence = latest[0] + 1 if latest else 0
         if sequence > MAX_CHECK_REQUEST_SEQUENCE:
             raise Busy('Check request sequence exhausted')
         job_id = digest(canonical({'cache_request': cache_request, 'sequence': sequence}))
@@ -1713,8 +1688,8 @@ def _execute(project, job, stop, sandbox_factory, slot):
     # The request identity (job id, derived at submit) is preserved; the
     # execution reuse identity (cache_input/shared_key) is rebound here to
     # the actual fingerprint. A legitimate change since enqueue therefore
-    # runs instead of refusing. Unbindable caches are discarded; legacy
-    # records without a cache binding still fail closed.
+    # runs instead of refusing. Unbindable caches are discarded; records
+    # without a cache binding still fail closed.
     changed = []
     cache_configured = job['kind'] == 'verify' and bool(project.config.sandbox.check_cache_paths)
     if job.get('cache_binding_pending') and not cache_configured:

@@ -668,7 +668,8 @@ class JobTests(Fixture):
         value = {'id': job_id, 'role': 'worker', 'kind': 'verify',
                  'status': 'completed', 'passed': True, 'acknowledged': True,
                  'code_digest': 'a' * 64, 'execution': check_jobs.execution_key(self.config),
-                 'environment': 'b' * 64, 'commands': ['one'], **fields}
+                 'environment': 'b' * 64, 'environment_bounds': {'files': 1, 'bytes': 1},
+                 'commands': ['one'], **fields}
         write_job(self.project, job_id, value)
         return check_jobs.root(self.project) / job_id
 
@@ -1944,26 +1945,20 @@ class SharingTests(PurposeTests):
         for key in ('files', 'bytes'):
             invalid.extend({**job['environment_bounds'], key: value}
                            for value in (True, False, '2', 2.0, 0, -1, 1099511627777))
-        for bounds in invalid:
-            with self.subTest(bounds=bounds):
-                write_json(path, {**completed, 'environment_bounds': bounds})
-                with patch.object(Path, 'lstat', side_effect=AssertionError('Invalid bounds must not scan')):
+        completed.pop('environment_bounds')
+        for changes in [{}, *({'environment_bounds': bounds} for bounds in invalid)]:
+            with self.subTest(changes=changes):
+                write_json(path, {**completed, **changes})
+                with patch.object(check_jobs, 'lock', side_effect=AssertionError('Invalid bounds must not scan')):
                     self.assertIsNone(check_jobs.execution_environment(self.project, read_json(path)))
-                self.assertFalse(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
-        write_json(path, {**job, 'environment_bounds': None})
-        FakeSandbox.calls.clear()
-        self.assertEqual(self.run_job()['status'], 'refused')
-        self.assertFalse(FakeSandbox.calls)
-
-    def test_legacy_bound_jobs_use_current_limits_even_when_reuse_is_off(self):
-        dep, ctx, job = self.bound_dependency()
+                with self.assertRaises(Denied):
+                    check_jobs.result(ctx, job['id'])
         job.pop('environment_bounds')
-        self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
-            self.config.sandbox, check_reuse=False))
-        self.assertEqual(check_jobs.execution_environment(self.project, job), job['environment'])
-        self.project.config = dataclasses.replace(self.project.config, sandbox=dataclasses.replace(
-            self.project.config.sandbox, check_input_bytes=1))
-        self.assertIsNone(check_jobs.execution_environment(self.project, job))
+        write_json(path, job)
+        FakeSandbox.calls.clear()
+        self.assertEqual(self.run_job()['invalid_producers']['entries'],
+                         [{'job_id': job['id'], 'code': 'job_schema'}])
+        self.assertFalse(FakeSandbox.calls)
 
     def test_bound_jobs_still_reject_execution_configuration_changes(self):
         ctx, job = self.submit()
@@ -2213,32 +2208,27 @@ class CacheInputTests(Fixture):
         # exact-request, current-pending and current-lifecycle probes remain flat.
         self.assertLessEqual(measured, baseline + 128)
 
-    def test_legacy_request_sequence_reconstruction_is_bounded(self):
+    def test_missing_sequence_blocks_replay_and_sharing_even_with_sequenced_history(self):
         from mizu import acceptance
-        from mizu.fs import canonical, digest
-        self.seed()
-        context = self.context()
-        first = check_jobs.submit(context, fresh=True)
-        record = acceptance.read_job(self.project, first['id'])
-        cache_request = record['cache_request']
-        record.pop('request_sequence')
-        record.update(status='completed', passed=True, acknowledged=True)
-        acceptance.write_job(self.project, first['id'], record)
-        legacy_id = digest(canonical({'cache_request': cache_request, 'sequence': 1024}))
-        legacy = {**record, 'id': legacy_id}
-        acceptance.write_job(self.project, legacy_id, legacy)
-
-        next_job = check_jobs.submit(context, fresh=True)
-        self.assertEqual(next_job['id'], digest(canonical(
-            {'cache_request': cache_request, 'sequence': 1025})))
-        self.assertEqual(acceptance.read_job(self.project, next_job['id'])['request_sequence'], 1025)
-        current = acceptance.read_job(self.project, next_job['id'])
-        current.update(status='completed', passed=True, acknowledged=True)
-        acceptance.write_job(self.project, next_job['id'], current)
-        following = check_jobs.submit(context, fresh=True)
-        self.assertEqual(following['id'], digest(canonical(
-            {'cache_request': cache_request, 'sequence': 1026})))
-        self.assertEqual(acceptance.read_job(self.project, following['id'])['request_sequence'], 1026)
+        ctx = self.context()
+        first = check_jobs.submit(ctx)
+        self.assertEqual(self.run_job()['status'], 'completed')
+        self.seed('changed')
+        active = check_jobs.submit(ctx)
+        self.assertEqual(active['status'], 'queued')
+        records = [acceptance.read_job(self.project, job['id']) for job in (first, active)]
+        self.assertEqual([r['request_sequence'] for r in records], [0, 1])
+        for record in records:
+            with self.subTest(sequence=record['request_sequence']):
+                path = check_jobs.root(self.project) / record['id'] / 'job.json'
+                write_json(path, {k: v for k, v in record.items() if k != 'request_sequence'})
+                with self.assertRaises(acceptance.InvalidProducer):
+                    check_jobs.read(self.project, record['id'])
+                with self.assertRaises(Denied):
+                    check_jobs.submit(ctx)
+                with self.assertRaises(Denied):
+                    check_jobs.submit(self.context('reviewer'))
+                write_json(path, record)
 
     def test_absent_empty_and_changed_bytes_are_distinct_inputs(self):
         environment = check_jobs.environment(self.project)
@@ -2460,10 +2450,9 @@ class CacheInputTests(Fixture):
         self.project.config = self.config
         bounds = {'files': 1, 'bytes': 1}
         self.assertIsNotNone(check_jobs._mount_fingerprint(self.project, bounds))
-        for field in ('files', 'bytes'):
-            invalid = dict(bounds, **{field: 0})
-            with self.subTest(field=field):
-                with patch('mizu.check_jobs.lock', side_effect=AssertionError('invalid bounds must stop before scan')):
+        with patch('mizu.check_jobs.lock', side_effect=AssertionError('invalid bounds must stop before scan')):
+            for invalid in (None, dict(bounds, files=0), dict(bounds, bytes=0)):
+                with self.subTest(bounds=invalid):
                     self.assertIsNone(check_jobs._mount_fingerprint(self.project, invalid))
 
     def test_retained_environment_bounds_accept_one_and_reject_zero(self):
@@ -2502,7 +2491,8 @@ class CacheInputTests(Fixture):
             with self.assertRaises(Denied):
                 check_jobs.submit(ctx)
             write_json(path, original)
-            for changes in ({'fresh': None}, {'fresh': 1}, {'fresh': 'yes'},
+            for changes in ({'request_sequence': False}, {'request_sequence': 1},
+                            {'fresh': None}, {'fresh': 1}, {'fresh': 'yes'},
                             {'environment_bounds': None}, {'environment_bounds': {'files': 1}},
                             {'environment_bounds': {'files': True, 'bytes': 1}},
                             {'environment_bounds': {'files': 1, 'bytes': 1, 'extra': 1}},

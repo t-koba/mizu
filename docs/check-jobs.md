@@ -300,7 +300,7 @@ Release belongs to the source that owns each lifetime:
   shared keys; queue accounting selects only unfinished physical jobs; demand
   replacement selects only the submitting role's active purpose. A cache request
   persists its sequence in the job and index for indexed maximum lookup;
-  only legacy request IDs use their original bounded 0–1024 reconstruction.
+  a `cache_request` without `request_sequence` is invalid, never reconstructed.
   Unrelated terminal history is not scanned to submit or allocate an ID.
 - Terminal-result acknowledgement and removal/replacement of a wait release
   acknowledged terminal non-reusable jobs and subscriptions only when no typed
@@ -483,11 +483,13 @@ positive integers up to 1 TiB. Exceeding a bound disables sharing. A job with a
 bound dependency environment retains the exact traversal bounds in its
 `environment_bounds` record (`files` and `bytes`, each an integer in the same
 range). Execution and acceptance revalidation use these original bounds even
-if reuse is later disabled or the configured traversal limits change. Missing
-bounds on older records fall back to the current configured limits; malformed
-or out-of-range retained bounds refuse validation without scanning. These
-bounds are validation metadata, not part of job identity or the shared key;
-sharing candidates still use current sharing settings. Verification-cache
+if reuse is later disabled or the configured traversal limits change. Missing,
+malformed or out-of-range retained bounds refuse validation without scanning
+and without falling back to the current configuration. Configured-cache
+requests retain bounds even for an unbound (`null`) environment; other
+unbound jobs need none. Bounds participate in cache request identity, not
+execution identity or the shared key. Sharing candidates still use current
+sharing settings. Verification-cache
 traversal continues to use its current configured limits independently.
 Warm matching uses cached content hashes but still checks filesystem identities.
 Neither build artifacts nor command text alone can establish passed validation.
