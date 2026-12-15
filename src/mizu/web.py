@@ -395,11 +395,11 @@ class Web:
         self._body(identity, record)
         return self.receipts / identity / "payload", {"receipt_id": identity, **record["body"]}
 
-    def _decoded(self, identity: str, record: dict) -> str | None:
-        """Verify the persisted decoder output; None means a legacy receipt."""
+    def _decoded(self, identity: str, record: dict) -> str:
+        """Verify the persisted decoder output."""
         metadata = record.get("decoded")
         if metadata is None:
-            return None
+            raise Denied("Retained decoded text missing")
         if (not isinstance(metadata, dict)
                 or metadata.get("representation") != DECODED_REPRESENTATION
                 or type(metadata.get("byte_length")) is not int):
@@ -418,16 +418,14 @@ class Web:
         result = dict(record["result"])
         if "body" in record:
             raw = self._body(identity, record)
-            decoded = self._decoded(identity, record)
-            if decoded is not None:
-                result["text"] = decoded
+            if result.get("decoder"):
+                # Decoder receipts must carry persisted decoded text (the
+                # current writer always writes it when a decoder is present).
+                # Never re-decode raw bytes with the recorded declaration.
+                result["text"] = self._decoded(identity, record)
             else:
                 media = result.get("content_type", "")
-                decoder = result.get("decoder")
-                # Legacy receipts without a decoded artifact use the recorded
-                # declaration, never the decoder currently configured.
-                settings = {**self.settings, "decoders": {media: decoder} if decoder else {}}
-                result["text"] = decode_fetch(raw, media, settings, decoder=self.decoder)
+                result["text"] = decode_fetch(raw, media, self.settings, decoder=self.decoder)
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}

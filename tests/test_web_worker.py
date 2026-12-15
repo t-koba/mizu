@@ -541,7 +541,7 @@ class FetchDecoderTests(Fixture):
                 self.web.replay(first["receipt_id"], "fetch")
         self.assertEqual(log.read_text(), "call\n")
 
-    def test_legacy_decoder_receipt_falls_back_to_recorded_declaration(self):
+    def test_legacy_decoder_receipt_without_decoded_text_is_denied(self):
         log = self.root / "decoder-calls"
         self.declare(self.labelled_decoder(log))
         first = self.fetch()
@@ -552,12 +552,13 @@ class FetchDecoderTests(Fixture):
         (source / "decoded").unlink()
         legacy = source.rename(self.web.receipts / legacy_id)
         write_json(legacy / "receipt.json", record)
-        self.declare(UPPER)  # Current settings differ from the recorded declaration.
-        self.assertEqual(self.context_for_web._op_fetch({"receipt_id": legacy_id})["text"], first["text"])
+        self.declare(UPPER)  # Current settings differ; replay must deny, not re-decode.
+        with patch("mizu.web.decode_fetch", side_effect=AssertionError("decoder rerun on replay")):
+            with self.assertRaisesRegex(Denied, "Retained decoded text missing"):
+                self.context_for_web._op_fetch({"receipt_id": legacy_id})
         launches = [args for _, args in self.oci_calls() if args[0] == "run"]
-        self.assertEqual(len(launches), 2)
-        self.assertTrue(all("--network=none" in launch for launch in launches))
-        self.assertEqual(log.read_text(), "call\ncall\n")
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(log.read_text(), "call\n")
 
     def invalid_decoder(self):
         """A real decoder whose stdout is exactly 32 invalid UTF-8 bytes."""
