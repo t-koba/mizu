@@ -2928,16 +2928,24 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
                 self.observe(**changes).assert_called_once()
                 self.assert_readiness(items, False)
 
-    def test_unlink_failure_revokes_absence_without_interrupting_poll(self):
-        items = self.block_both()
-        witness = ci_waits._absence_path(self.store, items[0]["id"])
+    def _deny_witness_unlink(self, *, witness=None, directory=None, record=None):
         unlink = Path.unlink
 
         def deny_witness_unlink(path, *args, **kwargs):
-            if path == witness:
+            if witness is not None and path == witness:
+                raise PermissionError(errno.EACCES, "advisory witness unlink denied")
+            if directory is not None and path.parent == directory:
+                if record is not None:
+                    record.append(path)
                 raise PermissionError(errno.EACCES, "advisory witness unlink denied")
             return unlink(path, *args, **kwargs)
 
+        return deny_witness_unlink
+
+    def test_unlink_failure_revokes_absence_without_interrupting_poll(self):
+        items = self.block_both()
+        witness = ci_waits._absence_path(self.store, items[0]["id"])
+        deny_witness_unlink = self._deny_witness_unlink(witness=witness)
         with patch("mizu.ci_waits.time", return_value=100):
             for state in ("queued", "success"):
                 with self.subTest(state=state):
@@ -2959,14 +2967,9 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         items = self.block_both()
         directory = ci_waits._absence_dir(self.store)
         generation_path = ci_waits._absence_generation_path(self.store)
-        unlink, write = Path.unlink, ci_waits.write_json
+        write = ci_waits.write_json
         unlinks, writes = [], []
-
-        def deny_witness_unlink(path, *args, **kwargs):
-            if path.parent == directory:
-                unlinks.append(path)
-                raise PermissionError(errno.EACCES, "advisory witness unlink denied")
-            return unlink(path, *args, **kwargs)
+        deny_witness_unlink = self._deny_witness_unlink(directory=directory, record=unlinks)
 
         def deny_witness_write(path, *args, **kwargs):
             if path.parent == directory:
@@ -3001,12 +3004,8 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         directory = ci_waits._absence_dir(self.store)
         generation_path = ci_waits._absence_generation_path(self.store)
         requests = ci_requests.CiRequests(self.store.root)
-        unlink, write = Path.unlink, ci_waits.write_json
-
-        def deny_witness_unlink(path, *args, **kwargs):
-            if path.parent == directory:
-                raise PermissionError(errno.EACCES, "advisory witness unlink denied")
-            return unlink(path, *args, **kwargs)
+        write = ci_waits.write_json
+        deny_witness_unlink = self._deny_witness_unlink(directory=directory)
 
         def deny_absence_write(path, *args, **kwargs):
             if path.parent == directory or path == generation_path:
@@ -3198,14 +3197,6 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 class CiRequestStateSurfaceTests(CiWaitFixture):
     """Receipt-pinned kind=ci request state on all three surfaces."""
 
-    def _dispatch_marker(self, publication_id, sha, workflows=("unit",), attempt=1):
-        from mizu.ci_requests import CiRequests, request_id
-        identity = request_id(publication_id, sha, list(workflows), attempt)
-        marker = {**ci_binding(identity, publication_id), "sha": sha,
-                  "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
-                  "attempt": attempt, "covered": []}
-        CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, marker)
-        return identity
 
     def _without_state(self, record):
         return {k: v for k, v in record.items() if k != "ci_request_state"}
@@ -3236,7 +3227,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertNotIn("ci_request_state", direct)
 
     def test_transition_matching_unresolved_reports_bounded_identity(self):
-        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         seed = self.store.create(actor="worker", idempotency_key="t-unres", title="T")["record"]["work_item"]
         item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"],
@@ -3246,7 +3237,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertNotIn("ci_request_state", stored)
 
     def test_transition_invalid_reports_unknown_never_not_requested(self):
-        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
         bad = json.loads(path.read_text())
         bad["sha"] = "c" * 40
@@ -3284,7 +3275,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(self.store.get(seed2["id"]), direct)
 
     def test_opening_decorates_only_holder_matching_preserving_pagination(self):
-        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         mine = self.block(key="mine")
         foreign = self.block(key="foreign", actor="editor", wait={**self.wait, "checks": ["private"]})
         page = self.store.page_open(limit=25)
@@ -3322,7 +3313,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         from mizu.ci_requests import request_id
         identity = request_id(self.publication.id, SHA, ["unit"])
         # No marker yet for ["unit"]? block used ["unit","lint"]; create one for exact test.
-        self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
         bad = json.loads(path.read_text())
         bad["sha"] = "c" * 40
@@ -3340,7 +3331,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(diagnostics["ci_request_state"],
                          {"state": "not_requested", "request_ids": [], "truncated": False})
         self.assertEqual([row["work_item"] for row in diagnostics["items"]], [item["id"]])
-        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         diagnostics2 = ci_waits.status_diagnostics(self.store, "worker", self.receipt, data,
                                                    policy=self.config.ci_requests)
         self.assertEqual(diagnostics2["ci_request_state"],
@@ -3354,7 +3345,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_status_invalid_reports_unknown_read_only(self):
         item = self.block()
-        identity = self._dispatch_marker(self.publication.id, SHA, ("unit",))
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
         bad = json.loads(path.read_text())
         bad["sha"] = "c" * 40
@@ -3383,12 +3374,14 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         _write(path, intent)
         return batch
 
-    def _marker_for(self, publication_id, sha, workflows=("unit",), attempt=1):
-        from mizu.ci_requests import request_id
+    def _marker_for(self, publication_id, sha, workflows=("unit",), attempt=1, persist=False):
+        from mizu.ci_requests import CiRequests, request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
         marker = {**ci_binding(identity, publication_id), "sha": sha,
                   "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
                   "attempt": attempt, "covered": []}
+        if persist:
+            CiRequests(self.project.root, self.config.ci_requests).mark_dispatch(identity, marker)
         return identity, marker
 
     def test_reservation_pending_never_not_requested_on_all_surfaces(self):
@@ -3514,7 +3507,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         blocked = self.store.transition(seed["id"], expected_rev=1, status="blocked", actor="worker", wait=self.wait)
         # Create many matching requests so the full state is large (eight ids).
         for attempt in range(1, 10):
-            self._dispatch_marker(self.publication.id, SHA, ("unit",), attempt=attempt)
+            self._marker_for(self.publication.id, SHA, ("unit",), attempt=attempt, persist=True)
         page = self.store.page_open(limit=25)
         decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
         by_id = {row["id"]: row for row in decorated["items"]}
