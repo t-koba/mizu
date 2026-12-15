@@ -2155,15 +2155,9 @@ def _steer_changes(project, role, cursor):
     """Read one bounded page of this role's creation-ordered completions."""
     with project.ledger.read('check_jobs', locked=False) as db:
         generation = _domain_generation(db, 'check_jobs')
-        # A changed generation means the seq numbers were rebuilt. Re-enroll
-        # from the start and let `already` filter what this unit presented
-        # before, rather than trusting a floor from the discarded index. A
-        # legacy floor-only cursor has no token to prove its origin, so a
-        # non-zero position is re-enrolled too. A position taken from a private
-        # repair carries that copy's token and never matches this one.
-        stale = (bool(cursor.generation) and cursor.generation != generation) or (
-            not cursor.generation and bool(cursor.floor or cursor.ceiling or cursor.page_after))
-        if stale:
+        # Only positions from this index generation are comparable. On a
+        # rebuild or private repair, re-enroll and let `already` deduplicate.
+        if cursor.generation != generation:
             cursor.floor = 0
             cursor.ceiling = 0
             cursor.page_after = None

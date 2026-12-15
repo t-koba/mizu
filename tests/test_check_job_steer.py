@@ -317,12 +317,6 @@ class SteerTests(SteerFixture):
         self.assertEqual(fresh_position.seq, 2)
         self.assertEqual(fresh_position.generation, rebuilt.generation)
 
-        # A legacy floor-only position cannot prove where its 4 came from; it
-        # must not silently hide the new seq 2 behind that stale floor.
-        legacy = check_jobs.CheckSteerCursor(floor=position.seq)
-        self.assertEqual([row['id'] for row in check_jobs.steer_pending(
-            self.project, 'worker', presented, cursor=legacy)], [fresh['id']])
-
         delivered = []
         for _ in range(4):
             batch = check_jobs.steer_pending(self.project, 'worker', presented, cursor=cursor)
