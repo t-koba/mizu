@@ -222,8 +222,7 @@ def _candidates(store, policy, entries, incoming):
         except UNCERTAIN:
             candidates.append(candidate)
             continue
-        if any(entry[field] != metadata[field]
-               for field in ("order", "branch", "code_digest", "published_sha")):
+        if any(entry[field] != value for field, value in metadata.items()):
             candidates.append(candidate)
             continue
         candidate.update(valid=True, record=record, raw=raw, sha=sha)
@@ -436,8 +435,8 @@ def _retire(store, policy, index, entries, keys, candidates, pinned, observed_st
                 record = module._external_record(record, candidate["id"])
         except UNCERTAIN:
             return None
-        if any(candidate["entry"][field] != module._index_metadata(record)[field]
-               for field in ("order", "branch", "code_digest", "published_sha")):
+        if any(candidate["entry"][field] != expected
+               for field, expected in module._index_metadata(record).items()):
             return None
     ci = _ci_store(Path(store.root).parent.parent, policy)
     unlinked = set()

@@ -25,6 +25,9 @@ def _lineage(project, page):
     budget = snapshots.history_index
     for distance, receipt in sorted(by_distance.items()):
         if off_page and distance > depth + 1:
+            # An unbound receipt could occupy any skipped position.
+            if None in off_page:
+                raise ValueError("Ambiguous publication ancestry")
             # A receipt outside the page may be closer in source order. Only
             # inspect skipped parents, sharing one walk budget across gaps.
             budget -= distance - depth
@@ -33,7 +36,7 @@ def _lineage(project, page):
             current = snapshots.binding(previous["snapshot_id"])
             for _ in range(distance - depth - 1):
                 current = snapshots.binding(current["parent"])
-                if current["code_digest"] in off_page:
+                if current["id"] in off_page:
                     raise ValueError("Possible closer publication outside page")
             if current["parent"] != receipt["snapshot_id"]:
                 raise ValueError("Publication ancestry mismatch")

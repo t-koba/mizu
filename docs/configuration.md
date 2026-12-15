@@ -2630,14 +2630,17 @@ level repeats any branch or inventory incompleteness; per-branch `gap: null`
 means no proven answer for that branch, including missing seek evidence,
 ambiguous ancestry or an incomplete history page (up to 100 receipts) without
 a proved source path to a run.
-On a partial page, skipping unpublished snapshots requires a complete indexed
-inventory of branch code digests and at most `limits.history_index` parent
-edges across skipped intervals. If a skipped snapshot shares a digest with
-any off-page receipt on that branch, the gap remains unknown. One shared
-bounded index read supplies branch inventory and off-page digests; only
-visited receipts are validated. An unusable current index reports incomplete
-inventory without a fallback scan; obsolete indexes remain errors. The
-local, untrusted projection never polls, writes or dispatches.
+Openings read `branch-heads.json` and revalidate visited receipts against
+indexed metadata. Exact head runs need no history read or ancestry proof.
+If any branch needs history, one shared key-index read supplies all pages
+and exact off-page snapshot IDs, including entries beyond the page limit.
+Skipping unpublished snapshots requires at most `limits.history_index` parent
+edges across skipped intervals. A skipped snapshot matching an off-page ID,
+or an unbound off-page receipt that could occupy a skipped position, leaves
+the gap unknown. Reverting to identical files alone is not a match.
+Stale, corrupt or incomplete evidence fails closed without a fallback scan;
+missing or obsolete inventories require [offline preparation](operations.md#publication-key-index).
+The local, untrusted projection never polls, writes or dispatches.
 
 CI observation retention is configured independently of polling and presentation.
 Each failure/success mapping retains at most 2048 rows, a fixed local safety
@@ -2900,7 +2903,7 @@ recorded evidence, not permission to publish or the status of a dispatch:
 Keyed receipt resolution for exact-snapshot waits reads a writer-owned index
 in `evidence/publication-keys`, not a receipt-directory scan. The index records
 a content digest for every receipt, a stamp of the publications directory and
-an `incomplete` flag. Only schema 3 is accepted. With no index, a bounded
+an `incomplete` flag. Only schema 4 is accepted. With no index, a bounded
 name probe must establish that no receipts exist; otherwise see
 [offline preparation](operations.md#publication-key-index). A stamp or content
 mismatch, a corrupt index or an incomplete rebuild raises `Denied`, never
@@ -2913,7 +2916,7 @@ enumerates receipt names when the index exists.
 Every receipt write compares the index with the directory as observed before
 the writer's own file was written (for an identical replay, before the replay
 read). A changed stamp, an extra or missing receipt-like name, or an unusable
-or incomplete schema-3 index forces a bounded rebuild from directory names; only an
+or incomplete schema-4 index forces a bounded rebuild from directory names; only an
 unchanged view is appended to, and the written stamp is observed after the
 write. Neither check can be satisfied by refreshing the old index stamp, so an
 out-of-band name change can never be hidden. A rebuild keeps the valid receipts
@@ -3047,7 +3050,7 @@ instead of deleting them. There is no age or count lifetime rule. These settings
 do not change CI-request evidence budgets, dispatch or provider reads.
 
 A requested page is capped by both budgets and reads the writer-owned key index in
-`evidence/publication-keys` as a complete receipt inventory. Its schema-3
+`evidence/publication-keys` as a complete receipt inventory. Its schema-4
 entries carry each validated receipt's ordering instant and exact filter
 fields, so one bounded fixed-path read supplies the order, filters and match
 count while only that page's receipts are revalidated from bytes and checked

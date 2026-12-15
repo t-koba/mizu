@@ -28,7 +28,7 @@ snapshot; unbound external callers use schemas 3 and 4.
 
 The writer-owned key index (``publication-keys/receipt-key-index.json``) also
 serves as the complete receipt inventory of a non-strict listing. Only the
-current schema-3 index is read: its entries carry the ordering instant and
+current schema-4 index is read: its entries carry the ordering instant and
 exact filter fields of a validated receipt, so one bounded fixed-path read
 can order, filter and count a page while only that page's receipts are
 revalidated from bytes and cross-checked against their metadata. A requested
@@ -168,7 +168,8 @@ MALFORMED_RECEIPT_NAME = re.compile(r"(?:external|receipt)\.json")
 KEY_INDEX_DIR = "publication-keys"
 KEY_INDEX_FILE = "receipt-key-index.json"
 KEY_INDEX_LOCK = "receipt-key-index.lock"
-KEY_INDEX_SCHEMA = 3
+KEY_INDEX_SCHEMA = 4
+BRANCH_HEADS_FILE = "branch-heads.json"
 KEY_INDEX_BYTES = 1 << 20
 
 
@@ -206,6 +207,26 @@ def _directory_stamp(path):
     except FileNotFoundError:
         return None
     return [info.st_mtime_ns, info.st_size]
+
+
+def _index_stat(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise Denied("Unsafe publication key index")
+    return [info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size]
+
+
+def _entry_order(entry):
+    return entry["order"], entry["publication_id"]
+
+
+def _branch_heads(entries):
+    heads = {}
+    for entry in entries:
+        branch = entry["branch"]
+        if branch not in heads or _entry_order(entry) > _entry_order(heads[branch]):
+            heads[branch] = entry
+    return heads
 
 
 def _receipt_file_name(publication_id, kind):
@@ -321,11 +342,12 @@ def _index_metadata(record: dict) -> dict:
     """Listing metadata of one validated receipt, stored in the writer index.
 
     Unstamped product receipts share order zero; the publication ID
-    carried beside each index entry breaks equal instants. Only the exact
+    carried beside each index entry breaks equal instants. Exact snapshot bindings and
     filter fields are stored: no caller-visible row is built from this
     metadata, which is cross-checked with the validated bytes before use.
     """
     return {"order": _receipt_order(record)[0],
+            "snapshot_id": record.get("snapshot_id"),
             "branch": record["branch"],
             "code_digest": record["code_digest"],
             "published_sha": record["published_sha"]}
@@ -840,10 +862,9 @@ class Publication:
         store.id = publication_id
         return store
 
-    @classmethod
-    def _read_key_index(cls, store, policy):
-        """Read one bounded inventory. Only a receipt-free store may lack it."""
-        _, path, _ = _key_index_paths(store)
+    @staticmethod
+    def _read_inventory(path, store, policy):
+        """Both inventory files share a schema generation and read bound."""
         try:
             path.lstat()
         except FileNotFoundError:
@@ -871,26 +892,27 @@ class Publication:
                 or value["schema"] != KEY_INDEX_SCHEMA):
             raise ObsoletePublicationKeyIndex(
                 f"Unsupported publication key index schema: {path.name}")
+        return value
+
+    @classmethod
+    def _read_key_index(cls, store, policy):
+        _, path, _ = _key_index_paths(store)
+        value = cls._read_inventory(path, store, policy)
+        if value is None:
+            return None
         try:
             return cls._validate_key_index(value)
         except Denied as exc:
             raise _InvalidCurrentIndex(str(exc)) from exc
 
     @staticmethod
-    def _validate_key_index(value):
-        if (set(value) != {"schema", "stamp", "entries", "keys", "incomplete"}
-                or type(value["incomplete"]) is not bool):
-            raise Denied("Invalid publication key index")
-        entries, keys, stamp = value["entries"], value["keys"], value["stamp"]
-        if not isinstance(entries, list) or not isinstance(keys, list):
-            raise Denied("Invalid publication key index")
-        if stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
-                                  or any(type(part) is not int for part in stamp)):
+    def _validate_entries(entries):
+        if not isinstance(entries, list):
             raise Denied("Invalid publication key index")
         from .vcs import check_branch
         fields = {"publication_id", "kind", "sha256", "order", "branch",
-                  "code_digest", "published_sha"}
-        entry_ids = set()
+                  "code_digest", "published_sha", "snapshot_id"}
+        entry_ids = {}
         for entry in entries:
             if (not isinstance(entry, dict)
                     or set(entry) != fields
@@ -901,7 +923,7 @@ class Publication:
                     or not isinstance(entry["sha256"], str)
                     or not DIGEST.fullmatch(entry["sha256"])):
                 raise Denied("Invalid publication key index")
-            entry_ids.add(entry["publication_id"])
+            entry_ids[entry["publication_id"]] = (entry["branch"], entry["code_digest"])
             order = entry["order"]
             # A cursor must be able to name every stored order exactly.
             if (type(order) is not int or order < 0 or order >= 10 ** 18
@@ -910,8 +932,24 @@ class Publication:
                     or not isinstance(entry["published_sha"], str)
                     or not SHA.fullmatch(entry["published_sha"])):
                 raise Denied("Invalid publication key index")
+            if entry["snapshot_id"] is not None:
+                _check_snapshot_id(entry["snapshot_id"])
             check_branch(entry["branch"])
-        indexed_ids = set()
+        return entry_ids
+
+    @classmethod
+    def _validate_key_index(cls, value):
+        from .vcs import check_branch
+        if (set(value) != {"schema", "stamp", "entries", "keys", "incomplete"}
+                or type(value["incomplete"]) is not bool):
+            raise Denied("Invalid publication key index")
+        entries, keys, stamp = value["entries"], value["keys"], value["stamp"]
+        if not isinstance(keys, list):
+            raise Denied("Invalid publication key index")
+        if stamp is not None and (not isinstance(stamp, list) or len(stamp) != 2
+                                  or any(type(part) is not int for part in stamp)):
+            raise Denied("Invalid publication key index")
+        entry_ids = cls._validate_entries(entries)
         for key in keys:
             if not isinstance(key, dict):
                 raise Denied("Invalid publication key index")
@@ -924,11 +962,9 @@ class Publication:
             check_branch(key["branch"])
             for publication_id in ids:
                 if (not isinstance(publication_id, str)
-                        or not DIGEST.fullmatch(publication_id)
-                        or publication_id in indexed_ids):
+                        or entry_ids.pop(publication_id, None) != (key["branch"], key["code_digest"])):
                     raise Denied("Invalid publication key index")
-                indexed_ids.add(publication_id)
-        if indexed_ids != entry_ids:
+        if entry_ids:
             raise Denied("Invalid publication key index")
         return value
 
@@ -1061,6 +1097,11 @@ class Publication:
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
         write_json(index_path, value)
+        # A subset of entries without the (larger) key groups fits the same bound.
+        heads = {"schema": KEY_INDEX_SCHEMA, "stamp": value["stamp"],
+                 "index_stat": _index_stat(index_path), "incomplete": value["incomplete"],
+                 "entries": list(_branch_heads(value["entries"]).values())}
+        write_json(directory / BRANCH_HEADS_FILE, {**heads, "checksum": digest(canonical(heads))})
         sync_dir(directory)
 
     @classmethod
@@ -1201,7 +1242,7 @@ class Publication:
         therefore returns a shorter real page with a continuation cursor
         rather than dropping the index. The index is one
         bounded fixed-path read, and its fresh, complete, structurally checked
-        schema-3 metadata supplies the inventory, order, filters and count.
+        schema-4 metadata supplies the inventory, order, filters and count.
         Every page row is revalidated from its no-follow bounded receipt bytes
         and checked against that metadata; any disagreement, unreadable
         receipt or unusable current index falls back to the bounded scan,
@@ -1217,7 +1258,7 @@ class Publication:
                     or (published_sha is not None
                         and entry["published_sha"] != published_sha)):
                 continue
-            matches.append(((entry["order"], entry["publication_id"]), entry))
+            matches.append((_entry_order(entry), entry))
         total = len(matches)
         matches.sort(key=lambda item: item[0], reverse=True)
         if cursor_key is not None:
@@ -1243,27 +1284,38 @@ class Publication:
 
     @classmethod
     def branch_pages(cls, project_root, policy):
-        """One inventory, lazy first pages and possible off-page digests.
-
-        Reserve one validation per head before spending the remaining shared
-        budget on history. Each page yields its head, then (older receipts,
-        off-page digests). Consume pages sequentially in branch order.
-        """
+        """Reserve one validation per branch before sharing the history budget."""
         store = cls._receipt_store(project_root)
-        index = cls._read_key_index(store, policy)
-        if index is None:
+        directory, path, _ = _key_index_paths(store)
+        view = cls._read_inventory(directory / BRANCH_HEADS_FILE, store, policy)
+        if view is None:
             return {}, False
-        if index["incomplete"] or index["stamp"] != _directory_stamp(store.root):
-            raise Denied("Incomplete or changed publication inventory")
-        keys = {pub: (key["branch"], key["code_digest"]) for key in index["keys"]
-                for pub in key["publication_ids"]}
-        groups = {}
-        for entry in index["entries"]:
-            if keys.get(entry["publication_id"]) != (entry["branch"], entry["code_digest"]):
-                raise Denied("Inconsistent publication inventory")
-            groups.setdefault(entry["branch"], []).append(entry)
+        checksum = view.pop("checksum", None)
+        if (set(view) != {"schema", "stamp", "index_stat", "entries", "incomplete"}
+                or checksum != digest(canonical(view)) or view["incomplete"] is not False
+                or view["stamp"] != _directory_stamp(store.root)
+                or view["index_stat"] != _index_stat(path)):
+            raise Denied("Incomplete or changed publication heads")
+        cls._validate_entries(view["entries"])
+        heads = {entry["branch"]: entry for entry in view["entries"]}
+        if len(heads) != len(view["entries"]):
+            raise Denied("Duplicate publication branch head")
+
+        def history():
+            index = cls._read_key_index(store, policy)
+            if (index is None or index["incomplete"] or index["stamp"] != view["stamp"]
+                    or index["stamp"] != _directory_stamp(store.root)
+                    or view["index_stat"] != _index_stat(path)
+                    or heads != _branch_heads(index["entries"])):
+                raise Denied("Incomplete or changed publication inventory")
+            groups = {}
+            for entry in index["entries"]:
+                groups.setdefault(entry["branch"], []).append(entry)
+            return groups
+
+        groups = None
         limit = min(policy.name_processing_limit, policy.record_limit)
-        branches = sorted(groups)[:limit]
+        branches = sorted(heads)[:limit]
         remaining = limit - len(branches)
 
         def older(entries):
@@ -1272,14 +1324,21 @@ class Publication:
                 remaining -= 1
                 yield cls._indexed_summary(project_root, entry)
 
-        def page(entries):
-            entries.sort(key=lambda e: (e["order"], e["publication_id"]), reverse=True)
-            yield cls._indexed_summary(project_root, entries[0])
+        def page(branch):
+            nonlocal groups
+            yield cls._indexed_summary(project_root, heads[branch])
+            if groups is None:
+                groups = {}  # A failed read must not trigger retries for later branches.
+                groups = history()
+            if not groups:
+                raise Denied("Unavailable publication history")
+            entries = groups[branch]
+            entries.sort(key=_entry_order, reverse=True)
             size = min(len(entries), LIST_PAGE_LIMIT, remaining + 1)
             yield (older(entries[1:size]),
-                   {e["code_digest"] for e in entries[size:]})
+                   {e["snapshot_id"] for e in entries[size:]})
 
-        return {branch: page(groups[branch]) for branch in branches}, len(groups) > limit
+        return {branch: page(branch) for branch in branches}, len(heads) > limit
 
     @classmethod
     def list_receipts(cls, project_root: Path, *, code_digest: str | None = None,
@@ -1443,7 +1502,7 @@ class Publication:
 class ReceiptKeyObservation:
     """One bounded, call-local answer set for writer-indexed receipt keys.
 
-    The first answer reads the current schema-3 index once, pins its
+    The first answer reads the current schema-4 index once, pins its
     directory stamp and checks the SHA-256 of every indexed receipt against
     one bounded no-follow read of its bytes. Later answers resolve distinct
     (branch, code_digest) keys from those same bytes with the ordinary

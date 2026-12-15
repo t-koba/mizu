@@ -423,7 +423,7 @@ class ExternalPublicationTests(Fixture):
         incomplete = dict(value, incomplete=True)
         value["entries"][-1]["published_sha"] = "%040x" % 9
         mismatched = value
-        variants = (canonical({"schema": 3}), canonical(stale), canonical(incomplete),
+        variants = (canonical({"schema": 4}), canonical(stale), canonical(incomplete),
                     canonical(mismatched))
         for bad in variants:
             with self.subTest(index=bad[:40]):
@@ -1484,6 +1484,7 @@ class ReceiptWriteCapacityTests(Fixture):
             {"publication_id": receipt["publication_id"], "kind": "external",
              "sha256": digest(raw),
              "order": publication._receipt_order(receipt)[0],
+             "snapshot_id": None,
              "branch": receipt["branch"], "code_digest": receipt["code_digest"],
              "published_sha": receipt["published_sha"]}])
         self.assertEqual(value["keys"], [

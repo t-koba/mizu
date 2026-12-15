@@ -9,7 +9,7 @@ from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import safe_read, write_json
-from mizu.publication import Publication
+from mizu.publication import ObsoletePublicationKeyIndex, Publication
 from mizu.publish_gap import publish_gap_fact
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
@@ -178,13 +178,19 @@ class PublishGapTests(Fixture):
     def test_one_inventory_and_shared_validation_budget(self):
         self.publish("a", 1)
         self.dispatch(self.publish("b", 2))
-        self.publish("c", 3, "other")
+        other = self.publish("c", 3, "other")
         context = self.opening()
-        with patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index, \
-                patch.object(Publication, "read_receipt", wraps=Publication.read_receipt) as reads:
+        with patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index:
             fact = publish_gap_fact(context)
         index.assert_called_once()
-        self.assertEqual(reads.call_count, 2)  # No history for an exact head run.
+        self.assertEqual(by_branch(fact, "other")["gap"], 1)
+        self.dispatch(other)
+        context = self.opening()
+        with patch.object(Publication, "read_receipt", wraps=Publication.read_receipt) as reads, \
+                patch.object(Publication, "_read_key_index") as index:
+            fact = publish_gap_fact(context)
+        index.assert_not_called()
+        self.assertEqual(reads.call_count, 2)
         self.assertFalse(fact["may_be_incomplete"])
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=1))
@@ -192,3 +198,49 @@ class PublishGapTests(Fixture):
         self.assertEqual([row["branch"] for row in fact["branches"]], ["main"])
         self.assertFalse(fact["branches"][0]["may_be_incomplete"])
         self.assertTrue(fact["may_be_incomplete"])
+
+    def test_revert_same_files_reports_gap_like_complete(self):
+        # Published A -> checked B -> unpublished A' (same files, distinct
+        # snapshot) -> published C. Exact snapshot IDs must not confuse A'
+        # with the off-page receipt A.
+        self.publish("a", 1)
+        ancestor = self.publish("b", 2)
+        self.dispatch(ancestor)
+        self.publish("a", None)  # Unpublished revert of A.
+        head = self.publish("c", 3)
+        full = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertEqual(full["gap"], 1)
+        self.assertEqual(full["ancestor"]["publication_id"], ancestor["publication_id"])
+        self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
+            self.config.publication_evidence, record_limit=2))
+        context = self.opening()
+        page = by_branch(publish_gap_fact(context), "main")
+        self.assertEqual(page["gap"], 1)
+        self.assertEqual(page["ancestor"]["publication_id"], ancestor["publication_id"])
+        self.assertEqual([row["publication_id"] for row in page["pending"]],
+                         [head["publication_id"]])
+
+    def test_unbound_off_page_receipt_could_be_closer(self):
+        self.dispatch(self.publish("a", 2))
+        self.publish("b", 1, bound=False)
+        self.publish("c", 3)
+        with patch("mizu.publication.LIST_PAGE_LIMIT", 2):
+            row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertIsNone(row["gap"])
+        self.assertTrue(row["may_be_incomplete"])
+
+    def test_corrupt_or_missing_branch_heads_fail_closed(self):
+        self.publish("a", 1)
+        ancestor = self.publish("b", 2)
+        self.dispatch(ancestor)
+        path = self.project.root / "evidence/publication-keys/branch-heads.json"
+        view = json.loads(path.read_bytes())
+        self.assertEqual(len(view["entries"]), 1)
+        view["entries"].clear()
+        write_json(path, view)
+        fact = publish_gap_fact(self.opening())
+        self.assertTrue(fact["may_be_incomplete"])
+        self.assertEqual(fact["branches"], [])
+        path.unlink()
+        with self.assertRaises(ObsoletePublicationKeyIndex):
+            publish_gap_fact(self.opening())

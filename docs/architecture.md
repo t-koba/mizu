@@ -951,7 +951,7 @@ to continue after the last row and a `scan_stopped` flag so a caller can tell an
 absent receipt from one the scan never reached. An unreadable,
 oversized or invalid record is skipped, never returned unvalidated, and it
 never denies the valid records beside it. A narrow page reads the writer-owned
-key index as a complete inventory instead: its schema-3 entries carry the
+key index as a complete inventory instead: its schema-4 entries carry the
 ordering instant and exact filter fields of validated receipts, one bounded
 fixed-path read supplies the page order, filters and match count, and only that
 page's receipts are revalidated from bytes and checked against the metadata,

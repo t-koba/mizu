@@ -1434,22 +1434,28 @@ and stale, incomplete or mismatched current inventories use the bounded scan;
 
 #### Publication key index
 
-`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 3`.
-Both schemas 2 and 3 have `schema`, `stamp` (publication directory mtime in
-nanoseconds and size, or null for an absent directory), `entries`, `keys`
-(`branch`, `code_digest`, `publication_ids`) and boolean `incomplete`.
-Schema 2 entries had only `publication_id`, `kind` and
-`sha256` of receipt bytes. Schema 3 adds `order` (UTC microseconds since year
-1, zero for unstamped receipts), `branch`, `code_digest` and `published_sha`.
-Receipt schemas are independent.
+`evidence/publication-keys/receipt-key-index.json` requires integer `schema: 4`,
+`stamp` (publication directory mtime in nanoseconds and size, or null for an
+absent directory), `entries`, `keys` (`branch`, `code_digest`, `publication_ids`)
+and boolean `incomplete`. Each entry requires `publication_id`, `kind`, `sha256`
+of receipt bytes, `order` (UTC microseconds since year 1, zero for unstamped
+receipts), `branch`, `code_digest`, `published_sha` and `snapshot_id` (null for
+unbound receipts). Receipt schemas are independent.
 
-For an unsupported index or receipts without an index, stop all writers and
-back up the evidence. Before restart, externally prepare and atomically install
-a complete schema-3 inventory from validated immutable receipts. Verify its
-hashes, metadata, key membership and directory stamp against the final tree;
-keep pending creation and CI proofs intact. Mizu neither converts old indexes
-nor accepts an indexless receipt tree. It installs an empty current index before
-the first receipt so interrupted writes can recover from a stale stamp.
+The same writer replaces `branch-heads.json` under the index lock after each
+index replacement. It has the same schema number, stamp and incomplete flag,
+only the greatest `(order, publication_id)` entry per branch in `entries`, and
+instead of `keys` has `index_stat` (index inode, ctime and mtime in nanoseconds,
+size) and `checksum` (SHA-256 of canonical JSON without `checksum`). The checksum
+detects corruption, not forgery. Both reads are bounded to 1 MiB. An interruption
+between replacements leaves mismatched generations unusable for gap openings.
+
+For missing or unsupported inventory files on a receipt tree, stop all writers
+and back up the evidence. Before restart, externally prepare and atomically install
+the complete schema-4 index from validated immutable receipts, then derive the
+heads from the installed index. Verify hashes, metadata, key membership and stamps
+against the final tree; keep pending creation and CI proofs intact. Mizu does not
+convert old formats. It installs empty inventories before the first receipt.
 
 Receipt writes enforce `[publication_evidence]` bounds on their writer-owned
 index. Every write keeps the incoming and newest per-branch receipts, retained
