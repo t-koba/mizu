@@ -123,10 +123,10 @@ class ReceiptKeyLookupTests(Fixture):
     def test_interrupted_first_append_has_a_current_inventory_and_pending_proof(self):
         write = Publication._write_key_index
 
-        def interrupt(store, index):
+        def interrupt(store, index, changed_branches=None):
             if index["entries"]:
                 raise OSError("index commit interrupted")
-            write(store, index)
+            write(store, index, changed_branches)
 
         with patch.object(Publication, "_write_key_index", side_effect=interrupt):
             with self.assertRaisesRegex(OSError, "interrupted"):

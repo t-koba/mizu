@@ -1137,6 +1137,9 @@ class Publication:
     def _prepare_key_index(cls, store, record, kind, policy, before_stamp, raw):
         """Compute the prospective index while the caller holds its lock.
 
+        Returns ``(value, changed_branches)`` where ``changed_branches`` is
+        the incoming branch plus any branch that lost a collected receipt.
+
         ``raw`` is the exact receipt bytes: ``canonical(record)`` for a new
         write, or the bounded read of an existing receipt for a replay, so a
         new receipt never has to be read back from disk. A capacity refusal
@@ -1157,7 +1160,7 @@ class Publication:
             if index is None:
                 index = {"schema": KEY_INDEX_SCHEMA, "entries": [], "keys": [],
                          "incomplete": False}
-                cls._write_key_index(store, index)
+                cls._write_key_index(store, index, None)
             elif (index["incomplete"] or index["stamp"] != before_stamp
                   or _receipt_names_differ(store, policy, index)):
                 previous = index
@@ -1198,19 +1201,41 @@ class Publication:
         if collected is not None:
             entries, keys = without_receipts(entries, keys, collected)
             value = {**value, "entries": entries, "keys": keys}
+        # Writer I/O stays proportional to what changed: the incoming branch
+        # plus any branch that lost a collected receipt. ``collected`` names
+        # removed publication IDs; their branches come from the prospective
+        # entries before removal (the rebuilt index view plus the new entry).
+        if collected:
+            collected_branches = set()
+            prospective = list(index["entries"])
+            prospective.append(entry)
+            for item in prospective:
+                if item["publication_id"] in collected:
+                    collected_branches.add(item["branch"])
+            changed_branches = {record["branch"]} | collected_branches
+        else:
+            changed_branches = {record["branch"]}
         if len(canonical({**value, "stamp": [sys.maxsize, sys.maxsize]})) > KEY_INDEX_BYTES:
             # Never refresh a stale stamp over the pre-repair inventory. The
             # incoming receipt is already on disk only in the replay case.
             if collected is not None:
                 kept, groups = without_receipts(index["entries"], index["keys"], collected)
                 index = {**index, "entries": kept, "keys": groups}
-            cls._write_key_index(store, index)
+            cls._write_key_index(store, index, changed_branches)
             raise Denied("publication key index exceeds KEY_INDEX_BYTES capacity")
-        return value
+        return value, changed_branches
 
     @classmethod
-    def _write_key_index(cls, store, value):
-        """Publish a prepared index from the writer that holds its lock."""
+    def _write_key_index(cls, store, value, changed_branches=None):
+        """Publish a prepared index from the writer that holds its lock.
+
+        Only branches in ``changed_branches`` are rewritten; any other
+        branch reuses its previous history file when the previous
+        ``branch-heads.json`` is present with a matching checksum, the entry
+        count and head entry are unchanged, and the file still carries the
+        recorded stat. ``changed_branches=None`` repairs by rewriting every
+        branch file, as do a missing or mismatched previous heads view.
+        """
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
         write_json(index_path, value)
@@ -1219,16 +1244,64 @@ class Publication:
         grouped = {}
         for entry in value["entries"]:
             grouped.setdefault(entry["branch"], []).append(entry)
+        # Previous heads supply the reuse witnesses. Any unreadable,
+        # oversized, invalid or checksum-mismatched view forces repair mode.
+        prev_histories = None
+        prev_heads = None
+        if changed_branches is not None:
+            try:
+                raw = safe_read(directory, BRANCH_HEADS_FILE, KEY_INDEX_BYTES)
+                prev_view = loads_finite(raw)
+                if not isinstance(prev_view, dict):
+                    raise ValueError("Invalid publication branch heads")
+                checksum = prev_view.get("checksum")
+                heads = {key: val for key, val in prev_view.items() if key != "checksum"}
+                if (not isinstance(checksum, str)
+                        or checksum != digest(canonical(heads))):
+                    raise ValueError("Mismatched publication branch heads")
+                if heads.get("schema") != KEY_INDEX_SCHEMA:
+                    raise ValueError("Unsupported publication branch heads")
+                histories_view = heads.get("histories")
+                heads_entries = heads.get("entries")
+                if not isinstance(histories_view, dict) or not isinstance(heads_entries, list):
+                    raise ValueError("Invalid publication branch heads")
+                parsed = {}
+                for item in heads_entries:
+                    if not isinstance(item, dict) or "branch" not in item:
+                        raise ValueError("Invalid publication branch head")
+                    if item["branch"] in parsed:
+                        raise ValueError("Duplicate publication branch head")
+                    parsed[item["branch"]] = item
+                prev_histories = histories_view
+                prev_heads = parsed
+            except Exception:
+                prev_histories = None
+                prev_heads = None
+        current_heads = _branch_heads(value["entries"])
         histories = {}
         expected = set()
         for branch, branch_entries in grouped.items():
             name = _history_file_name(branch)
             expected.add(name)
             branch_entries.sort(key=_entry_order)
-            atomic_write(branches_dir / name,
-                         b"".join(canonical(entry) for entry in branch_entries))
-            histories[branch] = {"stat": _index_stat(branches_dir / name),
-                                 "count": len(branch_entries)}
+            reuse = False
+            if (changed_branches is not None and branch not in changed_branches
+                    and prev_histories is not None and prev_heads is not None):
+                prev_info = prev_histories.get(branch)
+                if (isinstance(prev_info, dict) and set(prev_info) == {"stat", "count"}
+                        and prev_info.get("count") == len(branch_entries)
+                        and prev_heads.get(branch) == current_heads.get(branch)):
+                    try:
+                        if _index_stat(branches_dir / name) == prev_info["stat"]:
+                            histories[branch] = prev_info
+                            reuse = True
+                    except OSError:
+                        reuse = False
+            if not reuse:
+                atomic_write(branches_dir / name,
+                             b"".join(canonical(entry) for entry in branch_entries))
+                histories[branch] = {"stat": _index_stat(branches_dir / name),
+                                     "count": len(branch_entries)}
         try:
             names = os.listdir(branches_dir)
         except FileNotFoundError:
@@ -1264,9 +1337,9 @@ class Publication:
             raw = safe_read(store.root,
                             _receipt_file_name(record["publication_id"], kind),
                             RECORD_BYTES)
-            cls._write_key_index(
-                store, cls._prepare_key_index(store, record, kind, policy,
-                                              before_stamp, raw))
+            value, changed_branches = cls._prepare_key_index(
+                store, record, kind, policy, before_stamp, raw)
+            cls._write_key_index(store, value, changed_branches)
 
     @classmethod
     def _retire_vanished_seeks(cls, store, previous, current):
@@ -1299,8 +1372,8 @@ class Publication:
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):
-            value = cls._prepare_key_index(store, record, kind, policy,
-                                           before_stamp, canonical(record))
+            value, changed_branches = cls._prepare_key_index(
+                store, record, kind, policy, before_stamp, canonical(record))
             ci = CiRequests(store.root.parent.parent)
             with kernel_lock(ci.lock):
                 pending = directory / "create-pending.json"
@@ -1331,7 +1404,7 @@ class Publication:
                 # Publish the index while the exact pending proof still
                 # exists; only then clear it. A crash before the clear leaves
                 # the proof for the next writer to resolve.
-                cls._write_key_index(store, value)
+                cls._write_key_index(store, value, changed_branches)
                 pending.unlink()
                 sync_dir(directory)
 

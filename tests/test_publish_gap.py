@@ -283,3 +283,45 @@ class PublishGapTests(Fixture):
         self.assertLessEqual(total, 4)
         self.assertNotIn("receipt-key-index.json",
                          [call.args[1] for call in reads.call_args_list])
+
+    def test_branch_history_writes_are_change_proportional(self):
+        from mizu import publication as pubmod
+        main_first = self.publish("a", 1, branch="main")
+        other_first = self.publish("b", 2, branch="other")
+        other_second = self.publish("c", 3, branch="other")
+
+        def hist_path(branch):
+            return (self.project.root / "evidence" / "publication-keys"
+                    / "branches" / pubmod._history_file_name(branch))
+
+        def hist_stat(branch):
+            return pubmod._index_stat(hist_path(branch))
+
+        main_before = hist_stat("main")
+        other_before = hist_stat("other")
+        main_second = self.publish("d", 4, branch="main")
+        # Only the changed branch is rewritten; the idle branch keeps its
+        # exact stat (same inode), so writer I/O stays change-proportional.
+        self.assertEqual(hist_stat("other"), other_before)
+        self.assertNotEqual(hist_stat("main"), main_before)
+        fact = publish_gap_fact(self.opening())
+        main_row = by_branch(fact, "main")
+        other_row = by_branch(fact, "other")
+        self.assertEqual(main_row["head"]["publication_id"],
+                         main_second["publication_id"])
+        self.assertEqual(other_row["head"]["publication_id"],
+                         other_second["publication_id"])
+        self.assertEqual(main_row["gap"], 2)
+        self.assertEqual(other_row["gap"], 2)
+        # A retention-collected entry on the idle branch forces its rewrite.
+        other_mid = hist_stat("other")
+        with patch("mizu.publication_retention.collect",
+                   return_value={other_first["publication_id"]}):
+            self.publish("e", 5, branch="main")
+        self.assertNotEqual(hist_stat("other"), other_mid)
+        index = json.loads((self.project.root / "evidence"
+                            / "publication-keys" / "receipt-key-index.json").read_bytes())
+        ids = {entry["publication_id"] for entry in index["entries"]}
+        self.assertNotIn(other_first["publication_id"], ids)
+        self.assertIn(other_second["publication_id"], ids)
+        self.assertIn(main_second["publication_id"], ids)
