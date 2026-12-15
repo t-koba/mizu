@@ -513,7 +513,8 @@ class ProjectImportReservationTests(Fixture):
                 self.assertTrue(attempting.wait(5), 'Import did not attempt workspace.lock')
                 # Already holding the trusted start lock; do not reacquire it.
                 store.start('worker', 'first', {
-                    'role': 'helper', 'task': 'Start-first race', 'profile': None,
+                    'role': 'helper', 'task': 'Start-first race', 'profile': 'fixture',
+                    'authority_digest': 'b' * 64,
                     'source_snapshot': 'a' * 64})
                 self.assertFalse(future.done())
                 capture.assert_not_called()
