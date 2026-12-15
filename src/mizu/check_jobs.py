@@ -24,7 +24,7 @@ from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
 from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, SCRIPT_MAX
 from .ledger import generation as _domain_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
-from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, _digest, valid_environment_bounds, validate_request, validate_result, write_job
+from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
 
 
 class _SharedCheckCaptureRefused(Exception):
@@ -1266,10 +1266,8 @@ def _valid_result_proof(project, record, job, owner):
         return False
     bound = {'commands': job['commands'], 'image': project.config.sandbox.image}
     if project.config.sandbox.check_cache_paths:
-        if not _digest(execution.get('cache_input')) or type(execution.get('cache_input_empty')) is not bool:
-            return False
-        bound.update(cache_input=execution['cache_input'], cache_input_empty=execution['cache_input_empty'])
-    elif any(k in source for source in (execution, record) for k in ('cache_input', 'cache_input_empty')):
+        bound.update(cache_input=execution.get('cache_input'), cache_input_empty=execution.get('cache_input_empty'))
+    elif 'cache_input' in execution or 'cache_input_empty' in execution:
         return False
     try:
         validate_result(record, bound, producer={'kind': 'check_verify', 'id': owner, 'run': execution.get('run')})

@@ -63,7 +63,7 @@ class ContextCheckToolsMixin:
         if not self.project.verify:
             raise Denied("No operator acceptance commands are configured")
         from . import acceptance
-        bound = acceptance.scope(self.project, producer=True)
+        bound = acceptance.scope(self.project)
         if bound is not None and check_jobs.execution_key(self.config) != bound['execution']:
             bound = None  # A context cannot attest another execution config.
         self.close_exec()
@@ -75,7 +75,7 @@ class ContextCheckToolsMixin:
                   and [r["script"] for r in results] == list(self.project.verify))
         representable = not before["skipped"] and not after["skipped"]
         unchanged = before["code_digest"] == after["code_digest"]
-        dependencies_unchanged = bound is None or acceptance.scope(self.project, producer=True) == bound
+        dependencies_unchanged = bound is None or acceptance.scope(self.project) == bound
         self.verification = {"passed": passed and unchanged and representable and dependencies_unchanged,
                              "dependencies_unchanged": dependencies_unchanged,
                              "snapshot_representable": representable,

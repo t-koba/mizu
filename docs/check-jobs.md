@@ -589,9 +589,11 @@ returns a bounded diagnostic `{status: "inapplicable", reason:
 "nonempty_cache_input", allow_nonempty_cache: false, receipt_id}`. A work-item
 completion refusal appends only the fixed reason token (for example,
 `nonempty_cache_input (allow_nonempty_cache=false)`); arbitrary diagnostic data is
-never echoed. An exact legacy cache-bound index without execution-start classification can report
-`cache_input_unclassified`; such receipts remain auditable but cannot satisfy
-this cache policy, even with opt-in. No legacy history is scanned or migrated.
+never echoed. Every cache-backed local scope, including lookup, requires both
+fields from the same guarded traversal. Lookup validates today's inputs but
+selects by the producer's empty/nonempty class, not today's class.
+Partial scopes are invalid even for audit and recovery; see
+[offline preparation](operations.md#retained-acceptance-before-installation).
 Unbound current cache validation reports `{status: "uncomputable", reason:
 "cache_input_unbound"}`; unsafe evidence and store I/O still fail closed.
 [CI acceptance](ci-acceptance.md) excludes local cache input from its identity,
@@ -776,8 +778,9 @@ rather than silently resetting it. Re-run recovery/backup after repair and check
 that the diagnostic is gone and strict durable audit succeeds. This mechanism
 provides no automatic delete, rewrite, quarantine or repair command.
 
-`objects/<receipt-id>.json` is immutable, keyed by SHA-256 of the canonical
-schema-1 receipt. `index/<code-digest>/<scope-digest>.json` is an immutable
+`local/<receipt-id>.json` holds schema-1 local receipts; `objects/<receipt-id>.json`
+holds schema-2 CI receipts. Both are immutable and keyed by SHA-256 of the
+canonical receipt. `index/<code-digest>/<scope-digest>.json` is an immutable
 first-writer selection of an exact receipt ID. The object is synced before the
 index is published; retries are idempotent, and a later success does not replace
 that selection. Evidence consumers carry the selected immutable ID and can

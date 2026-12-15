@@ -1026,10 +1026,15 @@ class AcceptanceTests(Fixture):
         self.assertEqual({p.relative_to(base): p.read_bytes() for p in base.rglob('*.json')}, before)
         # Fresh execution/reuse still fingerprints changed/unrepresentable
         # inputs. Unbound cache requests queue, but cannot reuse retained proof.
+        def changed(project, *, state=None, **kwargs):
+            if state is not None:
+                state['empty'] = False
+            return value
+
         for function in ('environment', 'cache_input'):
             for value in ('f' * 64, None):
                 with self.subTest(function=function, value=value), patch.object(
-                        check_jobs, function, return_value=value) as fingerprint:
+                        check_jobs, function, side_effect=changed) as fingerprint:
                     self.assertEqual(self.project.status()['retained_verification'],
                                      {**proof, 'applicability': 'unassessed'})
                     fingerprint.assert_not_called()
@@ -1173,12 +1178,12 @@ class AcceptanceTests(Fixture):
         cache_lock = self.project.root / 'locks/check-cache.lock'
         original = check_jobs.cache_input
 
-        def fingerprint(project):
+        def fingerprint(project, *, state):
             self.assertTrue(held(cache_lock))
-            return original(project)
+            return original(project, state=state)
 
         with patch('mizu.check_jobs.cache_input', side_effect=fingerprint):
-            self.assertIsNotNone(acceptance.scope(self.project))
+            self.assertIs(acceptance.scope(self.project)['cache_input_empty'], True)
         with self.assertRaises(TypeError):
             acceptance.scope(self.project, _cache_locked=True)
 
@@ -1328,22 +1333,17 @@ class AcceptanceTests(Fixture):
         self.assertEqual(check_jobs.available(self.context('reviewer')), [])
         self.assertNotIn('shared_job', check_jobs.submit(self.context()))
 
-    def test_legacy_unbound_scope_does_not_match_configured_cache(self):
-        self.configure_cache()
+    def test_uncached_receipt_does_not_match_configured_cache(self):
         ctx, job, proof = self.produce()
-        # An old proof is valid historical evidence, but omits this input.
-        raw = check_jobs.read(self.project, job['id'])
-        legacy = dict(raw['acceptance_scope'])
-        legacy.pop('cache_input')
-        legacy.pop('cache_input_empty')
+        receipt = acceptance.get(self.project.root, proof['receipt_id'])
         record = json.loads((check_jobs.root(self.project) / job['id'] / 'result.json').read_bytes())
-        legacy_id = acceptance.retain(self.project, record, legacy,
-            producer={'kind': 'check_verify', 'id': job['id'], 'run': ctx.run_dir.name})
-        self.assertNotEqual(proof['receipt_id'], legacy_id)
-        current_index = self.project.root / acceptance._index(self.project.root, raw['code_digest'], raw['acceptance_scope'])
-        current_index.unlink()
+        for extra in ({'cache_input': 'a' * 64}, {'cache_input_empty': True},
+                      {'cache_input': 'a' * 64, 'cache_input_empty': True}):
+            with self.subTest(extra=extra), self.assertRaises(Denied):
+                acceptance.normalize({**record, **extra}, receipt['scope'], producer=receipt['producer'])
+        self.configure_cache()
         self.assertIsNone(acceptance.effective(self.project, ctx.snapshot))
-        self.assertIsNotNone(acceptance.get(self.project.root, legacy_id))
+        self.assertEqual(acceptance.get(self.project.root, proof['receipt_id']), receipt)
 
     def test_unbound_live_cache_disables_lookup_but_not_bound_result_import(self):
         cache = self.configure_cache()
@@ -1479,25 +1479,18 @@ class AcceptanceTests(Fixture):
         with self.assertRaises(Denied):
             acceptance.audit(self.project.root)
 
-    def test_legacy_cache_bound_receipt_is_auditable_but_not_promoted(self):
+    def test_partial_cache_scope_rejected_even_on_unindexed_receipts(self):
         self.configure_cache()
-        ctx, job, proof = self.produce()
-        raw = check_jobs.raw_read(self.project, job['id'])
-        bound = dict(raw['acceptance_scope'])
-        bound.pop('cache_input_empty')
-        record = json.loads((check_jobs.root(self.project) / job['id'] / 'result.json').read_bytes())
-        legacy_id = acceptance.retain(self.project, record, bound,
-            producer={'kind': 'check_verify', 'id': job['id'], 'run': ctx.run_dir.name})
-        (self.project.root / acceptance._index(self.project.root, raw['code_digest'], raw['acceptance_scope'])).unlink()
-        self.project.settings['acceptance'] = {'allow_nonempty_cache': True}
-        before = self.object_path(legacy_id).read_bytes()
-        selected, diagnostic = acceptance.effective_projection(self.project, ctx.snapshot)
-        self.assertIsNone(selected)
-        self.assertEqual(diagnostic['reason'], 'cache_input_unclassified')
-        acceptance.recover(self.project.root)
-        self.assertEqual(self.object_path(legacy_id).read_bytes(), before)
-        self.assertIsNotNone(acceptance.get(self.project.root, legacy_id))
-        self.assertEqual(acceptance.audit(self.project.root), 2)
+        _, _, proof = self.produce()
+        root = self.project.root
+        for missing in ('cache_input', 'cache_input_empty'):
+            value = acceptance.get(root, proof['receipt_id'])
+            del value['scope'][missing]
+            path = self.object_path(digest(canonical(value)))
+            write_json(path, value)
+            with self.subTest(missing=missing), self.assertRaisesRegex(Denied, 'Invalid acceptance scope'):
+                acceptance.recover(root)
+            path.unlink()
 
     def test_project_cache_acceptance_policy_validation(self):
         from mizu.errors import ConfigError

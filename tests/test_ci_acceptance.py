@@ -418,14 +418,18 @@ class CIAcceptanceTests(Fixture):
         self.project.config = dataclasses.replace(self.project.config,
             sandbox=dataclasses.replace(self.project.config.sandbox, check_cache_paths=('target',)))
         self.local = acceptance.scope(self.project)
-        # A legacy cache-bound declaration is not silently reinterpreted.
+        # A cache-bound declaration is not silently reinterpreted.
         self.project.settings['ci_acceptance']['acceptance_scope'] = digest(canonical(self.local))
         self.assertIsNone(ci_acceptance.bound(self.project, self.snapshot, self.local))
-        stable = {k: v for k, v in self.local.items() if k != 'cache_input'}
+        stable = {k: v for k, v in self.local.items() if k not in ('cache_input', 'cache_input_empty')}
         self.project.settings['ci_acceptance']['acceptance_scope'] = digest(canonical(stable))
         receipt_id = self.retain()
         receipt = acceptance.get(self.project.root, receipt_id)
         self.assertEqual({k: v for k, v in receipt['scope'].items() if k != 'ci'}, stable)
+        ci = receipt['scope']['ci']
+        policy = {**ci['policy'], 'acceptance_scope': digest(canonical(self.local))}
+        with self.assertRaisesRegex(Denied, 'CI policy acceptance scope mismatch'):
+            acceptance._scope({**self.local, 'ci': {**ci, 'policy': policy}})
         self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
         cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.project.config) / 'target'
         cache.mkdir(parents=True)
@@ -436,7 +440,7 @@ class CIAcceptanceTests(Fixture):
             self.assertEqual(acceptance.effective(self.project, self.snapshot)['receipt_id'], receipt_id)
             self.assertEqual(ci_acceptance.selected(self.project, self.snapshot['id']), (receipt_id, receipt))
             self.assertEqual(ci_acceptance.bound(self.project, self.snapshot,
-                acceptance.scope(self.project, producer=True)), receipt['scope'])
+                acceptance.scope(self.project)), receipt['scope'])
         with patch.object(vcs, 'invoke', side_effect=AssertionError('must not query')):
             self.assertEqual(self.retain(), receipt_id)
         for key, bad in (('cache_input', 'invalid'), ('cache_input_empty', 1)):

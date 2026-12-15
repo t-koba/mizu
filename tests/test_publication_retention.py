@@ -281,18 +281,25 @@ class CollectionTests(RetentionFixture):
                 "producer": {"kind": "verify", "id": run, "run": run},
                 "commands": [{"id": run, "exit_code": 0, "reason": "exited"}]})
         base = self.root / "evidence/acceptance"
-        local, legacy = base / "local", base / "objects"
-        local.rename(legacy)  # Pre-partition store, including unindexed proofs.
+        local = next((base / "local").iterdir())
+        ci = base / "objects"
+        ci.mkdir()
+        misplaced = ci / local.name
+        misplaced.write_bytes(local.read_bytes())
+        with self.assertRaisesRegex(Denied, "Duplicate"):
+            acceptance.get(self.root, local.stem)
+        local.unlink()
+        for read in (lambda: acceptance.get(self.root, local.stem),
+                     lambda: acceptance.recover(self.root),
+                     lambda: list(acceptance.publication_pins(self.root, self.policy.record_limit))):
+            with self.assertRaisesRegex(Denied, "Misplaced"):
+                read()
         first, second = self.record(1), self.record(2)
         self.assertEqual(self.ids(), {first["publication_id"], second["publication_id"]})
-        with patch.object(acceptance, "sync_dir", side_effect=[None, OSError("interrupted")]):
-            with self.assertRaises(OSError):
-                acceptance.recover(self.root)
-        self.assertEqual(len(list(local.iterdir())), 1)
-        self.assertEqual(acceptance.audit(self.root), 4)
+        misplaced.rename(local)
         acceptance.recover(self.root)
-        self.assertEqual(len(list(local.iterdir())), 4)
-        bad = legacy / ("f" * 64 + ".json")
+        self.assertEqual(acceptance.audit(self.root), self.policy.record_limit + 1)
+        bad = ci / ("f" * 64 + ".json")
         bad.write_bytes(b"{}")
         self.record(3)
         self.assertEqual(len(self.ids()), 3)  # Unknown dependencies keep everything.

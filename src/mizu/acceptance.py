@@ -27,8 +27,7 @@ MAX_INVALID_PRODUCER_DIAGNOSTIC_ENTRIES = 32
 #: One bounded cache diagnostic for each input/output capture phase.
 MAX_CACHE_DIAGNOSTIC_ENTRIES = 2
 _BASE = 'evidence/acceptance'
-# The original namespace remains authoritative for CI, including unindexed
-# objects. Only validated schema-1 receipts may leave it during recovery.
+# CI inventory includes unindexed objects but never scans local receipts.
 _OBJECTS = f'{_BASE}/objects'
 _LOCAL = f'{_BASE}/local'
 
@@ -310,13 +309,13 @@ def _read(root, relative, maximum=MAX_BYTES):
         raise Denied('Malformed acceptance evidence') from exc
 
 
-def scope(project, *, producer=False):
+def scope(project):
     from .check_jobs import cache_guard
     with cache_guard(project, blocking=False):
-        return _current_scope(project, producer=producer)
+        return _current_scope(project)
 
 
-def _current_scope(project, *, producer=False, diagnostic=None):
+def _current_scope(project, *, diagnostic=None):
     """Build a scope with cache_guard already held; never reacquire it."""
     from .check_jobs import environment, execution_key, cache_input
     if not project.verify:
@@ -328,19 +327,25 @@ def _current_scope(project, *, producer=False, diagnostic=None):
              'environment': env, 'image': project.config.sandbox.image}
     if project.config.sandbox.check_cache_paths:
         state = {}
-        current = cache_input(project, state=state) if producer else cache_input(project)
+        current = cache_input(project, state=state)
         if current is None:
             if diagnostic is not None:
                 diagnostic.update(status='uncomputable', reason='cache_input_unbound')
             return None
-        value['cache_input'] = current
-        if producer:
-            value['cache_input_empty'] = state['empty']
+        value.update(cache_input=current, cache_input_empty=state['empty'])
     try:
         _scope(value)
     except Denied:
         return None  # Fresh unrepresentable inputs cannot select retained proof.
     return value
+
+
+def _cache_pair(value):
+    if 'cache_input' not in value and 'cache_input_empty' not in value:
+        return None
+    if not _digest(value.get('cache_input')) or type(value.get('cache_input_empty')) is not bool:
+        raise Denied('Invalid acceptance cache input provenance')
+    return value['cache_input'], value['cache_input_empty']
 
 
 def _scope(value):
@@ -352,22 +357,20 @@ def _scope(value):
             raise Denied('Invalid CI scope binding')
         policy(ci['policy'], value.get('commands', []))
         local = {k: v for k, v in value.items() if k != 'ci'}
-        if ci['policy']['acceptance_scope'] != _scope(local):
+        if 'cache_input' in local or ci['policy']['acceptance_scope'] != _scope(local):
             raise Denied('CI policy acceptance scope mismatch')
         if len(canonical(value)) > MAX_ACCEPTANCE_SCOPE_BYTES:
             raise Denied('Acceptance scope exceeds receipt bound')
         return digest(canonical(value))
     if (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
-                                                         {'commands', 'execution', 'environment', 'image', 'cache_input'},
                                                          {'commands', 'execution', 'environment', 'image', 'cache_input', 'cache_input_empty'})
-            or 'cache_input' in value and not _digest(value['cache_input'])
-            or 'cache_input_empty' in value and type(value['cache_input_empty']) is not bool
             or not _digest(value['execution']) or not _digest(value['environment'])
             or not isinstance(value['image'], str)
             or not re.fullmatch(r'(?:.*@)?sha256:[a-f0-9]{64}', value['image'])
             or not isinstance(value['commands'], list) or not 1 <= len(value['commands']) <= 32
             or any(not isinstance(c, str) or not c or '\x00' in c or '\n' in c for c in value['commands'])):
         raise Denied('Invalid acceptance scope')
+    _cache_pair(value)
     if len(canonical(value)) > MAX_ACCEPTANCE_SCOPE_BYTES:
         raise Denied('Acceptance scope exceeds receipt bound')
     return digest(canonical(value))
@@ -403,9 +406,7 @@ def validate_result(record, bound, *, producer):
             or record.get('run') != producer['run']
             or (producer['kind'] == 'check_verify' and record.get('job') != producer['id'])):
         raise Denied('Invalid acceptance producer identity')
-    if 'cache_input_empty' in bound and (record.get('cache_input') != bound['cache_input']
-            or type(record.get('cache_input_empty')) is not bool
-            or record['cache_input_empty'] != bound['cache_input_empty']):
+    if _cache_pair(record) != _cache_pair(bound):
         raise Denied('Invalid acceptance cache input provenance')
     commands = record.get('commands')
     if (not isinstance(commands, list) or len(commands) != len(bound['commands'])
@@ -458,9 +459,9 @@ def get(root, receipt_id):
     """Resolve only an exact immutable ID; no scope/index substitution."""
     name = object_name(root, receipt_id)
     value = _validate(_read(root, name), receipt_id)
+    if (value['schema'] == 2) != name.startswith(_OBJECTS + '/'):
+        raise Denied('Misplaced acceptance object')
     if value['schema'] == 2:
-        if not name.startswith(_OBJECTS + '/'):
-            raise Denied('Misplaced CI acceptance object')
         from .ci_acceptance import publication_matches
         publication_matches(root, value)
     return value
@@ -469,11 +470,10 @@ def get(root, receipt_id):
 def _proof_scope(bound):
     """Local cache provenance is immutable, but not completion identity.
 
-    The execution-start classification gives two fixed lookup slots. Legacy
-    cache-bound receipts and CI keep their exact scopes and remain auditable.
+    The execution-start classification gives two fixed lookup slots.
     """
     _scope(bound)
-    if 'ci' not in bound and 'cache_input_empty' in bound:
+    if 'cache_input_empty' in bound:
         bound = {k: v for k, v in bound.items() if k != 'cache_input'}
     return digest(canonical(bound))
 
@@ -589,12 +589,6 @@ def effective_projection(project, snapshot):
                     continue
                 return ({'passed': True, 'code_digest': snapshot['code_digest'],
                          'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
-            if 'cache_input' in bound and diagnostic is None:
-                name = _index(project.root, snapshot['code_digest'], bound)
-                if _present(project.root, name):
-                    receipt_id = _selected(project.root, name, snapshot['code_digest'], bound)
-                    diagnostic = {'status': 'inapplicable', 'reason': 'cache_input_unclassified',
-                                  'receipt_id': receipt_id}
             # CI binds the stable scope plus exact policy/adapter/snapshot identity.
             from .ci_acceptance import bound as ci_bound
             bound = ci_bound(project, snapshot, bound)
@@ -614,10 +608,9 @@ def effective(project, snapshot):
 
 
 def publication_pins(root, limit):
-    """Charge every CI or unclassified legacy object, indexed or not."""
+    """Charge every CI object, indexed or not."""
     for _, value in _objects(root, _OBJECTS, limit):
-        if value['schema'] == 2:
-            yield value['publication_id']
+        yield value['publication_id']
 
 
 def _objects(root, relative, limit=None):
@@ -661,7 +654,7 @@ def _audit(root, recovery=None):
         for key, value in _objects(root, directory):
             count += 1
             if recovery is not None:
-                recovery[key] = directory, value
+                recovery[key] = value
     for directory in children(f'{_BASE}/index') if 'index' in members else ():
         if not _digest(directory.name):
             raise Denied('Invalid acceptance index source')
@@ -683,14 +676,7 @@ def recover(root):
     with lock(root / 'locks/acceptance.lock'):
         objects = {}
         _audit(root, objects)
-        for key, (directory, value) in sorted(objects.items()):
-            if directory == _OBJECTS and value['schema'] == 1:
-                # Each atomic move leaves a readable store even if interrupted.
-                local = _directory(root, _LOCAL)
-                source = root / _OBJECTS / f'{key}.json'
-                source.rename(local / source.name)
-                sync_dir(local)
-                sync_dir(source.parent)
+        for key, value in sorted(objects.items()):
             _select(root, key, value)
 
 

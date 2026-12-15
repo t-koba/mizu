@@ -203,8 +203,7 @@ def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
             # paths, or arbitrary diagnostic text from a callback.
             if isinstance(diagnostic, dict):
                 cause = diagnostic.get("reason")
-                if cause in ("nonempty_cache_input", "cache_input_unbound",
-                              "cache_input_unclassified", "cache_owned"):
+                if cause in ("nonempty_cache_input", "cache_input_unbound", "cache_owned"):
                     message += f": {cause}"
                     if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
                         message += " (allow_nonempty_cache=false)"

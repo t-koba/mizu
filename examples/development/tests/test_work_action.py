@@ -1055,7 +1055,7 @@ require_retained = false
                                               completion_evidence=self.config.completion_evidence)
         with self.assertRaises(Denied):
             self.call(**done)
-        bound = acceptance.scope(self.project, producer=True)
+        bound = acceptance.scope(self.project)
         run = self.ctx.run_dir.name
         record = dict(passed=True, snapshot_representable=True, unchanged_during_verification=True,
                       dependencies_unchanged=True, code_digest=snapshot["code_digest"], image=bound["image"],

@@ -473,6 +473,24 @@ There is no `migrate-records` or `migrate-work-items` subcommand, `--legacy`
 inventory or `reconcile-legacy` option. Translate flat shared records externally
 before installation. Prepare [CI evidence](#ci-evidence-before-installation) offline.
 
+### Retained acceptance before installation
+
+Stop writers, back up the project and inspect retained job scopes and **all**
+`evidence/acceptance/{local,objects}` receipts offline, including unindexed
+objects. In a staging copy outside Mizu, verify receipt schemas and canonical
+SHA-256 IDs. Place each schema-1 local receipt in `local/` and each schema-2 CI
+receipt in `objects/`, preserving bytes, filenames and index bindings. Stop on
+duplicate IDs or invalid evidence. Neither backup nor recovery relocates objects.
+
+Local cache scopes and their producer results require both `cache_input` (digest) and
+`cache_input_empty` (execution-start boolean); no-cache and CI scopes contain
+neither. Result fields must match the bound scope exactly. A digest alone cannot establish emptiness. Partial scopes block audit
+and recovery; moving objects between directories or deleting an index cannot
+repair them. There is no in-place conversion. Never infer historical inputs
+from current cache contents or edit immutable evidence. Keep incompatible
+history and its dependent records offline; resume from a consistent validated
+copy and run fresh verification for missing proofs.
+
 ### Check-job request migration
 
 There is no in-place migration for obsolete check-job shapes. Translate
@@ -1456,14 +1474,11 @@ An unreadable or inconsistent index blocks retirement. With the project
 stopped, move the derived `citations.sqlite3` and any journal aside together
 to force a rebuild.
 
-The acceptance object scan independently uses both limits. It scans `evidence/acceptance/objects` (all CI and any legacy
-local proofs), never the first-writer index or the schema-1-only `local`
-directory. New local proofs go directly to `local`. On upgrade or restore of
-an older store, pause the project and run `mizu backup PROJECT FILE --verify`
-to separate old local proofs if they consume discovery budgets. Backup recovery
-validates both directories and atomically moves each legacy local proof without
-changing its bytes, ID or index. Interrupted moves leave a readable mixed store;
-retry backup to finish. Keep both directories together on one filesystem.
+The acceptance object scan independently uses both limits. It scans only
+`evidence/acceptance/objects` (schema-2 CI receipts, indexed or not), never
+the first-writer index or the schema-1 `local` inventory. Duplicate IDs and
+misplaced objects fail validation; recovery only rebuilds missing indexes.
+See [offline preparation](#retained-acceptance-before-installation).
 
 Busy locks, pending queue mutations, malformed evidence or scan
 overflow skip retirement; the next write retries. Keep budgets large enough
