@@ -374,7 +374,7 @@ class WriterCiWaitTests(CiWaitFixture):
         for sha in (wrong_sha, SHA):
             identity = request_id(self.receipt['publication_id'], sha, ['ci'])
             requests.mark_dispatch(identity, {
-                'request_id': identity, 'publication_id': self.receipt['publication_id'],
+                **ci_binding(identity, self.receipt['publication_id']),
                 'sha': sha, 'workflows': ['ci'], 'dispatched_at': now(),
                 'attempt': 1, 'covered': []})
             self.assertIs(_writer_wait_liveness(self.project, role), None if sha != SHA else True)
