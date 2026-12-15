@@ -180,9 +180,12 @@ class PublishGapTests(Fixture):
         self.dispatch(self.publish("b", 2))
         other = self.publish("c", 3, "other")
         context = self.opening()
-        with patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index:
+        with patch.object(Publication, "_read_inventory", wraps=Publication._read_inventory) as inventory, \
+                patch.object(Publication, "_read_key_index", wraps=Publication._read_key_index) as index:
             fact = publish_gap_fact(context)
-        index.assert_called_once()
+        index.assert_not_called()
+        # Branch-heads view plus one shared raw key-index read.
+        self.assertEqual(inventory.call_count, 2)
         self.assertEqual(by_branch(fact, "other")["gap"], 1)
         self.dispatch(other)
         context = self.opening()
@@ -244,3 +247,36 @@ class PublishGapTests(Fixture):
         path.unlink()
         with self.assertRaises(ObsoletePublicationKeyIndex):
             publish_gap_fact(self.opening())
+
+    def test_history_lazy_validates_only_consumed_slice(self):
+        receipts = []
+        for i in range(26):
+            snaps = self.project.snapshots
+            (self.project.workspace / "app.py").write_text(f"content-{i}")
+            snap = snaps.create(
+                snaps.capture_files(self.project.workspace),
+                goal="Goal", state="", run="offline", outcome="wait",
+                summary=f"content-{i}")
+            snaps.publish(snap)
+            stamp = f"2026-01-01T00:00:{i:02d}+00:00"
+            with patch("mizu.publication.now", return_value=stamp):
+                receipts.append(Publication.record_external(
+                    self.project.root, branch="main",
+                    published_sha=f"{i:040x}",
+                    code_digest=snap["code_digest"], approval="approval",
+                    projection=public_source_identity(snap["files"]),
+                    snapshots=snaps, snapshot_id=snap["id"]))
+        ancestor, head = receipts[-2], receipts[-1]
+        self.dispatch(ancestor)
+        self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
+            self.config.publication_evidence, record_limit=2))
+        with patch.object(Publication, "_validate_entries",
+                          wraps=Publication._validate_entries) as validated:
+            fact = by_branch(publish_gap_fact(self.opening()), "main")
+        total = sum(len(call.args[0]) for call in validated.call_args_list)
+        self.assertEqual(fact["gap"], 1)
+        self.assertEqual(fact["ancestor"]["publication_id"], ancestor["publication_id"])
+        self.assertEqual(
+            [row["publication_id"] for row in fact["pending"]],
+            [head["publication_id"]])
+        self.assertLessEqual(total, 4)

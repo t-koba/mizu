@@ -1302,15 +1302,28 @@ class Publication:
             raise Denied("Duplicate publication branch head")
 
         def history():
-            index = cls._read_key_index(store, policy)
-            if (index is None or index["incomplete"] or index["stamp"] != view["stamp"]
-                    or index["stamp"] != _directory_stamp(store.root)
-                    or view["index_stat"] != _index_stat(path)
-                    or heads != _branch_heads(index["entries"])):
+            index = cls._read_inventory(path, store, policy)
+            if (not isinstance(index, dict)
+                    or not isinstance(index.get("entries"), list)
+                    or index.get("incomplete") is not False
+                    or index.get("stamp") != view["stamp"]
+                    or index.get("stamp") != _directory_stamp(store.root)
+                    or view["index_stat"] != _index_stat(path)):
                 raise Denied("Incomplete or changed publication inventory")
             groups = {}
+            computed = {}
             for entry in index["entries"]:
+                if (not isinstance(entry, dict)
+                        or not isinstance(entry.get("branch"), str)
+                        or type(entry.get("order")) is not int
+                        or not isinstance(entry.get("publication_id"), str)):
+                    raise Denied("Invalid publication key index")
                 groups.setdefault(entry["branch"], []).append(entry)
+                branch = entry["branch"]
+                if branch not in computed or _entry_order(entry) > _entry_order(computed[branch]):
+                    computed[branch] = entry
+            if computed != heads:
+                raise Denied("Incomplete or changed publication inventory")
             return groups
 
         groups = None
@@ -1335,8 +1348,14 @@ class Publication:
             entries = groups[branch]
             entries.sort(key=_entry_order, reverse=True)
             size = min(len(entries), LIST_PAGE_LIMIT, remaining + 1)
-            yield (older(entries[1:size]),
-                   {e["snapshot_id"] for e in entries[size:]})
+            cls._validate_entries(entries[1:size])
+            off_page = set()
+            for entry in entries[size:]:
+                snapshot_id = entry.get("snapshot_id") if isinstance(entry, dict) else None
+                if not isinstance(snapshot_id, str) and snapshot_id is not None:
+                    snapshot_id = None
+                off_page.add(snapshot_id)
+            yield (older(entries[1:size]), off_page)
 
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 
