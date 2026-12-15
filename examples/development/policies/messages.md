@@ -151,9 +151,11 @@ canonical proof fields and immutable snapshot and receipt pins even after
 policy retirement, without reapplying live rules.
 
 For new `done` actions the worker's configured `ordinary` or `dropped` rule
-selects requirements. The example default requires a bound verified snapshot
-and, for dropped corrections, independent acceptance. The example attestation
-opt-in requires a nonblank `statement` and either the ordinary holder or a
+selects requirements. In the shipped example, `role:worker` uses
+`verified_snapshot_v1` by default: a `done` transition needs a delivery binding
+to the verified snapshot and, for dropped corrections, independent acceptance.
+`holder_attestation_v1` is an explicit per-role opt-in requiring a nonblank
+`statement` and either the ordinary holder or a
 correction reason. Direct sealed `done` instead records the policy ID from
 `completion_evidence.sealed_handoff`, independent of the worker's role mapping.
 It requires the bound passing snapshot and no inline evidence. Omission disables
