@@ -2361,53 +2361,42 @@ class QueueStoreTests(unittest.TestCase):
         self.assertTrue((pointers / (wrong + ".json")).exists())
         self.assertTrue(store._retire_path(wrong).is_file())
 
-    def test_migrate_cursors_converts_once_without_importing_woken(self):
+    def test_obsolete_reader_state_is_refused_without_conversion(self):
         queue = self.root / "queues" / "tasks"
-        for seq in range(1, 5):
-            atomic_write(queue / "messages" / f"{seq:020d}.json", canonical({
-                "queue": "tasks", "seq": seq, "id": f"{seq:032x}", "author": "operator",
-                "at": NOW, "deliver_at": None, "refs": [], "body": BODY}))
-        atomic_write(queue / "head.json", canonical({"seq": 4}))
-        cursors, woken = queue / "cursors", queue / "woken"
-        atomic_write(cursors / "role_alpha.json", canonical({"seq": 2}))
-        atomic_write(cursors / "role_beta.json", canonical({"seq": 1}))
-        atomic_write(cursors / "operator.json", canonical({"seq": 4}))
-        atomic_write(woken / "role_alpha.json", canonical({"seq": 4}))
-        atomic_write(woken / "role_beta.json", canonical({"seq": 4}))
-        ghost = self.root / "queues" / "ghosts" / "cursors" / "host.json"
-        atomic_write(ghost, canonical({"seq": 3}))
-
-        self.assertEqual(self.store.migrate_cursors(), {"migrated": 3})
-        self.assertEqual([path.name for path in cursors.glob("*.json")], [])
-        self.assertEqual([path.name for path in woken.glob("*.json")], [])
-        marker = self.root / "queues" / "delivery-migration.json"
-        self.assertEqual(set(json.loads(marker.read_text(encoding="utf-8"))), {"at"})
-        self.assertTrue(ghost.exists())  # only declared queues convert
-        for seq in (1, 2):
-            self.assertEqual(self.store._delivery("tasks", seq, "role:alpha")["unit"], "migration")
-            self.assertTrue(self.store.delivered("tasks", seq, "role:alpha"))
-        self.assertFalse(self.store.delivered("tasks", 3, "role:alpha"))  # woken 4 not imported
-        self.assertTrue(self.store.delivered("tasks", 1, "role:beta"))
-        self.assertFalse(self.store.delivered("tasks", 2, "role:beta"))
-        for seq in (1, 2, 3, 4):  # operator cursor, not a woken seq
-            self.assertEqual(self.store._delivery("tasks", seq, "operator")["unit"], "migration")
-        self.assertEqual(self.store.migrate_cursors(), {"migrated": 0})
-
-        # First queue access converts too, once, without importing woken seqs.
-        root = self.root / "later"
-        store = QueueStore(root, self.queues)
-        atomic_write(root / "queues" / "notes" / "messages" / f"{1:020d}.json", canonical({
-            "queue": "notes", "seq": 1, "id": "a" * 32, "author": "operator",
-            "at": NOW, "deliver_at": None, "refs": [], "body": {}}))
-        atomic_write(root / "queues" / "notes" / "head.json", canonical({"seq": 1}))
-        cursor = root / "queues" / "notes" / "cursors" / "role_alpha.json"
-        woken_file = root / "queues" / "notes" / "woken" / "operator.json"
+        cursor = queue / "cursors" / "role_alpha.json"
         atomic_write(cursor, canonical({"seq": 1}))
-        atomic_write(woken_file, canonical({"seq": 1}))
-        store.read("notes", "role:alpha", now=NOW)
-        self.assertTrue(store.delivered("notes", 1, "role:alpha"))
-        self.assertFalse(cursor.exists())
-        self.assertFalse(woken_file.exists())
+        with self.assertRaisesRegex(Denied, "queues/tasks/cursors"):
+            self.store.due("tasks", "role:alpha", now=NOW)
+        self.assertTrue(cursor.exists())
+        cursor.unlink()
+        cursor.parent.rmdir()
+        (queue / "woken").mkdir()
+        with self.assertRaisesRegex(Denied, "queues/tasks/woken"):
+            self.store.append("tasks", BODY, "host", now=NOW)
+        marker = queue.parent / "delivery-migration.json"
+        atomic_write(marker, canonical({"at": NOW}))
+        with self.assertRaisesRegex(Denied, r"delivery-migration\.json"):
+            self.store.read("notes", "role:alpha", now=NOW)
+
+    def test_reader_checks_are_local_but_include_the_recovery_target(self):
+        root = self.root / "queues"
+        mkdir(root / "tasks" / "cursors")
+        with patch.object(self.store, "_present", wraps=self.store._present) as present:
+            for _ in range(2):
+                self.store.read("notes", "role:alpha", now=NOW)
+        probes = [path for (path,), _ in present.call_args_list
+                  if path.name in {"delivery-migration.json", "cursors", "woken"}]
+        self.assertCountEqual(probes, [root / "delivery-migration.json",
+                                       root / "notes/cursors", root / "notes/woken"])
+        intent = root / "intent.json"
+        pending = canonical({"message": {"queue": "tasks", "seq": 1, "id": "a" * 32,
+                                         "author": "host", "at": NOW, "deliver_at": None,
+                                         "refs": [], "body": BODY}})
+        atomic_write(intent, pending)
+        with self.assertRaisesRegex(Denied, "queues/tasks/cursors"):
+            self.store.read("notes", "role:alpha", now=NOW)
+        self.assertEqual(intent.read_bytes(), pending)
+        self.assertFalse((root / "tasks/head.json").exists())
 
     def test_pending_returns_oldest_page_and_drains_in_order(self):
         total = PAGE_DEFAULT + 7

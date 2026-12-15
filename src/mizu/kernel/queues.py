@@ -7,8 +7,6 @@ Layout under the project root:
   queues/<queue>/prompt_notice/<seq:020d>/<principal>.json  retrieval notice for a handed prompt-budget stub
   queues/<queue>/skip/<principal>.json     derived delivered runs and deadline gates
   queues/<queue>/skip/ack.<principal>.json derived acknowledged runs bound to destination revision
-  queues/<queue>/{cursors,woken}/          legacy reader state converted on first use
-  queues/delivery-migration.json           one-time cursor/woken conversion marker
   queues/<queue>/retain.json               prefix, scan, sweep and revision, with bounded
                                            legacy migration or marker compaction progress
   queues/<queue>/pruned/<seq:020d>.json    exact prune fact, retired with the prefix
@@ -906,12 +904,14 @@ class QueueStore:
     def __init__(self, root: Path, queues: Mapping[str, Queue]):
         self.root = Path(root)
         self.queues = dict(queues)
+        self._checked_readers: set[str] = set()
         self._idle_prefix: dict[tuple[str, str], _IdlePrefix] = {}
 
     # -- helpers -----------------------------------------------------------------------------
     def _decl(self, queue: Any) -> Queue:
         if not isinstance(queue, str) or queue not in self.queues:
             raise Denied(f"Undeclared queue {queue!r}")
+        self._check_reader_state(queue)
         return self.queues[queue]
 
     @staticmethod
@@ -920,6 +920,18 @@ class QueueStore:
                 or actor == "role:*"):
             raise Denied("Invalid actor principal")
         return actor
+
+    def _check_reader_state(self, queue: str) -> None:
+        # No current writer creates these paths. Check once per store on first use.
+        if queue in self._checked_readers:
+            return
+        root = self.root / "queues"
+        if not self._checked_readers and self._present(root / "delivery-migration.json"):
+            raise Denied("Obsolete queues/delivery-migration.json")
+        for leaf in ("cursors", "woken"):
+            if self._present(root / queue / leaf):
+                raise Denied(f"Obsolete queues/{queue}/{leaf}")
+        self._checked_readers.add(queue)
 
     def _grant(self, queue: Any, actor: Any, *, write: bool) -> Queue:
         declaration, actor = self._decl(queue), self._actor(actor)
@@ -1411,11 +1423,11 @@ class QueueStore:
                 raise Denied(f"Reference {ref} is not a message the actor may read")
 
     @contextlib.contextmanager
-    def _locked(self, *, migrate: bool = True, no_recovery: bool = False) -> Iterator[None]:
-        # Normal queue operations recover intents and optionally migrate legacy
-        # cursors. A non-consuming query refuses pending intents because replay
-        # may record delivery; its bounded retention housekeeping runs under
-        # this same lock without recovering that intent.
+    def _locked(self, *, no_recovery: bool = False) -> Iterator[None]:
+        # Normal queue operations recover intents after refusing obsolete
+        # reader state. A non-consuming query refuses pending intents because
+        # replay may record delivery; its bounded retention housekeeping runs
+        # under this same lock without recovering that intent.
         mkdir(self.root / "locks")
         with lock(self.root / "locks" / "queues.lock"):
             if no_recovery:
@@ -1425,8 +1437,6 @@ class QueueStore:
                     raise Busy("Queue mutation awaits recovery")
             else:
                 self._recover()
-                if migrate:
-                    self._migrate_cursors()
             yield
 
     # -- operation journal and identity retirement -------------------------------------------
@@ -1765,7 +1775,7 @@ class QueueStore:
             return True
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         try:
-            with self._locked(migrate=False):
+            with self._locked():
                 state = self._identity_migration_state()
                 if not self._identity_migration_needs_maintenance(state):
                     return True
@@ -2893,6 +2903,7 @@ class QueueStore:
                 or type(seq) is not int or not 1 <= seq <= INTEGER_LIMIT
                 or not isinstance(message.get("body"), dict) or not isinstance(message.get("refs"), list)):
             raise Denied("Corrupt queue operation intent")
+        self._check_reader_state(queue)
         message_id = _id(message.get("id"), "operation message id")
         author = self._actor(message.get("author"))
         self._refs(message["refs"])
@@ -3531,7 +3542,7 @@ class QueueStore:
             path.unlink(missing_ok=True)  # a corrupt summary licenses no skip
 
     def _cursor_principal(self, name: str) -> str:
-        """Decode the cursor filename convention back to a concrete principal."""
+        """Decode the delivery/skip filename convention back to a concrete principal."""
         if name in ("host", "operator"):
             return self._actor(name)
         if name.startswith("role_"):
@@ -3815,64 +3826,6 @@ class QueueStore:
             return self._write_delivery(declaration.name, seq, actor, unit,
                                         stamp.isoformat(timespec="seconds"), message=message)
 
-    def _migrate_cursors(self) -> dict:
-        """Convert cursors to facts once; called under the queue lock."""
-        marker = self._relative("delivery-migration.json")
-        try:
-            done = self._optional_json(marker)
-        except Denied:
-            raise
-        except (ValueError, RecursionError) as exc:
-            raise Denied("Corrupt delivery migration marker") from exc
-        if done is not None:
-            return {"migrated": 0}
-        # Validate every cursor before writing anything: a malformed one must
-        # leave the whole conversion unchanged for a later, resumable run.
-        pending: list[tuple[str, str, int, Path]] = []
-        for queue in sorted(self.queues):
-            directory = self.root / self._relative(queue, "cursors")
-            if not directory.exists():
-                continue
-            if directory.is_symlink() or not directory.is_dir():
-                raise Denied("Corrupt cursor directory")
-            files = sorted(path for path in directory.iterdir() if path.suffix == ".json")
-            if len(files) > DELIVERY_MAX_PRINCIPALS:
-                raise Denied("Cursor directory exceeds its bound")
-            for path in files:
-                if path.is_symlink() or not path.is_file():
-                    raise Denied("Corrupt cursor file")
-                principal = self._cursor_principal(path.stem)
-                stored = self._optional_json(self._relative(queue, "cursors", path.name))
-                seq = stored.get("seq") if isinstance(stored, Mapping) else None
-                if type(seq) is not int or seq < 0:
-                    raise Denied("Corrupt cursor")
-                pending.append((queue, principal, seq, path))
-        at = clock()
-        for queue, principal, seq, path in pending:
-            for candidate in range(1, min(seq, self._head(queue)) + 1):
-                if (message := self._message(queue, candidate)) is not None:
-                    self._write_delivery(queue, candidate, principal, "migration", at, message=message)
-            path.unlink()
-        root = self.root / "queues"
-        if root.is_dir():
-            for directory in sorted(root.glob("*/woken")):
-                if directory.is_symlink() or not directory.is_dir():
-                    raise Denied("Corrupt woken directory")
-                files = sorted(path for path in directory.iterdir() if path.suffix == ".json")
-                if len(files) > DELIVERY_MAX_PRINCIPALS:
-                    raise Denied("Woken directory exceeds its bound")
-                for path in files:
-                    if path.is_symlink() or not path.is_file():
-                        raise Denied("Corrupt woken file")
-                    path.unlink()
-        atomic_write(self.root / marker, canonical({"at": at}))
-        return {"migrated": len(pending)}
-
-    def migrate_cursors(self) -> dict:
-        """Convert declared queues' cursors into delivery facts once."""
-        with self._locked(migrate=False):
-            return self._migrate_cursors()
-
     def next_delivery(self, queue: str, actor: str, *, now=None) -> dt.datetime | None:
         """The aware ``deliver_at`` of the first future message ``actor``'s
         due-scan would reach but that has not been delivered to it, or None.
@@ -3958,7 +3911,7 @@ class QueueStore:
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         # Normal reads complete committed operations before resolving an id;
         # exact inspection instead refuses to expose another operation's result.
-        with self._locked(migrate=False, no_recovery=no_recovery):
+        with self._locked(no_recovery=no_recovery):
             message = self._read_by_id(id, actor, stamp)
             if "removed" in message:
                 return message  # no body, no due check and no delivery credit
@@ -3995,7 +3948,7 @@ class QueueStore:
         if type(max_bytes) is not int or max_bytes < 0:
             raise Denied("reference read budget must be a non-negative integer")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
-        with self._locked(migrate=False):
+        with self._locked():
             message_id = _id(id, "message id")
             pointer = self._id_pointer(message_id)
             if pointer is None:
@@ -4053,7 +4006,7 @@ class QueueStore:
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         # Hold one lock for recovery, lookup and page construction so a committed
         # removal cannot race a reference listing that would otherwise expose it.
-        with self._locked(migrate=False):
+        with self._locked():
             message = self._read_by_id(id, actor, stamp)
             if direction == "from":
                 ids = sorted(set(message.get("refs", ())))

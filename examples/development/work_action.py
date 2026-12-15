@@ -1084,7 +1084,7 @@ def open_result(store, operator, thread, schema, facts):
             raise
         # A withheld or lost body can also produce No message. Only an
         # unoccupied id permits a new work transition.
-        with store._locked(migrate=False):
+        with store._locked():
             if store._id_pointer(key) is not None:
                 raise
         result = None

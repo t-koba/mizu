@@ -542,6 +542,15 @@ actual workflow set and `K` for `[workflow]` at the **same** attempt.
   clear a block. If identities, bindings, reservations or outcomes conflict
   or cannot be verified, keep the project stopped and resolve externally.
 
+### Queue reader state (current-only)
+
+Under `queues/<queue>/`, the old `cursors/<principal>.json` (`{"seq": N}`
+meant consumed through `N`) and `woken/` hints are obsolete. Only
+[per-message delivery facts](kernel.md#delivery) record delivery. On first
+access, including intent recovery, the store refuses either directory even
+if empty, or the former conversion marker `queues/delivery-migration.json`
+(`{"at": <instant>}`). It converts nothing.
+
 ### Work-history queue (current-only)
 
 `queues/work_history` is authoritative, not the `work` queue projection.

@@ -327,7 +327,8 @@ its policy meaning, and the source check and append are atomic.
 ### Delivery
 
 - Each reader principal has one create-only delivery fact per delivered
-  message, stored beside that message. A read delivers the oldest messages in
+  message (`queues/<queue>/delivery/<seq:020d>/<principal>.json`, with `unit`
+  and `at`). A read delivers the oldest messages in
   `seq` order that are due and pending for that reader, bounded per page.
   `next` never crosses a message that is not due yet: delivery is a contiguous
   run from the retained prefix, so a delayed message blocks later messages for
@@ -364,9 +365,6 @@ its policy meaning, and the source check and append are atomic.
   The service manager watches the wake files (systemd PathChanged, launchd
   WatchPaths, or the resident daemon's own watch). The scheduler sleeps until
   the next wake or the earliest `deliver_at`.
-- Older `cursors/` and `woken/` files are converted to delivery facts once on
-  first use and marked as migrated; afterwards delivery facts are the only
-  reader state.
 
 ### Retention
 

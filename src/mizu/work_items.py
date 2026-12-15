@@ -373,7 +373,7 @@ class WorkItems:
     def _recover_history(self) -> None:
         self.check_source()
         if _present(self.root / "queues/intent.json"):
-            with QueueStore(self.root, self.queues)._locked(migrate=False):
+            with QueueStore(self.root, self.queues)._locked():
                 pass
 
     def _history_record(self, item_id: str, ordinal: int, prior=None):
