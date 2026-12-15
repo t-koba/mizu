@@ -370,9 +370,14 @@ class CostReadTests(Fixture):
     def test_configured_name_and_record_limits_reach_both_runtime_views(self):
         identities = sorted(self.dispatch((f"workflow-{i}",)) for i in range(3))
         # The name prefix includes non-record names and duplicate identities.
-        (self.store.root / "!unrelated").write_text("")
-        for names, records, total in ((1, 100, 0), (3, 100, 1), (100, 1, 1),
-                                       (100, 2, 2), (100, 100, 3)):
+        unrelated = self.store.root / "!unrelated"
+        for names, records, total, unknown in (
+                (100, 100, 3, False), (100, 1, 1, False), (100, 2, 2, False),
+                (1, 100, 0, True), (3, 100, 1, True), (100, 100, 3, True)):
+            if unknown:
+                unrelated.touch()
+            else:
+                unrelated.unlink(missing_ok=True)
             policy = CiRequestEvidence(name_processing_limit=names, record_limit=records)
             self.ctx.config = dataclasses.replace(self.config, ci_requests=policy)
             for op in ("ci_requests", "ci_costs"):
@@ -380,7 +385,7 @@ class CostReadTests(Fixture):
                         "mizu.vcs.invoke", return_value={"checks": [check()]}):
                     out = self.ctx.handle("vcs_read", {"op": op})
                     self.assertEqual(out["total"], total)
-                    self.assertEqual(out["scan_stopped"], total < 3)
+                    self.assertEqual(out["scan_stopped"], total < 3 or unknown)
                     rows = [row for day in out["days"]
                             for row in day["items" if op == "ci_requests" else "requests"]]
                     self.assertEqual([row["request_id"] for row in rows], identities[:total])
