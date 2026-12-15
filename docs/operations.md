@@ -2210,13 +2210,13 @@ identity, sort **all** numbered attempts by dispatch ordinal, then consider
 disjoint neighbors (1,2), (3,4), etc. Cross-file endpoints are allowed only with
 consecutive ordinals and a readable, canonical counter, matching sequence identity,
 and clean source-owned lock witness consistent with the observed generation;
-otherwise the modern sequence is unsequenced. Gaps exclude that pair, duplicates
-block the sequence, and mixed legacy/numbered or unknown ordinals block the
-sequence. A valid session-generation attempt with a missing or invalid sequence
-identity blocks numbered pairing for every reset-distinct stream in that same
-session and generation; it cannot disappear into a separate unknown-identity
-group. Entirely legacy sequences retain their start-time ordering and same-file-only
-pairs; timestamps never establish modern cross-run adjacency. Never filter invalid
+otherwise the sequence is unsequenced. Gaps exclude that pair, duplicates
+block the sequence, and sequences without complete valid ordinals are excluded
+as unsequenced. A valid session-generation attempt with a missing or invalid
+sequence identity blocks numbered pairing for every reset-distinct stream in
+that same session and generation; it cannot disappear into a separate
+unknown-identity group. Timestamps never establish cross-run adjacency. Never
+filter invalid
 usage or unknown models out of the sequence. An invalid/missing interval blocks
 its sequence; any unattributable session blocks all pairs. Dropped/truncated files
 cannot supply pairs. Reject

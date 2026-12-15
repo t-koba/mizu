@@ -31,7 +31,7 @@ _ROLE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 REASONS = ("invalid_record", "unknown_session", "invalid_interval",
            "unfinished", "unknown_model", "unknown_denominator")
 PAIR_REASONS = ("unsequenced", "ordinal_gap", "duplicate_ordinal", "overlap", "ineligible",
-                "different_model_or_engine", "file_boundary")
+                "different_model_or_engine")
 
 
 def _unique_object(pairs):
@@ -59,11 +59,10 @@ def _text(value):
 
 def _attempt(raw, file_index):
     row = dict(file=file_index, session_base=None, sequence=None, role=None, group=None, engine=None,
-               ordinal=None, legacy=True, start=None, end=None, share=None, reason="invalid_record")
+               ordinal=None, start=None, end=None, share=None, reason="invalid_record")
     if not isinstance(raw, dict):
         return row
-    row.update(start=_timestamp(raw.get("started_at")), end=_timestamp(raw.get("ended_at")),
-               legacy="dispatch_ordinal" not in raw)
+    row.update(start=_timestamp(raw.get("started_at")), end=_timestamp(raw.get("ended_at")))
     ordinal = raw.get("dispatch_ordinal")
     if type(ordinal) is int and 1 <= ordinal <= MAX_ORDINAL:
         row["ordinal"] = ordinal
@@ -412,9 +411,8 @@ def summarize(project):
             prompt_sum += outcome[1]
     admission["token_weighted_cache_read_share"] = cached_sum / prompt_sum if prompt_sum else None
     admission["excluded"] = dict(admission_excluded)
-    # Incomplete files cannot supply adjacency claims. Modern cross-file pairs
-    # need consecutive ordinals and healthy source-owned sequence state; legacy
-    # rows remain same-file only.
+    # Incomplete files cannot supply adjacency claims. Cross-file pairs
+    # need consecutive ordinals and healthy source-owned sequence state.
     sequences, groups = defaultdict(list), defaultdict(list)
     excluded = Counter({reason: 0 for reason in REASONS})
     for row in rows:
@@ -442,22 +440,21 @@ def summarize(project):
                 or any(r["start"] is None or r["end"] is None or r["end"] <= r["start"] for r in sequence)):
             pair_excluded["unsequenced"] += len(sequence) // 2
             continue
-        sequenced = all(r["ordinal"] is not None for r in sequence)
-        if sequenced and sequence_key[:2] in unknown_sequence_bases:
+        if not all(r["ordinal"] is not None for r in sequence):
             pair_excluded["unsequenced"] += len(sequence) // 2
             continue
-        if not sequenced and not all(r["legacy"] for r in sequence):
+        if sequence_key[:2] in unknown_sequence_bases:
             pair_excluded["unsequenced"] += len(sequence) // 2
             continue
-        if sequenced and len({r["ordinal"] for r in sequence}) != len(sequence):
+        if len({r["ordinal"] for r in sequence}) != len(sequence):
             pair_excluded["duplicate_ordinal"] += len(sequence) // 2
             continue
-        if sequenced and not _sequence_state(project, sequence_key, sequence):
+        if not _sequence_state(project, sequence_key, sequence):
             pair_excluded["unsequenced"] += len(sequence) // 2
             continue
-        # Timestamps only establish interval safety, never modern dispatch
-        # order. Keep endpoint identities through the separate interval sort.
-        sequence.sort(key=lambda r: r["ordinal"] if sequenced else r["start"])
+        # Timestamps only establish interval safety, never dispatch order.
+        # Keep endpoint identities through the separate interval sort.
+        sequence.sort(key=lambda r: r["ordinal"])
         chronological = sorted(range(len(sequence)), key=lambda i: sequence[i]["start"])
         overlapping = set()
         furthest = chronological[0]
@@ -469,9 +466,8 @@ def summarize(project):
         for i in range(0, len(sequence) - 1, 2):
             a, b = sequence[i:i + 2]
             reason = ("unsequenced" if a["file"] in unsafe_files or b["file"] in unsafe_files else
-                      "ordinal_gap" if sequenced and b["ordinal"] != a["ordinal"] + 1 else
+                      "ordinal_gap" if b["ordinal"] != a["ordinal"] + 1 else
                       "overlap" if i in overlapping or i + 1 in overlapping or b["start"] < a["end"] else
-                      "file_boundary" if not sequenced and a["file"] != b["file"] else
                       "ineligible" if a["reason"] or b["reason"] else
                       "different_model_or_engine" if (a["group"], a["engine"]) != (b["group"], b["engine"]) else None)
             if reason:
@@ -513,7 +509,7 @@ def summarize(project):
                        "median_shares": _distribution([_distribution([r["share"] for r in rs if not r["reason"]])["quantiles"]["p50"]
                                                        for rs in groups.values() if any(not r["reason"] for r in rs)]),
                        "median_changes": _distribution([_distribution(cs)["quantiles"]["p50"] for cs in group_changes.values()])},
-            "pairing": "Per session-generation, disjoint consecutive pairs. Order by dispatch ordinal; require unique, contiguous endpoint ordinals, including across files. All-legacy sequences retain start-time order and same-file pairs only. Mixed/unknown ordinals or invalid intervals block the sequence; unknown sessions block all pairs. Never skip invalid attempts. Dropped/truncated files cannot supply pairs. Reject overlapping or time-reversed endpoints, ineligible endpoints, or different exact provider/model/engine.",
+            "pairing": "Per session-generation, disjoint consecutive pairs. Order by dispatch ordinal; require unique, contiguous endpoint ordinals, including across files. Sequences without complete valid ordinals are excluded as unsequenced; invalid intervals block the sequence; unknown sessions block all pairs. Never skip invalid attempts. Dropped/truncated files cannot supply pairs. Reject overlapping or time-reversed endpoints, ineligible endpoints, or different exact provider/model/engine.",
             "note": "Observed counts only; empty, missing and bounded history is unknown, never zero history. Nearest-rank quantiles; sparse means fewer than 5 observations. Bins are left-closed, right-open except 1. Groups use exact session key, generation, provider and model; only distributions across groups leave this view. No causal inference or scheduler authorization."}
     if expired():
         coverage["status"] = "incomplete_unknown"

@@ -344,6 +344,11 @@ class SchedulerEvidenceTests(Fixture):
         self.assertIsNone(summary["token_weighted_cache_read_share"])
 
     def test_private_fixed_aggregate_real_independent_groups_and_read_only(self):
+        # Numbered ordinals keep the five independent groups pairable: one
+        # source-owned counter per session key covers the shared a1 stream.
+        self.sequence_state(key="a" * 64, generation=2, ordinal=2)
+        self.sequence_state(key="b" * 64, generation=1, ordinal=2)
+        per_session = {}
         rows = []
         for session, generation, provider, model in (
                 ("a", 1, "SENTINEL_PROVIDER", "SENTINEL_MODEL"),
@@ -351,8 +356,10 @@ class SchedulerEvidenceTests(Fixture):
                 ("a", 2, "SENTINEL_PROVIDER", "SENTINEL_MODEL"),
                 ("a", 1, "SENTINEL_PROVIDER2", "SENTINEL_MODEL"),
                 ("a", 1, "SENTINEL_PROVIDER", "SENTINEL_MODEL2")):
-            for index in range(2):
-                row = attempt(len(rows))
+            for _ in range(2):
+                per_session[session, generation] = per_session.get((session, generation), 0) + 1
+                row = attempt(len(rows), role="worker",
+                              dispatch_ordinal=per_session[session, generation])
                 row["session"] = {"key": session * 64, "generation": generation}
                 row["models"] = [{"provider": provider, "model": model}]
                 rows.append(row)
@@ -395,7 +402,8 @@ class SchedulerEvidenceTests(Fixture):
             self.assertEqual(self.view()["coverage"]["oversized_files"], 1)
 
     def test_engine_denominators_unknown_and_invalid_usage(self):
-        rows = [attempt(i) for i in range(8)]
+        self.sequence_state(ordinal=8)
+        rows = [attempt(i, role="worker", dispatch_ordinal=i + 1) for i in range(8)]
         for index, engine in enumerate(("codex", "pi", "pi-durable", "claude")):
             rows[index]["engine"] = engine
             rows[index]["usage"].update(input_tokens=50, cache_read_tokens=25, cache_write_tokens=25)
@@ -412,7 +420,8 @@ class SchedulerEvidenceTests(Fixture):
         self.assertEqual(view["pairs"]["excluded"]["different_model_or_engine"], 2)
 
     def test_disjoint_chronological_pairs_quantiles_and_sparse_bins(self):
-        rows = [attempt(i) for i in range(10)]
+        self.sequence_state(ordinal=10)
+        rows = [attempt(i, role="worker", dispatch_ordinal=i + 1) for i in range(10)]
         for row, share in zip(rows, (0, 100, 25, 75, 50, 50, 75, 25, 100, 0)):
             row["usage"]["cache_read_tokens"] = share
         self.write(list(reversed(rows)))
@@ -426,7 +435,8 @@ class SchedulerEvidenceTests(Fixture):
         self.assertTrue(view["groups"]["median_changes"]["sparse"])
 
     def test_idle_gap_seconds_use_only_disjoint_valid_pairs(self):
-        rows = [attempt(i) for i in range(10)]
+        self.sequence_state(ordinal=10)
+        rows = [attempt(i, role="worker", dispatch_ordinal=i + 1) for i in range(10)]
         for index, gap in enumerate((0, .25, .5, .75, 1)):
             rows[index * 2 + 1]["started_at"] = (
                 dt.datetime.fromisoformat(rows[index * 2]["ended_at"])
@@ -442,6 +452,8 @@ class SchedulerEvidenceTests(Fixture):
             "quantiles": dict.fromkeys(("p0", "p25", "p50", "p75", "p100"), 0)})
 
     def test_idle_gap_seconds_exclude_invalid_and_overlapping_pairs(self):
+        self.sequence_state(ordinal=2)
+        self.sequence_state(key="b" * 64, ordinal=2)
         for bad in (dict(status="started"), dict(usage={"status": "unknown"}),
                     dict(started_at=None), dict(started_at=attempt(0)["started_at"]),
                     dict(ended_at=attempt(0)["ended_at"]),
@@ -449,9 +461,12 @@ class SchedulerEvidenceTests(Fixture):
             with self.subTest(bad=bad):
                 # A separate session supplies one valid positive gap; no invalid
                 # or overlapping endpoint may contribute a zero or negative gap.
-                self.write([attempt(0), attempt(1, **bad),
-                            attempt(2, session={"key": "b" * 64, "generation": 1}),
-                            attempt(3, session={"key": "b" * 64, "generation": 1})])
+                self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                            attempt(1, role="worker", dispatch_ordinal=2, **bad),
+                            attempt(2, role="worker", dispatch_ordinal=1,
+                                    session={"key": "b" * 64, "generation": 1}),
+                            attempt(3, role="worker", dispatch_ordinal=2,
+                                    session={"key": "b" * 64, "generation": 1})])
                 view = self.view()
                 self.assertEqual(view["pairs"]["valid"], 1)
                 self.assertEqual(view["pairs"]["idle_gap_seconds"], {
@@ -459,61 +474,84 @@ class SchedulerEvidenceTests(Fixture):
                     "quantiles": dict.fromkeys(("p0", "p25", "p50", "p75", "p100"), 1)})
 
     def test_ended_driver_error_attempt_remains_measurable(self):
-        self.write([attempt(0), attempt(1, status="raised")])
+        self.sequence_state(ordinal=2)
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2, status="raised")])
         view = self.view()
         self.assertEqual(view["attempts"]["eligible"], 2)
         self.assertEqual(view["pairs"]["valid"], 1)
         self.assertEqual(view["attempts"]["excluded"]["unfinished"], 0)
 
     def test_hidden_invalid_attempts_are_barriers_not_filtered_adjacency(self):
+        self.sequence_state(ordinal=3)
         for bad in (dict(models_unknown=True), dict(usage={"status": "unknown"}),
                     dict(engine="unknown"), dict(status="started")):
             with self.subTest(bad=bad):
-                self.write([attempt(0), attempt(1, **bad), attempt(2)])
+                self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                            attempt(1, role="worker", dispatch_ordinal=2, **bad),
+                            attempt(2, role="worker", dispatch_ordinal=3)])
                 view = self.view()
                 self.assertEqual(view["pairs"]["valid"], 0)
                 self.assertEqual(view["pairs"]["idle_gap_seconds"]["count"], 0)
                 self.assertEqual(view["pairs"]["candidates"], 1)
                 self.assertEqual(view["pairs"]["unpaired"], 1)
-        self.write([attempt(0), attempt(1, session={}), attempt(2)])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2, session={}),
+                    attempt(2, role="worker", dispatch_ordinal=3)])
         self.assertEqual(self.view()["pairs"]["excluded"]["unsequenced"], 1)
-        self.write([attempt(0), attempt(1, started_at=None), attempt(2), attempt(3)])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2, started_at=None),
+                    attempt(2, role="worker", dispatch_ordinal=3),
+                    attempt(3, role="worker", dispatch_ordinal=4)])
         self.assertEqual(self.view()["pairs"]["excluded"]["unsequenced"], 2)
 
     def test_overlapping_equal_nested_and_missing_intervals(self):
-        rows = [attempt(i) for i in range(4)]
+        self.sequence_state(ordinal=4)
+        rows = [attempt(i, role="worker", dispatch_ordinal=i + 1) for i in range(4)]
         rows[0]["ended_at"] = rows[3]["ended_at"]  # overlaps all, not only neighbor
         self.write(rows)
         self.assertEqual(self.view()["pairs"]["excluded"]["overlap"], 2)
-        self.write([attempt(0), attempt(0)])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(0, role="worker", dispatch_ordinal=2)])
         self.assertEqual(self.view()["pairs"]["excluded"]["overlap"], 1)
-        self.write([attempt(0), attempt(1, ended_at=None)])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2, ended_at=None)])
         self.assertEqual(self.view()["pairs"]["excluded"]["unsequenced"], 1)
-        self.write([attempt(0), attempt(1, ended_at=attempt(1)["started_at"])])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2,
+                            ended_at=attempt(1)["started_at"])])
         self.assertEqual(self.view()["pairs"]["valid"], 0)
-        self.write([attempt(0), attempt(1, started_at=attempt(0)["ended_at"])])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2,
+                            started_at=attempt(0)["ended_at"])])
         self.assertEqual(self.view()["pairs"]["valid"], 1)  # touching, not overlapping
 
-    def test_exact_model_and_engine_comparisons_and_no_cross_file_pairs(self):
-        second = attempt(1, models=[{"provider": "other", "model": "SENTINEL_MODEL"}])
-        self.write([attempt(0), second])
+    def test_exact_model_and_engine_comparisons_and_cross_file_pairs(self):
+        self.sequence_state(ordinal=2)
+        second = attempt(1, role="worker", dispatch_ordinal=2,
+                         models=[{"provider": "other", "model": "SENTINEL_MODEL"}])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1), second])
         self.assertEqual(self.view()["pairs"]["excluded"]["different_model_or_engine"], 1)
-        self.write([attempt(0)])
-        self.write([attempt(1)], name="another")
+        self.write([attempt(0, role="worker", dispatch_ordinal=1)])
+        self.write([attempt(1, role="worker", dispatch_ordinal=2)], name="another")
         view = self.view()
-        self.assertEqual(view["pairs"]["valid"], 0)
+        self.assertEqual(view["pairs"]["valid"], 1)
         self.assertEqual(view["groups"]["distinct"], 1)
-        self.assertEqual(view["groups"]["with_pairs"], 0)
-        self.assertIsNone(view["groups"]["median_changes"]["quantiles"]["p50"])
+        self.assertEqual(view["groups"]["with_pairs"], 1)
+        self.assertIsNotNone(view["groups"]["median_changes"]["quantiles"]["p50"])
 
     def test_interleaved_files_are_not_skipped_and_cross_file_overlaps_rejected(self):
-        self.write([attempt(0), attempt(2)], name="first")
-        self.write([attempt(1)], name="second")
+        self.sequence_state(ordinal=3)
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(2, role="worker", dispatch_ordinal=3)], name="first")
+        self.write([attempt(1, role="worker", dispatch_ordinal=2)], name="second")
         view = self.view()
-        self.assertEqual(view["pairs"]["valid"], 0)
-        self.assertEqual(view["pairs"]["excluded"]["file_boundary"], 1)
-        self.write([attempt(0), attempt(1)], name="first")
-        self.write([attempt(1, ended_at=attempt(3)["ended_at"])], name="second")
+        self.assertEqual(view["pairs"]["valid"], 1)
+        self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 0)
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2)], name="first")
+        self.write([attempt(1, role="worker", dispatch_ordinal=3,
+                            ended_at=attempt(3)["ended_at"])], name="second")
         view = self.view()
         self.assertEqual(view["pairs"]["excluded"]["overlap"], 1)
         self.assertEqual(view["pairs"]["valid"], 0)
@@ -619,14 +657,17 @@ class SchedulerEvidenceTests(Fixture):
         self.assertEqual(view["pairs"]["valid"], 0)
         self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 2)
 
-    def test_legacy_missing_identity_still_pairs_within_one_file(self):
-        rows = [attempt(0), attempt(1)]
+    def test_missing_identity_never_pairs(self):
+        rows = [attempt(0, role="worker", dispatch_ordinal=1),
+                attempt(1, role="worker", dispatch_ordinal=2)]
         for row in rows:
             row.pop("dispatch_sequence_id")
         self.write(rows)
-        self.assertEqual(self.view()["pairs"]["valid"], 1)
+        view = self.view()
+        self.assertEqual(view["pairs"]["valid"], 0)
+        self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 1)
 
-    def test_ordinal_gaps_duplicates_unknowns_and_legacy_fail_closed(self):
+    def test_ordinal_gaps_duplicates_and_unknowns_fail_closed(self):
         cases = [((1, 3), "ordinal_gap"), ((1, 1), "duplicate_ordinal"),
                  ((1, 2, 2, 3), "duplicate_ordinal")]
         cases.extend(((1, invalid), "unsequenced") for invalid in (None, True, 0, -1, "2", 2**63))
@@ -639,14 +680,13 @@ class SchedulerEvidenceTests(Fixture):
                 view = self.view()
                 self.assertEqual(view["pairs"]["valid"], 0)
                 self.assertEqual(view["pairs"]["excluded"][reason], len(ordinals) // 2)
-        self.write([attempt(0, dispatch_ordinal=1), attempt(1)])
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker")])
         self.assertEqual(self.view()["pairs"]["excluded"]["unsequenced"], 1)
-        # Old records remain timestamp-ordered and never cross file boundaries.
-        self.write([attempt(1), attempt(0)])
-        self.assertEqual(self.view()["pairs"]["valid"], 1)
-        self.write([attempt(0)])
-        self.write([attempt(1)], name="another")
-        self.assertEqual(self.view()["pairs"]["excluded"]["file_boundary"], 1)
+        self.write([attempt(0, role="worker"), attempt(1, role="worker")])
+        view = self.view()
+        self.assertEqual(view["pairs"]["valid"], 0)
+        self.assertEqual(view["pairs"]["excluded"]["unsequenced"], 1)
 
     def test_numbered_pairs_retain_endpoint_and_file_safety(self):
         self.sequence_state(ordinal=3)
@@ -859,7 +899,9 @@ class SchedulerEvidenceTests(Fixture):
         self.assertTrue(self.view()["coverage"]["scan_unavailable"])
 
     def test_cli_separate_mode_normal_authentication_and_read_only_project(self):
-        self.write([attempt(0), attempt(1)])
+        self.sequence_state(ordinal=2)
+        self.write([attempt(0, role="worker", dispatch_ordinal=1),
+                    attempt(1, role="worker", dispatch_ordinal=2)])
         args = parser().parse_args(["--config", str(self.file), "usage", self.project.name, "--cache-evidence"])
         before = {str(p.relative_to(self.project.root)): p.read_bytes()
                   for p in self.project.root.rglob("*") if p.is_file()}
