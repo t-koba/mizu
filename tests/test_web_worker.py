@@ -529,6 +529,19 @@ class FetchDecoderTests(Fixture):
             self.assertEqual(without_declaration.replay(first["receipt_id"], "fetch")["text"], expected)
         self.assertEqual(log.read_text(), "call\n")
 
+    def test_replay_without_decoder_ignores_later_decoder_declaration(self):
+        raw = b"hello plain text"
+        media = "text/plain"
+        first = self.fetch(media=media, raw=raw)
+        self.assertNotIn("decoder", first)
+        expected = raw.decode("utf-8")
+        self.assertEqual(first["text"], expected)
+        self.assertEqual(self.web.replay(first["receipt_id"], "fetch")["text"], expected)
+        self.web.settings = {**self.settings, "decoders": {media: UPPER}}
+        self.web.decoder = Mock(side_effect=AssertionError("decoder must not run on replay"))
+        self.assertEqual(self.web.replay(first["receipt_id"], "fetch")["text"], expected)
+        self.web.decoder.assert_not_called()
+
     def test_tampered_decoded_text_is_denied_without_decoder_fallback(self):
         log = self.root / "decoder-calls"
         self.declare(self.labelled_decoder(log))

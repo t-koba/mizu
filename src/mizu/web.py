@@ -425,7 +425,11 @@ class Web:
                 result["text"] = self._decoded(identity, record)
             else:
                 media = result.get("content_type", "")
-                result["text"] = decode_fetch(raw, media, self.settings, decoder=self.decoder)
+                # Plain/HTML receipts never ran a decoder: replay with no
+                # decoder selectable for this media so a later declaration
+                # cannot run. UTF-8/HTML decoding stays unchanged.
+                replay_settings = {**self.settings, "decoders": {}}
+                result["text"] = decode_fetch(raw, media, replay_settings, decoder=self.decoder)
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}
