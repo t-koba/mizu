@@ -905,6 +905,10 @@ An action driver adds `[drivers.<name>.tool]`:
 | `description` | model-visible description | 1-2000 chars, no NUL or control characters |
 | `request_schema` / `response_schema` | typed object schemas | object, string, integer, boolean, array and bounded scalar enum; no `pattern`; schema at most 8192 bytes, 64 nodes and depth 8 |
 
+Nested response objects may declare `type = ["object", "null"]` to accept
+explicit null or an object checked against the usual field rules. This does
+not make a required field optional or change request validation.
+
 Action schemas make the protocol bounds explicit for model providers: omitted
 `additionalProperties` is false; objects default to at most 64 properties,
 strings to 8192 characters, arrays to 1024 items and integers to signed

@@ -952,7 +952,7 @@ nothing here specially.
   `doing` with a `wait` is a held overlay: use the latest `event` as
   `expected_event` and `rev` as `expected_rev` for resume, release or closure. A read
   reserves nothing. It rechecks historical bindings and done evidence as on
-  retry. For `done`, it returns `completion_policy` and `proof` (SHA-256);
+  retry. For `done`, it returns `completion_policy`, `completion_rule` and `proof` (SHA-256);
   inspect the full `body.proof_bundle` JSON string on that `work` queue
   event via the item index. Missing items, incomplete or invalid
   history, revoked read grants and responses over `max_bytes` fail rather
@@ -1764,9 +1764,11 @@ nothing here specially.
   [work lineage protocol](policies/messages.md#work_lineage). Replay checks the
   completion format on inline live `done` transitions and on archival `done`
   receipts: a mandatory `completion_policy` identifier matching
-  `[a-z0-9][a-z0-9_.-]{0,63}` and optional finite JSON `completion_evidence`
+  `[a-z0-9][a-z0-9_.-]{0,63}`, mandatory host-selected `completion_rule`
+  ([declaration](../../docs/configuration.md#work-item-completion-evidence) or
+  explicit null for unknown history), and optional finite JSON `completion_evidence`
   object (depth 32, at most 65,536 canonical bytes). Retired IDs remain valid;
-  non-done receipts cannot carry either field. Generic view replay, unlike
+  non-done receipts cannot carry these fields. Generic view replay, unlike
   action replay, does not check retained completion receipts or CI. Neither
   reselects policy. Explicit cursors include rows already
   delivered to the host: reads record delivery facts but do not change

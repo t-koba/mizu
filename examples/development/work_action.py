@@ -43,7 +43,7 @@ import work_writer
 def check_done(body, lookup, receipt, *, transition=None, sealed=False):
     """Reconstruct exact queue proof bytes from immutable facts, never live policy."""
     try:
-        bundle = work_view.checked_completion_bundle(body)
+        bundle = work_view.checked_completion_bundle(body, sealed=sealed and transition is None)
         source = transition if transition is not None else body
         if "delivery_schema" not in source:
             raise ValueError
@@ -53,6 +53,7 @@ def check_done(body, lookup, receipt, *, transition=None, sealed=False):
             expected["delivery"] = delivery
         if not sealed and bundle.get("completion_evidence") is not None:
             expected["completion_evidence"] = bundle["completion_evidence"]
+        expected["completion_rule"] = bundle["completion_rule"]
         if "snapshot" in body or sealed:
             sid, code = body.get("snapshot"), bundle.get("delivered_tree")
             proof = bundle.get("verification")
@@ -395,7 +396,9 @@ def read_event(thread, request, schema, lookups):
     if "wait" in current:
         facts["wait"] = tail["body" if tail["kind"] == "wait" else "wait"]
     if tail["status"] == "done":
-        facts["completion_policy"] = json.loads(tail["proof_bundle"])["completion_policy"]
+        bundle = json.loads(tail["proof_bundle"])
+        facts["completion_policy"] = bundle["completion_policy"]
+        facts["completion_rule"] = bundle["completion_rule"]
         facts["proof"] = tail["proof"]
     if work_view.delivery_value(current) is not None:
         facts["delivery"] = current["delivery"]

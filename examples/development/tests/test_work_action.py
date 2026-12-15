@@ -34,6 +34,7 @@ from mizu.errors import Busy, Denied
 from mizu.publication import Publication, ReceiptKeyObservation
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
+from mizu.protocol import validate
 
 CREATE = dict(action="create", title="Test", idempotency_key="one")
 
@@ -815,8 +816,8 @@ class WorkAction(DevelopmentWorkFixture):
         done = dict(action="done", item=item, expected_rev=3, evidence=evidence)
         with self.assertRaises(Denied):
             self.call(**done)
-        self.file.write_text(config.replace('# reporter = "holder_attestation_v1"',
-                                            'worker = "holder_attestation_v1"').replace(
+        attestation = config.replace('# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"')
+        self.file.write_text(attestation.replace(
             'maximum_evidence_bytes = 8192', f'maximum_evidence_bytes = {len(canonical(evidence))}'))
         before = self.messages()
         for bad in (dict(snapshot_id=sid), dict(evidence={"statement": " "}),
@@ -827,11 +828,19 @@ class WorkAction(DevelopmentWorkFixture):
         receipt = self.call(**done)
         body = self.messages()[-1]["body"]
         self.assertNotIn("snapshot", body)
+        rule = dict(case="ordinary", sealed=False, require_holder=True, require_reason=False,
+                    require_delivery=False, require_snapshot=False, require_retained=False,
+                    required_keys=["statement"], maximum_evidence_bytes=len(canonical(evidence)))
         self.assertEqual(work_view.checked_completion_bundle(body), dict(
-            completion_policy="holder_attestation_v1", completion_evidence=evidence,
+            completion_rule=rule, completion_policy="holder_attestation_v1", completion_evidence=evidence,
             delivery_schema=1, delivery=json.loads(body["delivery"])))
         self.file.write_text(config.replace('maximum_evidence_bytes = 8192', 'maximum_evidence_bytes = 1'))
         read = self.call(action="read", item=item, event=receipt["event"])
+        self.assertEqual(read["completion_rule"], rule)
+        schema = self.config.drivers["work_action"].tool.response_schema
+        validate(dict(read, completion_rule=None), schema)
+        with self.assertRaises(Denied):
+            validate(dict(read, completion_rule=dict(rule, sealed=1)), schema)
         self.assertEqual((read["completion_policy"], read["proof"]), ("holder_attestation_v1", body["proof"]))
         self.assertEqual(self.call(**dict(done, evidence=dict(detail=[True], statement="checked"))), receipt)
         with self.assertRaises(Denied):
@@ -840,15 +849,16 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(action="done", item=item, expected_rev=3, snapshot_id=sid)
         self.assertEqual(len(self.messages()), len(before) + 1)
 
-        self.file.write_text(config.replace('# reporter = "holder_attestation_v1"',
-                                            'worker = "holder_attestation_v1"'))
+        self.file.write_text(attestation.replace("require_reason = false", "require_reason = true"))
         unbound = self.apply(**dict(CREATE, idempotency_key="unbound"))["item"]
         self.apply(action="doing", item=unbound, expected_rev=1)
         self.apply(action="blocked", item=unbound, expected_rev=2, code_change=True)
-        request = dict(done, item=unbound)
+        request = dict(done, item=unbound, reason="Reviewed")
         receipt = self.call(**request)
         self.assertEqual(self.apply(**request), receipt)
-        self.assertNotIn("delivery", self.call(action="read", item=unbound))
+        read = self.call(action="read", item=unbound)
+        self.assertNotIn("delivery", read)
+        self.assertEqual(read["completion_rule"], dict(rule, require_reason=True, maximum_evidence_bytes=8192))
 
     def publish_verified(self):
         snapshots = self.project.snapshots
@@ -2441,7 +2451,9 @@ print((root / 'response').read_text())
             if status == "done":
                 state.pop("holder")
                 state.update(snapshot=snapshot["id"])
-                proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_policy="verified_snapshot_v1",
+                proof = canonical(dict(delivery_schema=1, delivery=delivery,
+                                       completion_rule=native.get(item)["completion_rule"],
+                                       completion_policy="verified_snapshot_v1",
                                        verification=snapshot["verification"], delivered_tree=snapshot["code_digest"]))
                 completion.update(snapshot=snapshot["id"], scope="review", proof=digest(proof), proof_bundle=proof.decode())
             bodies.append(completion)
@@ -2658,6 +2670,7 @@ print((root / 'response').read_text())
         read = self.call(action="read", item=item)
         self.assertEqual((read["status"], read["event"], read["completion_policy"]),
                          ("done", receipt["event"], "verified_snapshot_v1"))
+        self.assertTrue(read["completion_rule"]["sealed"])
         self.assertEqual(json.loads(read["delivery"]), work_view.delivery_value(body))
         self.assertEqual((self.catalog()["active"], self.catalog()["stale"]), ([], []))
         self.assertEqual(len(self.project.kernel_queues.read(

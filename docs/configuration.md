@@ -480,12 +480,23 @@ append; refusal changes nothing, and stale revisions require a fresh read.
 This is an inline audited attachment, not external evidence storage: do not put
 secrets or private paths in it.
 
-Native `done` records require both `completion_policy` and `completion_evidence`.
-Replay checks the policy ID (`[a-z0-9][a-z0-9_.-]{0,63}`) and finite JSON
-object or null (65536 canonical bytes, depth 32), not the recorded or current
-contract. Attached proofs must match immutable snapshots and any retained
-receipt, regardless of label. Preserve the recorded ID;
-rewrite implicit history externally [before installation](operations.md#work-history-queue-current-only).
+Only `done` carries completion facts. Native records require `completion_policy`
+(`[a-z0-9][a-z0-9_.-]{0,63}`), `completion_evidence` (finite object within
+65536 canonical bytes and depth 32, or null) and `completion_rule`. The
+example queue's digest-bound `proof_bundle` omits null evidence but **never**
+omits `completion_rule`. Closed native rows and `work_action` reads expose
+the declaration alongside the policy ID.
+
+The host records the exact six fields above, plus `case` (`ordinary` or
+`dropped`, according to the predecessor), `sealed` (true only for a direct
+live handoff from a sealed queue tail) and `maximum_evidence_bytes` (integer
+1–65536). Flags are booleans. Neither tool accepts this object from the
+caller. These facts distinguish edits under the same ID. Replay checks the
+exact shape, selection and immutable proofs, not whether evidence would pass
+the recorded or current policy. Exact queue retries return the committed
+result even after policy retirement. For older records with an established
+ID but unknown declaration, only explicit `completion_rule: null` represents
+that gap. [Regenerate old history externally before installation](operations.md#work-history-queue-current-only).
 
 This changes **work-item completion only**, not the separate writer
 `mizu_finish(outcome="done")` passing-verification gate, seals, acknowledgements,

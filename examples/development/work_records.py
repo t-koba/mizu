@@ -20,7 +20,7 @@ from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import canonical  # noqa: E402
 from mizu.kernel.queues import MAX_REFS  # noqa: E402
 
-from mizu_development.completion import validate_pair  # noqa: E402
+from mizu_development.completion import validate_fields  # noqa: E402
 
 QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
@@ -379,18 +379,18 @@ def validate_seed(seed: object, item: str) -> dict:
     return seed
 
 
-def checked_completion_policy(status: str, record: dict | None) -> None:
+def checked_completion_policy(status: str, record: dict | None, **selection) -> None:
     """Check recorded format only; live policy never gates replay."""
     if record is None:
         if status == "done":
             raise ConversionError("done completion has no digest-bound proof bundle")
         return None
-    pair = dict(record, status=status)
+    facts = dict(record, status=status)
     if status == "done":
         # Queue bundles omit null evidence.
-        pair.setdefault("completion_evidence", None)
+        facts.setdefault("completion_evidence", None)
     try:
-        validate_pair(pair)
+        validate_fields(facts, **selection)
     except Denied as exc:
         raise ConversionError(str(exc)) from exc
 
@@ -402,7 +402,7 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
     """Build one declared current body from a queue-shaped record, without guessing values."""
     body = {"kind": kind, "item": item, "rev": rev, "title": record["title"]}
     body["status"] = status if status is not None else record["status"]
-    checked_completion_policy(body["status"], record)
+    checked_completion_policy(body["status"], record, previous_status=previous.get("status") if previous else None)
     if kind == "item":
         if creator is not None:
             if not isinstance(creator, str) or not IDENTIFIER.fullmatch(creator):
@@ -491,6 +491,8 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
                 "verification", "delivered_tree", "delivery", "delivery_schema",
                 "verification_scope", "completion_policy", "completion_evidence",
             ) if record.get(name) is not None}
+            if body["status"] == "done":
+                bundle["completion_rule"] = record["completion_rule"]
         if bundle is not None:
             try:
                 encoded = canonical(bundle)

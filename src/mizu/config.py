@@ -14,7 +14,7 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mizu_development.completion import (CompletionEvidence, CompletionPolicy, CompletionRule,
-                                         MAX_EVIDENCE_BYTES, valid_policy_id)
+                                         MAX_EVIDENCE_BYTES, RULE_FIELDS, rule_error, valid_policy_id)
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
@@ -1554,20 +1554,12 @@ def editor_settings(raw: dict, queues=None) -> Editor:
 
 
 def _completion_rule(raw, where) -> CompletionRule:
-    fields = {field.name for field in dataclasses.fields(CompletionRule)}
-    keys(raw, fields, where)
-    if set(raw) != fields:
-        raise ConfigError(f"{where} must declare all completion requirements")
-    for flag in fields - {"required_keys"}:
-        if type(raw[flag]) is not bool:
-            raise ConfigError(f"{where}.{flag} must be a boolean")
-    required = raw["required_keys"]
-    if (not isinstance(required, list) or any(not isinstance(k, str) or not k.strip() for k in required)
-            or len(set(required)) != len(required)):
-        raise ConfigError(f"{where}.required_keys must list unique nonblank keys")
+    keys(raw, RULE_FIELDS, where)
+    if error := rule_error(raw):
+        raise ConfigError(where + error)
     if raw["require_retained"] and not raw["require_snapshot"]:
-        raise ConfigError(f"{where}.require_retained requires require_snapshot")
-    return CompletionRule(**{**raw, "required_keys": tuple(required)})
+        raise ConfigError(where + ".require_retained requires require_snapshot")
+    return CompletionRule(**dict(raw, required_keys=tuple(raw["required_keys"])))
 
 
 def completion_evidence_policy(raw, roles) -> CompletionEvidence:
@@ -1603,7 +1595,7 @@ def completion_evidence_policy(raw, roles) -> CompletionEvidence:
             raise ConfigError("completion_evidence.sealed_handoff requires a declared policy identifier")
         contract = policies[sealed_handoff]
         for rule in (contract.ordinary, contract.dropped):
-            if not rule.require_snapshot or not rule.require_delivery or rule.required_keys:
+            if not (rule.require_snapshot and rule.require_delivery) or rule.required_keys:
                 raise ConfigError("completion_evidence.sealed_handoff requires snapshot and delivery "
                                   "without inline keys for both cases")
     number(maximum, "completion_evidence.maximum_evidence_bytes",

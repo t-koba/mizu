@@ -42,6 +42,9 @@ class CompletionPolicy:
     ordinary: CompletionRule
     dropped: CompletionRule
 
+    def for_status(self, previous_status):
+        return getattr(self, completion_case(previous_status))
+
     def needs_publication_lock(self):
         # Previous status is known only after locking the record.
         return any(r.require_snapshot and not r.require_delivery for r in (self.ordinary, self.dropped))
@@ -58,6 +61,50 @@ class CompletionEvidence:
 
     def for_actor(self, actor: str) -> str:
         return self.by_role.get(actor, self.default)
+
+
+RULE_FIELDS = frozenset(f.name for f in dataclasses.fields(CompletionRule))
+COMPLETION_FIELDS = {"completion_rule", "completion_policy", "completion_evidence"}
+
+
+def rule_error(raw):
+    """The same declaration grammar applies to configuration and durable facts."""
+    if set(raw) != RULE_FIELDS:
+        return " must declare all completion requirements"
+    for flag in RULE_FIELDS - {"required_keys"}:
+        if type(raw[flag]) is not bool:
+            return f".{flag} must be a boolean"
+    keys = raw["required_keys"]
+    if (not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys)
+            or len(set(keys)) != len(keys)):
+        return ".required_keys must list unique nonblank keys"
+
+
+def completion_case(status):
+    return "dropped" if status == "dropped" else "ordinary"
+
+
+def effective_provenance(previous_status, sealed, rule, maximum_bytes):
+    return dict(vars(rule), required_keys=list(rule.required_keys), case=completion_case(previous_status),
+                sealed=sealed, maximum_evidence_bytes=maximum_bytes)
+
+
+def check_provenance(value, *, previous_status=None, sealed=None):
+    """Check format and selection, never whether historical requirements were met."""
+    if value is None:  # Explicitly unknown in externally regenerated history.
+        return
+    if isinstance(value, dict):
+        rule = value.copy()
+        case = rule.pop("case", None)
+        handoff = rule.pop("sealed", None)
+        budget = rule.pop("maximum_evidence_bytes", None)
+        if (case in ("ordinary", "dropped") and type(handoff) is bool
+                and (previous_status is None or case == completion_case(previous_status))
+                and (sealed is None or sealed is handoff)
+                and type(budget) is int and 1 <= budget <= MAX_EVIDENCE_BYTES
+                and not rule_error(rule)):
+            return
+    raise Denied("Invalid completion_rule provenance")
 
 
 def _check_object(evidence, maximum_bytes, label):
@@ -103,10 +150,10 @@ def validate_inline(evidence, required_keys, maximum_bytes, policy_id):
             raise Denied(f"{policy_id}: evidence.{key} is required")
 
 
-def validate_pair(record):
+def validate_fields(record, *, previous_status=None, sealed=None):
     """Historical facts have format bounds, not a live policy allowlist."""
     if record["status"] != "done":
-        if "completion_policy" in record or "completion_evidence" in record:
+        if COMPLETION_FIELDS.intersection(record):
             raise Denied("Only done records carry completion policy and evidence")
         return
     if "completion_policy" not in record or "completion_evidence" not in record:
@@ -116,6 +163,9 @@ def validate_pair(record):
         raise Denied("Invalid completion_policy identifier")
     if record["completion_evidence"] is not None:
         _check_object(record["completion_evidence"], MAX_EVIDENCE_BYTES, "completion_evidence")
+    if "completion_rule" not in record:
+        raise Denied("Done requires completion_rule")
+    check_provenance(record["completion_rule"], previous_status=previous_status, sealed=sealed)
 
 
 def snapshot_completion(record):
@@ -169,10 +219,8 @@ def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
 def attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request):
     """Construct evidence under the caller's record and publication guards."""
     if record["status"] == "done":
-        if current["status"] == "dropped":
-            case, rule = "dropped correction", contract.dropped
-        else:
-            case, rule = "ordinary completion", contract.ordinary
+        rule = contract.for_status(current["status"])
+        case = "dropped correction" if current["status"] == "dropped" else "ordinary completion"
         if rule.require_holder and record["actor"] != current["holder"]:
             raise Denied(f"{policy}: {case} requires the current holder")
         reason = record["reason"]
@@ -188,7 +236,9 @@ def attach(store, current, record, policy, contract, snapshot_id, evidence, bind
             _snapshot_proof(store, record, policy, rule, snapshot_id, delivery)
         elif snapshot_id is not None:
             raise Denied(f"{policy}: snapshot-related fields must be null")
-        record.update(completion_policy=policy, completion_evidence=evidence)
+        record.update(completion_policy=policy, completion_evidence=evidence,
+                      completion_rule=effective_provenance(
+                          current["status"], False, rule, store.completion_evidence.maximum_evidence_bytes))
     elif binding_request:
         if current["status"] != "doing":
             raise Denied("Delivery binding requires doing-to-doing")
@@ -287,10 +337,10 @@ def validate_page(store, current, history=()):
 
 
 def closed_fields(item):
-    validate_pair(item)
+    validate_fields(item, previous_status=item.get("transition", {}).get("from"), sealed=False)
     row = {key: item.get(key) for key in ("snapshot_id", "delivered_tree")}
-    if "completion_policy" in item:
-        row["completion_policy"] = item["completion_policy"]
+    if item["status"] == "done":
+        row.update(completion_policy=item["completion_policy"], completion_rule=item["completion_rule"])
     if snapshot_completion(item):
         if not isinstance(row["snapshot_id"], str) or not DIGEST.fullmatch(row["snapshot_id"]):
             raise Denied("Closed done item lacks snapshot evidence")

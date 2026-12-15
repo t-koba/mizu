@@ -585,8 +585,9 @@ Attestation does not invent a snapshot or verification: `snapshot_id`,
 `delivery` stays as history, not proof; completion skips snapshot verification
 callbacks. The strict contract rejects non-null inline evidence.
 
-Native `done` revisions alone require both `completion_policy` and
-`completion_evidence`. Replay checks a deployment ID (`[a-z0-9][a-z0-9_.-]{0,63}`)
+Native `done` revisions alone require `completion_policy`, `completion_evidence`
+and [the selected declaration](configuration.md#work-item-completion-evidence)
+(`completion_rule`, null only for unknown historical facts). Replay checks a deployment ID (`[a-z0-9][a-z0-9_.-]{0,63}`)
 and null or a finite JSON object (string keys, depth 32, 65536 canonical
 bytes). It does not reapply the allowlist, attachment budget, statement,
 holder or correction rules. These govern new requests only.

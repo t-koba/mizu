@@ -431,7 +431,8 @@ class DevelopmentWorkFixture(Fixture):
                         binding_rev=3, scope_digest=None)
         binding = dict(delivery_schema=1, delivery=canonical(delivery).decode())
         bound = queue.append("work", dict(doing, rev=3, **binding), "role:worker", refs=[claim["id"]])
-        proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_policy="verified_snapshot_v1",
+        proof = canonical(dict(delivery_schema=1, delivery=delivery, completion_rule=None,
+                               completion_policy="verified_snapshot_v1",
                                delivered_tree=snapshot["code_digest"], verification=snapshot["verification"]))
         queue.append("work", dict(base, kind="transition", status="done", rev=4, snapshot=snapshot["id"],
                                   proof=digest(proof), proof_bundle=proof.decode(), **binding),

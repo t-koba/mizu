@@ -103,7 +103,7 @@ class ReadyQueueCase(unittest.TestCase):
         return source_event, target_event
 
     def recorded_done_target(self, item):
-        bundle = canonical({"completion_policy": VERIFIED_SNAPSHOT})
+        bundle = canonical({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT})
         return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
                           proof_bundle=bundle.decode())
 

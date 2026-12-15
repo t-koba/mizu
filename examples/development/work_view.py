@@ -1103,7 +1103,7 @@ def checked_body(row: dict, schema: dict) -> dict:
     if body["status"] == CONTINUED:
         if row.get("author") != "role:worker" or body["kind"] not in {"transition", "completion"}:
             raise ConversionError("continued requires a worker-authored transition and completion")
-        if {"proof", "proof_bundle", "completion_policy", "completion_evidence"} & body.keys():
+        if {"proof", "proof_bundle", "completion_policy", "completion_evidence", "completion_rule"} & body.keys():
             raise ConversionError("continued events cannot carry completion proof fields")
     return body
 
@@ -1275,10 +1275,10 @@ def checked_proof_bundle(body: dict) -> dict | None:
     return bundle
 
 
-def checked_completion_bundle(body: dict) -> dict | None:
+def checked_completion_bundle(body: dict, **selection) -> dict | None:
     """Check the recorded format, without re-verifying the underlying result."""
     bundle = checked_proof_bundle(body)
-    checked_completion_policy(body["status"], bundle)
+    checked_completion_policy(body["status"], bundle, **selection)
     return bundle
 
 
@@ -1527,7 +1527,7 @@ def check_open_request(current: dict, row: dict, body: dict, previous: str,
             raise ConversionError("open request was not due at the transition")
 
 
-def apply_completion(current: dict | None, row: dict, body: dict) -> dict:
+def apply_completion(current: dict | None, row: dict, body: dict, **selection) -> dict:
     """Validate one terminal proof against its transition and apply it.
 
     The archive carries this proof as a separate completion message; a live
@@ -1571,7 +1571,7 @@ def apply_completion(current: dict | None, row: dict, body: dict) -> dict:
         )
         if not retirement:
             raise ConversionError("work completion has no terminal state transition")
-    proof_bundle = checked_completion_bundle(body)
+    proof_bundle = checked_completion_bundle(body, **selection)
     checked_completion_delivery(current, proof_bundle)
     updated = dict(current)
     updated["kind"] = "completion"
@@ -1609,6 +1609,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
     used_reopens = set()
     blocked_wait_pending = False
     closing_receipt_pending = False
+    previous_status = None
     wait_event = None
     for index, (row, body) in enumerate(events):
         kind, rev = body["kind"], body["rev"]
@@ -1760,7 +1761,11 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             check_transition_effect(current, replacement, replacement_wait=replacement_wait)
             current = replacement
             if inline_completion:
-                current = apply_completion(current, row, body)
+                # A direct handoff is the first live append after a converted tail.
+                prior, base = events[index - 1]
+                sealed = (is_chain_event(base["item"], base["rev"], base["kind"], prior["id"])
+                          and not is_chain_event(body["item"], rev, kind, row["id"]))
+                current = apply_completion(current, row, body, previous_status=previous_status, sealed=sealed)
                 digest = (record_terminal(terminal_proofs, current["rev"],
                                           current["status"], current, row["seq"])
                           if current["status"] in TERMINAL else None)
@@ -1801,7 +1806,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict,
             blocked_wait_pending = False
             wait_event = row
         else:
-            current = apply_completion(current, row, body)
+            current = apply_completion(current, row, body, previous_status=previous_status, sealed=False)
             digest = (record_terminal(terminal_proofs, current["rev"], current["status"],
                                       current, row["seq"])
                       if current["status"] in TERMINAL else None)

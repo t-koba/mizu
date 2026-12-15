@@ -150,7 +150,7 @@ def proof_fields(bundle):
             "proof_bundle": encoded}
 
 
-VERIFIED_PROOF = proof_fields({"completion_policy": VERIFIED_SNAPSHOT})
+VERIFIED_PROOF = proof_fields({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT})
 
 
 def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
@@ -5186,7 +5186,7 @@ class ReplayRules(unittest.TestCase):
     def test_done_completion_rejects_invalid_completion_formats(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
         done = row("transition", ITEM_A, 2, 2, status="done", author="role:worker")
-        attested = {"completion_policy": HOLDER_ATTESTATION}
+        attested = {"completion_rule": None, "completion_policy": HOLDER_ATTESTATION}
         evidence = {"statement": "Attested"}
         deep = None
         for _ in range(MAX_EVIDENCE_DEPTH):
@@ -5215,7 +5215,7 @@ class ReplayRules(unittest.TestCase):
         evidence = {"statement": "a" * (MAX_EVIDENCE_BYTES - len(canonical(empty))),
                     "nested": nested}
         self.assertEqual(len(canonical(evidence)), MAX_EVIDENCE_BYTES)
-        bundle = {"completion_policy": HOLDER_ATTESTATION, "completion_evidence": evidence}
+        bundle = {"completion_rule": None, "completion_policy": HOLDER_ATTESTATION, "completion_evidence": evidence}
         fields = proof_fields(bundle)
         self.assertLessEqual(len(fields["proof_bundle"].encode("utf-8")), MAX_EVENT_BYTES)
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
@@ -5230,7 +5230,7 @@ class ReplayRules(unittest.TestCase):
         receipt = row("completion", ITEM_A, 2, 3, status="dropped",
                       reason="Superseded")
         self.assertEqual(VIEW.project([seed, dropped, receipt], SCHEMA)[0]["status"], "dropped")
-        for field in ("completion_policy", "completion_evidence"):
+        for field in ("completion_policy", "completion_evidence", "completion_rule"):
             bad = {**receipt, "body": {**receipt["body"], **proof_fields({field: None})}}
             with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "Only done"):
                 VIEW.project([seed, dropped, bad], SCHEMA)
@@ -5240,22 +5240,35 @@ class ReplayRules(unittest.TestCase):
                   row("transition", ITEM_A, 2, 2, status="done", author="host"),
                   row("completion", ITEM_A, 2, 3, status="done", author="host")]
         # Replay does not need historical verification receipts or role policy.
-        for metadata in ({"completion_policy": VERIFIED_SNAPSHOT},
-                         {"completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}):
+        for metadata in ({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT},
+                         {"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}):
             with self.subTest(metadata=metadata):
                 fields = proof_fields({"verification": {"archived": True}, **metadata})
                 events[-1]["body"].update(fields)
                 state = VIEW.project(sealed_archive(events), SCHEMA)[0]
                 self.assertEqual((state["kind"], state["status"], state["proof_bundle"]),
                                  ("completion", "done", fields["proof_bundle"]))
+        rule = dict(case="ordinary", sealed=False, require_holder=False, require_reason=True,
+                    require_snapshot=True, require_delivery=True, require_retained=False,
+                    required_keys=[], maximum_evidence_bytes=1)
+        # A past declaration need not be selectable under current configuration.
+        historical = dict(rule, require_retained=True, require_snapshot=False)
+        events[-1]["body"].update(proof_fields(dict(completion_policy=VERIFIED_SNAPSHOT,
+                                                    completion_rule=historical)))
+        VIEW.project(sealed_archive(events), SCHEMA)
+        for change in ({}, {"completion_rule": {}}, {"completion_rule": dict(rule, sealed=True)},
+                       {"completion_rule": dict(rule, case="dropped")}):
+            events[-1]["body"].update(proof_fields(dict(completion_policy=VERIFIED_SNAPSHOT, **change)))
+            with self.subTest(change=change), self.assertRaisesRegex(VIEW.ConversionError, "completion_rule"):
+                VIEW.project(sealed_archive(events), SCHEMA)
         events[-1]["body"].update(proof_fields({"completion_policy": "Bad-Label!"}))
         with self.assertRaisesRegex(VIEW.ConversionError, "Invalid completion_policy"):
             VIEW.project(sealed_archive(events), SCHEMA)
 
     def test_inline_terminal_proofs_match_split_archive_and_refuse_duplicate_completion(self):
-        for bundle in ({"completion_policy": HOLDER_ATTESTATION,
+        for bundle in ({"completion_rule": None, "completion_policy": HOLDER_ATTESTATION,
                         "completion_evidence": {"statement": "Reviewed", "note": "日本語"}},
-                       {"completion_policy": VERIFIED_SNAPSHOT, "verification": {"archived": True}}):
+                       {"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT, "verification": {"archived": True}}):
             with self.subTest(policy=bundle["completion_policy"]):
                 proof = proof_fields(bundle)
                 seed = row("item", ITEM_A, 1, 1)

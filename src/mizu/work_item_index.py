@@ -125,5 +125,5 @@ class _Items(Domain):
 
 
 #: Bump when the derived rows change shape; the next locked use rebuilds them.
-#: Version 13 rebuilds warm projections with label-independent completion proof checks.
-ITEMS = _Items("items", 13, _TABLES + ready_index.TABLES)
+#: Version 14 rebuilds warm projections with persisted completion-rule provenance.
+ITEMS = _Items("items", 14, _TABLES + ready_index.TABLES)

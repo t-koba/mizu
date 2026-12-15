@@ -143,7 +143,9 @@ its receipt. `continued` is neither `done` nor `dropped` and cannot satisfy
 
 Replay validates the completion format in digest-bound proof bundles on live
 `done` transitions and archival `done` receipts. Each requires an explicit
-`completion_policy` (`[a-z0-9][a-z0-9_.-]{0,63}`). Optional `completion_evidence`
+`completion_policy` (`[a-z0-9][a-z0-9_.-]{0,63}`) and `completion_rule` (the
+host-selected rule, case, sealed flag and byte budget; explicit null only
+for unknown history). Optional `completion_evidence`
 is a finite JSON object (depth 32, 65,536 canonical bytes); the bundle has its
 own 131,593-byte ceiling. Never infer policy from the proof. The generic view
 checks format, not retained receipts or CI. The action additionally checks

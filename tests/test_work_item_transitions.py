@@ -119,11 +119,18 @@ class CompletionContractTests(Fixture):
                         {"status": "open"}, {"status": "dropped"}):
             with self.subTest(changes=changes):
                 self.assert_replay_denied({**done, **changes})
-        for key in ("completion_policy", "completion_evidence"):
+        rule = done["completion_rule"]
+        for value in ({}, [], dict(rule, sealed=True), dict(rule, case="dropped"), dict(rule, require_holder=1),
+                      dict(rule, required_keys=["a", "a"]),
+                      dict(rule, maximum_evidence_bytes=True), dict(rule, extra=False)):
+            with self.subTest(value=value):
+                self.assert_replay_denied(dict(done, completion_rule=value))
+        for key in ("completion_policy", "completion_evidence", "completion_rule"):
             tampered = dict(done)
             del tampered[key]
             self.assert_replay_denied(tampered)
-        for changes in ({"completion_policy": "unknown_v1"},
+        for changes in ({"completion_rule": dict(rule, require_retained=True)},
+                        {"completion_rule": None}, {"completion_policy": "unknown_v1"},
                         {"completion_policy": VERIFIED_SNAPSHOT},
                         {"completion_evidence": {"statement": " "}},
                         {"completion_evidence": None},
@@ -148,6 +155,7 @@ class CompletionContractTests(Fixture):
         closed = self.project.work_items.page_closed(status="done", limit=10)
         self.assertEqual(closed["items"][0]["id"], done["id"])
         self.assertEqual(closed["items"][0]["completion_policy"], HOLDER_ATTESTATION)
+        self.assertEqual(closed["items"][0]["completion_rule"], done["completion_rule"])
         self.assertIsNone(closed["items"][0].get("verification"))
 
     def test_canonical_byte_budget_depth_and_finite_json(self):
@@ -272,13 +280,14 @@ class CompletionContractTests(Fixture):
         doing = self.change(self.item(), "doing")
         done = lifecycle.successor(doing, "done", "worker", None, None)
         done.update(snapshot_id=snapshot["id"], verification=proof, delivered_tree=captured["code_digest"],
-                    completion_policy="retired." + "x" * 56, completion_evidence={"note": "kept verbatim"})
+                    completion_rule=None, completion_policy="retired." + "x" * 56, completion_evidence={"note": "kept verbatim"})
         items = self.project.work_items
         items._append_history(done["id"], done["rev"], done)
         forget_ledger(self.project.root)
         self.assertEqual(items.get(done["id"]), done)
         self.assertEqual(items.explain(done["id"], limit=1)["item"], done)
         self.assertEqual(items.page_closed_readonly()["items"][0]["completion_policy"], done["completion_policy"])
+        self.assertIsNone(items.page_closed_readonly()["items"][0]["completion_rule"])
         detail = notices.detail_payload(items, done)
         self.assertIs(detail["verification"]["passed"], False)
         self.assertEqual(storage.audit(self.project)["references"]["work_item_snapshots"], 1)
@@ -293,7 +302,7 @@ class CompletionContractTests(Fixture):
         ctx = self.context("worker")
         args = {"id": doing["id"], "expected_rev": doing["rev"], "status": "done",
                 "evidence": {"statement": "Checked end to end", "checks": [{"passed": True}], "count": 1}}
-        for field in ("actor", "completion_policy"):
+        for field in ("actor", "completion_policy", "completion_rule"):
             with self.assertRaises(Denied):
                 ctx.handle("work_items_transition", {**args, field: "reporter"})
         done = ctx.handle("work_items_transition", args)
@@ -387,7 +396,16 @@ class CompletionContractTests(Fixture):
         corrected = self.change(dropped, "done", reason="Correct instead",
                                 evidence={"summary": "Fix", "review": "ok"})
         self.assertEqual(corrected["completion_policy"], "review_notes_v1")
-        # Later deployment edits do not rewrite history: replay keeps both dones.
+        self.assertEqual(corrected["completion_rule"]["case"], "dropped")
+        # Change the same label and compare identical attachments across a cold rebuild.
+        self.reload(self.file.read_text().replace("require_reason = false", "require_reason = true"))
+        another = self.project.work_items.create(actor="worker", idempotency_key="edited", title="Edited")
+        active = self.change(another["record"]["work_item"], "doing")
+        edited = self.change(active, "done", evidence=done["completion_evidence"], reason="Ready")
+        self.assertEqual(edited["completion_policy"], done["completion_policy"])
+        self.assertFalse(done["completion_rule"]["require_reason"])
+        self.assertEqual(edited["completion_rule"], dict(done["completion_rule"], require_reason=True))
+        # Later deployment edits do not rewrite history.
         self.reload(original)
         new = self.project.work_items.create(actor="worker", idempotency_key="after", title="New")["record"]["work_item"]
         with self.assertRaisesRegex(Denied, "inline evidence is not accepted"):
@@ -395,4 +413,5 @@ class CompletionContractTests(Fixture):
         forget_ledger(self.project.root)
         self.assertEqual(self.project.work_items.get(done["id"]), done)
         self.assertEqual(self.project.work_items.get(corrected["id"]), corrected)
+        self.assertEqual(self.project.work_items.get(edited["id"]), edited)
         self.project.work_items.audit()

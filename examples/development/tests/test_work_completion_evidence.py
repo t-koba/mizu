@@ -25,7 +25,7 @@ class CompletionBundleTests(unittest.TestCase):
         fact = dict(id=sid, code_digest=code, verification=embedded)
         scope = {"ci": {"snapshot_id": sid}}
         receipt = dict(schema=2, passed=True, code_digest=code, scope=scope)
-        bundle = dict(delivery_schema=1, completion_policy="retired", completion_evidence={"old": 1},
+        bundle = dict(delivery_schema=1, completion_rule=None, completion_policy="retired", completion_evidence={"old": 1},
                       delivered_tree=code, verification=embedded)
 
         def check(proof):

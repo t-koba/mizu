@@ -134,6 +134,10 @@ MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
 def validate(value, schema: dict, path: str = "arguments") -> None:
     kind = schema["type"]
+    if kind == ["object", "null"]:
+        if value is None:
+            return
+        kind = "object"
     correct = {"object": isinstance(value, dict), "array": isinstance(value, list),
                "string": isinstance(value, str), "integer": type(value) is int,
                "boolean": type(value) is bool}

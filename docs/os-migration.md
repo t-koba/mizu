@@ -166,7 +166,8 @@ Work creation, successors and completion evidence (transferred):
 
 - `mizu_development.completion` applies the actor's contract only to new
   requests. Native `done` history requires a bounded `completion_policy` ID
-  and `completion_evidence` object or null. Replay checks attached proofs
+  plus `completion_evidence` and `completion_rule` (each object or explicit null;
+  a null rule denotes unknown history). Replay checks attached proofs
   against immutable snapshots and receipts independently of the label,
   without requiring or inventing a prior binding. Before installing, follow the
   [work-history rewrite contract](operations.md#work-history-queue-current-only).

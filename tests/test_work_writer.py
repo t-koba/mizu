@@ -1835,6 +1835,11 @@ class WorkWriterTests(DevelopmentWorkFixture):
                          evidence)
         self.assertFalse(any(row["body"]["kind"] == "completion" for row in rows))
 
+        # Same policy label, smaller budget: old requests remain exact retries.
+        self.file.write_text(self.file.read_text().replace("maximum_evidence_bytes = 8192",
+                                                          "maximum_evidence_bytes = 1"))
+        self.config = load(self.file)
+        self.assertEqual(self.config.completion_evidence.maximum_evidence_bytes, 1)
         retry = self.complete(
             previous=previous,
             previous_event_id=overlay["message"]["id"], expected_rev=2,

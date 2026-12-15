@@ -236,7 +236,7 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
     def test_terminal_targets_are_due_but_a_reopened_target_is_pending(self):
         self.waiting(WAITER, object_wait(A))
         self.waiting(B, object_wait(C))
-        bundle = canonical({"completion_policy": "verified_snapshot_v1"})
+        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1"})
         completion = self.close(A, "done", proof=hashlib.sha256(bundle).hexdigest(), proof_bundle=bundle.decode())
         self.close(C, "dropped")
         for waiter, target in ((WAITER, A), (B, C)):
@@ -330,7 +330,7 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         return build_object_wait_resolution(self.query, waiter, SCHEMA)
 
     def done_target(self, item=A):
-        bundle = canonical({"completion_policy": "verified_snapshot_v1"})
+        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1"})
         return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
                           proof_bundle=bundle.decode())
 

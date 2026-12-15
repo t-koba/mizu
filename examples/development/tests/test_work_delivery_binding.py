@@ -233,7 +233,7 @@ class ConversionTests(unittest.TestCase):
                     "delivery": dict(old)}
         record = {"title": "Example", "status": "done", "scope": "team-b",
                   "holder": None, "reason": "Finished", "snapshot_id": SNAP_A,
-                  "completion_policy": "verified_snapshot_v1",
+                  "completion_rule": None, "completion_policy": "verified_snapshot_v1",
                   "delivery_schema": 1, "delivery": dict(old)}
         body = chain_body(record, ITEM, 5, "transition", SCHEMA, previous=previous)
         self.assertEqual(json.loads(body["delivery"]), old)
@@ -688,7 +688,7 @@ class CompletionAgreementTests(unittest.TestCase):
         carried = transition_delivery
         trans = transition_body(4, "done", scope=SCOPE, delivery=carried, has_schema=True)
         bundle = {"delivery_schema": 1, "delivery": bundle_delivery,
-                  "completion_policy": "verified_snapshot_v1"}
+                  "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         payload = canonical(bundle).decode("utf-8")
         comp = {"kind": "completion", "item": ITEM, "rev": 4, "title": "Example",
                 "status": "done", "scope": SCOPE,
@@ -717,7 +717,7 @@ class CompletionAgreementTests(unittest.TestCase):
         ]
         trans, comp = self._done_pair(delivery_object(3), delivery_object(3))
         bodies.append(trans)
-        bundle = {"completion_policy": "verified_snapshot_v1",
+        bundle = {"completion_rule": None, "completion_policy": "verified_snapshot_v1",
                   "delivery": delivery_object(3)}
         comp["proof_bundle"] = canonical(bundle).decode("utf-8")
         comp["proof"] = hashlib.sha256(canonical(bundle)).hexdigest()
@@ -734,7 +734,7 @@ class CompletionAgreementTests(unittest.TestCase):
         ]
         trans, comp = self._done_pair(delivery_object(3), delivery_object(3))
         bodies.append(trans)
-        bundle = {"completion_policy": "verified_snapshot_v1"}
+        bundle = {"completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         comp["proof_bundle"] = canonical(bundle).decode("utf-8")
         comp["proof"] = hashlib.sha256(canonical(bundle)).hexdigest()
         bodies.append(comp)
@@ -772,7 +772,7 @@ class CompletionAgreementTests(unittest.TestCase):
         trans = transition_body(5, "done", scope="team-b",
                                 delivery=carried, has_schema=True)
         bundle = {"delivery_schema": 1, "delivery": carried,
-                  "completion_policy": "verified_snapshot_v1"}
+                  "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         payload = canonical(bundle).decode("utf-8")
         comp = {"kind": "completion", "item": ITEM, "rev": 5, "title": "Example",
                 "status": "done", "scope": "team-b",
@@ -798,7 +798,7 @@ class CompletionAgreementTests(unittest.TestCase):
         trans = transition_body(5, "done", scope="team-b",
                                 delivery=carried, has_schema=True)
         bundle = {"delivery_schema": 1, "delivery": carried,
-                  "completion_policy": "holder_attestation_v1",
+                  "completion_rule": None, "completion_policy": "holder_attestation_v1",
                   "completion_evidence": {"statement": "Finished"}}
         payload = canonical(bundle).decode("utf-8")
         comp = {"kind": "completion", "item": ITEM, "rev": 5, "title": "Example",
@@ -828,7 +828,7 @@ class CompletionAgreementTests(unittest.TestCase):
         trans = transition_body(6, "done", scope="team-b",
                                 delivery=rebound, has_schema=True)
         bundle = {"delivery_schema": 1, "delivery": rebound,
-                  "completion_policy": "verified_snapshot_v1"}
+                  "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         payload = canonical(bundle).decode("utf-8")
         comp = {"kind": "completion", "item": ITEM, "rev": 6, "title": "Example",
                 "status": "done", "scope": "team-b",
@@ -844,7 +844,7 @@ class CompletionAgreementTests(unittest.TestCase):
         # Old chain: transition has no new fields, completion bundle carries delivery.
         trans = transition_body(2, "done", scope=SCOPE)
         bundle = {"delivery_schema": 1, "delivery": delivery_object(2),
-                  "completion_policy": "verified_snapshot_v1"}
+                  "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         payload = canonical(bundle).decode("utf-8")
         comp = {"kind": "completion", "item": ITEM, "rev": 2, "title": "Example",
                 "status": "done", "scope": SCOPE,

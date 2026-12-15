@@ -130,3 +130,19 @@ wait_digest = {type = "digest", required = true}
 publication_id = {type = "digest", required = true}
 code_digest = {type = "digest", required = true}
 checks = {type = "string", max = 65536, required = true}
+
+[drivers.work_action.tool.response_schema.properties.completion_rule]
+type = ["object", "null"]
+description = "Host-selected completion declaration; null only for unknown historical facts."
+required = ["case", "sealed", "require_holder", "require_reason", "require_snapshot", "require_delivery", "require_retained", "required_keys", "maximum_evidence_bytes"]
+additionalProperties = false
+[drivers.work_action.tool.response_schema.properties.completion_rule.properties]
+case = {type="string", enum=["ordinary", "dropped"]}
+sealed = {type="boolean"}
+require_holder = {type="boolean"}
+require_reason = {type="boolean"}
+require_snapshot = {type="boolean"}
+require_delivery = {type="boolean"}
+require_retained = {type="boolean"}
+required_keys = {type="array", uniqueItems=true, items={type="string", minLength=1}}
+maximum_evidence_bytes = {type="integer", minimum=1, maximum=65536}

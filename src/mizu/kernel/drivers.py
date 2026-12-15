@@ -122,7 +122,7 @@ def _number(value: Any, where: str, low: int, high: int, *, integral: bool = Fal
     return int(value) if integral else float(value)
 
 
-def _parse_tool_schema(raw: Any, where: str) -> dict:
+def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     """Validate one typed tool schema; return a deep copy. Fail closed."""
     if not isinstance(raw, Mapping):
         raise ConfigError(f"{where} must be a table")
@@ -143,7 +143,9 @@ def _parse_tool_schema(raw: Any, where: str) -> dict:
         if not isinstance(node, Mapping):
             raise ConfigError(f"{path} must be a table")
         kind = node.get("type")
-        if kind not in _SCHEMA_TYPES:
+        if response and depth and kind == ["object", "null"]:
+            kind = "object"
+        if not isinstance(kind, str) or kind not in _SCHEMA_TYPES:
             raise ConfigError(f"{path}.type must be one of {sorted(_SCHEMA_TYPES)}")
         allowed = {"type", "description", "enum"}
         if kind == "object":
@@ -265,7 +267,7 @@ def _parse_tool_schema(raw: Any, where: str) -> dict:
     def normalize(node: dict) -> None:
         """Make Mizu's bounded validator rules explicit in provider schemas."""
         kind = node["type"]
-        if kind == "object":
+        if kind in ("object", ["object", "null"]):
             node.setdefault("additionalProperties", False)
             node.setdefault("maxProperties", TOOL_SCHEMA_MAX_PROPERTIES)
             for child in node.get("properties", {}).values():
@@ -319,7 +321,7 @@ def _parse_tool(raw: Any, where: str, role_names: set[str] | None) -> DriverTool
     if any(ord(c) < 0x20 and c not in ("\n", "\t") for c in description):
         raise ConfigError(f"{where}.description must not hold control characters")
     request_schema = _parse_tool_schema(raw.get("request_schema"), f"{where}.request_schema")
-    response_schema = _parse_tool_schema(raw.get("response_schema"), f"{where}.response_schema")
+    response_schema = _parse_tool_schema(raw.get("response_schema"), f"{where}.response_schema", response=True)
     if request_schema.get("type") != "object" or response_schema.get("type") != "object":
         raise ConfigError(f"{where} request/response schemas must be objects")
     if request_schema.get("additionalProperties", False):

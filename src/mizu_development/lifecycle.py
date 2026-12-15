@@ -47,6 +47,8 @@ def successor(current, status, actor, holder, reason, *, stamp=None):
     record["blocked_since"] = waits.blocked_start(current, record)
     record.pop("reopen", None)
     record.pop("wait_resolution", None)
+    for key in completion.COMPLETION_FIELDS:
+        record.pop(key, None)
     return record
 
 
@@ -116,8 +118,6 @@ def reopen(current, actor, reason):
     record.update(delivery=None,
                   reopen={"challenged_rev": current["rev"], "challenger": actor,
                           "reason_digest": digest(canonical(reason))})
-    record.pop("completion_policy", None)
-    record.pop("completion_evidence", None)
     return record
 
 
@@ -152,11 +152,10 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     from mizu.work_items import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
-    fields = record.keys() - {"smoke_refs", "description", "wait_resolution",
-                              "completion_policy", "completion_evidence", "reopen"}
+    fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "description", "wait_resolution", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
-    completion.validate_pair(record)
+    completion.validate_fields(record, previous_status=previous["status"], sealed=False)
     if "smoke_refs" in previous and "smoke_refs" not in record:
         raise Denied("A transition cannot remove its smoke reference field")
     if record["blocked_since"] != waits.blocked_start(previous, record):
@@ -175,7 +174,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                 or not _valid_reason(reason)
                 or marker["reason_digest"] != digest(canonical(reason))
                 or record.get("scope") != previous.get("scope")
-                or any(key in record for key in ("completion_policy", "completion_evidence", "wait_resolution"))
+                or "wait_resolution" in record
                 or any(record.get(key) is not None for key in
                        ("holder", "wait", "delivery", "blocked_since", *completion.PROOF_FIELDS))):
             raise Denied("Invalid audited completion reopen marker or state")

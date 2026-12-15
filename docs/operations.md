@@ -580,8 +580,13 @@ the queue. A leftover `work-items/` directory is refused, not imported.
    `verification_scope` and `delivered_tree`, even when values are null.
    Pre-schema events and bindings with `delivery.scope_digest` are invalid.
    Preserve scope text and exact `{snapshot_id, code_digest, binding_rev}`
-   bindings. Only `done` has `completion_policy` and `completion_evidence`
-   (a [bounded ID and finite object or null](configuration.md#work-item-completion-evidence)).
+   bindings. Replace the old `done` pair `{completion_policy, completion_evidence}`
+   with `{completion_policy, completion_evidence, completion_rule}`. Keep the
+   [rule declaration](configuration.md#work-item-completion-evidence) inside
+   `record` even if the ID is lifted. Copy the exact declaration in force,
+   or use explicit null if contemporaneous facts establish the ID and proof
+   but not the declaration. Never substitute today's settings. Missing keys
+   are invalid; other states must omit all three fields.
    Preserve historical proof even without a prior binding. Replay checks it
    against the immutable snapshot and any receipt, not the policy label. Never
    invent a binding, infer a missing half of a pair or fabricate evidence.
@@ -589,10 +594,10 @@ the queue. A leftover `work-items/` directory is refused, not imported.
    records and assign its distinct ID, with null for absent inline evidence.
    Verification at completion alone is not `verified_snapshot_v1`: preserve
    the original proof and leave `delivery` null if no binding occurred.
-   If the rule or evidence cannot be established, keep the history offline.
+   If the ID or evidence cannot be established, keep the history offline.
    If lifting `completion_policy`, replace the former string declaration
    (`max=21`, `values=["verified_snapshot_v1", "holder_attestation_v1"]`)
-   with `max=64` and no `values`. The derived items index rebuilds on next use.
+   with `max=64` and no `values`. The derived items index (version 14) rebuilds on next locked use.
 4. **Rebind proofs.** Preserve wait baselines and receipt pins. Recompute
    affected object proofs and [compact requests and results](configuration.md#work-item-wait-resolution).
    Only blocked registrations with waits use `wait_request`; doing waits and
@@ -747,7 +752,8 @@ delivery bindings use the exact queue object
 `{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
 
 Every development `done` proof bundle, live or archived, must name its
-`completion_policy` (bounded identifier, at most 64 characters) with finite
+`completion_policy` (bounded identifier, at most 64 characters) and include
+`completion_rule` (same declaration or explicit historical null as native), with finite
 `completion_evidence` when present. The example `verified_snapshot_v1` takes no
 inline evidence (the writer omits null `completion_evidence`);
 `holder_attestation_v1` requires a `completion_evidence` object with a nonblank
@@ -761,9 +767,14 @@ role policy, record that selected ID, and still require a matching bound
 passing snapshot without inline evidence; generic archive views check format
 only. Omission disables new direct sealed completions; empty, unknown or
 incompatible IDs fail configuration loading. Before
-replay, reconstruct implicit bundles externally from verified source evidence
-and recompute `proof` over the exact canonical `proof_bundle` bytes. Never
-guess the policy or fabricate evidence.
+replay, regenerate the queue externally with writers stopped: add
+`completion_rule` to old bundles lacking it, preserving all other facts.
+A native completion copied into a sealed archive retains `sealed: false`.
+Recompute `proof` over the canonical `proof_bundle` bytes, affected operation
+fingerprints, terminal and resolution digests, seal manifests and IDs, and
+references to changed identities. Rebuild derived indexes and verify complete
+threads before switching generations. No reader upgrades missing fields or
+infers the policy from evidence.
 
 **Record identities.** Message ids are the first 32 lowercase hex digits of
 SHA-256 over the indicated JSON array. Compact JSON uses UTF-8, no ASCII
