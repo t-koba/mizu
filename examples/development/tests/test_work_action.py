@@ -371,17 +371,15 @@ class WorkAction(DevelopmentWorkFixture):
             self.call(action="ready")
 
     def test_selective_create_retry(self):
-        store = self.project.kernel_queues
-        seed = work_writer.append_seed(store, work_records.declaration(), actor="worker",
-                                       idempotency_key="one", title="Test")
-        self.assertFalse(self.catalog()["active"])
+        seed = self.apply(**CREATE)
+        self.assertEqual([entry["item"] for entry in self.catalog()["active"]], [seed["item"]])
         other = dict(CREATE, idempotency_key="other")
         with patch.object(work_catalog, "recover_activation", side_effect=InterruptedError), \
                 self.assertRaises(InterruptedError):
             self.apply(**other)
-        self.assertEqual(self.apply(**CREATE)["event"], seed["message"]["id"])
+        self.assertEqual(self.apply(**CREATE)["event"], seed["event"])
         view = self.catalog()
-        self.assertEqual([entry["item"] for entry in view["active"]], [seed["item"]["id"]])
+        self.assertEqual([entry["item"] for entry in view["active"]], [seed["item"]])
         self.assertTrue(view["coverage_incomplete"])
         self.apply(**other)
         self.assertEqual(len(self.catalog()["active"]), 2)
@@ -2531,10 +2529,9 @@ print((root / 'response').read_text())
             view = self.call(action="read", item=item)
             self.assertEqual((view["event"], view["status"]), (plan[-2]["id"], status))
             self.assert_import_refused(request)
-        candidate = work_catalog.existing_candidate_write(
-            work_action.catalog_query(store), work_records.declaration(), item,
-            snapshot_lookup=self.project.snapshots.binding, message_lookup=work_action.catalog_lookup(store))
-        store.append(**candidate, actor=work_catalog.WORKER)
+        seed_event = plan[0]["id"]
+        store.append("work_catalog", {"kind": "active", "item": item, "seed_event": seed_event},
+                     work_catalog.WORKER, id=work_catalog.catalog_id(item, seed_event))
         if fields.get("auto_reopen"):
             return item, dict(request, action="doing")
         if status == "doing":
@@ -2982,10 +2979,9 @@ print((root / 'response').read_text())
         request = dict(action="resolve", item=item, expected_rev=2, expected_event=plan[-2]["id"])
 
         def adopt(subject):
-            candidate = work_catalog.existing_candidate_write(
-                work_action.catalog_query(store), work_records.declaration(), subject,
-                snapshot_lookup=self.project.snapshots.binding, message_lookup=work_action.catalog_lookup(store))
-            store.append(**candidate, actor=work_catalog.WORKER)
+            seed_event = self.open_thread(subject)["events"][0][0]["id"]
+            store.append("work_catalog", {"kind": "active", "item": subject, "seed_event": seed_event},
+                         work_catalog.WORKER, id=work_catalog.catalog_id(subject, seed_event))
 
         adopt(item)
         self.lock_work_queue()

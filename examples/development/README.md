@@ -140,9 +140,6 @@ nothing here specially.
   exceeded page bound. A burst of live candidates or still-retained receipts can
   exceed that bound; audit then fails closed. Active candidates never expire
   by age.
-  For cutover preparation only, `existing_candidate_write` plans or reuses
-  one exact candidate request for an already-active replayable thread; it
-  does not verify source/queue equality, write the candidate or prove coverage.
   For coverage against retained queue history, use `work_retained.py` in
   `--catalog-coverage` mode. The catalog alone cannot prove completeness and
   is never evidence of lifecycle state or readiness.

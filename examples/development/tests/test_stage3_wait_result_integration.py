@@ -12,9 +12,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     from examples.development.tests.work_resolution_fixtures import archive_rows
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
-    from examples.development.work_catalog import (
-        QUEUE as CATALOG_QUEUE, catalog_id, existing_candidate_write,
-    )
+    from examples.development.work_catalog import QUEUE as CATALOG_QUEUE, catalog_id
     from examples.development.work_view import (
         ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
     )
@@ -1187,10 +1185,9 @@ class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
                                 message_lookup=self.message_lookup)
         self.assertEqual(thread["item"]["wait"], item["wait"])
         self.assertEqual(thread["seal_event"], messages[-1]["id"])
-        candidate = existing_candidate_write(
-            self.query, self.schema, item["id"], message_lookup=self.message_lookup)
-        self.queues.append(CATALOG_QUEUE, candidate["body"], WORKER,
-                           refs=candidate["refs"], id=candidate["id"])
+        seed = messages[0]["id"]
+        self.queues.append(CATALOG_QUEUE, {"kind": "active", "item": item["id"], "seed_event": seed},
+                           WORKER, refs=[], id=catalog_id(item["id"], seed))
         return thread
 
     def test_sealed_converted_waits_use_exact_archive_referrer(self):

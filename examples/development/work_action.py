@@ -446,11 +446,11 @@ def create_seed(store, schema, item, lookup, seed, thread):
             _publish_activation_intent(store, schema, item, lookup, write, None)
         committed = store.append(**write, actor=catalog.WORKER)
     active = not thread or thread["item"]["status"] not in work_view.TERMINAL
-    update_catalog(store, schema, item, lookup, active=active, retry=bool(thread))
+    update_catalog(store, schema, item, lookup, active=active)
     return committed
 
 
-def update_catalog(store, schema, item, lookup, *, active=False, retry=False):
+def update_catalog(store, schema, item, lookup, *, active=False):
     """Finish only proven commits, then retire closed work under the action lock."""
     query = catalog_query(store)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
@@ -461,10 +461,6 @@ def update_catalog(store, schema, item, lookup, *, active=False, retry=False):
         for removal in plan["remove"]:
             store.remove(removal["id"], catalog.WORKER)
     if active:
-        if retry and not plan:
-            # Older committed work may predate catalog integration.
-            candidate = catalog.existing_candidate_write(query, schema, item, **facts)
-            store.append(**candidate, actor=catalog.WORKER)
         return
     view = catalog.project_catalog(query, schema, item=item, **facts)
     if view["active"] or view["incomplete"]:
@@ -1262,7 +1258,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 and type(request.get("expected_rev")) is int and request["expected_rev"] == done["rev"]
                 and request.get("reason") == body.get("reason") and row["refs"] == [previous["id"]]
                 and row["id"] == work_writer._message_id(item, done["rev"] + 1, "transition")):
-            update_catalog(store, schema, item, lookup, active=True, retry=True)
+            update_catalog(store, schema, item, lookup, active=True)
             return dict(item=item, rev=body["rev"], status="open", event=row["id"])
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)

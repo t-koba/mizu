@@ -1157,21 +1157,10 @@ producer is wired into runtime before cutover.
 
 ## work_catalog
 
-This is an advisory index of potentially active work, not a work ledger or
-an admission signal. Before cutover, use it only for cutover preparation and
-verification, not for live decisions. A missing pointer never proves the
-item or its wait is absent; the exact `work` thread supplies state. The
+This advisory index of potentially active work is for rehearsal only. It is
+not a work ledger or an admission signal. A missing pointer never proves
+that an item or its wait is absent; the exact `work` thread supplies state. The
 catalog alone never establishes coverage of retained work.
-
-For per-item cutover preparation, `work_catalog.existing_candidate_write`
-replays one exact indexed `work` thread and checks that item's bounded catalog
-and retirement evidence. For an already-active thread, it returns one
-`queue_write` request naming the revision-1 seed and current activation
-generation, including the exact same request when that live candidate already
-exists. It refuses missing, closed or inventory-only threads and incomplete or
-conflicting evidence. The caller must separately establish source/queue equality
-and quiescence; this planner does neither. Planning does not write anything,
-prove bulk coverage or change work authority.
 
 For a retained coverage proof, read the bounded global catalog projection
 with the indexed work and catalog queues declared and operator read access

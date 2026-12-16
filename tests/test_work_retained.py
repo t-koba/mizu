@@ -20,7 +20,6 @@ from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import lock
 from mizu.kernel import invoke
-from mizu.kernel.queue_query import query_queue
 from mizu.project import Project, initialize
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +81,7 @@ class RetainedWork(DevelopmentWorkFixture):
         if status == "doing":
             tail = queue.append("work", dict(state, kind="wait", body=json.dumps(wait)),
                                 "role:worker", refs=[tail["id"]])
-        self.write_catalog_candidate(item)
+        self.write_catalog_candidate(seed)
         return tail
 
     def drop(self, message):
@@ -113,23 +112,9 @@ class RetainedWork(DevelopmentWorkFixture):
         return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(root.rglob("*.json"))} if root.exists() else {}
 
-    def write_catalog_candidate(self, item):
+    def write_catalog_candidate(self, seed):
         store = self.project.kernel_queues
-
-        def query(args):
-            return query_queue(store, args["queue"], "operator", query=args["query"],
-                               cursor=args.get("cursor"))
-
-        def message(identifier):
-            try:
-                return store.message(identifier, "operator")
-            except Denied as exc:
-                if exc.args != (f"No message {identifier}",):
-                    raise
-                return None
-
-        request = work_catalog.existing_candidate_write(query, SCHEMA, item,
-                                                  message_lookup=message)
+        request = work_catalog._candidate_write(seed["body"]["item"], seed["id"], seed["body"]["rev"])
         return store.append(request["queue"], request["body"], "role:worker",
                             id=request["id"], refs=request["refs"])
 
@@ -174,8 +159,9 @@ class RetainedWork(DevelopmentWorkFixture):
         }, None)["pair"])
         item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
-        self.assertEqual(self.seed("pins", [pin])["body"]["item"], item)
-        self.write_catalog_candidate(item)
+        seed = self.seed("pins", [pin])
+        self.assertEqual(seed["body"]["item"], item)
+        self.write_catalog_candidate(seed)
 
         def refuse(reason):
             with patch.dict(os.environ, self.env()), contextlib.redirect_stderr(io.StringIO()) as err:
@@ -346,8 +332,9 @@ class RetainedWork(DevelopmentWorkFixture):
         }, None)["pair"])
         item = self.store.create(idempotency_key="pin", title="Pin", actor="worker",
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
-        self.assertEqual(self.seed("pin", [pin])["body"]["item"], item)
-        self.write_catalog_candidate(item)
+        seed = self.seed("pin", [pin])
+        self.assertEqual(seed["body"]["item"], item)
+        self.write_catalog_candidate(seed)
         self.store.transition(item, expected_rev=1, status="doing", actor="worker", smoke_refs=[])
         self.project.set_control(paused=True)
         config = self.grant_catalog()
@@ -540,11 +527,12 @@ class RetainedWork(DevelopmentWorkFixture):
         }, None)
         item = self.store.create(idempotency_key="pins", title="Pins", actor="worker",
                                  smoke_refs=[pin])["record"]["work_item"]["id"]
-        self.assertEqual(self.seed("pins", [pin])["body"]["item"], item)
+        seed = self.seed("pins", [pin])
+        self.assertEqual(seed["body"]["item"], item)
         with patch.object(work_retained, "read_global_messages", wraps=work_retained.read_global_messages) as replay:
             self.assertIn("missing live catalog candidate", refuse())
             self.assertEqual(replay.call_args.args[1], 65)
-        self.write_catalog_candidate(item)
+        self.write_catalog_candidate(seed)
         with smoke_retention.retention_apply_lock(self.config.data):
             refuse()
         passed = self.run_script(RETAINED_SCRIPT, *args)
@@ -562,7 +550,7 @@ class RetainedWork(DevelopmentWorkFixture):
         result = self.run_script(RETAINED_SCRIPT, *args)
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing live catalog candidate", result.stderr)
-        self.write_catalog_candidate(seed["body"]["item"])
+        self.write_catalog_candidate(seed)
         result = self.run_script(RETAINED_SCRIPT, *args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"project": "sample", "checked": 1,
@@ -673,7 +661,7 @@ outside_fact_digest = {type="digest"}
         view, = work_retained.retained_work(store, SCHEMA, 1, None)
         work_writer.append_blocked(store, SCHEMA, previous=view, previous_event_id=doing["message"]["id"],
                                    expected_rev=2, actor="worker", reason="Wait", wait=wait)
-        self.write_catalog_candidate(view["item"])
+        self.write_catalog_candidate(seed["message"])
 
         def evidence():
             root = self.project.root / "queues" / "facts"

@@ -674,54 +674,6 @@ def _candidates(queue_query, item, limit, page_limit, *, live_only=False):
         yield {"id": identifier, **body}
 
 
-def existing_candidate_write(queue_query: QueueQuery, schema: dict, item: str, *,
-                             limit: int = 64, page_limit: int = MAX_PAGES,
-                             snapshot_lookup: FactLookup | None = None,
-                             message_lookup: FactLookup | None = None) -> dict:
-    """Plan one advisory candidate for already-active work, without writing it.
-
-    Replay the exact indexed work thread and exhaust the scoped catalog query.
-    Reuse an exact live candidate on retry; do not replace stale or unproven rows.
-    The reads are bounded but not transactional; this is for cutover planning.
-    """
-    _check_id(item, ITEM_ID, "item")
-    _check_bounds(limit, page_limit)
-    work_ids = set()
-
-    def observe_query(args):
-        page = queue_query(args)
-        # Include archival rows and tombstones even when replay selects a different chain.
-        if args["queue"] == "work" and isinstance(page, dict) and isinstance(page.get("rows"), list):
-            work_ids.update(row["id"] for row in page["rows"]
-                            if isinstance(row, dict) and isinstance(row.get("id"), str))
-        return page
-
-    thread = project_thread(observe_query, item, schema, snapshot_lookup=snapshot_lookup,
-                            message_lookup=message_lookup)
-    if thread is None:
-        raise ConversionError("catalog adoption requires an existing work thread")
-    seed, generations = _activation_generations(thread["events"])
-    if thread["item"]["status"] in CLOSED:
-        raise ConversionError("closed work cannot be adopted into the active catalog")
-    request = _candidate_write(item, seed, generations[-1])
-    identifier = request["id"]
-    if identifier in work_ids or any(identifier in row["refs"] for row, _ in thread["events"]):
-        raise ConversionError("catalog candidate id conflicts with a work event or reference")
-    # Finish paging before receipt housekeeping can change the catalog view.
-    for candidate in list(_candidates(queue_query, item, limit, page_limit)):
-        if candidate.get("tombstone"):
-            tombstone_id = candidate["id"]
-            receipt = _tombstone_receipt(queue_query, item, tombstone_id, limit, page_limit)
-            if receipt is None:
-                continue
-            _validate_retirement(tombstone_id, receipt, thread)
-            if tombstone_id == identifier:
-                raise ConversionError("active catalog candidate id is already retired")
-        elif candidate["seed_event"] != seed or candidate["id"] != identifier:
-            raise ConversionError("catalog candidate does not match the current work activation")
-    return request
-
-
 def retirement_write(queue_query: QueueQuery, schema: dict, item: str, *,
                      limit: int = 64, page_limit: int = MAX_PAGES,
                      snapshot_lookup: FactLookup | None = None,
