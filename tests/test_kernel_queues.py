@@ -205,7 +205,8 @@ class QueueDeclarations(unittest.TestCase):
             self.assertIn(kind, policy)
         self.assertIn("declared `rev` range is 1-256", policy)
         readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn("items, transitions, waits, completions and conversion seals", " ".join(readme.split()))
+        self.assertIn("stage-3 work messages: items, transitions, waits, completions",
+                      " ".join(readme.split()))
 
     def test_unknown_and_invalid_declarations_refuse(self):
         base = '[queues.q]\nwrite = ["role:alpha"]\nread = ["role:alpha"]\n'
