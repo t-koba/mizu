@@ -899,6 +899,12 @@ class Role:
     #: bare ``wait`` finish while this role has ready work (own held
     #: doing/open items or unheld open items), ``"allow"`` parks anyway.
     ready_work_bare_wait: str = "refuse"
+    #: Allowed work-item wait kinds this role may register on
+    #: ``work_items_transition`` (subset of the supported wait kinds).
+    #: None (absent) allows every supported kind; an explicit list narrows
+    #: both the listed tool schema and invocation admission. Unknown or
+    #: empty lists fail at load.
+    allowed_wait_kinds: tuple[str, ...] | None = None
     #: Whether a red operator-selected ``ci_branch`` wakes this role.
     #: Default true for writable roles (the writer keeps its sticky-red wake),
     #: false otherwise, so event-only/read roles never spend runs on CI they
@@ -1996,7 +2002,7 @@ def load(file: Path) -> Config:
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2160,6 +2166,18 @@ def load(file: Path) -> Config:
                                       f"roles.{name}.ready_work_bare_wait")
         if ready_work_bare_wait not in ("refuse", "allow"):
             raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
+        from mizu_development.waits import KINDS as _WAIT_KINDS
+        raw_allowed_waits = role.get("allowed_wait_kinds")
+        if raw_allowed_waits is None:
+            allowed_wait_kinds = None
+        else:
+            allowed_wait_kinds = tuple(strings(raw_allowed_waits,
+                                               f"roles.{name}.allowed_wait_kinds"))
+            if (len(set(allowed_wait_kinds)) != len(allowed_wait_kinds)
+                    or any(kind not in _WAIT_KINDS for kind in allowed_wait_kinds)):
+                raise ConfigError(f"roles.{name}.allowed_wait_kinds must contain unique supported wait kinds")
+            if not allowed_wait_kinds:
+                raise ConfigError(f"roles.{name}.allowed_wait_kinds cannot be empty")
         from .prompt_sections import validate as _validate_sections
         context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
         roles[name] = Role(name, profile, policy, workspace, caps,
@@ -2190,6 +2208,7 @@ def load(file: Path) -> Config:
                            context_include=context_include,
                            context_exclude=context_exclude,
                            ready_work_bare_wait=ready_work_bare_wait,
+                           allowed_wait_kinds=allowed_wait_kinds,
                            **evidence_sources)
     if not roles:
         raise ConfigError("At least one role is required")

@@ -296,6 +296,15 @@ def definition(name, config=None, role=None):
                 manual, encoded = help_text, spec
                 break
     schema = json.loads(encoded)
+    if name == "work_items_transition" and role is not None:
+        allowed = getattr(role, "allowed_wait_kinds", None)
+        if allowed is not None:
+            # Per-role narrowing only: never widen beyond the supported kinds.
+            narrowed = [kind for kind in allowed if kind in waits.KINDS]
+            wait = schema.get("properties", {}).get("wait", {})
+            kind_schema = wait.get("properties", {}).get("kind", {})
+            if isinstance(kind_schema.get("enum"), list):
+                kind_schema["enum"] = narrowed
     if (name == "work_items_transition" and config is not None and role is not None
             and "done" in schema["properties"]["status"]["enum"]):
         manual += "\n\n" + completion_manual(config.completion_evidence, role.name)

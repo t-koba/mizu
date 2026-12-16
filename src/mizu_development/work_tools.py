@@ -78,6 +78,11 @@ def transition(context, args: dict) -> dict:
     _check_item(context, "work_items_transition", args)
     store = context.project.work_items
     wait = args.get("wait")
+    allowed = getattr(context.role, "allowed_wait_kinds", None)
+    if allowed is not None and isinstance(wait, dict) and wait.get("kind") not in set(allowed):
+        raise Denied(
+            f"Wait kind {wait.get('kind')!r} is not allowed for role "
+            f"{context.role.name} by roles.{context.role.name}.allowed_wait_kinds")
     if isinstance(wait, dict) and wait.get("kind") == queue_reply_waits.KIND:
         # A unit can have narrower grants than the configured project role.
         queue_reply_waits.require_receiver(context.role)
