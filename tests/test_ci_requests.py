@@ -64,7 +64,9 @@ def runs(head_sha=SHA, workflow="ci", run_id="run-1"):
                       "head_sha": head_sha, "url": "https://ci.invalid/1"}]}
 
 
-class CiRequestTests(Fixture):
+class PublicationFixture(Fixture):
+    """Shared publication/receipt setup for CI request suites; holds no tests."""
+
     def setUp(self):
         super().setUp()
         self.publication = Publication(self.project.root, "e" * 40, "c" * 64, "published", "push",
@@ -73,6 +75,8 @@ class CiRequestTests(Fixture):
         self.publication.mark_dispatch()
         self.receipt = self.publication.complete(intent, SHA)
 
+
+class CiRequestTests(PublicationFixture):
     def context(self, payload, **extra):
         config = dataclasses.replace(self.config, vcs=adapter_settings(payload, **extra))
         drop = extra.pop("drop", ())
@@ -2342,16 +2346,11 @@ class CiRequestTests(Fixture):
                                         not_before=dt.date(2026, 10, 20)),
                          {"items": [identity], "incomplete": False})
 
-class ExactRequestStateTests(Fixture):
+class ExactRequestStateTests(PublicationFixture):
     """Bounded read-only exact-receipt CI request state."""
 
     def setUp(self):
         super().setUp()
-        self.publication = Publication(self.project.root, "e" * 40, "c" * 64, "published", "push",
-                                       projection=public_source_identity({}))
-        intent, _ = self.publication.prepare("approval", "run")
-        self.publication.mark_dispatch()
-        self.receipt = self.publication.complete(intent, SHA)
         self.store = CiRequests(self.project.root, self.config.ci_requests)
 
     def _marker(self, identity, publication_id, sha, attempt=1):

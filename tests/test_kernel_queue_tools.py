@@ -57,7 +57,9 @@ QUEUES = {
 }
 
 
-class QueueTools(Fixture):
+class QueueToolsFixture(Fixture):
+    """Shared setup and helpers for queue-tools suites; holds no tests."""
+
     def setUp(self):
         super().setUp()
         roles = {}
@@ -70,6 +72,11 @@ class QueueTools(Fixture):
                                           queues=parse_queues(QUEUES))
         self.project = Project(self.config, self.project.name)
 
+    def granted(self, name="worker"):
+        return self.context(name)
+
+
+class QueueTools(QueueToolsFixture):
     def test_queue_status_distinguishes_due_from_unavailable(self):
         notes = {**QUEUES["notes"], "read": [*QUEUES["notes"]["read"], "operator"]}
         config = dataclasses.replace(self.config, queues=parse_queues({**QUEUES, "notes": notes}))
@@ -82,9 +89,6 @@ class QueueTools(Fixture):
             row = project.queue_status()["notes"]
         self.assertEqual((row["operator_due_status"], row["operator_due"]), ("unavailable", None))
         self.assertEqual(row["operator_due_error"], "Corrupt retained queue boundary")
-
-    def granted(self, name="worker"):
-        return self.context(name)
 
     def delivery_unit(self, queue, seq, actor="role:worker"):
         path = (self.project.root / "queues" / queue / "delivery" / f"{seq:020d}"
@@ -1763,36 +1767,8 @@ class QueueTools(Fixture):
         self.assertNotIn("queue_ack", definitions)
 
 
-class BoundedQueueWindows(Fixture):
+class BoundedQueueWindows(QueueToolsFixture):
     """Generic bounded seq-window reads with a content-only token."""
-
-    def setUp(self):
-        super().setUp()
-        roles = {}
-        for name, role in self.config.roles.items():
-            capabilities = tuple(role.capabilities)
-            if name in ("worker", "searcher"):
-                capabilities += ("queues",)
-            roles[name] = dataclasses.replace(role, capabilities=capabilities)
-        self.config = dataclasses.replace(self.config, roles=roles,
-                                          queues=parse_queues(QUEUES))
-        self.project = Project(self.config, self.project.name)
-
-    def test_queue_status_distinguishes_due_from_unavailable(self):
-        notes = {**QUEUES["notes"], "read": [*QUEUES["notes"]["read"], "operator"]}
-        config = dataclasses.replace(self.config, queues=parse_queues({**QUEUES, "notes": notes}))
-        project = Project(config, self.project.name)
-        store = project.kernel_queues
-        store.append("notes", {"title": "waiting"}, "role:worker")
-        row = project.queue_status()["notes"]
-        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("current", 1))
-        with patch.object(store, "pending", side_effect=Denied("Corrupt retained queue boundary")):
-            row = project.queue_status()["notes"]
-        self.assertEqual((row["operator_due_status"], row["operator_due"]), ("unavailable", None))
-        self.assertEqual(row["operator_due_error"], "Corrupt retained queue boundary")
-
-    def granted(self, name="worker"):
-        return self.context(name)
 
     def _append_notes(self, ctx, count, start="2026-01-01T00:00:00+00:00", prefix="t"):
         store = self.project.kernel_queues
