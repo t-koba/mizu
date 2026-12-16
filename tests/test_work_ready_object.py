@@ -32,6 +32,7 @@ work_ready = _load("work_ready")
 work_lineage = _load("work_lineage")
 work_view = _load("work_view")
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 
 WAITER = "wi_" + "0" * 32
 TARGET_A = "wi_" + "a" * 32
@@ -66,8 +67,9 @@ class ReadyQueueCase(unittest.TestCase):
         return None
 
     def append(self, item, kind, rev, status, refs=(), **fields):
+        projection = UNBOUND_DELIVERY if kind == "transition" else {}
         row = self.store.append("work", {"item": item, "title": "Example", "kind": kind,
-                                         "rev": rev, "status": status, **fields},
+                                         "rev": rev, "status": status, **projection, **fields},
                                 WORKER, refs=list(refs))
         self.appended.append(row)
         return row["id"]
@@ -103,7 +105,8 @@ class ReadyQueueCase(unittest.TestCase):
         return source_event, target_event
 
     def recorded_done_target(self, item):
-        bundle = canonical({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT})
+        bundle = canonical({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT,
+                            "delivery_schema": 1, "delivery": None})
         return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
                           proof_bundle=bundle.decode())
 
