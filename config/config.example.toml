@@ -672,6 +672,10 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "verify", "fetch"
 # Cross-run fetch/probe replay (default "own"): "any" replays exact receipts
 # retained by other runs of this project, addressed by full run and receipt_id.
 # fetch_receipt_sources = "own"
+# Bare-wait parking policy for writable roles (default "refuse"): "refuse"
+# refuses a bare wait while this role has ready work (own held doing/open
+# items or unheld open items); "allow" parks anyway.
+# ready_work_bare_wait = "refuse"
 # Opt-in private exact-input history (default-off): add "input_history" to a
 # role's capabilities to persist its Mizu prompts/context/tool results under
 # sessions/<role>/input-history/ with same-role-only list/read tools. Without

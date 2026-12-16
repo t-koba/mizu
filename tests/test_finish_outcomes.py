@@ -361,30 +361,50 @@ class BareWaitHeldItemsTests(Fixture):
                                     "state": "Now: observed."})
 
     def test_bare_wait_refused_with_held_doing_item(self):
+        import dataclasses
+        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
+                 for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
         held = self.doing()
         ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "Bare writer wait refused with 1 held doing/open"):
+        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 1 held and 0 unheld"):
             ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
                                   "state": "Now: observed."})
-        # The message names the held item and the way out.
+        # The message names the policy, the counts, the held item and the way out.
+        try:
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        except Denied as exc:
+            message = str(exc)
+        self.assertIn("ready_work_bare_wait", message)
+        self.assertIn(held["id"], message)
+        self.assertIn("continue", message)
+        self.assertIn("blocked", message)
+        self.assertIn("done/dropped", message)
+        self.assertIn("allow", message)
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_bare_wait_refused_with_held_open_item(self):
+        import dataclasses
+        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
+                 for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        held = self.held_open()
+        ctx = self.context("worker")
+        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 1 held and 0 unheld"):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
         try:
             ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
                                   "state": "Now: observed."})
         except Denied as exc:
             message = str(exc)
         self.assertIn(held["id"], message)
-        self.assertIn("continue", message)
-        self.assertIn("blocked", message)
-        self.assertIn("done/dropped", message)
-        self.assertIsNone(ctx.finished)
-        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
-
-    def test_bare_wait_refused_with_held_open_item(self):
-        held = self.held_open()
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, held["id"]):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
+        self.assertIn("ready_work_bare_wait", message)
+        self.assertIn("allow", message)
         self.assertIsNone(ctx.finished)
 
     def test_bare_wait_allowed_when_item_blocked_on_wait(self):
@@ -426,6 +446,53 @@ class BareWaitHeldItemsTests(Fixture):
         ctx = self.context("worker")
         result = ctx.handle("finish", {"outcome": "continue", "summary": "Keep working",
                                       "state": "Now: observed.", "next_step": "Inspect held work"})
+        self.assertEqual(result, {"sealed": True})
+
+    def test_bare_wait_refused_with_unheld_open_item(self):
+        import dataclasses
+        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
+                 for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        seed = self.project.work_items.create(
+            idempotency_key="unheld-open", title="Unheld open", actor="worker")["record"]["work_item"]
+        ctx = self.context("worker")
+        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 0 held and 1 unheld"):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        try:
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        except Denied as exc:
+            message = str(exc)
+        self.assertIn(seed["id"], message)
+        self.assertIn("ready_work_bare_wait", message)
+        self.assertIn("continue", message)
+        self.assertIn("allow", message)
+        self.assertIsNone(ctx.finished)
+
+    def test_bare_wait_allowed_with_allow_policy_despite_held_and_unheld(self):
+        import dataclasses
+        roles = {k: dataclasses.replace(v, ready_work_bare_wait="allow")
+                 if k == "worker" else v for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        self.doing(key="allow-held")
+        self.project.work_items.create(
+            idempotency_key="allow-unheld", title="Allow unheld", actor="worker")
+        ctx = self.context("worker")
+        self.assertEqual(ctx.role.ready_work_bare_wait, "allow")
+        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                       "state": "Now: observed."})
+        self.assertEqual(result, {"sealed": True})
+
+    def test_reader_bare_wait_unaffected_by_ready_work(self):
+        self.doing(key="reader-held")
+        self.project.work_items.create(
+            idempotency_key="reader-unheld", title="Reader unheld", actor="worker")
+        ctx = self.context("consult")
+        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                       "state": ""})
         self.assertEqual(result, {"sealed": True})
 
     def test_bare_wait_allowed_when_store_unreadable(self):

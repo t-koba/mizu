@@ -89,28 +89,48 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
 
 
 def _held_bare_wait_items(project, role_name):
-    """Return held doing/open rows for a bare-wait refusal, or None when unreadable.
+    """Return ``(held, unheld)`` ready rows for a bare-wait refusal, or None when unreadable.
 
-    Held means the item's ``holder`` field equals the sealing role (doing claims
-    the actor via ``lifecycle.manual_holder``, open holds only through an
-    automatic wait-resolution that keeps the holder; the work-item index stores
-    that same holder column read here through ``current_items(holder=...)``,
-    the authoritative current-state read also used by ready-work/admission).
-    Blocked/done/dropped rows are excluded by the status filter. An unreadable
-    store returns None and does not block parking: the writer seal path
-    tolerates unreadable work state elsewhere (``finish.record_ready_inventory``
-    keeps an unknown inventory and ``open_pages._writer_wait_liveness`` returns
-    unknown), so an index failure stays fail-open here and is observed as
-    unknown readiness rather than a refusal.
+    Ready means actionable for this role under ``waits.visible_to_role``: an
+    ``open`` or ``doing`` row held by the sealing role (doing claims the actor
+    via ``lifecycle.manual_holder``; open holds only through an automatic
+    wait-resolution that keeps the holder), or an ``open`` row with no holder
+    (``holder is None``) that any role with a work capability may claim.
+    Blocked/done/dropped rows are excluded by the status filter. The native
+    store statuses are ``open``/``doing``/``blocked``/``done``/``dropped``
+    (``mizu_development.lifecycle.STATUSES``): no distinct ``new`` state
+    exists, so no extra status is included; a future ``new`` state would be
+    included exactly as ``ready_work`` defines readiness for this role.
+    The single ``current_items(statuses=("open", "doing"), holder=...,
+    include_unheld=True)`` read (the authoritative current-state read also
+    used by ready-work/admission) returns held rows plus unheld rows for
+    visibility; code then keeps held doing/open rows and unheld open rows,
+    bounded by the existing index reads. An unreadable store returns None
+    and does not block parking: the writer seal path tolerates unreadable
+    work state elsewhere (``finish.record_ready_inventory`` keeps an unknown
+    inventory and ``open_pages._writer_wait_liveness`` returns unknown), so
+    an index failure stays fail-open here and is observed as unknown
+    readiness rather than a refusal.
     """
     try:
-        items = project.work_items.current_items(statuses=("open", "doing"), holder=role_name)
+        items = project.work_items.current_items(
+            statuses=("open", "doing"), holder=role_name, include_unheld=True)
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
             AttributeError, RecursionError):
         return None
-    return [item for item in items
-            if isinstance(item, dict) and item.get("status") in ("open", "doing")
-            and item.get("holder") == role_name]
+    try:
+        held, unheld = [], []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            status, holder = item.get("status"), item.get("holder")
+            if holder == role_name and status in ("open", "doing"):
+                held.append(item)
+            elif holder is None and status == "open":
+                unheld.append(item)
+    except (AttributeError, TypeError, KeyError):
+        return None
+    return held, unheld
 
 
 class ContextFinishMixin:
@@ -236,14 +256,27 @@ class ContextFinishMixin:
             self.capture_resolved = True
             if (seal in effects.waiting and "wait_seconds" not in args
                     and "wait_for_check" not in args):
-                held = _held_bare_wait_items(self.project, self.role.name)
-                if held:
-                    first = ", ".join(item["id"] for item in held[:3])
-                    suffix = f" (+{len(held) - 3} more)" if len(held) > 3 else ""
-                    raise Denied(
-                        f"Bare writer wait refused with {len(held)} held doing/open "
-                        f"item(s) [{first}{suffix}]: finish with continue, or first move "
-                        f"each held item to blocked with a concrete wait, or to done/dropped")
+                policy = getattr(self.role, "ready_work_bare_wait", "refuse")
+                if policy not in ("refuse", "allow"):
+                    policy = "refuse"
+                if policy == "allow":
+                    pass
+                else:
+                    found = _held_bare_wait_items(self.project, self.role.name)
+                    if found is not None:
+                        held, unheld = found
+                        if held or unheld:
+                            shown = [*held, *unheld]
+                            first = ", ".join(item["id"] for item in shown[:3])
+                            suffix = (f" (+{len(shown) - 3} more)"
+                                      if len(shown) > 3 else "")
+                            raise Denied(
+                                f"Bare writer wait refused by ready_work_bare_wait=refuse "
+                                f"with {len(held)} held and {len(unheld)} unheld ready "
+                                f"item(s) [{first}{suffix}]: finish with continue, or first "
+                                f"block/defer each ready item (held: move to blocked with a "
+                                f"concrete wait, or to done/dropped), or set "
+                                f"ready_work_bare_wait=allow for this role")
         explicit_wait = args.get("wait_seconds")
         if explicit_wait is not None:
             wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)

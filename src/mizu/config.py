@@ -895,6 +895,10 @@ class Role:
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
     fetch_receipt_sources: str = "own"
+    #: Bare-wait parking policy for writable roles: ``"refuse"`` refuses a
+    #: bare ``wait`` finish while this role has ready work (own held
+    #: doing/open items or unheld open items), ``"allow"`` parks anyway.
+    ready_work_bare_wait: str = "refuse"
     #: Whether a red operator-selected ``ci_branch`` wakes this role.
     #: Default true for writable roles (the writer keeps its sticky-red wake),
     #: false otherwise, so event-only/read roles never spend runs on CI they
@@ -1992,7 +1996,7 @@ def load(file: Path) -> Config:
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2152,6 +2156,10 @@ def load(file: Path) -> Config:
             if value not in ("own", "any"):
                 raise ConfigError(f"roles.{name}.{field} must be own or any")
             evidence_sources[field] = value
+        ready_work_bare_wait = string(role.get("ready_work_bare_wait", "refuse"),
+                                      f"roles.{name}.ready_work_bare_wait")
+        if ready_work_bare_wait not in ("refuse", "allow"):
+            raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
         from .prompt_sections import validate as _validate_sections
         context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
         roles[name] = Role(name, profile, policy, workspace, caps,
@@ -2180,7 +2188,9 @@ def load(file: Path) -> Config:
                                role["compaction_summary_instructions"])
                                if "compaction_summary_instructions" in role else None),
                            context_include=context_include,
-                           context_exclude=context_exclude, **evidence_sources)
+                           context_exclude=context_exclude,
+                           ready_work_bare_wait=ready_work_bare_wait,
+                           **evidence_sources)
     if not roles:
         raise ConfigError("At least one role is required")
     consult_role = string(data.get("consult_role", ""), "consult_role")
