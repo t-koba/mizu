@@ -1121,6 +1121,7 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     ended = dt.datetime.now(dt.timezone.utc)
     if op == "status":
         checks = parse_status_checks(data)
+        runs = parse_status_runs(data)
         if sha is not None and not preserve_status_rows:
             # An adapter may return a branch rollup with checks for other
             # commits; never let those rows satisfy an exact-SHA query.
@@ -1128,6 +1129,8 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
         result = {"op": op, "branch": branch, "checks": checks,
                   "trust": "external-untrusted"}
         if preserve_status_rows:
+            if "runs" in data:
+                result["runs"] = runs
             # Host CI wait consumers can refuse partial or mismatched evidence;
             # ordinary VCS reads retain their existing public response shape.
             result.update({key: data[key] for key in
@@ -1182,6 +1185,30 @@ def _ci_timestamp(value, label: str) -> dt.datetime:
     if parsed.tzinfo is None:
         raise Denied(f"Invalid CI {label} time")
     return parsed
+
+
+def parse_status_runs(data: dict) -> list:
+    """Validate independent workflow observations, never derived from checks."""
+    runs = data.get("runs", [])
+    if not isinstance(runs, list) or len(runs) > MAX_CHECKS:
+        raise Denied("VCS status runs must be an array with at most 1024 entries")
+    seen = set()
+    for row in runs:
+        if not isinstance(row, dict) or set(row) != {"run_id", "sha", "status", "conclusion"}:
+            raise Denied("Invalid CI run observation")
+        run = row["run_id"]
+        if not isinstance(run, str) or not 1 <= len(run) <= 128 or run in seen:
+            raise Denied("Invalid or duplicate CI run identity")
+        _reject_terminal_controls(run, "Invalid CI run identity")
+        _validate_ci_utf8(run)
+        seen.add(run)
+        if not isinstance(row["sha"], str) or not _SHA.fullmatch(row["sha"]):
+            raise Denied("Invalid CI run sha")
+        status = row["status"]
+        conclusions = ("success", "failure") if status == "completed" else (None,)
+        if status not in ("queued", "in_progress", "completed") or row["conclusion"] not in conclusions:
+            raise Denied("Invalid CI run status or conclusion")
+    return runs
 
 
 def parse_status_checks(data: dict) -> list:

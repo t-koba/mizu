@@ -24,7 +24,7 @@ from .fs import now as observed_now
 from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token, wait_page_bytes as _page_bytes
 from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from .vcs import _reject_terminal_controls, parse_status_checks
+from .vcs import _reject_terminal_controls, parse_status_checks, parse_status_runs
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from .work_items import _directory, _timestamp
 
@@ -1120,7 +1120,12 @@ def _request_waits(root, batch):
     return waits
 
 
-def _request_terminal_rows(store, item, wait, status_rows, batches):
+def _covered_checks(rows):
+    return [{key: row[key] for key in ("check", "sha", "state", "run") if key in row}
+            for row in rows]
+
+
+def _request_terminal_rows(store, item, wait, status_rows, runs, batches):
     """Resolve a request-bound waiter only after every covered check and run is terminal."""
     request_id = wait.get("request_id")
     if not isinstance(request_id, str) or not isinstance(batches, list):
@@ -1139,35 +1144,24 @@ def _request_terminal_rows(store, item, wait, status_rows, batches):
 
     own_rows = None
     coverage_results = []
-    run_states = {run: [] for run in expected_runs}
-    for entry, covered_wait in coverage:
-        selected = terminal(covered_wait, {"checks": status_rows})
-        if selected is None:
+    summaries = []
+    for run_id in sorted(expected_runs):
+        run = runs.get(run_id)
+        if run is None or run["sha"] != wait["sha"] or run["status"] != "completed":
             return None, None, None
-        evidence_rows = []
-        for row in selected:
-            run_id = row.get("run")
-            if run_id not in expected_runs:
-                return None, None, None
-            evidence_rows.append({key: row[key] for key in ("check", "sha", "state", "run")})
+        summaries.append({key: run[key] for key in ("run_id", "status", "conclusion")})
+    for entry, covered_wait in coverage:
+        selected = _terminal_rows(covered_wait, status_rows)
+        if selected is None or any("run" in row and row["run"] not in expected_runs for row in selected):
+            return None, None, None
         coverage_results.append({"work_item": entry["id"], "rev": entry["rev"] + 1,
-                                  "checks": evidence_rows})
+                                  "checks": _covered_checks(selected)})
         if (entry["id"] == item["id"] and entry["rev"] + 1 == item["rev"]
                 and covered_wait["checks"] == wait["checks"]):
             own_rows = selected
 
     if own_rows is None:
         return None, None, None
-    all_rows = [row for row in status_rows if row.get("run") in expected_runs
-                and row["sha"] == wait["sha"]]
-    for run_id in expected_runs:
-        matching = [row for row in all_rows if row.get("run") == run_id]
-        if not matching or any(row["state"] not in ("success", "failure") for row in matching):
-            return None, None, None
-        run_states[run_id] = [row["state"] for row in matching]
-    summaries = [{"run_id": run_id,
-                  "conclusion": "failure" if "failure" in run_states[run_id] else "success"}
-                 for run_id in sorted(expected_runs)]
     return own_rows, summaries, coverage_results
 
 
@@ -1187,7 +1181,8 @@ def _validate_request_evidence(store, item, wait, record):
     expected_runs = sorted(row["run_id"] for row in batch["runs"])
     summaries = record.get("request_runs")
     if (not isinstance(summaries, list) or len(summaries) != len(expected_runs)
-            or any(not isinstance(row, dict) or set(row) != {"run_id", "conclusion"}
+            or any(not isinstance(row, dict) or set(row) != {"run_id", "status", "conclusion"}
+                   or row["status"] != "completed"
                    or row.get("conclusion") not in ("success", "failure") for row in summaries)
             or [row["run_id"] for row in summaries] != expected_runs):
         raise Denied("CI evidence does not cover every request run")
@@ -1205,39 +1200,18 @@ def _validate_request_evidence(store, item, wait, record):
         if not isinstance(rows, list) or len(rows) != len(covered_wait["checks"]):
             raise Denied("CI evidence does not cover every request check")
         for name, row in zip(covered_wait["checks"], rows):
-            if (not isinstance(row, dict) or set(row) != {"check", "sha", "state", "run"}
+            if (not isinstance(row, dict) or set(row) - {"check", "sha", "state", "run"}
                     or row.get("check") != name or row.get("sha") != wait["sha"]
                     or row.get("state") not in ("success", "failure")
-                    or row.get("run") not in expected_runs):
+                    or ("run" in row and row["run"] not in expected_runs)):
                 raise Denied("CI evidence does not prove a covered check is terminal")
         if entry["id"] == item["id"]:
             if item["rev"] != entry["rev"] + 1:
                 raise Denied("CI evidence is not bound to its covered work-item revision")
-            own = [{key: row[key] for key in ("check", "sha", "state", "run")}
-                   for row in record["checks"]]
+            own = _covered_checks(record["checks"])
             if rows != own or covered_wait != wait:
                 raise Denied("CI evidence differs from its covered waiter checks")
     return summaries, results
-
-
-def matching_request_wait(items, role, batch, publication_id, sha, root):
-    """Only a resolved batch can use an exact waiter as its full-coverage wake route."""
-    if batch.get("state") != "resolved" or not batch.get("runs"):
-        return False
-    coverage = _request_waits(root, batch)
-    if coverage is None:
-        return False
-    expected = {entry["id"]: wait for entry, wait in coverage}
-    revisions = {entry["id"]: entry["rev"] + 1 for entry, _ in coverage}
-    for item in items if isinstance(items, (list, tuple)) else ():
-        if (isinstance(item, dict) and item.get("id") in expected
-                and item.get("holder") == role and item.get("status") in ("blocked", "doing")
-                and item.get("rev") == revisions[item["id"]]
-                and item.get("wait") == expected[item["id"]]
-                and (expected[item["id"]]["publication_id"], expected[item["id"]]["sha"])
-                == (publication_id, sha)):
-            return True
-    return False
 
 
 def terminal_request_batch(store, batch, role):
@@ -1564,10 +1538,7 @@ def _result_author_snapshot(store, record, *, unique=False):
 def _emit_author_fact(project, records_lock, snapshot, record):
     # Timing telemetry remains in durable evidence, but does not change the
     # author's identity for the same terminal checks and run IDs.
-    checks = [
-        {key: row[key] for key in ("check", "sha", "state", "run") if key in row}
-        for row in record["checks"]
-    ]
+    checks = _covered_checks(record["checks"])
     evidence = {"snapshot_id": snapshot["id"], "publication_id": record["publication_id"],
                 "branch": record["branch"], "sha": record["sha"],
                 "checks": checks, "conclusion": record["conclusion"]}
@@ -1794,17 +1765,18 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         "status", params, preserve_status_rows=True))
                     if _complete_status(params, data):
                         status_rows = parse_status_checks(data)
-                        empty = _exact_empty(params, data, status_rows, absences.repository)
-                        responses[target] = (status_rows, stamp if empty else None)
+                        runs = {row["run_id"]: row for row in parse_status_runs(data)}
+                        empty = not runs and _exact_empty(params, data, status_rows, absences.repository)
+                        responses[target] = (status_rows, runs, stamp if empty else None)
                 response = responses[target]
                 if response is None:
                     continue
-                status_rows, empty_at = response
+                status_rows, runs, empty_at = response
                 request_runs = request_coverage = None
                 if "request_id" in wait:
                     batches = _request_batches(store, wait["publication_id"], wait["sha"], request_cache)
                     rows, request_runs, request_coverage = _request_terminal_rows(
-                        store, item, wait, status_rows, batches)
+                        store, item, wait, status_rows, runs, batches)
                 else:
                     rows = _terminal_rows(wait, status_rows)
                 exact_empty = empty_at is not None and candidate is None

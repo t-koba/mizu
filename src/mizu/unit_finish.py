@@ -89,9 +89,9 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
 
 
 def _held_bare_wait_items(project, role):
-    """Return ``(held, unheld, candidates)`` for a bare-wait refusal.
+    """Return ``(held, unheld)`` for a bare-wait refusal.
 
-    Returns empty ready/candidate lists when the sealing role holds no actionable
+    Returns empty ready lists when the sealing role holds no actionable
     ready work (including when it lacks the ``work_items_transition`` grant), or None when
     the work state is unreadable. Only actionable-ready counts are returned,
     so the refusal message names exactly the items that block parking.
@@ -144,9 +144,9 @@ def _held_bare_wait_items(project, role):
             caps = ()
     try:
         if "work_items_transition" not in (caps or ()):
-            return [], [], []
+            return [], []
     except TypeError:
-        return [], [], []
+        return [], []
     try:
         items = project.work_items.current_items(
             statuses=("open", "doing", "blocked"), holder=role_name, include_unheld=True)
@@ -193,24 +193,17 @@ def _held_bare_wait_items(project, role):
                 unheld.append(item)
     except (AttributeError, TypeError, KeyError):
         return None
-    return held, unheld, items
+    return held, unheld
 
 
 def _bare_wait_refusal(subject):
     return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
-            "complete the CI request and register exact covered waits, use a timed wait, "
+            "use a timed wait while CI evidence is pending, "
             "or set ready_work_bare_wait=allow for this role")
 
 
-def _bare_wait_external_denial(context, items):
-    """Refuse bare waits when a known external result lacks a wake route.
-
-    Runs after ready-work selection and reuses its bounded candidate list. An
-    unreadable list cannot prove a matching waiter. Once the exact published
-    receipt is established, every dispatched batch needs a matching
-    request-bound CI waiter or terminal evidence for every covered waiter and
-    run. A run identity alone proves dispatch, not completion.
-    """
+def _bare_wait_external_denial(context):
+    """Require retained terminal evidence for each exact dispatched batch."""
     try:
         if "work_items_transition" not in context.role.capabilities:
             return None
@@ -244,22 +237,17 @@ def _bare_wait_external_denial(context, items):
         batches = requests.exact_batches(publication_id, published_sha)
         if batches is None:
             return _bare_wait_refusal("published CI has unknown or incomplete exact request coverage")
-        if not batches or all(batch["state"] == "not_dispatched" for batch in batches):
-            return None
         for batch in batches:
             if batch["state"] == "not_dispatched":
-                continue
-            if ci_waits.matching_request_wait(
-                    items, role_name, batch, publication_id, published_sha, context.project.root):
                 continue
             if ci_waits.terminal_request_batch(context.project.work_items, batch, role_name):
                 continue
             return _bare_wait_refusal(
-                "published CI lacks complete terminal evidence and a matching request-bound ci wait")
+                "published CI lacks complete terminal evidence for every covered check and dispatched run")
         return None
     except Exception:
         return _bare_wait_refusal(
-            "complete published CI request coverage or a matching request-bound ci wait is unestablished")
+            "complete published CI request evidence is unestablished")
 
 
 class ContextFinishMixin:
@@ -392,12 +380,8 @@ class ContextFinishMixin:
                     pass
                 else:
                     found = _held_bare_wait_items(self.project, self.role)
-                    if found is None:
-                        external = _bare_wait_external_denial(self, None)
-                        if external is not None:
-                            raise Denied(external)
-                    else:
-                        held, unheld, candidates = found
+                    if found is not None:
+                        held, unheld = found
                         if held or unheld:
                             shown = [*held, *unheld]
                             first = ", ".join(item["id"] for item in shown[:3])
@@ -410,9 +394,9 @@ class ContextFinishMixin:
                                 f"block/defer each ready item (held: move to blocked with a "
                                 f"concrete wait, or to done/dropped), or set "
                                 f"ready_work_bare_wait=allow for this role")
-                        external = _bare_wait_external_denial(self, candidates)
-                        if external is not None:
-                            raise Denied(external)
+                    external = _bare_wait_external_denial(self)
+                    if external is not None:
+                        raise Denied(external)
         explicit_wait = args.get("wait_seconds")
         if explicit_wait is not None:
             wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)

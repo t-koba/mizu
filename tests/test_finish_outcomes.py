@@ -639,7 +639,8 @@ class BareWaitExternalInflightTests(Fixture):
                   "wait_digest": digest(canonical(wait)), "checks": rows,
                   "conclusion": "success", "observed_at": now(),
                   "request_id": request_id,
-                  "request_runs": request_runs or [{"run_id": run_id, "conclusion": "success"}],
+                  "request_runs": request_runs or [
+                      {"run_id": run_id, "status": "completed", "conclusion": "success"}],
                   "request_coverage": request_coverage or [{
                       "work_item": item["id"], "rev": item["rev"],
                       "checks": [{key: row[key] for key in ("check", "sha", "state", "run")}
@@ -707,7 +708,7 @@ class BareWaitExternalInflightTests(Fixture):
             ("refuse", None, "run_bound", True),
             ("refuse", None, "not_dispatched", False),
             ("refuse", "ci", "unresolved", True),
-            ("refuse", "ci", "run_bound", False),
+            ("refuse", "ci", "run_bound", True),
             ("refuse", "ci_other", "unresolved", True),
             ("allow", None, "unresolved", False),
         ]
@@ -741,7 +742,7 @@ class BareWaitExternalInflightTests(Fixture):
                     self._hold_ci(other["publication_id"])
                 ctx = self.context("worker")
                 if denied:
-                    with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
+                    with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
                         self._bare(ctx)
                 else:
                     self.assertEqual(self._bare(ctx), {"sealed": True})
@@ -781,12 +782,11 @@ class BareWaitExternalInflightTests(Fixture):
             "ci_succeeded", snapshot["id"], "f" * 64, publication_id=pub)
         held_fact_events.emit_snapshot_fact(
             self.project, snapshot, "ci_succeeded", detail, "f" * 64, publication_id=pub)
-        with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
+        with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
             self._bare(self.context("worker"))
 
     def test_partial_dispatch_has_no_bare_wait_route_until_coverage_is_terminal(self):
         from mizu.ci_requests import CiRequests, member_id, request_id
-        from mizu.ci_waits import matching_request_wait
         from support import ci_binding
 
         self._configure("refuse", True)
@@ -820,16 +820,15 @@ class BareWaitExternalInflightTests(Fixture):
         waiter = self._hold_ci(pub, request_id=batch_id, item=item, checks=["unit-a"])
         batch, = ledger.exact_batches(pub, sha)
         self.assertEqual(batch["state"], "partial")
-        self.assertFalse(matching_request_wait(
-            [waiter], "worker", batch, pub, sha, self.project.root))
-        with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
+        with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
             self._bare(self.context("worker"))
         from mizu import ci_waits
         from mizu.ci_waits import terminal_request_batch
         rows, summaries, request_coverage = ci_waits._request_terminal_rows(
             self.project.work_items, waiter, waiter["wait"],
             [{"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"}],
-            [batch])
+            {"run-a": {"run_id": "run-a", "sha": sha, "status": "completed",
+                       "conclusion": "success"}}, [batch])
         self.assertIsNotNone(rows)
         self._write_terminal_result(waiter, pub, batch_id, "run-a", "unit-a",
                                     summaries, request_coverage)
@@ -876,7 +875,9 @@ class BareWaitExternalInflightTests(Fixture):
             {"check": "unit-b", "sha": sha, "state": "success", "run": "run-b"},
         ]
         rows, summary, request_coverage = ci_waits._request_terminal_rows(
-            self.project.work_items, waiter_a, waiter_a["wait"], status_rows, batches)
+            self.project.work_items, waiter_a, waiter_a["wait"], status_rows,
+            {r["run_id"]: dict(r, sha=sha, status="completed", conclusion="success")
+             for r in batch["runs"]}, batches)
         self.assertEqual([row["check"] for row in rows], ["unit-a"])
         partial = self._write_terminal_result(
             waiter_a, pub, request, "run-a", "unit-a", summary,
@@ -884,6 +885,11 @@ class BareWaitExternalInflightTests(Fixture):
         with self.assertRaisesRegex(Denied, "every request waiter"):
             ci_waits._validate_request_evidence(
                 self.project.work_items, waiter_a, waiter_a["wait"], partial)
+        inferred = [{"run_id": row["run_id"], "conclusion": "success"} for row in summary]
+        with self.assertRaisesRegex(Denied, "every request run"):
+            ci_waits._validate_request_evidence(
+                self.project.work_items, waiter_a, waiter_a["wait"],
+                dict(partial, request_runs=inferred, request_coverage=request_coverage))
         self._write_terminal_result(waiter_a, pub, request, "run-a", "unit-a", summary,
                                     request_coverage=request_coverage)
         self.project.work_items.transition(

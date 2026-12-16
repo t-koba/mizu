@@ -1308,8 +1308,12 @@ exact check names (1–256 characters each; the serialized set is at most 2048 U
 Automatic VCS polling and its trusted adapter must be enabled before
 registration; run the polling daemon to observe results. When a writer requests
 dispatched CI, include its work item in `mizu_vcs_request.covered` to bind the
-wait to the exact request batch; a separate same-receipt CI wait does not prove
-that it covers that dispatch for bare-wait authorization.
+wait to the exact request batch. Ensure the status adapter reports independent
+`runs` observations: even green checks cannot settle the batch until every
+dispatched run is reported completed at the pinned SHA. A failed run overrides
+green checks. Use a timed wait while pending; registering a waiter does not
+permit bare parking under the default policy. Only retained terminal evidence
+for all covered checks and dispatched runs settles that batch.
 Before the receipt exists, use `{kind:"publication_ci", snapshot_id, checks}`
 with a retained published snapshot and a configured nonempty `vcs.ci_branch`.
 The host pins its immutable digest and branch, requires a unique complete

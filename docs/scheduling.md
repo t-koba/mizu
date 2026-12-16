@@ -723,18 +723,11 @@ When `mizu_vcs_request` is called with `covered`, Mizu binds each accepted wait
 to that exact deterministic request-batch ID (64 lowercase hex). This binding
 is host-added, not a model-supplied `work_items_transition` field. It ties the
 wait and its retained terminal result to every workflow run and covered check
-in that dispatch batch. A same-receipt CI wait without this binding can still
-observe its checks, but it is not a wake route for a bare writer wait after
-published CI; include the work item in `covered`, use a timed wait, or select
-`ready_work_bare_wait = "allow"` when no request-bound route is available.
-Bare-wait terminal permission requires a retained complete result for every exact
-dispatched batch. An active waiter is a route only after every workflow has a resolved run identity.
-The host records a terminal result only after all covered waiters' check sets
-and all dispatched runs in that batch are terminal, and preserves each covered check result;
-a run binding or check subset alone cannot settle it. A result from one request
-cannot settle another batch. A batch with both dispatched and proven
-not-dispatched workflows is not itself a wake route; it needs that same complete
-retained result before bare parking is allowed.
+in that dispatch batch. An unbound wait observes only its own checks.
+An active waiter enables polling and wake, not bare parking. Under the default
+writer policy, each exact batch with any dispatch needs its own retained
+terminal result, including when other workflows were proven `not_dispatched`.
+Use a timed wait while results are pending. Finish does not poll the adapter.
 
 Before a publication receipt exists, register the independent snapshot-bound form:
 
@@ -955,7 +948,7 @@ its own immutable evidence. Neither an adapter response nor fan-out releases or
 settles an item. The scans retain no waiter list: extra memory is bounded by
 the configured target count and parsed status-row limits, with candidate
 discovery bounded by snapshot history. Adapter status responses retain their
-existing 1024-row and byte limits. Polls use `poll_interval_seconds` and
+byte limit and allow up to 1024 checks and 1024 run observations. Polls use `poll_interval_seconds` and
 `poll_status_timeout_seconds`. Every query names the receipt's **recorded branch
 and exact published SHA**; a moved branch never substitutes its new head.
 
@@ -963,8 +956,14 @@ Completion is over the declared set, not over whichever rows happen to be
 returned. Every declared name must occur exactly once at that SHA, in exactly
 `success` or `failure` state. Missing, pending, unknown, duplicate or mismatched
 named rows leave the wait unresolved. Unrelated checks impose no requirement.
-Once all declared checks are terminal, all-success concludes `success`;
-otherwise the conclusion is `failure`. Adapter failures or incomplete status responses do not resolve waits.
+For a request-bound wait, the same complete response must satisfy every
+covered wait and report each dispatched run ID at that SHA as `completed`
+in `runs`. Check rows need not carry `run`; if supplied it must belong to
+that batch. Checks never prove run completion. The host retains the covered
+checks and `request_runs` summaries `{run_id, status:"completed", conclusion}`.
+A failed run makes the result `failure` even for a green check set; otherwise
+all declared checks must succeed for `success`. Adapter failures or incomplete
+status responses leave the wait unresolved.
 
 Before any wake, the host rechecks the current blocked revision and writes a
 create-only record under `evidence/ci-waits/<item>.<rev>.result.json` (128 KiB,

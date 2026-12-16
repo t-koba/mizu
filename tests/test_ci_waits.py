@@ -579,15 +579,20 @@ class CiWaitTests(CiWaitFixture):
             {"check": "unit-a", "sha": SHA, "state": "success", "run": "run-a"},
             {"check": "unit-b", "sha": SHA, "state": "in_progress", "run": "run-b"},
         ]
-        self.assertEqual(ci_waits._request_terminal_rows(
-            self.store, waiters[0], waiters[0]["wait"], partial, [batch]), (None, None, None))
+        runs = {r["run_id"]: dict(r, sha=SHA, status="completed", conclusion="success")
+                for r in batch["runs"]}
         complete = [dict(row, state="success") for row in partial]
+        for checks, observed in ((partial, runs), (complete, {"run-a": runs["run-a"]}),
+                                 ([complete[0], dict(complete[1], run="other")], runs)):
+            self.assertEqual(ci_waits._request_terminal_rows(
+                self.store, waiters[0], waiters[0]["wait"], checks, observed, [batch]),
+                (None, None, None))
         rows, summaries, coverage = ci_waits._request_terminal_rows(
-            self.store, waiters[0], waiters[0]["wait"], complete, [batch])
+            self.store, waiters[0], waiters[0]["wait"], complete, runs, [batch])
         self.assertEqual([row["check"] for row in rows], ["unit-a"])
         self.assertEqual(summaries, [
-            {"run_id": "run-a", "conclusion": "success"},
-            {"run_id": "run-b", "conclusion": "success"},
+            {"run_id": "run-a", "status": "completed", "conclusion": "success"},
+            {"run_id": "run-b", "status": "completed", "conclusion": "success"},
         ])
         self.assertEqual(coverage, [
             {"work_item": waiters[0]["id"], "rev": waiters[0]["rev"],
@@ -621,18 +626,31 @@ class CiWaitTests(CiWaitFixture):
         item = self.store.transition(
             seed["id"], expected_rev=seed["rev"], status="blocked", actor="worker",
             wait={**self.wait, "checks": ["unit"], "request_id": identity})
-        result, _ = self.poll([{"check": "unit", "sha": SHA,
-                                "state": "success", "run": "run-unit"}])
+        check = {"check": "unit", "sha": SHA, "state": "success"}
+        run = {"run_id": "run-unit", "sha": SHA, "status": "completed", "conclusion": "failure"}
+        for extra in ({}, {"runs": [dict(run, sha="d" * 40)]},
+                      {"runs": [dict(run, status="in_progress", conclusion=None)]},
+                      {"runs": [{k: v for k, v in run.items() if k != "status"}]},
+                      {"runs": [run, run]}, {"runs": [dict(run, status="queued")]}):
+            with self.subTest(extra=extra):
+                result, _ = self.poll(reader=Mock(return_value={
+                    "checks": [dict(check, run="run-unit")], **extra}))
+                self.assertEqual(result["observed"], 0)
+        with patch("mizu.vcs.invoke", return_value={"checks": [check], "runs": [run]}):
+            data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+            self.assertNotIn("runs", data)
+            result = ci_waits.poll(self.config, self.project, self.state,
+                                   now=self.clock + 30, interval=15)
         self.assertEqual(result["observed"], 1)
         evidence, _ = ci_waits.terminal_evidence(self.store, item)
         payload = evidence["payload"]
         self.assertEqual(payload["request_id"], identity)
+        self.assertEqual(payload["conclusion"], "failure")
         self.assertEqual(payload["request_runs"], [
-            {"run_id": "run-unit", "conclusion": "success"}])
+            {"run_id": "run-unit", "status": "completed", "conclusion": "failure"}])
         self.assertEqual(payload["request_coverage"], [{
             "work_item": item["id"], "rev": item["rev"],
-            "checks": [{"check": "unit", "sha": SHA,
-                        "state": "success", "run": "run-unit"}]}])
+            "checks": [check]}])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
         item = self.block()
