@@ -649,6 +649,17 @@ class ChargeLedgerTests(unittest.TestCase):
                          {(project, f"{project}-{i}") for project, i in unique})
         for project, i in unique:
             self.assertTrue(self.ledger.has(project, f"{project}-{i}"))
+        # A restart replays nothing and observes the same durable state: the log
+        # is the system of record, so cold recovery must find every writer's
+        # entry already indexed behind an exact coherent checkpoint.
+        reopened = DayLedger(self.root, self.DAY)
+        with reopened.lock():
+            self.assertEqual(reopened.recover(), 0)
+            self.assertEqual(reopened.counts(), expected_counts)
+            replayed = [charge for charge, _ in reopened.read_from(0)]
+        self.assertEqual(replayed, charges)
+        for project, i in unique:
+            self.assertTrue(reopened.has(project, f"{project}-{i}"))
 
     def test_admit_recovers_a_durable_tail_and_a_failed_sidecar_once(self):
         with self.ledger.lock():

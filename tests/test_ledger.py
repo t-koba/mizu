@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mizu_development import open_pages
-from support import ROOT, Fixture, forget_ledger, history_record
+from support import ROOT, Fixture, forget_ledger, history_ordinals, history_record
 from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
 from mizu.errors import Busy, Denied
@@ -388,8 +388,33 @@ for cycle in range({rounds}):
             if row["rev"] == 1:
                 committed = committed["work_item"]
             self.assertEqual(row, committed)
+        # Durable progress: the barrier releases every writer each round, so each
+        # singly-owned item advances exactly once per round while the shared item
+        # advances at least once per round (one winner when both writers race the
+        # same revision, two when the loser re-reads before the winner commits).
+        # Every entry stays attributed to its writer with no gaps in the chain.
+        owned = {items[1]["id"]: "reviewer", items[2]["id"]: "worker"}
+        for item in (items[1], items[2]):
+            final = self.store.get(item["id"])
+            self.assertEqual(final["rev"], rounds + 1)
+            self.assertEqual(history_ordinals(self.project, item["id"]),
+                             list(range(1, rounds + 2)))
+            actors = {history_record(self.project, item["id"], ordinal)["actor"]
+                      for ordinal in range(2, rounds + 2)}
+            self.assertEqual(actors, {owned[item["id"]]})
+        shared = self.store.get(items[0]["id"])
+        self.assertGreaterEqual(shared["rev"], rounds + 1)
+        self.assertLessEqual(shared["rev"], 2 * rounds + 1)
+        self.assertEqual(history_ordinals(self.project, items[0]["id"]),
+                         list(range(1, shared["rev"] + 1)))
+        shared_actors = {history_record(self.project, items[0]["id"], ordinal)["actor"]
+                         for ordinal in range(2, shared["rev"] + 1)}
+        self.assertTrue(shared_actors)
+        self.assertTrue(shared_actors <= {"worker", "searcher"})
         incremental, rebuilt = self.rebuilt()
         self.assertEqual(incremental, rebuilt)
+        self.assertEqual(incremental[1], [])
+        self.assertTrue(self.store.audit()["consistent"])
 
     def test_reads_never_open_history_or_manifests(self):
         item = self.item()
