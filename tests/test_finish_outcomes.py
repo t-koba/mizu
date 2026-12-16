@@ -541,30 +541,66 @@ class BareWaitExternalInflightTests(Fixture):
                 intent, sha, snapshot_id=snap["id"], snapshots=self.project.snapshots)
         return publication.complete(intent, sha)
 
-    def _dispatch_unresolved(self, publication_id, sha):
+    def _covered_item(self, key, publication_id, sha, checks):
+        item = self.project.work_items.create(
+            idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
+        return item, {"id": item["id"], "rev": item["rev"], "kind": "ci",
+                      "publication_id": publication_id, "branch": "published", "sha": sha,
+                      "checks": checks}
+
+    def _dispatch_unresolved(self, publication_id, sha, *, workflow="ci", covered=None):
         from mizu.ci_requests import CiRequests, request_id
         from support import ci_binding
         store = CiRequests(self.project.root, self.config.ci_requests)
-        identity = request_id(publication_id, sha, ["ci"])
+        identity = request_id(publication_id, sha, [workflow])
         marker = {**ci_binding(identity, publication_id),
-                  "sha": sha, "workflows": ["ci"],
-                  "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []}
+                  "sha": sha, "workflows": [workflow],
+                  "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1,
+                  "covered": covered or []}
         store.mark_dispatch(identity, marker)
         return identity
 
-    def _dispatch_with_run_binding(self, publication_id, sha):
+    def _dispatch_with_run_binding(self, publication_id, sha, *, workflow="ci", run_id="r1", covered=None):
         from mizu.ci_requests import CiRequests
         from support import ci_binding
-        identity = self._dispatch_unresolved(publication_id, sha)
+        identity = self._dispatch_unresolved(
+            publication_id, sha, workflow=workflow, covered=covered)
         store = CiRequests(self.project.root, self.config.ci_requests)
         store.record_outcome(identity, {
             **ci_binding(identity, publication_id), "sha": sha,
-            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [],
-            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": sha,
+            "workflows": [workflow], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": covered or [],
+            "runs": [{"workflow": workflow, "run_id": run_id, "head_sha": sha,
                       "url": "https://ci.invalid/1"}],
             "possibly_duplicate_spend": False})
         return identity
+
+    def _dispatch_batch_with_runs(self, publication_id, sha, covered, runs):
+        from mizu.ci_requests import CiRequests, member_id, request_id
+        from support import ci_binding
+        workflows = sorted(runs)
+        batch = request_id(publication_id, sha, workflows)
+        markers = []
+        for workflow in workflows:
+            singleton = request_id(publication_id, sha, [workflow])
+            identity = member_id(singleton, batch)
+            markers.append({**ci_binding(identity, publication_id), "sha": sha,
+                            "workflows": [workflow],
+                            "dispatched_at": "2026-10-20T00:00:00+00:00",
+                            "attempt": 1, "covered": covered, "batch_id": batch,
+                            "batch_workflows": workflows})
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        store.mark_workflows(markers)
+        for marker in markers:
+            workflow = marker["workflows"][0]
+            outcome = {key: value for key, value in marker.items() if key != "dispatched_at"}
+            outcome.update(requested_at="2026-10-20T00:01:00+00:00", attempt=1,
+                           runs=[{"workflow": workflow, "run_id": runs[workflow],
+                                  "head_sha": sha,
+                                  "url": f"https://ci.invalid/{workflow}"}],
+                           possibly_duplicate_spend=False)
+            store.record_outcome(marker["request_id"], outcome)
+        return batch
 
     def _dispatch_not_dispatched(self, publication_id, sha):
         from mizu.ci_requests import CiRequests
@@ -579,13 +615,40 @@ class BareWaitExternalInflightTests(Fixture):
             "possibly_duplicate_spend": False})
         return identity
 
-    def _hold_ci(self, publication_id, key="held-ci"):
+    def _hold_ci(self, publication_id, key="held-ci", *, request_id=None, item=None, checks=None):
         store = self.project.work_items
-        item = store.create(
+        item = item or store.create(
             idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
+        wait = {"kind": "ci", "publication_id": publication_id, "checks": checks or ["unit"]}
+        if request_id is not None:
+            wait["request_id"] = request_id
         return store.transition(
-            item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
-            wait={"kind": "ci", "publication_id": publication_id, "checks": ["unit"]})
+            item["id"], expected_rev=item["rev"], status="blocked", actor="worker", wait=wait)
+
+    def _write_terminal_result(self, item, publication_id, request_id, run_id, check,
+                               request_runs=None, request_coverage=None, *, write=True):
+        from mizu import ci_waits
+        from mizu.fs import canonical, digest, mkdir, now, write_json
+        wait = item["wait"]
+        rows = ci_waits.terminal(wait, {"checks": [
+            {"check": check, "sha": wait["sha"], "state": "success", "run": run_id}]})
+        self.assertIsNotNone(rows)
+        record = {"kind": "ci", "trust": "external-untrusted", "work_item": item["id"],
+                  "rev": item["rev"], "holder": item["holder"],
+                  "publication_id": publication_id, "branch": wait["branch"], "sha": wait["sha"],
+                  "wait_digest": digest(canonical(wait)), "checks": rows,
+                  "conclusion": "success", "observed_at": now(),
+                  "request_id": request_id,
+                  "request_runs": request_runs or [{"run_id": run_id, "conclusion": "success"}],
+                  "request_coverage": request_coverage or [{
+                      "work_item": item["id"], "rev": item["rev"],
+                      "checks": [{key: row[key] for key in ("check", "sha", "state", "run")}
+                                 for row in rows]}]}
+        if write:
+            path = ci_waits._path(self.project.work_items, item)
+            mkdir(path.parent)
+            write_json(path, record, exclusive=True)
+        return record
 
     def _hold_publication_ci(self, key="held-pubci"):
         store = self.project.work_items
@@ -643,7 +706,7 @@ class BareWaitExternalInflightTests(Fixture):
             ("refuse", None, "unresolved", True),
             ("refuse", None, "run_bound", True),
             ("refuse", None, "not_dispatched", False),
-            ("refuse", "ci", "unresolved", False),
+            ("refuse", "ci", "unresolved", True),
             ("refuse", "ci", "run_bound", False),
             ("refuse", "ci_other", "unresolved", True),
             ("allow", None, "unresolved", False),
@@ -654,70 +717,182 @@ class BareWaitExternalInflightTests(Fixture):
                 self._configure(policy, True)
                 self._select_branch()
                 receipt = self._publish()
+                covered = None
+                item = None
+                if held == "ci":
+                    item, covered = self._covered_item(
+                        "covered-" + request_state, receipt["publication_id"],
+                        receipt["published_sha"], ["unit"])
                 dispatch = {
                     "unresolved": self._dispatch_unresolved,
                     "run_bound": self._dispatch_with_run_binding,
                     "not_dispatched": self._dispatch_not_dispatched,
                 }[request_state]
-                dispatch(receipt["publication_id"], receipt["published_sha"])
+                if request_state == "not_dispatched":
+                    request = dispatch(receipt["publication_id"], receipt["published_sha"])
+                else:
+                    request = dispatch(receipt["publication_id"], receipt["published_sha"],
+                                       covered=[covered] if covered else [])
                 if held == "ci":
-                    self._hold_ci(receipt["publication_id"])
+                    self._hold_ci(receipt["publication_id"], request_id=request,
+                                  item=item, checks=["unit"])
                 elif held == "ci_other":
-                    self._hold_ci(self._publish(sha="b" * 40, source="f" * 40, code_digest="d" * 64)["publication_id"])
+                    other = self._publish(sha="b" * 40, source="f" * 40, code_digest="d" * 64)
+                    self._hold_ci(other["publication_id"])
                 ctx = self.context("worker")
                 if denied:
-                    with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
+                    with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
                         self._bare(ctx)
                 else:
                     self.assertEqual(self._bare(ctx), {"sealed": True})
 
-    def test_published_ci_terminal_fact_allows_bare_wait_after_waiter_is_dropped(self):
+    def test_one_request_terminal_result_does_not_settle_another_batch(self):
         from mizu import held_fact_events
+        from mizu.ci_requests import CiRequests
+        from mizu.ci_waits import terminal_request_batch
 
         self._configure("refuse", True)
         self._select_branch()
-        parent = self.project.snapshots.get()
-        captured = self.project.snapshots.capture_files(self.project.workspace)
-        snapshot = self.project.snapshots.create(
-            captured, goal=self.goal.read_text(), state="Authored test snapshot", run=None,
-            outcome="continue", summary="Authored test snapshot", author="worker")
-        self.project.snapshots.publish(snapshot)
         receipt = self._publish()
-        self._dispatch_with_run_binding(receipt["publication_id"], receipt["published_sha"])
-        waiter = self._hold_ci(receipt["publication_id"])
+        pub, sha = receipt["publication_id"], receipt["published_sha"]
+        item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
+        item_b, cover_b = self._covered_item("covered-b", pub, sha, ["unit-b"])
+        request_a = self._dispatch_with_run_binding(
+            pub, sha, workflow="workflow-a", run_id="run-a", covered=[cover_a])
+        request_b = self._dispatch_with_run_binding(
+            pub, sha, workflow="workflow-b", run_id="run-b", covered=[cover_b])
+        waiter_a = self._hold_ci(pub, request_id=request_a, item=item_a, checks=["unit-a"])
+        # The second publication/check waiter is deliberately not bound to its
+        # dispatch batch. Its matching check name is not proof of a wake route.
+        self._hold_ci(pub, item=item_b, checks=["unit-b"])
+        self._write_terminal_result(waiter_a, pub, request_a, "run-a", "unit-a")
         self.project.work_items.transition(
-            waiter["id"], expected_rev=waiter["rev"], status="dropped", actor="worker",
-            reason="The terminal CI result was already handled")
-
+            waiter_a["id"], expected_rev=waiter_a["rev"], status="dropped", actor="worker",
+            reason="The first request result was already handled")
+        batches = CiRequests(self.project.root, self.config.ci_requests).exact_batches(pub, sha)
+        self.assertTrue(terminal_request_batch(
+            self.project.work_items,
+            next(batch for batch in batches if batch["request_id"] == request_a), "worker"))
+        self.assertFalse(terminal_request_batch(
+            self.project.work_items,
+            next(batch for batch in batches if batch["request_id"] == request_b), "worker"))
         snapshot = self.project.snapshots.get()
-        self.assertEqual(snapshot["parent"], parent["id"])
-        evidence_id = "f" * 64
-        other_publication = "e" * 64
         detail = held_fact_events.fact_detail(
-            "ci_succeeded", snapshot["id"], evidence_id, publication_id=other_publication)
+            "ci_succeeded", snapshot["id"], "f" * 64, publication_id=pub)
         held_fact_events.emit_snapshot_fact(
-            self.project, snapshot, "ci_succeeded", detail, evidence_id,
-            publication_id=other_publication)
-        self.assertFalse(held_fact_events.terminal_ci_for_publication(
-            self.project, "worker", receipt["snapshot_id"], receipt["publication_id"]))
-        with self.assertRaisesRegex(Denied, "published CI without terminal evidence"):
+            self.project, snapshot, "ci_succeeded", detail, "f" * 64, publication_id=pub)
+        with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
             self._bare(self.context("worker"))
 
-        detail = held_fact_events.fact_detail(
-            "ci_succeeded", snapshot["id"], evidence_id,
-            publication_id=receipt["publication_id"])
-        held_fact_events.emit_snapshot_fact(
-            self.project, snapshot, "ci_succeeded", detail, evidence_id,
-            publication_id=receipt["publication_id"])
-        page = held_fact_events.pending(self.project, "worker")
-        delivered = held_fact_events.delivery("worker", page)["events"]
-        held_fact_events.record_delivery(self.project, "worker", delivered)
-        held_fact_events.acknowledge(self.project, "worker", delivered)
+    def test_partial_dispatch_has_no_bare_wait_route_until_coverage_is_terminal(self):
+        from mizu.ci_requests import CiRequests, member_id, request_id
+        from mizu.ci_waits import matching_request_wait
+        from support import ci_binding
 
-        self.assertTrue(held_fact_events.terminal_ci_for_publication(
-            self.project, "worker", receipt["snapshot_id"], receipt["publication_id"]))
-        self.assertFalse(held_fact_events.terminal_ci_for_publication(
-            self.project, "worker", "b" * 64, receipt["publication_id"]))
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        pub, sha = receipt["publication_id"], receipt["published_sha"]
+        item, covered = self._covered_item("partial-covered", pub, sha, ["unit-a"])
+        workflows = ["workflow-a", "workflow-b"]
+        batch_id = request_id(pub, sha, workflows)
+        markers = []
+        for workflow in workflows:
+            identity = member_id(request_id(pub, sha, [workflow]), batch_id)
+            markers.append({**ci_binding(identity, pub), "sha": sha,
+                            "workflows": [workflow],
+                            "dispatched_at": "2026-10-20T00:00:00+00:00",
+                            "attempt": 1, "covered": [covered], "batch_id": batch_id,
+                            "batch_workflows": workflows})
+        ledger = CiRequests(self.project.root, self.config.ci_requests)
+        ledger.mark_workflows(markers)
+        for marker in markers:
+            workflow = marker["workflows"][0]
+            outcome = {key: value for key, value in marker.items() if key != "dispatched_at"}
+            if workflow == "workflow-a":
+                outcome.update(runs=[{"workflow": workflow, "run_id": "run-a",
+                                      "head_sha": sha, "url": "https://ci.invalid/a"}])
+            else:
+                outcome.update(outcome="not_dispatched", reason_code="pre_dispatch_refusal", runs=[])
+            outcome.update(requested_at="2026-10-20T00:01:00+00:00", attempt=1,
+                           possibly_duplicate_spend=False)
+            ledger.record_outcome(marker["request_id"], outcome)
+        waiter = self._hold_ci(pub, request_id=batch_id, item=item, checks=["unit-a"])
+        batch, = ledger.exact_batches(pub, sha)
+        self.assertEqual(batch["state"], "partial")
+        self.assertFalse(matching_request_wait(
+            [waiter], "worker", batch, pub, sha, self.project.root))
+        with self.assertRaisesRegex(Denied, "published.*CI.*request-bound ci wait"):
+            self._bare(self.context("worker"))
+        from mizu import ci_waits
+        from mizu.ci_waits import terminal_request_batch
+        rows, summaries, request_coverage = ci_waits._request_terminal_rows(
+            self.project.work_items, waiter, waiter["wait"],
+            [{"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"}],
+            [batch])
+        self.assertIsNotNone(rows)
+        self._write_terminal_result(waiter, pub, batch_id, "run-a", "unit-a",
+                                    summaries, request_coverage)
+        self.assertTrue(terminal_request_batch(self.project.work_items, batch, "worker"))
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=waiter["rev"], status="dropped", actor="worker",
+            reason="The complete request result was handled")
+        self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
+
+    def test_reused_run_identity_cannot_prove_a_published_request_batch(self):
+        from mizu.ci_requests import CiRequests
+
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        self._dispatch_batch_with_runs(
+            receipt["publication_id"], receipt["published_sha"], [],
+            {"workflow-a": "same-run", "workflow-b": "same-run"})
+        requests = CiRequests(self.project.root, self.config.ci_requests)
+        self.assertIsNone(requests.exact_batches(
+            receipt["publication_id"], receipt["published_sha"]))
+        with self.assertRaisesRegex(Denied, "published CI has unknown"):
+            self._bare(self.context("worker"))
+
+    def test_terminal_batch_uses_complete_poll_summary_after_waiter_closure(self):
+        from mizu import ci_waits
+        from mizu.ci_requests import CiRequests
+        from mizu.ci_waits import terminal_request_batch
+
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        pub, sha = receipt["publication_id"], receipt["published_sha"]
+        item_a, cover_a = self._covered_item("covered-a", pub, sha, ["unit-a"])
+        item_b, cover_b = self._covered_item("covered-b", pub, sha, ["unit-b"])
+        request = self._dispatch_batch_with_runs(
+            pub, sha, [cover_a, cover_b], {"workflow-a": "run-a", "workflow-b": "run-b"})
+        waiter_a = self._hold_ci(pub, request_id=request, item=item_a, checks=["unit-a"])
+        waiter_b = self._hold_ci(pub, request_id=request, item=item_b, checks=["unit-b"])
+        batches = CiRequests(self.project.root, self.config.ci_requests).exact_batches(pub, sha)
+        batch = next(row for row in batches if row["request_id"] == request)
+        status_rows = [
+            {"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"},
+            {"check": "unit-b", "sha": sha, "state": "success", "run": "run-b"},
+        ]
+        rows, summary, request_coverage = ci_waits._request_terminal_rows(
+            self.project.work_items, waiter_a, waiter_a["wait"], status_rows, batches)
+        self.assertEqual([row["check"] for row in rows], ["unit-a"])
+        partial = self._write_terminal_result(
+            waiter_a, pub, request, "run-a", "unit-a", summary,
+            request_coverage=request_coverage[:1], write=False)
+        with self.assertRaisesRegex(Denied, "every request waiter"):
+            ci_waits._validate_request_evidence(
+                self.project.work_items, waiter_a, waiter_a["wait"], partial)
+        self._write_terminal_result(waiter_a, pub, request, "run-a", "unit-a", summary,
+                                    request_coverage=request_coverage)
+        self.project.work_items.transition(
+            waiter_a["id"], expected_rev=waiter_a["rev"], status="dropped", actor="worker",
+            reason="The complete request result was handled")
+        self.project.work_items.transition(
+            waiter_b["id"], expected_rev=waiter_b["rev"], status="dropped", actor="worker",
+            reason="The complete request result was handled before this waiter was delivered")
+        self.assertTrue(terminal_request_batch(self.project.work_items, batch, "worker"))
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_published_no_dispatch_and_unknown_state_refuses(self):
@@ -733,8 +908,7 @@ class BareWaitExternalInflightTests(Fixture):
         self._configure("refuse", True)
         self._select_branch()
         for label, failure in (
-                ("unknown", {"return_value": {"state": "unknown", "request_ids": [],
-                                               "truncated": False}}),
+                ("unknown", {"return_value": None}),
                 ("unreadable", {"side_effect": OSError("CI request index unreadable")})):
             with self.subTest(request_state=label):
                 self.setUp()
@@ -742,8 +916,8 @@ class BareWaitExternalInflightTests(Fixture):
                 self._select_branch()
                 receipt = self._publish()
                 self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
-                with patch.object(CiRequests, "exact_request_state", **failure):
-                    with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
+                with patch.object(CiRequests, "exact_batches", **failure):
+                    with self.assertRaisesRegex(Denied, "published.*CI"):
                         self._bare(self.context("worker"))
         # An unreadable work-item index cannot prove a matching wake route.
         self.setUp()
@@ -754,5 +928,5 @@ class BareWaitExternalInflightTests(Fixture):
         ctx = self.context("worker")
         with patch.object(ctx.project.work_items, "current_items",
                            side_effect=OSError("index unreadable")):
-            with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
+            with self.assertRaisesRegex(Denied, "published.*CI"):
                 self._bare(ctx)

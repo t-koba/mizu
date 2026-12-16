@@ -196,18 +196,20 @@ def _held_bare_wait_items(project, role):
     return held, unheld, items
 
 
-def _bare_wait_external_denial(context, items):
-    """Refuse bare waits without a wake route for pending published work.
+def _bare_wait_refusal(subject):
+    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
+            "complete the CI request and register exact covered waits, use a timed wait, "
+            "or set ready_work_bare_wait=allow for this role")
 
-    Runs after the ready-work query; an unreadable candidate inventory still
-    cannot establish a wake route. ``approved_queued`` always refuses: a
-    ``publication_ci`` notice is non-terminal and cannot wake the
-    holder at receipt time. After publication, only a proven no-request or
-    no-dispatch CI state is inactive. A run binding is not terminal evidence;
-    unresolved or unknown state requires a matching held ``ci`` wait. A
-    resolved request may also park when its snapshot author has a retained
-    terminal CI fact for the exact published snapshot. ``items`` is the same
-    current-state read used for ready work, so the check adds no scan.
+
+def _bare_wait_external_denial(context, items):
+    """Refuse bare waits when a known external result lacks a wake route.
+
+    Runs after ready-work selection and reuses its bounded candidate list. An
+    unreadable list cannot prove a matching waiter. Once the exact published
+    receipt is established, every dispatched batch needs a matching
+    request-bound CI waiter or terminal evidence for every covered waiter and
+    run. A run identity alone proves dispatch, not completion.
     """
     try:
         if "work_items_transition" not in context.role.capabilities:
@@ -216,56 +218,48 @@ def _bare_wait_external_denial(context, items):
         cause = reviews.publication_state(context).get("cause")
         if cause == "approved_queued":
             return ("Bare writer wait refused by ready_work_bare_wait=refuse with an "
-                    "approved_queued publication: a publication_ci wait does not wake on receipt. "
+                    "approved_queued publication: publication_ci does not wake on receipt. "
                     "Finish with a timed wait or set ready_work_bare_wait=allow for this role")
         if cause != "published":
             return None
         code_digest = (context.snapshot or {}).get("code_digest")
         if not isinstance(code_digest, str) or not code_digest:
-            return None
+            return _bare_wait_refusal("published CI receipt identity is unavailable")
         from .publication import Publication
         page = Publication.list_receipts(
             context.project.root, code_digest=code_digest, limit=1,
             policy=getattr(context.config, "publication_evidence", None))
         pubs = (page or {}).get("publications") or []
         if not pubs:
-            return None
+            return _bare_wait_refusal("published CI receipt could not be revalidated")
         receipt = pubs[0]
         publication_id = receipt.get("publication_id")
         published_sha = receipt.get("published_sha")
         if (not isinstance(role_name, str) or not role_name
                 or not isinstance(publication_id, str) or not publication_id
                 or not isinstance(published_sha, str) or not published_sha):
-            return None
+            return _bare_wait_refusal("published CI receipt identity is malformed")
         from .ci_requests import CiRequests
-        store = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
-        try:
-            exact = store.exact_request_state(publication_id, published_sha)
-            state = exact.get("state") if isinstance(exact, dict) else None
-        except Exception:
-            state = None
-        if state in ("not_requested", "not_dispatched"):
+        requests = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
+        batches = requests.exact_batches(publication_id, published_sha)
+        if batches is None:
+            return _bare_wait_refusal("published CI has unknown or incomplete exact request coverage")
+        if not batches or all(batch["state"] == "not_dispatched" for batch in batches):
             return None
-        snapshot_id = (context.snapshot or {}).get("id")
-        if (state == "resolved" and isinstance(snapshot_id, str)
-                and receipt.get("snapshot_id") == snapshot_id
-                and held_fact_events.terminal_ci_for_publication(
-                    context.project, role_name, snapshot_id, publication_id)):
-            return None
-        if isinstance(items, (list, tuple)):
-            for item in items:
-                if (isinstance(item, dict) and item.get("holder") == role_name
-                        and item.get("status") in ("open", "doing", "blocked")):
-                    wait = item.get("wait")
-                    if (isinstance(wait, dict) and wait.get("kind") == "ci"
-                            and wait.get("publication_id") == publication_id):
-                        return None
-        subject = "published CI without terminal evidence and no matching ci wait"
-        return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
-                "block an item with a matching ci typed wait, finish with a timed wait, "
-                "or set ready_work_bare_wait=allow for this role")
-    except Exception:
+        for batch in batches:
+            if batch["state"] == "not_dispatched":
+                continue
+            if ci_waits.matching_request_wait(
+                    items, role_name, batch, publication_id, published_sha, context.project.root):
+                continue
+            if ci_waits.terminal_request_batch(context.project.work_items, batch, role_name):
+                continue
+            return _bare_wait_refusal(
+                "published CI lacks complete terminal evidence and a matching request-bound ci wait")
         return None
+    except Exception:
+        return _bare_wait_refusal(
+            "complete published CI request coverage or a matching request-bound ci wait is unestablished")
 
 
 class ContextFinishMixin:

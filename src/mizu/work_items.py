@@ -336,13 +336,14 @@ class WorkItems:
     def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  wait_settings=dict,
-                 ci_wait_settings=None, ci_request_roles=None, roles=None,
+                 ci_wait_settings=None, ci_request_settings=None, ci_request_roles=None, roles=None,
                  publication_evidence: PublicationEvidence | None = None,
                  completion_evidence: completion.CompletionEvidence | None = None):
         self.root, self.snapshots = root, snapshots
         self.writer_roles_lookup = writer_roles_lookup
         self.wait_settings = wait_settings
         self.ci_wait_settings = ci_wait_settings
+        self.ci_request_settings = ci_request_settings
         self.ci_request_roles = ci_request_roles
         self.vcs = vcs or {}
         self.queues = queues or {}

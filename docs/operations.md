@@ -1306,7 +1306,10 @@ A blocked work item can use `wait = {kind:"ci", publication_id, checks}` through
 receipt; do not guess a SHA from the current branch head. Supply 1–64 unique
 exact check names (1–256 characters each; the serialized set is at most 2048 UTF-8 bytes). This is not a retired decision wait.
 Automatic VCS polling and its trusted adapter must be enabled before
-registration; run the polling daemon to observe results.
+registration; run the polling daemon to observe results. When a writer requests
+dispatched CI, include its work item in `mizu_vcs_request.covered` to bind the
+wait to the exact request batch; a separate same-receipt CI wait does not prove
+that it covers that dispatch for bare-wait authorization.
 Before the receipt exists, use `{kind:"publication_ci", snapshot_id, checks}`
 with a retained published snapshot and a configured nonempty `vcs.ci_branch`.
 The host pins its immutable digest and branch, requires a unique complete

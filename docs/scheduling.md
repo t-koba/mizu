@@ -719,6 +719,23 @@ product's own publish receipt or one recorded afterwards by an operator-run
 publisher; both validate through the same path, and neither is inferred from a
 branch head. Retired stored object waits do not accept either CI wait.
 
+When `mizu_vcs_request` is called with `covered`, Mizu binds each accepted wait
+to that exact deterministic request-batch ID (64 lowercase hex). This binding
+is host-added, not a model-supplied `work_items_transition` field. It ties the
+wait and its retained terminal result to every workflow run and covered check
+in that dispatch batch. A same-receipt CI wait without this binding can still
+observe its checks, but it is not a wake route for a bare writer wait after
+published CI; include the work item in `covered`, use a timed wait, or select
+`ready_work_bare_wait = "allow"` when no request-bound route is available.
+Bare-wait terminal permission requires a retained complete result for every exact
+dispatched batch. An active waiter is a route only after every workflow has a resolved run identity.
+The host records a terminal result only after all covered waiters' check sets
+and all dispatched runs in that batch are terminal, and preserves each covered check result;
+a run binding or check subset alone cannot settle it. A result from one request
+cannot settle another batch. A batch with both dispatched and proven
+not-dispatched workflows is not itself a wake route; it needs that same complete
+retained result before bare parking is allowed.
+
 Before a publication receipt exists, register the independent snapshot-bound form:
 
 ```json

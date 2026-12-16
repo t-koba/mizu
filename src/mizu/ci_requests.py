@@ -32,6 +32,8 @@ from .process import ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
                   MAX_CI_WORKFLOWS, check_branch, validate_ci_request, validate_ci_runs)
 
+#: Bounded serialized covered-work-item set carried by a request marker.
+MAX_COVERED_BYTES = 2048
 #: Ordinary CI evidence-record read bound; markers and outcomes keep this cap.
 RECORD_BYTES = 8192
 #: 64 KiB covers the 8 KiB envelope with sixfold JSON escaping for diagnostics.
@@ -711,6 +713,8 @@ class CiRequests:
                     if row is None:
                         invalid = True
                         continue
+                row["owner"] = marker.get("batch_id", identity)
+                row["batch_workflows"] = marker.get("batch_workflows", marker["workflows"])
                 matching.append((dispatched.astimezone(dt.timezone.utc), identity, row))
             except Exception:
                 invalid = True
@@ -936,6 +940,73 @@ class CiRequests:
         return {"state": "unknown" if uncertain else state,
                 "request_ids": [row["request_id"] for row in rows[:MAX_EXACT_REQUEST_IDS]],
                 "truncated": len(rows) > MAX_EXACT_REQUEST_IDS}
+
+    def exact_batches(self, publication_id: str, sha: str) -> list[dict] | None:
+        """Read complete, bounded workflow batches for one exact publication/SHA.
+
+        ``None`` means the request inventory is uncertain or exceeds the exact
+        identity bound. States distinguish fully resolved batches, wholly
+        not-dispatched batches, mixed partial dispatch, and unresolved outcomes.
+        Each returned batch has the validated coverage records and run
+        identities needed to prove terminal CI coverage. No provider calls or
+        scans outside the receipt-owned seek proof.
+        """
+        rows, uncertain = self.exact_rows(publication_id, sha)
+        if uncertain or len(rows) > MAX_EXACT_REQUEST_IDS:
+            return None
+        grouped = {}
+        for row in rows:
+            owner = row.get("owner")
+            workflows = row.get("batch_workflows")
+            if (not isinstance(owner, str) or not _HEX64.fullmatch(owner)
+                    or not isinstance(workflows, list) or not workflows):
+                return None
+            grouped.setdefault(owner, []).append((row, workflows))
+
+        batches = []
+        for owner, members in grouped.items():
+            expected = members[0][1]
+            if any(workflows != expected for _, workflows in members):
+                return None
+            if (len(members) != len(expected)
+                    or {name for row, _ in members for name in row["workflows"]} != set(expected)):
+                return None
+            covered = None
+            runs = []
+            states = set()
+            for row, _ in members:
+                marker = self._read(row["request_id"], "dispatch")
+                if (marker is None or _unresolved_summary(marker, row["request_id"]) is None
+                        or marker.get("publication_id") != publication_id or marker.get("sha") != sha
+                        or marker.get("batch_id", row["request_id"]) != owner):
+                    return None
+                current_covered = marker.get("covered")
+                if covered is None:
+                    covered = current_covered
+                elif current_covered != covered:
+                    return None
+                states.add(row["state"])
+                if row["state"] == "resolved":
+                    outcome = self._read(row["request_id"], "request")
+                    validated = _validated_outcome(
+                        outcome, marker, _unresolved_summary(marker, row["request_id"]))
+                    if validated is None or not validated["runs"]:
+                        return None
+                    runs.extend({"run_id": run["run_id"]} for run in validated["runs"])
+            run_ids = [run.get("run_id") for run in runs if isinstance(run, dict)]
+            if (not states <= {"unresolved", "resolved", "not_dispatched"}
+                    or len(run_ids) != len(runs) or len(set(run_ids)) != len(run_ids)):
+                return None
+            # A mixed no-dispatch group is not an active wait route. A retained
+            # complete result can still settle its covered checks; until then
+            # the missing workflow may require operator or role action.
+            state = ("unresolved" if "unresolved" in states else
+                     "partial" if "resolved" in states and "not_dispatched" in states else
+                     "resolved" if "resolved" in states else "not_dispatched")
+            batches.append({"request_id": owner, "publication_id": publication_id,
+                            "sha": sha, "workflows": expected, "state": state,
+                            "runs": runs, "covered": covered or []})
+        return batches
 
     def exact_rows(self, publication_id: str, sha: str) -> tuple[list, bool]:
         """Validated seek rows newest first, plus uncertainty (same bounds as exact_request_state)."""
@@ -1177,6 +1248,11 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
         return None
     covered = record["covered"]
     if not isinstance(covered, list) or len(covered) > 16:
+        return None
+    try:
+        if len(canonical(covered)) > MAX_COVERED_BYTES:
+            return None
+    except (ValueError, TypeError):
         return None
     items = []
     for entry in covered:

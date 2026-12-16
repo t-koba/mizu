@@ -16,7 +16,7 @@ from dataclasses import asdict
 from time import time
 
 from . import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
-from .ci_requests import CiRequests
+from .ci_requests import MAX_COVERED_BYTES, CiRequests
 from .errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationReceipt
 from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
@@ -35,6 +35,11 @@ _RETRY_GENERATION_FILE = "generation.json"
 
 def normalize(root, value, *, stored=False):
     fields = {"kind", "publication_id", "checks"}
+    if isinstance(value, dict) and "request_id" in value:
+        fields.add("request_id")
+        request_id = value["request_id"]
+        if not isinstance(request_id, str) or not DIGEST.fullmatch(request_id):
+            raise Denied("Invalid CI request binding")
     if stored:
         fields |= {"branch", "sha"}
     if not isinstance(value, dict) or set(value) != fields or value.get("kind") != "ci":
@@ -51,6 +56,8 @@ def normalize(root, value, *, stored=False):
     result = {"kind": "ci", "publication_id": receipt["publication_id"],
               "branch": receipt["branch"], "sha": receipt["published_sha"],
               "checks": sorted(checks)}
+    if "request_id" in value:
+        result["request_id"] = request_id
     if stored and result != value:
         raise Denied("CI wait differs from its immutable publication receipt")
     return result
@@ -544,6 +551,8 @@ def _evidence(store, item, *, sync=True, receipt_keys=None):
         binding += ("snapshot_id", "code_digest")
     fields = {"kind", "trust", "work_item", "rev", "holder", "publication_id", "branch", "sha",
               "wait_digest", "checks", "conclusion", "observed_at"}
+    if wait["kind"] == "ci" and "request_id" in wait:
+        fields |= {"request_id", "request_runs", "request_coverage"}
     if wait["kind"] == "publication_ci":
         fields |= {"snapshot_id", "code_digest"}
         if "snapshot_relation" in record:
@@ -568,8 +577,13 @@ def _evidence(store, item, *, sync=True, receipt_keys=None):
             or not _timestamp(record["observed_at"])):
         raise Denied("CI evidence differs from blocked waiter")
     rows = terminal(wait, {"checks": record["checks"]})
-    if (rows != record["checks"] or rows is None
-            or record["conclusion"] != _conclusion(rows)):
+    if rows is None or rows != record["checks"]:
+        raise Denied("Invalid terminal CI evidence")
+    request_runs, _ = (_validate_request_evidence(store, item, wait, record)
+                       if wait["kind"] == "ci" else ([], None))
+    conclusion = ("failure" if any(row["conclusion"] == "failure" for row in request_runs)
+                  else _conclusion(rows))
+    if record["conclusion"] != conclusion:
         raise Denied("Invalid terminal CI evidence")
     # Recover a previous post-rename directory-sync failure before delivery.
     if sync:
@@ -1058,6 +1072,209 @@ def _candidate_wait(store, wait, candidate, *, receipt_cache=None, wait_distance
                      wait_distance=wait_distance, receipt_keys=receipt_keys)
 
 
+def _request_batches(store, publication_id, sha, cache=None):
+    """Exact locally-recorded request groups for one receipt and SHA."""
+    key = (publication_id, sha)
+    if cache is not None and key in cache:
+        return cache[key]
+    requests = CiRequests(store.root, getattr(store, "ci_request_settings", None))
+    batches = requests.exact_batches(publication_id, sha)
+    if cache is not None:
+        cache[key] = batches
+    return batches
+
+
+def _request_waits(root, batch):
+    """Normalize the complete bounded coverage set against its exact receipt."""
+    fields = {"id", "rev", "kind", "publication_id", "branch", "sha", "checks"}
+    covered = batch.get("covered") if isinstance(batch, dict) else None
+    request_id = batch.get("request_id") if isinstance(batch, dict) else None
+    publication_id = batch.get("publication_id") if isinstance(batch, dict) else None
+    sha = batch.get("sha") if isinstance(batch, dict) else None
+    if (not isinstance(covered, list) or not covered or len(covered) > 16
+            or not isinstance(request_id, str) or not DIGEST.fullmatch(request_id)):
+        return None
+    try:
+        if len(canonical(covered)) > MAX_COVERED_BYTES:
+            return None
+    except (ValueError, TypeError):
+        return None
+    from mizu_development.creation import ITEM_ID
+    waits, seen = [], set()
+    for entry in covered:
+        if (not isinstance(entry, dict) or set(entry) != fields
+                or not isinstance(entry["id"], str) or ITEM_ID.fullmatch(entry["id"]) is None
+                or entry["id"] in seen or type(entry["rev"]) is not int
+                or not 1 <= entry["rev"] < 256 or entry["kind"] != "ci"
+                or entry["publication_id"] != publication_id or entry["sha"] != sha):
+            return None
+        seen.add(entry["id"])
+        try:
+            wait = normalize(root, {"kind": "ci", "publication_id": publication_id,
+                                    "checks": entry["checks"], "request_id": request_id})
+        except (Denied, LimitExceeded, OSError, ValueError, TypeError):
+            return None
+        if entry["branch"] != wait["branch"] or entry["sha"] != wait["sha"]:
+            return None
+        waits.append((entry, wait))
+    return waits
+
+
+def _request_terminal_rows(store, item, wait, status_rows, batches):
+    """Resolve a request-bound waiter only after every covered check and run is terminal."""
+    request_id = wait.get("request_id")
+    if not isinstance(request_id, str) or not isinstance(batches, list):
+        return None, None, None
+    batch = next((row for row in batches if row.get("request_id") == request_id), None)
+    if batch is None or batch.get("state") not in ("resolved", "partial") or not batch.get("runs"):
+        return None, None, None
+    expected = [entry.get("run_id") for entry in batch["runs"]]
+    expected_runs = set(expected)
+    if (len(expected_runs) != len(expected)
+            or any(not isinstance(run, str) or not run for run in expected)):
+        return None, None, None
+    coverage = _request_waits(store.root, batch)
+    if coverage is None:
+        return None, None, None
+
+    own_rows = None
+    coverage_results = []
+    run_states = {run: [] for run in expected_runs}
+    for entry, covered_wait in coverage:
+        selected = terminal(covered_wait, {"checks": status_rows})
+        if selected is None:
+            return None, None, None
+        evidence_rows = []
+        for row in selected:
+            run_id = row.get("run")
+            if run_id not in expected_runs:
+                return None, None, None
+            evidence_rows.append({key: row[key] for key in ("check", "sha", "state", "run")})
+        coverage_results.append({"work_item": entry["id"], "rev": entry["rev"] + 1,
+                                  "checks": evidence_rows})
+        if (entry["id"] == item["id"] and entry["rev"] + 1 == item["rev"]
+                and covered_wait["checks"] == wait["checks"]):
+            own_rows = selected
+
+    if own_rows is None:
+        return None, None, None
+    all_rows = [row for row in status_rows if row.get("run") in expected_runs
+                and row["sha"] == wait["sha"]]
+    for run_id in expected_runs:
+        matching = [row for row in all_rows if row.get("run") == run_id]
+        if not matching or any(row["state"] not in ("success", "failure") for row in matching):
+            return None, None, None
+        run_states[run_id] = [row["state"] for row in matching]
+    summaries = [{"run_id": run_id,
+                  "conclusion": "failure" if "failure" in run_states[run_id] else "success"}
+                 for run_id in sorted(expected_runs)]
+    return own_rows, summaries, coverage_results
+
+
+def _validate_request_evidence(store, item, wait, record):
+    """Rebind every retained covered check and run to the exact request batch."""
+    request_id = wait.get("request_id")
+    if request_id is None:
+        if any(key in record for key in ("request_id", "request_runs", "request_coverage")):
+            raise Denied("Unbound CI evidence carries request coverage")
+        return [], None
+    if record.get("request_id") != request_id:
+        raise Denied("CI evidence differs from its request binding")
+    batches = _request_batches(store, wait["publication_id"], wait["sha"])
+    batch = next((row for row in batches or () if row.get("request_id") == request_id), None)
+    if batch is None or batch.get("state") not in ("resolved", "partial"):
+        raise Denied("CI evidence has no complete request outcome")
+    expected_runs = sorted(row["run_id"] for row in batch["runs"])
+    summaries = record.get("request_runs")
+    if (not isinstance(summaries, list) or len(summaries) != len(expected_runs)
+            or any(not isinstance(row, dict) or set(row) != {"run_id", "conclusion"}
+                   or row.get("conclusion") not in ("success", "failure") for row in summaries)
+            or [row["run_id"] for row in summaries] != expected_runs):
+        raise Denied("CI evidence does not cover every request run")
+
+    coverage = _request_waits(store.root, batch)
+    results = record.get("request_coverage")
+    if coverage is None or not isinstance(results, list) or len(results) != len(coverage):
+        raise Denied("CI evidence does not cover every request waiter")
+    for (entry, covered_wait), result in zip(coverage, results):
+        if (not isinstance(result, dict) or set(result) != {"work_item", "rev", "checks"}
+                or result.get("work_item") != entry["id"]
+                or result.get("rev") != entry["rev"] + 1):
+            raise Denied("CI evidence is not bound to its covered work-item revision")
+        rows = result.get("checks")
+        if not isinstance(rows, list) or len(rows) != len(covered_wait["checks"]):
+            raise Denied("CI evidence does not cover every request check")
+        for name, row in zip(covered_wait["checks"], rows):
+            if (not isinstance(row, dict) or set(row) != {"check", "sha", "state", "run"}
+                    or row.get("check") != name or row.get("sha") != wait["sha"]
+                    or row.get("state") not in ("success", "failure")
+                    or row.get("run") not in expected_runs):
+                raise Denied("CI evidence does not prove a covered check is terminal")
+        if entry["id"] == item["id"]:
+            if item["rev"] != entry["rev"] + 1:
+                raise Denied("CI evidence is not bound to its covered work-item revision")
+            own = [{key: row[key] for key in ("check", "sha", "state", "run")}
+                   for row in record["checks"]]
+            if rows != own or covered_wait != wait:
+                raise Denied("CI evidence differs from its covered waiter checks")
+    return summaries, results
+
+
+def matching_request_wait(items, role, batch, publication_id, sha, root):
+    """Only a resolved batch can use an exact waiter as its full-coverage wake route."""
+    if batch.get("state") != "resolved" or not batch.get("runs"):
+        return False
+    coverage = _request_waits(root, batch)
+    if coverage is None:
+        return False
+    expected = {entry["id"]: wait for entry, wait in coverage}
+    revisions = {entry["id"]: entry["rev"] + 1 for entry, _ in coverage}
+    for item in items if isinstance(items, (list, tuple)) else ():
+        if (isinstance(item, dict) and item.get("id") in expected
+                and item.get("holder") == role and item.get("status") in ("blocked", "doing")
+                and item.get("rev") == revisions[item["id"]]
+                and item.get("wait") == expected[item["id"]]
+                and (expected[item["id"]]["publication_id"], expected[item["id"]]["sha"])
+                == (publication_id, sha)):
+            return True
+    return False
+
+
+def terminal_request_batch(store, batch, role):
+    """A complete retained result may settle a full or partly dispatched batch."""
+    if batch.get("state") not in ("resolved", "partial") or not batch.get("runs"):
+        return False
+    expected_runs = sorted(run.get("run_id") for run in batch["runs"])
+    if (any(not isinstance(run, str) or not run for run in expected_runs)
+            or len(set(expected_runs)) != len(expected_runs)):
+        return False
+    coverage = _request_waits(store.root, batch)
+    if coverage is None:
+        return False
+    request_id = batch["request_id"]
+    for entry, wait in coverage:
+        revision = entry["rev"] + 1
+        if not 1 <= revision <= 256:
+            continue
+        stub = {"id": entry["id"], "rev": revision}
+        try:
+            record = _read(store, stub)
+            if (record is None or record.get("holder") != role
+                    or record.get("request_id") != request_id):
+                continue
+            item = {**stub, "holder": record["holder"], "wait": wait}
+            if _evidence(store, item, sync=False) is not None:
+                runs = record.get("request_runs")
+                if ([row.get("run_id") for row in runs if isinstance(row, dict)] == expected_runs
+                        and all(row.get("conclusion") in ("success", "failure")
+                                for row in runs)):
+                    return True
+        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
+                KeyError, AttributeError, OverflowError, RecursionError):
+            continue
+    return False
+
+
 def _poll_error_code(exc):
     """Return a bounded diagnostic class, never exception text or an item ID."""
     if isinstance(exc, LimitExceeded):
@@ -1351,11 +1568,13 @@ def _emit_author_fact(project, records_lock, snapshot, record):
         {key: row[key] for key in ("check", "sha", "state", "run") if key in row}
         for row in record["checks"]
     ]
-    evidence_id = digest(canonical({
-        "snapshot_id": snapshot["id"], "publication_id": record["publication_id"],
-        "branch": record["branch"], "sha": record["sha"],
-        "checks": checks, "conclusion": record["conclusion"],
-    }))
+    evidence = {"snapshot_id": snapshot["id"], "publication_id": record["publication_id"],
+                "branch": record["branch"], "sha": record["sha"],
+                "checks": checks, "conclusion": record["conclusion"]}
+    if "request_id" in record:
+        evidence["request_id"] = record["request_id"]
+        evidence["request_runs"] = record["request_runs"]
+    evidence_id = digest(canonical(evidence))
     kind = _CI_FACT[record["conclusion"]]
     publication_id = record["publication_id"]
     detail = held_fact_events.fact_detail(
@@ -1438,6 +1657,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
     errors = []
     store = project.work_items
     receipt_cache, distances = {}, {}  # Never retain resolutions across poll ticks.
+    request_cache = {}
     # One lazy key inventory per tick: distinct keys share its single index,
     # stamp and receipt-byte observation; a later poll builds a fresh one.
     receipt_keys = Publication.key_observation(
@@ -1580,7 +1800,13 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                 if response is None:
                     continue
                 status_rows, empty_at = response
-                rows = _terminal_rows(wait, status_rows)
+                request_runs = request_coverage = None
+                if "request_id" in wait:
+                    batches = _request_batches(store, wait["publication_id"], wait["sha"], request_cache)
+                    rows, request_runs, request_coverage = _request_terminal_rows(
+                        store, item, wait, status_rows, batches)
+                else:
+                    rows = _terminal_rows(wait, status_rows)
                 exact_empty = empty_at is not None and candidate is None
                 notice = None
                 if (rows is None and status_rows and wait["kind"] == "ci"
@@ -1619,12 +1845,19 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         binding += ("observed_snapshot", "ancestry_distance")
                     if "ancestry_prefix" in wait:
                         binding += ("ancestry_prefix",)
+                    conclusion = ("failure" if request_runs and any(
+                        row["conclusion"] == "failure" for row in request_runs)
+                        else _conclusion(rows))
                     record = {"kind": "ci", "trust": "external-untrusted",
                               "work_item": item["id"], "rev": item["rev"],
                               "holder": item["holder"],
                               **{k: wait[k] for k in binding},
                               "wait_digest": digest(canonical(item["wait"])), "checks": rows,
-                              "conclusion": _conclusion(rows), "observed_at": observed_now()}
+                              "conclusion": conclusion, "observed_at": observed_now()}
+                    if request_runs is not None:
+                        record["request_id"] = wait["request_id"]
+                        record["request_runs"] = request_runs
+                        record["request_coverage"] = request_coverage
                     record_bytes = canonical(record)
                     if len(record_bytes) > PREVIEW_BYTES:
                         raise Denied("CI wait evidence exceeds byte bound")

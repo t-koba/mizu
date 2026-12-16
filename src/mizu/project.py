@@ -143,6 +143,7 @@ class Project(ProjectSettings):
                                     writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
                                     wait_settings=lambda: self.settings,
                                     ci_wait_settings=self.vcs_settings,
+                                    ci_request_settings=config.ci_requests,
                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
                                     record_kinds=config.record_kinds,
                                     publication_evidence=config.publication_evidence,

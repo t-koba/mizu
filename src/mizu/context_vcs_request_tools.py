@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 from . import vcs as _vcs
-from .ci_requests import CiRequests, member_id, request_id as ci_request_id
+from .ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
+                          request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
 from .fs import canonical, now, write_json
 from .publication import Publication
-
-#: Bounded serialized size of the work items a CI request covers.
-MAX_COVERED_BYTES = 2048
 
 
 def _replay_owner(rows, sha, workflows, attempt, batch):
@@ -56,13 +54,13 @@ class ContextVcsRequestToolsMixin:
         attempt = args.get("attempt", 1)
         batch = ci_request_id(publication, sha, workflows, attempt)
         requests = CiRequests(self.project.root, self.config.ci_requests)
-        covered = self._covered_waits(args.get("covered"), receipt)
+        covered = self._covered_waits(args.get("covered"), receipt, batch)
 
         def coverage(record, owner, has_runs):
             if not has_runs:
                 return {"registered": [], "waiting": [], "moved": [], "refused": [],
                         "not_applied": [entry["id"] for entry in covered]}
-            state = self._coverage_state(self._recorded_coverage(record), owner, register=True)
+            state = self._coverage_state(self._recorded_coverage(record, owner), owner, register=True)
             recorded = {entry["id"] for entry in record["covered"]}
             state["not_applied"] = [entry["id"] for entry in covered if entry["id"] not in recorded]
             return state
@@ -203,7 +201,7 @@ class ContextVcsRequestToolsMixin:
                        {**result, "trust": "external-untrusted", "evidence_id": evidence_id})
         return {**result, "replayed": replayed, "coverage": coverage(source, owner, bool(runs))}
 
-    def _covered_waits(self, raw, receipt):
+    def _covered_waits(self, raw, receipt, request_id):
         """Validate the covered work items and the CI waits they carry.
 
         Each covered item names the revision it is covered at and the checks
@@ -229,11 +227,13 @@ class ContextVcsRequestToolsMixin:
                 raise Denied("Duplicate covered work item")
             seen.add(item_id)
             request_wait = {"kind": "ci", "publication_id": receipt["publication_id"],
-                            "checks": entry["checks"]}
+                            "checks": entry["checks"], "request_id": request_id}
             wait = normalize_ci_wait(self.project.root, request_wait)
+            covered_record = {"id": item_id, "rev": entry["rev"],
+                              **{key: wait[key] for key in
+                                 ("kind", "publication_id", "branch", "sha", "checks")}}
             waits.append({"id": item_id, "rev": entry["rev"], "wait": wait,
-                          "input": request_wait,
-                          "record": {"id": item_id, "rev": entry["rev"], **wait}})
+                          "input": request_wait, "record": covered_record})
         if len(canonical([entry["record"] for entry in waits])) > MAX_COVERED_BYTES:
             raise Denied("The covered work-item set exceeds 2048 UTF-8 bytes")
         return waits
@@ -278,13 +278,14 @@ class ContextVcsRequestToolsMixin:
         return {"registered": registered, "waiting": waiting,
                 "moved": moved, "refused": refused, "not_applied": []}
 
-    def _recorded_coverage(self, recorded):
+    def _recorded_coverage(self, recorded, request_id):
         """The waits a recorded request covered, rebuilt from its own record."""
         waits = []
         for entry in recorded["covered"]:
             wait = {key: entry[key]
                     for key in ("kind", "publication_id", "branch", "sha", "checks")}
+            wait["request_id"] = request_id
             waits.append({"id": entry["id"], "rev": entry["rev"], "wait": wait,
                           "input": {"kind": "ci", "publication_id": wait["publication_id"],
-                                    "checks": wait["checks"]}})
+                                    "checks": wait["checks"], "request_id": request_id}})
         return waits
