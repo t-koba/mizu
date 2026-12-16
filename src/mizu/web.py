@@ -315,6 +315,23 @@ def _producer_of(record: dict) -> dict:
     return {}
 
 
+def _require_producer(record: dict, receipts: Path) -> None:
+    """Require the single current receipt form: a valid producer stamp.
+
+    Every fetch/probe/search record carries ``producer`` with a non-empty
+    role and a run matching the run component of its scope directory
+    (``runs/<run>/sources``). Missing, malformed or mismatched stamps are
+    denied for own and cross-run replay alike.
+    """
+    producer = record.get("producer")
+    if (not isinstance(producer, dict)
+            or not isinstance(producer.get("role"), str) or not producer["role"]
+            or not isinstance(producer.get("run"), str) or not RUN_ID.fullmatch(producer["run"])):
+        raise Denied("Receipt has no valid producer stamp")
+    if producer["run"] != Path(receipts).parent.name:
+        raise Denied("Receipt has no valid producer stamp")
+
+
 def _with_producer(result: dict, record: dict) -> dict:
     for key, value in _producer_of(record).items():
         result.setdefault(key, value)
@@ -336,6 +353,7 @@ def _load_record(receipts: Path, scope: str, settings: dict, identity: str, kind
             raise ValueError("identity, scope or kind mismatch")
     except (OSError, ValueError, TypeError) as exc:
         raise Denied("Invalid or corrupt continuation record") from exc
+    _require_producer(record, receipts)
     return record
 
 
@@ -387,7 +405,15 @@ class Web:
         """Publish one immutable, run-scoped result; raw records hold no text.
 
         A declared decoder's bounded output is a separate verified artifact.
+        Every record carries a valid producer stamp (role plus the run
+        component of its scope directory); missing or mismatched stamps are
+        refused instead of retained.
         """
+        if (not isinstance(self.role, str) or not self.role
+                or not isinstance(self.run, str) or not RUN_ID.fullmatch(self.run)):
+            raise Denied("Receipt has no valid producer stamp")
+        if self.run != Path(self.receipts).parent.name:
+            raise Denied("Receipt has no valid producer stamp")
         result = {k: v for k, v in result.items()
                   if k not in ("id", "receipt_id", "result_id", "producer_role", "producer_run")}
         stored = dict(result)
@@ -479,7 +505,9 @@ class Web:
 
         Only an exact ``run``/``identity`` address resolves, rooted at this
         project's retained run sources; there is no listing, search or
-        traversal. Records without a matching producer stamp stay own-only.
+        traversal. Every record must carry a valid producer stamp matching
+        its scope directory; anything else is denied for own and cross-run
+        replay alike.
         """
         if kind not in ("fetch", "probe"):
             raise Denied("Only fetch and probe receipts replay across runs")
@@ -487,10 +515,6 @@ class Web:
             raise Denied("Invalid cross-run receipt address")
         receipts = Path(project_root) / "runs" / run / "sources"
         record = _load_record(receipts, _scope_for(receipts), self.settings, identity, kind)
-        producer = record.get("producer")
-        if (not isinstance(producer, dict) or producer.get("run") != run
-                or not isinstance(producer.get("role"), str) or not producer["role"]):
-            raise Denied("Receipt has no authorized cross-run producer")
         return self._finish(record, receipts, identity, kind)
 
     def check_url(self, url: str, capability: str, hop: int = 0, method: str = "") -> tuple[str, str]:

@@ -15,15 +15,18 @@ FAIL = [sys.executable, "-c", "import sys; sys.exit(3)"]
 
 
 def make_web(tmp, settings, role="searcher"):
-    cache = Path(tmp) / "cache"
-    receipts = Path(tmp) / "receipts"
+    import uuid
+    run = uuid.uuid4().hex
+    tmp = Path(tmp)
+    cache = tmp / "cache"
+    receipts = tmp / run / "sources"
     cache.mkdir(parents=True, exist_ok=True)
     receipts.mkdir(parents=True, exist_ok=True)
     base = {"hosts": [], "feeds": [], "cache_seconds": 0, "timeout_seconds": 5,
             "max_bytes": 65536, "search_command": [], "destination_command": [],
             "intranet": False, "probe_hosts": [], "probe_methods": ["GET"]}
     base.update(settings)
-    return Web(base, cache, receipts, role)
+    return Web(base, cache, receipts, role, run=run)
 
 
 class DeciderTests(Fixture):
@@ -276,7 +279,8 @@ class DeciderCacheBypassTests(Fixture):
         self.assertIn("fetch_policy_digest", record)
         cached = read_json(cache_file)
         self.assertEqual({k: v for k, v in cached.items() if k != "id"},
-                         {k: v for k, v in record.items() if k not in ("id", "receipt_id", "raw_available")})
+                         {k: v for k, v in record.items() if k not in ("id", "receipt_id", "raw_available",
+                                                                        "producer_role", "producer_run")})
 
     def test_previous_receipt_schema_cache_misses(self):
         import time

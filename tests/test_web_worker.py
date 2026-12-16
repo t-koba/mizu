@@ -99,15 +99,19 @@ class WebWorkerTests(Fixture):
         return receipt
 
     def assert_fetch_round_trip(self, character, max_bytes=None):
+        import uuid
         config = self.fetch_config(max_bytes)
         text = character * config.web["max_bytes"]
         self.assertEqual(len(text.encode("utf-8")), config.web["max_bytes"])
         receipt = self.seed_cache(config, text)
-        run_dir = self.root / "run"
+        run_dir = self.root / uuid.uuid4().hex
         # No parent mocks: bounded starts mizu.web_worker through process.run.
-        result = bounded(config, run_dir, "fetch", receipt["url"], lambda: False)
-        self.assertEqual(result, {**receipt, "id": result["receipt_id"],
-                                  "receipt_id": result["receipt_id"], "cached": True, "raw_available": False})
+        result = bounded(config, run_dir, "fetch", receipt["url"], lambda: False, "worker")
+        self.assertEqual({k: v for k, v in result.items() if k not in ("producer_role", "producer_run")},
+                         {**receipt, "id": result["receipt_id"],
+                          "receipt_id": result["receipt_id"], "cached": True, "raw_available": False})
+        self.assertEqual(result["producer_role"], "worker")
+        self.assertEqual(result["producer_run"], run_dir.name)
         web = Web(config.web, config.data / "web-cache", run_dir / "sources")
         self.assertEqual(web.replay(result["receipt_id"], "fetch"), result)
 
@@ -169,6 +173,7 @@ class WebWorkerTests(Fixture):
         spawn.assert_not_called()
 
     def test_poisoned_cache_exceeding_ipc_limit_is_denied(self):
+        import uuid as _uuid
         config = self.fetch_config()
         maximum = _output_limit("fetch", config.web["max_bytes"])
         # Arbitrary cache fields are not shaped like generated receipts.
@@ -176,7 +181,7 @@ class WebWorkerTests(Fixture):
                                   poison={"oversized": "\x01" * (maximum // 6 + 1)})
         self.assertGreater(len(canonical({**receipt, "cached": True})), maximum)
         with self.assertRaisesRegex(Denied, r"Web operation failed \(output_limit\)"):
-            bounded(config, self.root / "run", "fetch", receipt["url"], lambda: False)
+            bounded(config, self.root / _uuid.uuid4().hex, "fetch", receipt["url"], lambda: False, "worker")
 
 
 class WebWorkerLimitTests(unittest.TestCase):
@@ -241,8 +246,11 @@ class FetchMediaTests(Fixture):
                 wire = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" + headers + b"\r\n" + body
                 response = http.client.HTTPResponse(Mock(makefile=lambda *args: io.BytesIO(wire)))
                 response.begin()
+                import uuid as _uuid
+                _run = _uuid.uuid4().hex
                 web = Web({**self.config.web, "hosts": ["example.org"], "max_bytes": 3},
-                          self.root / name / "cache", self.root / name / "receipts")
+                          self.root / name / "cache", self.root / name / _run / "sources",
+                          "worker", run=_run)
                 with response, patch("mizu.web.public_addresses", return_value=[]), \
                      patch("mizu.web.PinnedHTTPS") as connection:
                     connection.return_value.getresponse.return_value = response
@@ -258,9 +266,12 @@ class FetchMediaTests(Fixture):
                 connection.return_value.close.assert_called_once()
 
     def test_fetch_raw_response_limit_is_unchanged(self):
+        import uuid as _uuid
         config = dataclasses.replace(self.config, web={**self.config.web,
                                     "hosts": ["example.org"], "max_bytes": 3})
-        web = Web(config.web, config.data / "web-cache", self.root / "sources")
+        _run = _uuid.uuid4().hex
+        web = Web(config.web, config.data / "web-cache", self.root / _run / "sources",
+                  "worker", run=_run)
         response = Mock(status=200)
         response.getheader.side_effect = lambda name, default=None: {
             "Content-Type": "text/plain"}.get(name, default)
@@ -275,8 +286,11 @@ class FetchMediaTests(Fixture):
         self.assertFalse((web.cache / f"{digest(b'https://example.org/over-limit')}.json").exists())
 
     def test_long_content_type_is_bounded_without_changing_media_decision(self):
+        import uuid as _uuid
         config = dataclasses.replace(self.config, web={**self.config.web, "hosts": ["example.org"]})
-        web = Web(config.web, config.data / "web-cache", self.root / "sources")
+        _run = _uuid.uuid4().hex
+        web = Web(config.web, config.data / "web-cache", self.root / _run / "sources",
+                  "worker", run=_run)
         # Not exactly text/html: preserve the original decision not to parse HTML.
         media = "text/html" + "é" * 512
         raw = b"<p>keep markup</p>"
@@ -296,7 +310,8 @@ class FetchMediaTests(Fixture):
         self.assertEqual(web.replay(record["receipt_id"], "fetch"), record)
         cached = read_json(web.cache / f"{digest(record['url'].encode())}.json")
         self.assertEqual({k: v for k, v in cached.items() if k != "id"},
-                         {k: v for k, v in record.items() if k not in ("id", "receipt_id", "raw_available")})
+                         {k: v for k, v in record.items() if k not in ("id", "receipt_id", "raw_available",
+                                                                        "producer_role", "producer_run")})
 
 
 if __name__ == "__main__":

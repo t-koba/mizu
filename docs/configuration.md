@@ -2110,7 +2110,10 @@ with `command_evidence_sources = "any"` while leaving
 `experiment_evidence_sources = "own"`. `fetch_receipt_sources` applies to
 `fetch`/`probe` replay only: the caller's own receipts replay by `receipt_id`
 alone, while another run's exact receipt additionally needs `run` (both full
-digests, no listing) and records its producing role and run. Run metadata must
+digests, no listing). Every retained receipt carries a valid producer stamp
+(role plus the run component of its scope directory); missing, malformed or
+mismatched stamps are denied for own and cross-run replay alike. Each replay
+records its producing role and run. Run metadata must
 name the same source role as the record on every page. A current grant and
 source setting authorize retained records regardless of the original run's
 capability set; the original command is not reauthorized. See

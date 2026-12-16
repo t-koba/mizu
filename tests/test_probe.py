@@ -54,12 +54,15 @@ class FakeConnection:
         pass
 
 
-def make_web(fixture_tmp: Path):
+def make_web(fixture_tmp: Path, role: str = "worker"):
+    import uuid
+    run = uuid.uuid4().hex
+    fixture_tmp = Path(fixture_tmp)
     cache = fixture_tmp / "cache"
-    receipts = fixture_tmp / "receipts"
+    receipts = fixture_tmp / run / "sources"
     cache.mkdir(parents=True, exist_ok=True)
     receipts.mkdir(parents=True, exist_ok=True)
-    return Web(dict(SETTINGS), cache, receipts)
+    return Web(dict(SETTINGS), cache, receipts, role, run=run)
 
 
 class ProbeTests(Fixture):
@@ -209,7 +212,7 @@ class ProbeTests(Fixture):
         self.assertEqual(headers.get("X-Test"), "1")
         self.assertNotIn("Authorization", headers)
         # Receipt persisted
-        receipts = list((Path(self.temporary.name) / "receipts").glob("*/receipt.json"))
+        receipts = list(web.receipts.glob("*/receipt.json"))
         self.assertEqual(len(receipts), 1)
 
     def test_no_redirect_follow_and_no_cache(self):

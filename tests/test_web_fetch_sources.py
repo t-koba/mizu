@@ -142,17 +142,43 @@ class WebFetchSourcesTests(Fixture):
             with self.subTest(bad_identity=bad_identity), self.assertRaises(Denied):
                 consumer.web.replay_foreign(self.project.root, run, bad_identity, "probe")
 
-    def test_preexisting_receipt_without_stamp_stays_own_only(self):
-        producer_ctx = self.context("worker")
-        legacy_web = Web(producer_ctx.config.web, producer_ctx.config.data / "web-cache",
-                         producer_ctx.run_dir / "sources")
-        record = legacy_web.retain("probe", dict(PROBE_RESULT))
-        # Own replay is unchanged for stamp-free records.
-        self.assertEqual(legacy_web.replay(record["receipt_id"], "probe")["text"], PROBE_RESULT["text"])
+    def test_preexisting_receipt_without_stamp_is_denied(self):
+        from mizu.fs import canonical, write_json
+        producer_ctx, producer_web = self.producer()
+        receipts = producer_ctx.run_dir / "sources"
+        scope = producer_web._scope()
+        run = producer_ctx.run_dir.name
+        # The single current form requires a stamp at retain time.
+        legacy_web = Web(producer_ctx.config.web, producer_ctx.config.data / "web-cache", receipts)
+        with self.assertRaisesRegex(Denied, "no valid producer stamp"):
+            legacy_web.retain("probe", dict(PROBE_RESULT))
+        # Hand-built stamp-free and malformed records are denied own and foreign alike.
+        base_result = dict(PROBE_RESULT)
+        variants = {
+            "missing": {},
+            "empty-role": {"producer": {"role": "", "run": run}},
+            "malformed-run": {"producer": {"role": "worker", "run": "short"}},
+            "mismatched-run": {"producer": {"role": "worker", "run": "a" * 32}},
+        }
         consumer = self.consumer(mode="any")
-        with self.assertRaisesRegex(Denied, "no authorized cross-run producer"):
-            consumer._op_probe({"receipt_id": record["receipt_id"],
-                                "run": producer_ctx.run_dir.name})
+        for label, extra in variants.items():
+            with self.subTest(variant=label):
+                record = {"kind": "probe", "scope": scope, "result": dict(base_result), **extra}
+                # Mismatched-run uses a well-formed but foreign run id.
+                if label == "mismatched-run":
+                    assert record["producer"]["run"] != run
+                identity = digest(canonical(record))
+                write_json(receipts / identity / "receipt.json", record)
+                with self.assertRaisesRegex(Denied, "no valid producer stamp"):
+                    producer_web.replay(identity, "probe")
+                with self.assertRaises(Denied):
+                    consumer._op_probe({"receipt_id": identity, "run": run})
+        # Search records share the same stamped form.
+        search_record = {"kind": "search", "scope": scope, "result": {"results": []}}
+        search_id = digest(canonical(search_record))
+        write_json(receipts / f"search-{search_id}.json", search_record)
+        with self.assertRaisesRegex(Denied, "no valid producer stamp"):
+            producer_web.replay(search_id, "search")
 
     def test_run_qualifies_replay_only(self):
         producer_ctx, producer_web = self.producer()
