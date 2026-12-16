@@ -516,7 +516,8 @@ class ScriptDriver:
             for attempt, sequence in tuple(context.request_deadlines):
                 if attempt == context.execution_attempt:
                     context.handle("_request_done", {"sequence": sequence})
-        return {"requests": context.request_count, "profile": profile or context.role.profile}
+        return {"requests": context.request_count, "profile": profile or context.role.profile,
+                "usage_observations": []}
 
 
 def delivered_ack_tokens(prompt):

@@ -1479,14 +1479,16 @@ class UsageEngineTests(Fixture):
     def test_engine_is_recorded_per_entry_and_group(self):
         self.write_run("a" * 32, {"profile": "codex", "provider": "openai", "model": "m",
                                   "engine": "codex", "requests": 1,
-                                  "usage": [{"input_tokens": 3, "output_tokens": 1}]})
+                                  "usage_observations": [{"provider": "openai", "model": "m",
+                                                          "usage": {"input_tokens": 3, "output_tokens": 1}}]})
         facts = summarize(self.project)
         self.assertEqual(facts["recent_entries"][0]["engine"], "codex")
         self.assertEqual(facts["groups"][0]["engines"], ["codex"])
 
     def test_incomplete_records_without_engine_stay_honest(self):
         self.write_run("b" * 32, {"profile": "primary", "provider": "acme", "model": "m1",
-                                  "requests": 1, "usage": []})
+                                  "requests": 1, "usage_observations": [{"provider": "acme", "model": "m1",
+                                                                          "usage": {"input_tokens": 1}}]})
         facts = summarize(self.project)
         self.assertEqual(facts["recent_entries"][0]["engine"], "unknown")
 

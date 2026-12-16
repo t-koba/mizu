@@ -23,8 +23,9 @@ class RunRetentionTests(Fixture):
         write_json(run / "result.json", {
             "finished_at": "2026-10-03T00:00:00+00:00", "role": "worker",
             "model": {"engine": "pi", "provider": "p", "model": "m",
-                      "requests": 1, "usage": [{"input_tokens": 1, "output_tokens": 2}],
-                      "usage_known": True},
+                      "requests": 1, "usage_known": True,
+                      "usage_observations": [{"provider": "p", "model": "m",
+                                              "usage": {"input_tokens": 1, "output_tokens": 2}}]},
         })
         write_json(run / "started.json", {"started_at": "2026-10-03T00:00:00+00:00"})
         write_json(run / "selection.json", {"profile": "primary"})
