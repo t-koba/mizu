@@ -89,10 +89,10 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
 
 
 def _held_bare_wait_items(project, role):
-    """Return ``(held, unheld)`` canonical-ready rows for a bare-wait refusal.
+    """Return ``(held, unheld, candidates)`` for a bare-wait refusal.
 
-    Returns ``([], [])`` when the sealing role holds no actionable ready work
-    (including when it lacks the ``work_items_transition`` grant), or None when
+    Returns empty ready/candidate lists when the sealing role holds no actionable
+    ready work (including when it lacks the ``work_items_transition`` grant), or None when
     the work state is unreadable. Only actionable-ready counts are returned,
     so the refusal message names exactly the items that block parking.
 
@@ -144,9 +144,9 @@ def _held_bare_wait_items(project, role):
             caps = ()
     try:
         if "work_items_transition" not in (caps or ()):
-            return [], []
+            return [], [], []
     except TypeError:
-        return [], []
+        return [], [], []
     try:
         items = project.work_items.current_items(
             statuses=("open", "doing", "blocked"), holder=role_name, include_unheld=True)
@@ -193,7 +193,73 @@ def _held_bare_wait_items(project, role):
                 unheld.append(item)
     except (AttributeError, TypeError, KeyError):
         return None
-    return held, unheld
+    return held, unheld, items
+
+
+def _bare_wait_external_denial(context, items):
+    """Refuse a bare wait stalled on harvest publication or dispatched CI.
+
+    Runs only after the ready-work check passes. ``approved_queued`` refuses
+    without a matching held ``publication_ci`` wait; ``published`` with an
+    unresolved exact CI request refuses without a matching held ``ci`` wait.
+    Unknown or non-actionable states fail open and park. ``items`` is the
+    same current-state read used for ready work, so the check adds no scan.
+    """
+    try:
+        if "work_items_transition" not in context.role.capabilities:
+            return None
+        role_name = context.role.name
+        cause = reviews.publication_state(context).get("cause")
+        target_field = None
+        target = None
+        kind = None
+        if cause == "approved_queued":
+            kind = "publication_ci"
+            target_field = "snapshot_id"
+            target = (context.snapshot or {}).get("id")
+        elif cause == "published":
+            code_digest = (context.snapshot or {}).get("code_digest")
+            if not isinstance(code_digest, str) or not code_digest:
+                return None
+            from .publication import Publication
+            page = Publication.list_receipts(
+                context.project.root, code_digest=code_digest, limit=1,
+                policy=getattr(context.config, "publication_evidence", None))
+            pubs = (page or {}).get("publications") or []
+            if not pubs:
+                return None
+            receipt = pubs[0]
+            publication_id = receipt.get("publication_id")
+            published_sha = receipt.get("published_sha")
+            if not isinstance(publication_id, str) or not isinstance(published_sha, str):
+                return None
+            from .ci_requests import CiRequests
+            store = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
+            state = (store.exact_request_state(publication_id, published_sha) or {}).get("state")
+            if state != "unresolved":
+                return None
+            kind = "ci"
+            target_field = "publication_id"
+            target = publication_id
+        else:
+            return None
+        if not isinstance(role_name, str) or not role_name or not isinstance(target, str) or not target:
+            return None
+        for item in items:
+            if (isinstance(item, dict) and item.get("holder") == role_name
+                    and item.get("status") in ("open", "doing", "blocked")):
+                wait = item.get("wait")
+                if (isinstance(wait, dict) and wait.get("kind") == kind
+                        and wait.get(target_field) == target):
+                    return None
+        subject = ("an approved_queued publication and no matching publication_ci wait"
+                   if kind == "publication_ci" else
+                   "published-unresolved CI and no matching ci wait")
+        return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
+                f"block an item with a matching {kind} typed wait, finish with a timed wait, "
+                "or set ready_work_bare_wait=allow for this role")
+    except Exception:
+        return None
 
 
 class ContextFinishMixin:
@@ -327,7 +393,7 @@ class ContextFinishMixin:
                 else:
                     found = _held_bare_wait_items(self.project, self.role)
                     if found is not None:
-                        held, unheld = found
+                        held, unheld, candidates = found
                         if held or unheld:
                             shown = [*held, *unheld]
                             first = ", ".join(item["id"] for item in shown[:3])
@@ -340,6 +406,9 @@ class ContextFinishMixin:
                                 f"block/defer each ready item (held: move to blocked with a "
                                 f"concrete wait, or to done/dropped), or set "
                                 f"ready_work_bare_wait=allow for this role")
+                        external = _bare_wait_external_denial(self, candidates)
+                        if external is not None:
+                            raise Denied(external)
         explicit_wait = args.get("wait_seconds")
         if explicit_wait is not None:
             wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)

@@ -673,8 +673,11 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "verify", "fetch"
 # retained by other runs of this project, addressed by full run and receipt_id.
 # fetch_receipt_sources = "own"
 # Bare-wait parking policy for writable roles (default "refuse"): "refuse"
-# refuses a bare wait while this role has ready work (own held doing/open
-# items or unheld open items); "allow" parks anyway.
+# refuses a bare wait while this role has ready work (own held doing/open or
+# sole-writer actionable blocked items, or unheld open items), while an approved
+# publication awaits harvest
+# without a matching publication_ci wait, or while published-unresolved CI awaits
+# without a matching ci wait; "allow" parks anyway.
 # ready_work_bare_wait = "refuse"
 # Allowed work-item wait kinds for work_items_transition (optional subset of
 # code_change, snapshot_identity, object_resolved, ci, publication_ci,

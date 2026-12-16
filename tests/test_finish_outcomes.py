@@ -499,3 +499,174 @@ class BareWaitHeldItemsTests(Fixture):
         with patch.object(ctx.project.work_items, "current_items",
                            side_effect=OSError("index unreadable")):
             self.assertEqual(self._bare(ctx), {"sealed": True})
+
+
+class BareWaitExternalInflightTests(Fixture):
+    """Bare waits park only with a typed wait while harvest/CI stays inflight."""
+
+    def _configure(self, policy="refuse", grant=True):
+        import dataclasses
+        roles = {}
+        for name, role in self.config.roles.items():
+            caps = (role.capabilities if grant else
+                    tuple(c for c in role.capabilities if c != "work_items_transition"))
+            roles[name] = dataclasses.replace(
+                role, ready_work_bare_wait=policy, capabilities=caps)
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+
+    def _bare(self, ctx):
+        return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                     "state": "Now: observed."})
+
+    def _select_branch(self):
+        import dataclasses
+        vcs = {**self.config.vcs, "ci_branch": "published", "poll_enabled": True,
+               "command": ["adapter"]}
+        self.config = dataclasses.replace(self.config, vcs=vcs)
+        self.project.config = self.config
+        self.project.work_items.vcs = vcs
+
+    def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None):
+        from mizu.distribution import public_source_identity
+        from mizu.publication import Publication
+        snap = self.project.snapshots.get()
+        publication = Publication(self.project.root, source,
+                                  code_digest or snap["code_digest"], "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        return publication.complete(intent, sha)
+
+    def _dispatch_unresolved(self, publication_id, sha):
+        from mizu.ci_requests import CiRequests, request_id
+        from support import ci_binding
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        identity = request_id(publication_id, sha, ["ci"])
+        marker = {**ci_binding(identity, publication_id),
+                  "sha": sha, "workflows": ["ci"],
+                  "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []}
+        store.mark_dispatch(identity, marker)
+        return identity
+
+    def _hold_ci(self, publication_id, key="held-ci"):
+        store = self.project.work_items
+        item = store.create(
+            idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
+        return store.transition(
+            item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
+            wait={"kind": "ci", "publication_id": publication_id, "checks": ["unit"]})
+
+    def _hold_publication_ci(self, key="held-pubci", snapshot_id=None):
+        store = self.project.work_items
+        snap = self.project.snapshots.get()
+        if snapshot_id is None:
+            snapshot_id = snap["id"]
+        else:
+            captured = self.project.snapshots.capture_files(self.project.workspace)
+            other = self.project.snapshots.create(
+                captured, goal="Goal", state="Other", run="offline",
+                outcome="wait", summary="Other snapshot")
+            self.project.snapshots.publish(other)
+            snapshot_id = other["id"]
+        item = store.create(
+            idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
+        return store.transition(
+            item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
+            wait={"kind": "publication_ci", "snapshot_id": snapshot_id,
+                  "checks": ["unit"]})
+
+    def test_approved_queued_matrix(self):
+        from unittest.mock import patch
+        from mizu import reviews
+        cases = [
+            # (policy, held_kind, expect_denied)
+            ("refuse", None, True),
+            ("refuse", "publication_ci", False),
+            ("refuse", "publication_ci_other", True),
+            ("allow", None, False),
+        ]
+        for policy, held, denied in cases:
+            with self.subTest(policy=policy, held=held):
+                self.setUp()
+                self._configure(policy, True)
+                self._select_branch()
+                ctx = self.context("worker")
+                if held == "publication_ci":
+                    self._hold_publication_ci()
+                elif held == "publication_ci_other":
+                    self._hold_publication_ci(snapshot_id="other")
+                with patch.object(reviews, "publication_state",
+                                  return_value={"cause": "approved_queued"}):
+                    if denied:
+                        with self.assertRaisesRegex(Denied, "approved_queued.*publication_ci"):
+                            self._bare(ctx)
+                    else:
+                        self.assertEqual(self._bare(ctx), {"sealed": True})
+
+    def test_approved_queued_timed_and_reader_park(self):
+        from unittest.mock import patch
+        from mizu import reviews
+        self._configure("refuse", True)
+        self._select_branch()
+        with patch.object(reviews, "publication_state",
+                          return_value={"cause": "approved_queued"}):
+            timed = self.context("worker").handle(
+                "finish", {"outcome": "wait", "summary": "Timed", "state": "Due", "wait_seconds": 60})
+            self.assertEqual(timed, {"sealed": True})
+            self.assertEqual(self.context("consult").handle(
+                "finish", {"outcome": "wait", "summary": "Waiting", "state": ""}), {"sealed": True})
+
+    def test_published_unresolved_matrix(self):
+        cases = [
+            # (policy, held_kind, expect_denied)
+            ("refuse", None, True),
+            ("refuse", "ci", False),
+            ("refuse", "ci_other", True),
+            ("allow", None, False),
+        ]
+        for policy, held, denied in cases:
+            with self.subTest(policy=policy, held=held):
+                self.setUp()
+                self._configure(policy, True)
+                self._select_branch()
+                receipt = self._publish()
+                self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
+                if held == "ci":
+                    self._hold_ci(receipt["publication_id"])
+                elif held == "ci_other":
+                    self._hold_ci(self._publish(sha="b" * 40, source="f" * 40, code_digest="d" * 64)["publication_id"])
+                ctx = self.context("worker")
+                if denied:
+                    with self.assertRaisesRegex(Denied, "published-unresolved.*no matching ci wait"):
+                        self._bare(ctx)
+                else:
+                    self.assertEqual(self._bare(ctx), {"sealed": True})
+
+    def test_published_no_dispatch_and_unknown_park(self):
+        from unittest.mock import patch
+        from mizu.ci_requests import CiRequests
+        # No request dispatched: proven absence parks.
+        self._configure("refuse", True)
+        self._select_branch()
+        self._publish()
+        self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
+        # Unknown request state parks (fail-open).
+        self.setUp()
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
+        with patch.object(CiRequests, "exact_request_state",
+                          return_value={"state": "unknown", "request_ids": [], "truncated": False}):
+            self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
+        # Unreadable work-item index parks (fail-open).
+        self.setUp()
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
+        ctx = self.context("worker")
+        with patch.object(ctx.project.work_items, "current_items",
+                           side_effect=OSError("index unreadable")):
+            self.assertEqual(self._bare(ctx), {"sealed": True})
