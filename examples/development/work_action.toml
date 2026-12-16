@@ -9,7 +9,7 @@ diagnostic_bytes = 128 # Show the bounded catch-up retry notice.
 # Inline JSON can contain over 32000 small values, plus request fields.
 max_value_nodes = 65536
 roles = ["worker"]
-description = "Rehearsal. discover: catalog. ready: advisory ready/due, unknown. Both: limit, cursor → next_cursor. read: item, event (default latest); at, previous_event if any. rev/event → expected_rev/expected_event. wait/delivery: JSON strings; text is data. create: title, idempotency_key, optional description/origin/scope/smoke_refs. doing/open: item, expected_rev, optional reason/scope. Sealed open/dropped: reason, same scope, expected_event. bind from held doing: item, expected_rev, snapshot_id, optional reason/expected_event. blocked/wait from held doing: item, expected_rev, one of zoned ISO deadline, target_item (other live ID), queue plus observation (wait ≤4096B), code_change=true (published digest), publication_id+proposal_id (1-128 chars; needs vcs_read), or snapshot_id or publication_id+checks (needs vcs_read), optional reason. blocked advances rev; wait keeps doing and rev. Doing wait pins expected_event. Retry current wait unchanged. item, expected_rev, expected_event: resolve reopens proven blocked object, code-change, outside-fact or delivered publication_ci supersession wait (reopen policy; retry while current); ci_result reads local terminal outcome; pin_merge/pin_ci retain evidence. item, expected_rev: dropped from doing/open/blocked needs reason; no scope. Rev 256: only dropped (trimmed reason). done from doing/blocked or dropped: actor ordinary or dropped rule sets holder, reason, evidence, delivery and snapshot_id requirements. Direct sealed done needs bound verified snapshot, no evidence. item, expected_rev, reason: reopen done (rev≤252) under work_items_reopen and reopen_roles; clears holder/wait/snapshot/delivery/proof; reactivates catalog. open_request: request_id only; worker-only; due reads, result-slot+grants first, work then result; retry recovers result. reconcile (complete catalog): reopen one due code_change OR, with target_item, only a matching object wait; missing/refused without append; retry may open another. Not native."
+description = "Rehearsal. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. create: title, idempotency_key, optional description/origin/scope/smoke_refs. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. This is rehearsal, not native work authority."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
@@ -136,11 +136,10 @@ checks = {type = "string", max = 65536, required = true}
 [drivers.work_action.tool.response_schema.properties.completion_rule]
 type = ["object", "null"]
 description = "Host-selected completion declaration; null only for unknown historical facts."
-required = ["case", "sealed", "require_holder", "require_reason", "require_snapshot", "require_delivery", "require_retained", "required_keys", "maximum_evidence_bytes"]
+required = ["case", "require_holder", "require_reason", "require_snapshot", "require_delivery", "require_retained", "required_keys", "maximum_evidence_bytes"]
 additionalProperties = false
 [drivers.work_action.tool.response_schema.properties.completion_rule.properties]
 case = {type="string", enum=["ordinary", "dropped"]}
-sealed = {type="boolean"}
 require_holder = {type="boolean"}
 require_reason = {type="boolean"}
 require_snapshot = {type="boolean"}

@@ -24,6 +24,7 @@ QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8")
 SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 OPERATOR = "operator"
 WAITER = "wi_" + "f" * 32
 OTHER = "wi_" + "0" * 32
@@ -47,6 +48,12 @@ class _Case(unittest.TestCase):
         self.reset_store()
 
     def append(self, *args, **kwargs):
+        if (len(args) >= 2 and args[0] == "work" and isinstance(args[1], dict)
+                and args[1].get("kind") == "transition"):
+            body = dict(args[1])
+            body.setdefault("delivery_schema", 1)
+            body.setdefault("delivery", "null\n")
+            args = (args[0], body, *args[2:])
         row = self.store.append(*args, **kwargs)
         if (isinstance(row, dict) and isinstance(row.get("queue"), str)
                 and type(row.get("seq")) is int):
@@ -277,7 +284,7 @@ class WaiterTests(_Case):
         thread = work_view.project_thread(self.query, WAITER, SCHEMA)
         assert thread is not None
         tampered = {"item": {**thread["item"], "holder": "role:other"},
-                    "events": thread["events"], "seal_event": thread.get("seal_event")}
+                    "events": thread["events"]}
         with patch.object(work_view, "project_thread", return_value=tampered):
             with self.assertRaisesRegex(ConversionError, "held worker holder"):
                 observe_wait_results(self.query, WAITER, SCHEMA)
@@ -652,7 +659,8 @@ class CliTests(unittest.TestCase):
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item",
                                      "rev": 1, "status": "open"}, WORKER)
         transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
-                                           "rev": 2, "status": "blocked", "holder": WORKER},
+                                           "rev": 2, "status": "blocked", **UNBOUND_DELIVERY,
+                                           "holder": WORKER},
                                   WORKER, refs=[seed["id"]])
         event = store.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
                                       "rev": 2, "status": "blocked", "body": json.dumps(wait)},

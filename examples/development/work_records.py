@@ -1,9 +1,8 @@
-"""Shared schema, identities and validation for development work queue records."""
+"""Shared schema and validation for development work queue records."""
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import json
 import os
 import re
 import sys
@@ -18,18 +17,13 @@ if SOURCE not in sys.path:
 
 from mizu.errors import Denied, MizuError  # noqa: E402
 from mizu.fs import canonical  # noqa: E402
-from mizu.kernel.queues import MAX_REFS  # noqa: E402
 
 from mizu_development.completion import validate_fields  # noqa: E402
 
 QUEUE = "work"
 SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
-INVENTORY_TAG = "work-item-conversion-v2"
-CREATED_CHAIN_TAG = "work-item-chain-conversion-v5"
-CHAIN_SEAL_TAG = "work-item-chain-seal-v1"
-CHAIN_SEAL_REASON = "chain-seal-v1"
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
-RESERVED_TRANSITION_REASONS = (WAIT_RESOLUTION_REASON, CHAIN_SEAL_REASON)
+RESERVED_TRANSITION_REASONS = (WAIT_RESOLUTION_REASON,)
 ERROR_CHARS = 600
 
 # Queue record bounds restated here so record validation does not
@@ -37,8 +31,6 @@ ERROR_CHARS = 600
 MAX_EVENT_BYTES = 131593
 MAX_REVISIONS = 256
 MAX_REOPEN_REV = 252
-# Two source revisions per challenge bound tuples inside the declared seal body.
-MAX_REOPEN_EVENTS = MAX_REVISIONS // 2
 MAX_WAIT_BYTES = 4096
 MAX_SMOKE_REFS = 64
 MAX_TEXT = 4000
@@ -52,7 +44,6 @@ PRINCIPAL = re.compile(r"(?:role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 SMOKE_ID = re.compile(r"[0-9a-f]{32}\Z")
 STATUSES = frozenset({"open", "doing", "blocked", "done", "dropped"})
-CHAIN_EVENT_KINDS = frozenset({"item", "transition", "wait", "completion"})
 MAX_ORIGIN_CHARS = 512
 MAX_ORIGIN_MESSAGE_CHARS = 4096
 MAX_SCOPE_CHARS = 4000
@@ -184,81 +175,6 @@ def declared(schema: dict, name: str) -> dict:
     if not isinstance(spec, dict):
         raise ConversionError(f"{name} is not declared in the work queue")
     return spec
-
-
-def _identity(tag: str, item: str, rev: object, kind: object) -> str:
-    seed = json.dumps([tag, item, rev, kind], separators=(",", ":"),
-                      ensure_ascii=False).encode("utf-8")
-    return hashlib.sha256(seed).hexdigest()[:32]
-
-
-def inventory_id(body: dict, refs: list[str]) -> str:
-    return hashlib.sha256(canonical([INVENTORY_TAG, body, refs])).hexdigest()[:32]
-
-
-def is_inventory(body: dict, identifier: str, refs: object) -> bool:
-    """Identify an inventory envelope independently of its author."""
-    item, rev, status = body.get("item"), body.get("rev"), body.get("status")
-    if (body.get("kind") != "item" or not isinstance(item, str) or not ITEM_ID.fullmatch(item)
-            or type(rev) is not int or not 1 <= rev <= MAX_REVISIONS
-            or not isinstance(status, str) or status not in STATUSES):
-        return False
-    if identifier == _identity("work-item-conversion-v1", item, rev, status):
-        raise ConversionError("retired work-item-conversion-v1 inventory id")
-    if (not isinstance(body.get("title"), str) or not isinstance(refs, list) or len(refs) > MAX_REFS
-            or any(not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
-        return False
-    return identifier == inventory_id(body, refs)
-
-
-def chain_message_id_v5(item: str, rev: int, kind: str) -> str:
-    """Deterministic id for converted chains carrying the source creation time."""
-    return _identity(CREATED_CHAIN_TAG, item, rev, kind)
-
-
-_RETIRED_CHAIN_TAGS = (
-    "work-item-chain-conversion-v1",
-    "work-item-chain-conversion-v2",
-    "work-item-chain-conversion-v3",
-    "work-item-chain-conversion-v4",
-)
-
-
-def is_chain_event(item: str, rev: int, kind: str, identifier: str) -> bool:
-    """Classify deterministic converted chain events independently of their author."""
-    if kind not in CHAIN_EVENT_KINDS:
-        return False
-    if identifier == chain_message_id_v5(item, rev, kind):
-        return True
-    for tag in _RETIRED_CHAIN_TAGS:
-        if identifier == _identity(tag, item, rev, kind):
-            raise ConversionError(f"retired {tag} chain id")
-    return False
-
-
-def chain_manifest(messages: list[dict], reopens: list[list] | None = None,
-                   native_digest: str | None = None) -> dict:
-    """Commit to converted events and any audited reopen markers."""
-    events = [{"id": row["id"], "body": row["body"], "refs": row.get("refs", [])}
-              for row in messages]
-    last = events[-1]["id"] if events else ""
-    metadata = {}
-    version = 1
-    if reopens:
-        if len(reopens) > MAX_REOPEN_EVENTS:
-            raise ConversionError("completion reopen manifest exceeds its event bound")
-        metadata["reopens"] = reopens
-        version = 2
-    if native_digest is not None:
-        metadata["native_digest"] = native_digest
-        version = 3
-    material = dict(events=events, **metadata) if metadata else events
-    return {"version": version, "count": len(events), "last": last,
-            "digest": hashlib.sha256(canonical(material)).hexdigest(), **metadata}
-
-
-def chain_seal_id(item: str, count: int, digest: str) -> str:
-    return _identity(CHAIN_SEAL_TAG, item, count, digest)
 
 
 def text_field(value: object, where: str, *, limit: int = MAX_TEXT) -> str:
@@ -428,19 +344,32 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         body["reason"] = reason
     elif record.get("reason") is not None:
         body["reason"] = record["reason"]
-    if (kind == "transition" and previous is not None
-            and "delivery_schema" in previous and "delivery_schema" not in record):
-        raise ConversionError("stored delivery schema was removed")
-    if kind == "transition" and "delivery_schema" in record:
-        schema_version = record["delivery_schema"]
-        if schema_version != 1 or type(schema_version) is not int:
+    if kind == "transition":
+        schema_version = record.get("delivery_schema")
+        if type(schema_version) is not int or schema_version != 1:
             raise ConversionError("stored delivery schema is invalid")
         if "delivery" not in record:
             raise ConversionError("stored delivery schema has no binding field")
+        previous_delivery = None
+        if previous is not None:
+            previous_kind = previous.get("kind")
+            source_seed = "kind" not in previous and previous.get("rev") == 1
+            source_transition = "kind" not in previous and type(previous.get("rev")) is int and previous["rev"] > 1
+            if previous_kind == "item" or source_seed:
+                if "delivery_schema" in previous or "delivery" in previous:
+                    raise ConversionError("work item seed carries a delivery schema")
+            elif (previous_kind in ("transition", "completion") or source_transition):
+                if "delivery_schema" not in previous or "delivery" not in previous:
+                    raise ConversionError("stored predecessor is missing its delivery schema")
+                previous_schema = previous["delivery_schema"]
+                if type(previous_schema) is not int or previous_schema != 1:
+                    raise ConversionError("stored predecessor delivery schema is invalid")
+                previous_delivery = previous["delivery"]
+                if previous_delivery is not None:
+                    delivery_field(previous_delivery)
+            else:
+                raise ConversionError("stored predecessor has an invalid work kind")
         stored_delivery = record["delivery"]
-        previous_delivery = (previous.get("delivery")
-                             if previous is not None
-                             and "delivery_schema" in previous else None)
         if stored_delivery is None:
             if previous_delivery is not None and "reopen" not in record:
                 raise ConversionError("stored delivery binding was cleared without completion reopen")
@@ -456,12 +385,8 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
                 elif (binding_rev != rev or previous["status"] != "doing"
                       or record["status"] != "doing"):
                     raise ConversionError("stored delivery binding revision is invalid")
-            # Later scope changes never rebind an existing delivery.
             if binding_rev == rev and stored_delivery["scope_digest"] != queue_scope_digest(record.get("scope")):
                 raise ConversionError("work delivery scope digest mismatch")
-        # A carried object is preserved exactly as history with its
-        # binding-revision digest unchanged. Delivery is a live requirement
-        # only; replay keeps pre-binding proofs. Scope never gates completion.
         try:
             encoded_delivery = canonical(stored_delivery)
         except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
@@ -485,12 +410,22 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
             resolution = record["wait_resolution"]
             bundle = {name: resolution[name] for name in ("wait_rev", "wait_digest", "evidence")}
         elif kind == "completion":
-            if record.get("delivery") is not None:
-                delivery_field(record["delivery"])
             bundle = {name: record[name] for name in (
-                "verification", "delivered_tree", "delivery", "delivery_schema",
-                "verification_scope", "completion_policy", "completion_evidence",
+                "verification", "delivered_tree", "verification_scope",
+                "completion_policy", "completion_evidence",
             ) if record.get(name) is not None}
+            has_delivery_schema = "delivery_schema" in record
+            has_delivery = "delivery" in record
+            if has_delivery_schema != has_delivery or (body["status"] == "done"
+                                                        and not has_delivery_schema):
+                raise ConversionError("stored completion delivery schema is missing or invalid")
+            if has_delivery_schema:
+                if type(record["delivery_schema"]) is not int or record["delivery_schema"] != 1:
+                    raise ConversionError("stored completion delivery schema is invalid")
+                if record["delivery"] is not None:
+                    delivery_field(record["delivery"])
+                bundle["delivery_schema"] = 1
+                bundle["delivery"] = record["delivery"]
             if body["status"] == "done":
                 bundle["completion_rule"] = record["completion_rule"]
         if bundle is not None:

@@ -431,7 +431,8 @@ class DevelopmentWorkFixture(Fixture):
         seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
         if snapshot is None:
             return
-        doing = dict(base, kind="transition", holder="role:worker", status="doing")
+        doing = dict(base, kind="transition", holder="role:worker", status="doing",
+                     delivery_schema=1, delivery=canonical(None).decode())
         claim = queue.append("work", dict(doing, rev=2), "role:worker", refs=[seed["id"]])
         delivery = dict(snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
                         binding_rev=3, scope_digest=None)
@@ -449,7 +450,9 @@ class DevelopmentWorkFixture(Fixture):
         base = dict(item=item, title=title)
         seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker", now=created_at)
         queue.append("work", dict(base, kind="transition", rev=2, holder="role:worker", status="blocked",
-                                  wait=canonical(wait).decode().rstrip()), "role:worker", refs=[seed["id"]])
+                                  wait=canonical(wait).decode().rstrip(), delivery_schema=1,
+                                  delivery=canonical(None).decode()),
+                     "role:worker", refs=[seed["id"]])
 
     def install_work_action(self):
         dev = ROOT / "examples/development"

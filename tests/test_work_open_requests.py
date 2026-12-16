@@ -25,11 +25,13 @@ ITEM = "wi_" + "f" * 32
 WORKER = "role:worker"
 ORIGIN = '"source-message"\n'
 REASON = "  Résolved externally.\nKeep this text verbatim.  "
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 CONTENT = {"item": ITEM, "title": "Example", "body": "Description", "scope": "Accepted scope"}
 
 
 def work_row(kind, rev, status, seq, **fields):
-    body = {**CONTENT, "kind": kind, "rev": rev, "status": status, **fields}
+    body = {**CONTENT, "kind": kind, "rev": rev, "status": status,
+            **(UNBOUND_DELIVERY if kind == "transition" else {}), **fields}
     return {"id": f"{seq:032x}", "seq": seq, "queue": "work", "body": body, "author": WORKER,
             "refs": [] if seq == 1 else [f"{seq - 1:032x}"]}
 
@@ -95,7 +97,8 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(requests.plan_open_request(request, before, result=None), (transition, result))
         self.assertEqual(transition["refs"], [self.rows[-1]["id"], request["id"]])
         self.assertEqual(transition["body"], {**CONTENT, "kind": "transition", "rev": 3,
-                                             "status": "open", "reason": REASON})
+                                             "status": "open", **UNBOUND_DELIVERY,
+                                             "reason": REASON})
         self.assertEqual(result["body"], {"request": request["id"], "item": ITEM,
                                          "expected_rev": 2, "outcome": "opened",
                                          "observed_rev": 2, "transition": transition["id"]})
@@ -111,7 +114,8 @@ class OpenRequestsTest(unittest.TestCase):
         # Interrupted after the transition; recover that result, even after later work.
         self.assertEqual(requests.plan_open_request(request, after, result=None), (None, result))
         self.store.append("work", {**CONTENT, "kind": "transition", "rev": 4,
-                                   "status": "doing", "holder": WORKER}, WORKER, refs=[transition["id"]])
+                                   "status": "doing", **UNBOUND_DELIVERY,
+                                   "holder": WORKER}, WORKER, refs=[transition["id"]])
         later = self.thread()
         self.assertEqual(requests.plan_open_request(request, later, result=None), (None, result))
         self.store.append(requests.RESULTS, actor=WORKER, **result)
@@ -158,14 +162,15 @@ class OpenRequestsTest(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.append(requests.RESULTS, actor="operator", **result)
         self.store.append("work", actor="operator", **{**transition, "refs": transition["refs"][:1]})
-        with self.assertRaisesRegex(requests.ConversionError, "archival/live writer"):
+        with self.assertRaisesRegex(requests.ConversionError, "live writer"):
             self.thread()
 
     def test_refusals_append_only_a_result(self):
         request = self.request(rev=1)
         blocked = self.thread()
         seed = self.rows[0]
-        exhausted = [seed] + [work_row("transition", rev, "doing", rev, holder=WORKER)
+        exhausted = [seed] + [work_row("transition", rev, "doing", rev,
+                                         holder=WORKER, body=f"Revision {rev}")
                               for rev in range(2, 256)]
         exhausted.extend([work_row("transition", 256, "blocked", 256, holder=WORKER),
                           work_row("wait", 256, "blocked", 257, body='{"kind":"outside_fact"}')])
@@ -361,12 +366,11 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual((thread["item"]["rev"], thread["item"]["status"]), (3, "blocked"))
         self.assertEqual(requests.plan_open_request(request, thread, result=result), (None, None))
 
-    def test_reserved_reason_strings_remain_verbatim(self):
+    def test_reserved_reason_remains_verbatim(self):
         request = self.request()
-        for reason in (work_view.CHAIN_SEAL_REASON, work_view.WAIT_RESOLUTION_REASON):
-            with self.subTest(reason=reason):
-                evidence = {**request, "body": {**request["body"], "reason": reason}}
-                transition, _ = requests.plan_open_request(evidence, self.thread(), result=None)
-                row = {**transition, "seq": 4, "author": WORKER}
-                view, = work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: evidence)
-                self.assertEqual((view["status"], view["reason"]), ("open", reason))
+        reason = work_view.WAIT_RESOLUTION_REASON
+        evidence = {**request, "body": {**request["body"], "reason": reason}}
+        transition, _ = requests.plan_open_request(evidence, self.thread(), result=None)
+        row = {**transition, "seq": 4, "author": WORKER}
+        view, = work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: evidence)
+        self.assertEqual((view["status"], view["reason"]), ("open", reason))

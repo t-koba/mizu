@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, ci_waits, proposal_waits, smoke_retention, vcs
+from mizu import acceptance, ci_waits, proposal_waits, vcs
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
@@ -40,21 +40,19 @@ import work_view
 import work_writer
 
 
-def check_done(body, lookup, receipt, *, transition=None, sealed=False):
+def check_done(body, lookup, receipt):
     """Reconstruct exact queue proof bytes from immutable facts, never live policy."""
     try:
-        bundle = work_view.checked_completion_bundle(body, sealed=sealed and transition is None)
-        source = transition if transition is not None else body
-        if "delivery_schema" not in source:
+        bundle = work_view.checked_completion_bundle(body)
+        if "delivery_schema" not in body:
             raise ValueError
-        delivery = work_view.delivery_value(source)
-        expected = dict(delivery_schema=1, completion_policy=bundle["completion_policy"])
-        if delivery is not None:
-            expected["delivery"] = delivery
-        if not sealed and bundle.get("completion_evidence") is not None:
+        delivery = work_view.delivery_value(body)
+        expected = dict(delivery_schema=1, delivery=delivery,
+                        completion_policy=bundle["completion_policy"])
+        if bundle.get("completion_evidence") is not None:
             expected["completion_evidence"] = bundle["completion_evidence"]
         expected["completion_rule"] = bundle["completion_rule"]
-        if "snapshot" in body or sealed:
+        if "snapshot" in body:
             sid, code = body.get("snapshot"), bundle.get("delivered_tree")
             proof = bundle.get("verification")
             if (not work_view.is_digest(sid) or not work_view.is_digest(code)
@@ -62,18 +60,12 @@ def check_done(body, lookup, receipt, *, transition=None, sealed=False):
                     or proof.get("code_digest") != code):
                 raise ValueError
             fact = work_writer._trusted_snapshot(lookup, sid, code, "completion")
-            embedded = work_writer.passing(fact) if sealed else None
-            if sealed and (not delivery or delivery["snapshot_id"] != sid or delivery["code_digest"] != code
-                           or not proof["passed"] or transition is not None and embedded is None):
-                raise ValueError
             if proof.get("source") == "retained_acceptance":
                 rid = proof.get("receipt_id")
                 if not work_view.is_digest(rid):
                     raise ValueError
                 _, expected["verification_scope"] = work_writer._trusted_acceptance(receipt, rid, code, sid)
                 verified = dict(source="retained_acceptance", passed=True, code_digest=code, receipt_id=rid)
-                if embedded is not None and work_writer.canonical(embedded) != work_writer.canonical(verified):
-                    raise ValueError
             else:
                 verified = fact.get("verification")
             expected.update(delivered_tree=code, verification=verified)
@@ -96,179 +88,24 @@ def check_fact_source(store, actor, wait):
     source.fields["body"].validate(wait["observation"])
 
 
-def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lookup, receipt):
-    """Allow a marked import and its exact adopted object target."""
+def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, receipt):
+    """Validate the live writer protocol while reading exact work threads."""
     action = request["action"]
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
-    sealed_tail = sealed_target = sealed_done = reopened = None
-    newer_open = False
-    claim_seal = {}
-    pending_native = {}
 
     def query(args):
-        nonlocal newer, reopened, sealed_done, sealed_tail, sealed_target, newer_open
+        nonlocal newer
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
         item = scope["value"]
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
-            newer = reopened = sealed_done = sealed_tail = None
-            newer_open = False
-            if item == selected:
-                sealed_target = None
+            newer = None
         for row in page["rows"]:
             body = row["message"]["body"]
             rev = body["rev"]
-            if row.get("author") == "host":
-                if sealed_tail:
-                    if sealed_done is not None:
-                        # Native completions split the proof and delivery over
-                        # two rows. Replay proves their linkage and scope.
-                        if sealed_done.get("reason") == work_records.CHAIN_SEAL_REASON:
-                            if (row["id"] != sealed_tail or body["kind"] != "completion"
-                                    or body["status"] != "done" or "snapshot" not in body):
-                                raise ValueError
-                            sealed_done = body
-                        elif sealed_done["kind"] == "completion":
-                            if body["kind"] != "transition" or body.get("snapshot") != sealed_done["snapshot"]:
-                                raise ValueError
-                            check_done(sealed_done, lookup, receipt, sealed=True, transition=body)
-                            sealed_done = body
-                        else:
-                            # A drop correction requires different verification.
-                            if body["status"] not in ("doing", "blocked"):
-                                raise ValueError
-                            sealed_done = None
-                    # Scope the exception to the selected split wait, never
-                    # to an arbitrary proof bundle or an older converted wait.
-                    wait = None
-                    if row["id"] == sealed_tail and body["kind"] == "wait" and not newer_open:
-                        wait = work_view.parsed_wait(body.get("body"), schema)
-                        if (item == selected and body["status"] == "blocked" and body.get("holder") == catalog.WORKER
-                                and (newer or (action == "resolve" and request["expected_event"] == sealed_tail))):
-                            sealed_target = object_wait_target(wait)
-                    # Replay binds the converted proof to the preceding split wait.
-                    # Only adoption needs the independent retained snapshot fact.
-                    # Object reopens additionally need the independent exact terminal.
-                    if reopened is not None:
-                        if (body["kind"] != "wait" or body["status"] != "blocked"
-                                or body.get("holder") != catalog.WORKER):
-                            raise ValueError
-                        baseline = work_view.parsed_wait(body["body"], schema)
-                        if (baseline.get("kind") not in work_writer.SEALED_HELD_OPEN_KINDS
-                                or work_writer._normalized_wait(baseline) != baseline):
-                            raise ValueError
-                        evidence = work_writer._checked_resolution_evidence(baseline, reopened["evidence"])
-                        if baseline.get("kind") == "code_change":
-                            work_writer._trusted_snapshot(lookup, evidence["snapshot_id"], evidence["code_digest"],
-                                                          "sealed reopen")
-                        else:
-                            # Indexed replay fetches this exact dependency next.
-                            # Require its direct host seal, including normal done checks.
-                            if item != selected or evidence["event"] == selected:
-                                raise ValueError
-                            sealed_target = evidence["event"]
-                            pending_native.update(evidence)
-                        reopened = None
-                    if row["id"] == sealed_tail and body["status"] == "open" and body.get("holder") is not None:
-                        if (actor != "worker" or body.get("holder") != catalog.WORKER or body["kind"] != "transition"
-                                or body.get("reason") != work_records.WAIT_RESOLUTION_REASON
-                                or "wait" in body or "proof_bundle" not in body):
-                            raise ValueError
-                        if newer:
-                            if (newer["status"] != "doing" or newer.get("holder") != catalog.WORKER
-                                    or newer.get("scope") != body.get("scope")):
-                                raise ValueError
-                            newer = None
-                        elif action not in ("read", "doing"):
-                            raise ValueError
-                        reopened = work_view.checked_proof_bundle(body)
-                    # Check the converted holder beneath any overlay.
-                    if newer and not newer_open:
-                        holder = catalog.WORKER if body["status"] in ("doing", "blocked") else None
-                        if (body.get("holder") != holder or "wait" in body
-                                or (newer["kind"] == "wait" and newer.get("scope") != body.get("scope"))):
-                            raise ValueError
-                        if body["kind"] == "wait":
-                            if wait is None:
-                                raise ValueError
-                            delivery = work_view.delivery_value(newer)
-                            if ((delivery and delivery["binding_rev"] == newer["rev"])
-                                    or work_writer.sealed_successor(body, wait, newer)
-                                    != (body["status"], body["body"])):
-                                raise ValueError
-                            newer = body  # Check the underlying transition on the next row.
-                        else:
-                            if newer["status"] in ("open", "dropped"):
-                                work_writer.sealed_successor(body, None, newer)
-                            elif newer["status"] == "done":
-                                if holder != catalog.WORKER or "snapshot" not in newer:
-                                    raise ValueError
-                                check_done(newer, lookup, receipt, sealed=True)
-                            newer = None
-                    if row["id"] != work_records.chain_message_id_v5(item, rev, body["kind"]):
-                        raise ValueError
-                else:
-                    status = body["status"]
-                    manifest = work_view.checked_seal(
-                        dict(id=row["id"], refs=row["message"]["refs"]), body)
-                    sealed_tail = manifest["last"]
-                    if pending_native:
-                        if pending_native != dict(event=item, rev=rev, state=status,
-                                                  digest=manifest.get("native_digest")):
-                            raise ValueError
-                        pending_native.clear()
-                    if (item == request.get("target_item") or config is None or smoke_retention._marker_name(
-                            smoke_retention.Metadata(config.data), store.root) not in config.smoke_ownership):
-                        raise ValueError
-                    dependency = item != selected
-                    if dependency and item != sealed_target:
-                        raise ValueError
-                    if status in work_view.TERMINAL:
-                        # A terminal seal proves only the direct target, never a suffix.
-                        if not dependency or newer:
-                            raise ValueError
-                        if status == "done":
-                            if sealed_tail != work_records.chain_message_id_v5(item, rev, "completion"):
-                                raise ValueError
-                            sealed_done = body
-                    elif status not in ("blocked", "open", "doing"):
-                        raise ValueError
-                    elif newer is None:
-                        if status == "blocked":
-                            allowed = ("read", "open_request", "resolve", "doing", "open", "dropped")
-                        elif status == "doing":
-                            allowed = ("read", "doing", "done", "bind", "open", "dropped")
-                        else:
-                            allowed = ("read", "doing", "done", "bind", "dropped")
-                        if dependency or action not in allowed:
-                            raise ValueError
-                    # A live completion was checked below as a ceiling retirement.
-                    elif newer["kind"] == "completion":
-                        if newer["rev"] != rev:
-                            raise ValueError
-                    elif newer["kind"] != "transition" or newer["rev"] != rev + 1:
-                        raise ValueError
-                    elif newer_open:
-                        if status != "blocked":
-                            raise ValueError
-                    elif newer["status"] == "open":
-                        if (not dependency and action == "open" and request["expected_rev"] == rev
-                                and newer.get("reason") != work_records.WAIT_RESOLUTION_REASON):
-                            claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
-                    elif newer["status"] == "doing" and newer.get("holder") == catalog.WORKER:
-                        if status == "blocked" and sealed_tail != work_records.chain_message_id_v5(item, rev, "wait"):
-                            raise ValueError
-                        retry = action == "doing" or (action == "bind" and status != "blocked")
-                        if not dependency and retry and request["expected_rev"] == rev:
-                            claim_seal.update(id=row["id"], refs=row["message"]["refs"], body=body)
-                    elif newer["status"] != "dropped" and (newer["status"] != "done" or status != "doing"):
-                        raise ValueError
-                continue
-            if sealed_tail:
-                raise ValueError
             overlay = body["kind"] == "wait"
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
@@ -344,10 +181,10 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                 if status == "dropped" and (not work_writer._checked_reason(body.get("reason"))
                                             or {"proof", "proof_bundle", "snapshot"}.intersection(body)):
                     raise ValueError
-            newer, newer_open = body, open_link
+            newer = body
         return page
 
-    return query, claim_seal, pending_native
+    return query
 
 
 def read_event(thread, request, schema, lookups):
@@ -363,7 +200,7 @@ def read_event(thread, request, schema, lookups):
             raise ValueError
         if index + 1 < len(events):
             # The full thread already proved every resolution, including cross-item claims.
-            current = work_view.replay_item(events[:index + 1], schema, set(), **lookups,
+            current = work_view.replay_item(events[:index + 1], schema, **lookups,
                                             verify_resolution=lambda *_: None)
     row, tail = events[index]
     facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder", "smoke_refs")
@@ -988,7 +825,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
         raise ValueError
     if retry:
         # Retry the proved transition, not today's (possibly different) observation.
-        payload = body["body" if body["kind"] == "wait" else "wait"]
+        payload = body["wait"]
         if (work_view.parsed_wait(payload, schema)["kind"] in VCS_WAITS
                 and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
@@ -996,15 +833,10 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     queue = event_queue(store, current, request)
     kind = current["wait"]["kind"]
     item = current["item"]
-    seal_event = thread.get("seal_event")
-    if seal_event is not None:
-        if kind not in work_writer.SEALED_BLOCKED_KINDS:
-            raise ValueError
-        require_sealed_activation(store, schema, thread, event, facts)
     if kind == "publication_ci":
         return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                              expected_rev=rev, actor="worker", evidence=None,
-                                             seal_event=seal_event, **facts)
+                                             **facts)
     if kind == "object_resolved":
         plan = build_object_wait_resolution(query, item, schema, **facts)
     elif kind == "code_change":
@@ -1023,34 +855,10 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     evidence = work_view.checked_proof_bundle(plan["body"])["evidence"]
     return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                          expected_rev=rev, actor="worker", evidence=evidence,
-                                         seal_event=seal_event, **facts)
+                                         **facts)
 
 
-def require_sealed_activation(store, schema, thread, tail_id, facts):
-    """Reuse the scoped catalog proof before the first sealed append.
-
-    The thread must still carry its direct seal with a host tail and no live
-    suffix; work_view.appendable_tail proves the tail while the scoped
-    catalog proves the matching active candidate.
-    """
-    try:
-        tail = work_view.appendable_tail(thread)
-    except work_records.ConversionError as exc:
-        raise ValueError(str(exc)) from None
-    if thread.get("seal_event") is None or tail["id"] != tail_id:
-        raise ValueError
-    if tail.get("author") != "host":
-        raise ValueError
-    scoped = catalog.project_catalog(
-        catalog_query(store), schema, item=thread["item"]["item"], include_tail_event=True, **facts)
-    active = scoped["active"]
-    if (scoped["incomplete"] or scoped["stale"] or len(active) != 1
-            or active[0]["view"] != thread["item"] or active[0]["tail_event"] != tail_id):
-        raise ValueError
-    return tail
-
-
-def open_result(store, operator, thread, schema, facts):
+def open_result(store, operator, thread):
     """Check the exact result slot before writing work, then its recoverable receipt."""
     worker = catalog.WORKER
     key = work_open_requests.result_id(operator["id"])
@@ -1072,8 +880,6 @@ def open_result(store, operator, thread, schema, facts):
     if receipt:
         store._grant(work_open_requests.RESULTS, worker, write=True)
         if work:
-            if thread is not None and thread.get("seal_event") is not None:
-                require_sealed_activation(store, schema, thread, work["refs"][0], facts)
             queue = event_queue(store, thread["item"], {})
             if queue.append(work_view.QUEUE, actor=worker, **work)["id"] != work["id"]:
                 raise ValueError
@@ -1092,11 +898,8 @@ def open_result(store, operator, thread, schema, facts):
 
 
 def check_predecessor(request, event):
-    # Pin split waits, sealed drops and retained claims even on retry.
     row, body = event
-    sealed_pin = row["author"] == "host" and (
-        request["action"] == "dropped" or (body["status"] == "open" and body.get("holder") is not None))
-    pinned = sealed_pin or body["kind"] == "wait" or "expected_event" in request
+    pinned = body["kind"] == "wait" or "expected_event" in request
     if pinned and request.get("expected_event") != row["id"]:
         raise ValueError
 
@@ -1213,16 +1016,14 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
 
     # Replay checks exact manifests, not the mutable publication window.
     lookup = SnapshotFacts(store, snapshots, config) if snapshots is not None else None
-    query, claim_seal, pending_native = live_reader(
-        store, schema, actor, config=config, request=request, selected=item,
+    query = live_reader(
+        store, schema, actor, request=request, selected=item,
         vcs_wait=vcs_wait, lookup=lookup, receipt=receipt)
     facts = dict(snapshot_lookup=lookup, message_lookup=catalog_lookup(store))
     thread = work_view.project_thread(query, item, schema, **facts)
-    if pending_native:
-        raise ValueError
 
     if action == "open_request":
-        return open_result(store, operator, thread, schema, facts)
+        return open_result(store, operator, thread)
 
     if thread and thread["item"]["status"] in work_view.TERMINAL:
         row, body = thread["events"][-1]
@@ -1272,14 +1073,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         current = thread["item"]
         if action == "read":
             return read_event(thread, request, schema, facts)
-        if claim_seal:
-            # Full replay proved the seal and its immediate worker claim.
-            # Replay just the converted prefix so QueueStore can compare the
-            # canonical transition, including inherited fields, on retry.
-            manifest = work_view.checked_seal(claim_seal, claim_seal["body"])
-            events = thread["events"][:manifest["count"]]
-            current = work_view.replay_item(events, schema, set(), work_view.reopen_map(manifest), **facts)
-            thread = dict(item=current, events=events, seal_event=claim_seal["id"])
         if type(request["expected_rev"]) is not int or current["rev"] != request["expected_rev"]:
             raise ValueError
         if action in ("pin_merge", "pin_ci", "ci_result"):
@@ -1308,12 +1101,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     expected_rev=current["rev"], reason=request.get("reason"))
         if action in ("doing", "open", "dropped") and work_open_requests.is_request_transition(row, body):
             tail["replayed_open"] = row
-        if thread.get("seal_event") is not None and action in ("doing", "done", "bind", "open", "dropped"):
-            if not claim_seal:
-                require_sealed_activation(store, schema, thread, row["id"], facts)
-                if action == "done" and "snapshot_id" not in request:
-                    raise ValueError
-            tail["seal_event"] = thread["seal_event"]
         overlay = body["kind"] == "wait"
         if action == "bind" and overlay:
             raise ValueError
@@ -1327,7 +1114,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             _publish_activation_intent(store, schema, item, lookup, write, thread["events"][0][0]["id"])
 
         # An overlay retry compares the committed event, even after expiry.
-        queue = store if claim_seal or (overlay and action == "wait") else event_queue(
+        queue = store if overlay and action == "wait" else event_queue(
             store, current, request, retirement=retirement, activate=activate if action == "reopen" else None)
         if "smoke_refs" in request:
             tail["smoke_refs"] = request["smoke_refs"]
@@ -1335,7 +1122,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             if config is None:
                 raise ValueError
             declared = config.completion_evidence
-            _, rule = work_writer.completion_rule(declared, actor, current, seal_event=tail.get("seal_event"))
+            _, rule = work_writer.completion_rule(declared, actor, current)
             snapshot = None
             if "snapshot_id" in request:
                 if not rule.require_snapshot or snapshots is None or not work_view.is_digest(request["snapshot_id"]):
@@ -1428,7 +1215,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             result = work_writer.append_reopen(queue, schema, **tail)
             update_catalog(store, schema, item, lookup, active=True)
         else:
-            if action == "doing" and not claim_seal:
+            if action == "doing":
                 require_capacity(store, schema, actor, config, lookup, current)
             result = work_writer.append_transition(queue, schema, **tail, status=action,
                                                    scope=request.get("scope"))

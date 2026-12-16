@@ -14,8 +14,7 @@ from pathlib import Path
 
 from work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
-    CHAIN_SEAL_REASON, SCHEMA_FILE, check_work_policy, declaration,
-    is_chain_event, timestamp,
+    SCHEMA_FILE, check_work_policy, declaration, timestamp,
 )
 from work_object_liveness import target_verdict
 from work_object_waits import object_wait_target
@@ -114,25 +113,9 @@ def retained_work(store, schema, pages, snapshot_lookup):
     rows = read_global_messages(history, pages)
     if len(rows) != head or any(row["seq"] != n for n, row in enumerate(rows, 1)):
         raise ConversionError("gap in retained work history")
-    views = project(rows, schema, snapshot_lookup=snapshot_lookup,
-                    message_lookup=message_reader(store),
-                    queue_query=lambda args: query_page(store, args, inspect_retained=True))
-    known = {view["item"] for view in views}
-    tails = {}
-    sealed = set()
-    for row in rows:
-        body = row["body"]
-        item = body["item"]
-        if item not in known:
-            raise ConversionError("unprojected retained work item " + item)
-        if row["author"] == "host":
-            if is_chain_event(item, body["rev"], body["kind"], row["id"]):
-                tails[item] = row["id"]
-            elif body.get("reason") == CHAIN_SEAL_REASON:
-                sealed.update(row["refs"])
-    if not sealed.issuperset(tails.values()):
-        raise ConversionError("unsealed retained work chain")
-    return views
+    return project(rows, schema, snapshot_lookup=snapshot_lookup,
+                   message_lookup=message_reader(store),
+                   queue_query=lambda args: query_page(store, args, inspect_retained=True))
 
 
 def retained_catalog(stack, root, config, schema, pages, history_pages, *, identity=None, records_held=False):
@@ -198,8 +181,7 @@ def retained_liveness(wait, targets, now, published_digest, outside):
         target = object_wait_target(wait)
         if target is not None:
             if target not in targets:
-                # Retained inventory cannot prove authoritative absence
-                # (e.g. an active native target never converted).
+                # Retained inventory cannot prove authoritative absence.
                 return "unknown", "target_absent_from_catalog"
             verdict = target_verdict(targets[target])
             return verdict["status"], verdict["reason"]

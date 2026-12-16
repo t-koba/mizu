@@ -21,6 +21,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     )
 
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 STAMP = "2026-01-01T00:00:00+00:00"
 ITEM = "wi_" + "1" * 32
 WAIT = "2" * 32
@@ -162,7 +163,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.store = QueueStore(self.root, self.queues)
         self.store.append("work", {"kind": "item", "item": ITEM, "rev": 1, "title": "Example",
                                    "status": "open"}, WORKER, id="0" * 32)
-        self.store.append("work", {"kind": "transition", "item": ITEM, "rev": 2, "title": "Example",
+        self.store.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "rev": 2, "title": "Example",
                                    "status": "blocked", "holder": WORKER}, WORKER,
                           id=PREDECESSOR, refs=["0" * 32])
         self.event = self.store.append("work", wait_body(rev=2), WORKER, id=WAIT, refs=[PREDECESSOR])
@@ -351,7 +352,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
     def test_replays_only_the_selected_current_wait_and_holder(self):
         self.store.append(QUEUE, actor="host", **build(event=self.event))
-        transition = self.store.append("work", {"kind": "transition", "item": ITEM, "rev": 3, "status": "doing",
+        transition = self.store.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "rev": 3, "status": "doing",
                                                 "title": "Example", "holder": WORKER}, WORKER, refs=[WAIT])
         current = self.store.append("work", {**wait_body("ci", rev=3), "status": "doing"}, WORKER,
                                     refs=[transition["id"]])
@@ -462,7 +463,7 @@ class DeclaredWaitResults(unittest.TestCase):
         proof = canonical({"wait_rev": self.event["body"]["rev"],
                            "wait_digest": digest(canonical(wait)), "evidence": evidence})
         resolution = self.store.append("work", {
-            "kind": "transition", "item": ITEM, "title": "Example", "status": "open",
+            "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
             "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
             "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
         }, WORKER, refs=[WAIT, source["id"]])
@@ -494,7 +495,7 @@ class DeclaredWaitResults(unittest.TestCase):
         proof = canonical({"wait_rev": self.event["body"]["rev"],
                            "wait_digest": digest(canonical(wait)), "evidence": evidence})
         resolution = self.store.append("work", {
-            "kind": "transition", "item": ITEM, "title": "Example", "status": "open",
+            "kind": "transition", **UNBOUND_DELIVERY, "item": ITEM, "title": "Example", "status": "open",
             "rev": 3, "holder": WORKER, "reason": self.view.WAIT_RESOLUTION_REASON,
             "proof": digest(proof), "proof_bundle": proof.decode("utf-8"),
         }, WORKER, refs=[WAIT, source["id"]])

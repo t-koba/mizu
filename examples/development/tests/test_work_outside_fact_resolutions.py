@@ -15,7 +15,6 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_outside_fact_liveness import observe_outside_fact
     from work_outside_fact_resolutions import build_outside_fact_resolution
-    from work_resolution_fixtures import append_archival_waiter
     from work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -24,6 +23,7 @@ QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8")
 SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 OPERATOR = "operator"
 WAITER = "wi_" + "f" * 32
 OTHER = "wi_" + "0" * 32
@@ -58,11 +58,13 @@ class _OutsideFactResolutionCase(unittest.TestCase):
         self.reads.clear()
 
     def append(self, queue, body, author, **kwargs):
+        if queue == "work" and body.get("kind") == "transition":
+            body = {**UNBOUND_DELIVERY, **body}
         return self.store.append(queue, body, author, **kwargs)
 
     def waiting(self, item, wait, *, status="blocked"):
         seed = self.append("work", {"item": item, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = self.append("work", {"item": item, "title": "Example", "kind": "transition", "rev": 2, "status": status, "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = self.append("work", {"item": item, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": status, "holder": WORKER}, WORKER, refs=[seed["id"]])
         self.append("work", {"item": item, "title": "Example", "kind": "wait", "rev": 2, "status": status, "body": json.dumps(wait)}, WORKER, refs=[transition["id"]])
 
     def notice(self, observation, *, author="host", with_digest=True, digest=None, **kwargs):
@@ -128,19 +130,6 @@ class PlanShapeTests(_OutsideFactResolutionCase):
                      for seq in (1, 2, 3)], before)
                 view = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
                 self.assertEqual(view["status"], "blocked")
-
-    def test_directly_sealed_non_worker_holder_refuses_before_candidate_queue_read(self):
-        append_archival_waiter(self.store, WAITER,
-                             outside_wait("notices", "Release installed"),
-                             holder="role:auditor")
-        self.notice("Release installed")
-        self.reads.clear()
-
-        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
-            self.build()
-        self.assertEqual([queue for queue, _ in self.reads], ["work"])
-        item = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
-        self.assertEqual((item["status"], item["holder"]), ("blocked", "role:auditor"))
 
     def test_due_notice_builds_canonical_open_transition_with_two_refs(self):
         self.waiting(WAITER, outside_wait("notices", "Release installed"))
@@ -223,7 +212,7 @@ class PlanShapeTests(_OutsideFactResolutionCase):
 
     def test_scope_is_preserved(self):
         seed = self.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open", "scope": "team-a"}, WORKER)
-        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER, "scope": "team-a", "reason": "Wait"}, WORKER, refs=[seed["id"]])
+        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked", "holder": WORKER, "scope": "team-a", "reason": "Wait"}, WORKER, refs=[seed["id"]])
         self.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "scope": "team-a", "body": json.dumps(outside_wait("notices", "Release installed"))}, WORKER, refs=[transition["id"]])
         candidate = self.notice("Release installed")
         planned = self.build()
@@ -246,7 +235,7 @@ class RefusalTests(_OutsideFactResolutionCase):
         # worker thread; any fail-closed refusal (holder check or writer policy)
         # is acceptable and must not query the outside index.
         seed = self.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, "host")
-        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked"}, "host", refs=[seed["id"]])
+        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked"}, "host", refs=[seed["id"]])
         self.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "Release installed"))}, "host", refs=[transition["id"]])
         with self.assertRaises(ConversionError):
             self.build()
@@ -305,14 +294,6 @@ class RefusalTests(_OutsideFactResolutionCase):
         # waiter has no live host/operator match.
         self.append("proposals", {"title": "Idea", "body": "Ship it", "outside_fact_digest": outside_digest("Ship it")}, "role:worker")
 
-    def test_unsealed_archival_waiter_refuses_before_outside_read(self):
-        append_archival_waiter(self.store, WAITER, outside_wait("notices", "Release installed"),
-                               holder=WORKER, sealed=False)
-        self.notice("Release installed")
-        with self.assertRaisesRegex(ConversionError, "no complete seal"):
-            self.build()
-        # Only the waiter thread was read; the digest index was never queried.
-        self.assertEqual([queue for queue, _ in self.reads], ["work"])
 
     def test_unavailable_outside_query_fails_closed(self):
         self.waiting(WAITER, outside_wait("notices", "Release installed"))
@@ -353,7 +334,7 @@ class RecurringOutsideFactResolutionTests(_OutsideFactResolutionCase):
             self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
         tail = thread["events"][-1][0]["id"]
         reblock = self.append(
-            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+            "work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                      "rev": 4, "status": "blocked", "holder": WORKER},
             WORKER, refs=[tail])
         self.append(
@@ -407,7 +388,7 @@ class RecurringOutsideFactResolutionTests(_OutsideFactResolutionCase):
             self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
         tail = thread["events"][-1][0]["id"]
         reblock = self.append(
-            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+            "work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                      "rev": 4, "status": "blocked", "holder": WORKER},
             WORKER, refs=[tail])
         self.append(
@@ -449,7 +430,7 @@ class CliTests(unittest.TestCase):
     def test_cli_success_reports_policy_and_plan_without_writing(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "Release installed"))}, WORKER, refs=[transition["id"]])
         candidate = store.append("notices", {"body": "Release installed", "outside_fact_digest": outside_digest("Release installed")}, "host")
         fake_queues = DECLARATIONS
@@ -481,7 +462,7 @@ class CliTests(unittest.TestCase):
     def test_cli_recurring_plan_uses_authorized_lookups(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "First fact"))}, WORKER, refs=[transition["id"]])
         first = store.append("notices", {"body": "First fact", "outside_fact_digest": outside_digest("First fact")}, "host")
         fake_project = type("FakeProject", (), {})()
@@ -504,7 +485,7 @@ class CliTests(unittest.TestCase):
         query = lambda request, *, actor=OPERATOR: query_queue(store, request["queue"], actor, query=request["query"], cursor=request.get("cursor"))
         message_lookup = lambda key: store.message(key, OPERATOR)
         thread = work_view.project_thread(query, WAITER, SCHEMA, message_lookup=message_lookup)
-        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
+        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 4, "status": "blocked", "body": json.dumps(outside_wait("notices", "Second fact"))}, WORKER, refs=[reblock["id"]])
         second = store.append("notices", {"body": "Second fact", "outside_fact_digest": outside_digest("Second fact")}, "host")
         # The CLI must replay the prior resolution via its authorized lookups.

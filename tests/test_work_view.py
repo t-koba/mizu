@@ -16,7 +16,6 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -45,6 +44,7 @@ ITEM_A = "wi_" + "a" * 32
 ITEM_B = "wi_" + "b" * 32
 ITEM_C = "wi_" + "c" * 32
 EVENT_EPOCH = dt.datetime(2035, 1, 1, tzinfo=dt.timezone.utc)
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 
 
 def event_time(seq):
@@ -74,13 +74,13 @@ from mizu_development.completion import (  # noqa: E402
 )
 HOLDER_ATTESTATION = "holder_attestation_v1"
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
-import work_records  # noqa: E402 (loaded with work_view)
 from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
                                build_result)  # noqa: E402 (loaded with work_view)
 
 
 def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
     body = {"kind": kind, "item": item, "rev": rev, "title": "Title", "status": "open",
+            **(UNBOUND_DELIVERY if kind == "transition" else {}),
             **fields}
     links = ([] if kind == "item" else [f"{seq - 1:032x}"] if seq > 1 else [])
     result = {"seq": seq, "id": f"{seq:032x}", "body": body,
@@ -88,30 +88,6 @@ def row(kind, item, rev, seq, *, refs=None, author=None, **fields):
     if author is not None:
         result["author"] = author
     return result
-
-
-def archive_seal(events):
-    last = events[-1]
-    body = last["body"]
-    manifest = VIEW.chain_manifest(events)
-    seal = row("transition", body["item"], body["rev"], last["seq"] + 1,
-               author="host", status=body["status"], refs=[last["id"]],
-               reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
-    seal["id"] = VIEW.chain_seal_id(body["item"], manifest["count"], manifest["digest"])
-    return seal
-
-
-def sealed_archive(events):
-    refs = []
-    for event in events:
-        body = event["body"]
-        if body.get("kind") == "item" and "created_at" not in body:
-            body["created_at"] = event_time(1)
-        event.update(author="host", refs=refs,
-                     id=work_records.chain_message_id_v5(body["item"], body["rev"], body["kind"]))
-        event.pop("at", None)
-        refs = [event["id"]]
-    return [*events, archive_seal(events)]
 
 
 def item_query(item, *, limit=64, select=("seq", "id", "author", "removed", "message")):
@@ -130,19 +106,6 @@ def query_pages(ctx, args):
     raise AssertionError("Target thread did not exhaust within the test's page budget")
 
 
-def query_pages_after_retention(ctx, args, *, restarts=None):
-    """Restart a coherent query if bounded retention retires its cursor key."""
-    for attempt in range(4):
-        try:
-            return query_pages(ctx, args)
-        except Denied as exc:
-            if str(exc) != "Queue query continuation is invalid or stale" or attempt == 3:
-                raise
-            if restarts is not None:
-                restarts.append(attempt + 1)
-    raise AssertionError("unreachable")
-
-
 def proof_fields(bundle):
     """Fabricate a proof digest together with its matching canonical bundle."""
     encoded = canonical(bundle).decode("utf-8")
@@ -150,7 +113,9 @@ def proof_fields(bundle):
             "proof_bundle": encoded}
 
 
-VERIFIED_PROOF = proof_fields({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT})
+VERIFIED_PROOF = proof_fields({"completion_rule": None,
+                               "completion_policy": VERIFIED_SNAPSHOT,
+                               "delivery_schema": 1, "delivery": None})
 
 
 def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
@@ -254,20 +219,22 @@ class WorkView(DevelopmentWorkFixture):
         return history_fingerprint(self.project)
 
     def audit_thread(self, item, description):
-        events = sealed_archive([row("item", item, 1, 1, body=description),
-                                 row("transition", item, 2, 2, status="doing", holder="role:worker", body=description)])
+        events = [row("item", item, 1, 1, body=description),
+                  row("transition", item, 2, 2, status="doing", holder="role:worker", body=description)]
         for event in events:
-            self.project.kernel_queues.append("work", event["body"], "host", id=event["id"], refs=event["refs"])
+            self.project.kernel_queues.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
 
     def queue_item(self, item, *, blocked=True, digest=None, seed=None):
         queue = self.project.kernel_queues
         base = dict(item=item, title="Example")
         seed = seed or queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
         if blocked:
-            doing = queue.append("work", dict(base, kind="transition", rev=2, status="doing", holder="role:worker"),
+            doing = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=2,
+                                                 status="doing", holder="role:worker"),
                                  "role:worker", refs=[seed["id"]])
             state = dict(base, rev=3, status="blocked")
-            blocked_event = queue.append("work", dict(state, kind="transition", holder="role:worker"),
+            blocked_event = queue.append("work", dict(state, **UNBOUND_DELIVERY,
+                                                        kind="transition", holder="role:worker"),
                                          "role:worker", refs=[doing["id"]])
             wait = {"kind": "code_change", "digest": digest or self.project.snapshots.get()["code_digest"]}
             queue.append("work", dict(state, kind="wait", body=json.dumps(wait)),
@@ -622,8 +589,12 @@ class WorkView(DevelopmentWorkFixture):
             return queue.append("work", body, "role:worker", refs=list(refs))
 
         def work(item, title, kind, rev, status, *, refs=(), **fields):
-            return append_work({"item": item, "title": title, "kind": kind,
-                                "rev": rev, "status": status, **fields}, refs)
+            body = {"item": item, "title": title, "kind": kind,
+                    "rev": rev, "status": status}
+            if kind == "transition":
+                body.update(UNBOUND_DELIVERY)
+            body.update(fields)
+            return append_work(body, refs)
 
         snapshot_lookup = lambda key: self.project.snapshots.binding(key)
         message_lookup = lambda key: queue.message(key, "operator")
@@ -1518,8 +1489,8 @@ outside_fact_digest = {type = "digest"}
         next_read = queue.read("work", "operator", limit=1, unit="fixture")
         self.assertEqual([event["id"] for event in next_read["messages"]], [tail["id"]])
 
-    def test_global_delivery_window_cli_skips_seal_and_reuses_thread(self):
-        item = self.make_item("delivery-window", "Converted", "Private description")
+    def test_global_delivery_window_cli_reuses_thread(self):
+        item = self.make_item("delivery-window", "Live", "Private description")
         self.store.transition(item, expected_rev=1, status="doing", actor="worker", reason="Claimed")
         self.audit_thread(item, "Private description")
 
@@ -1535,10 +1506,7 @@ outside_fact_digest = {type = "digest"}
                 self.assertEqual(replay.call_count, 1)
             self.assertEqual(window["events"], full["events"])
             self.assertEqual(window["targets"], full["targets"])
-            seal = audit("--audit-limit", "1")["global_delivery_window"]
-            self.assertEqual(seal["events"], [])
-            self.assertTrue(seal["has_more"])
-            page = audit("--audit-limit", "1", "--audit-cursor", seal["next_cursor"])
+            page = audit("--audit-limit", "1")
             self.assertEqual(page["global_delivery_window"]["events"], full["events"][-1:])
 
     def test_global_delivery_window_cli_refuses_invalid_options(self):
@@ -2183,10 +2151,10 @@ outside_fact_digest = {type = "digest"}
 
         messages = VIEW.read_global_messages(plain_query, 64)
         self.assertEqual(len(messages), total)
-        views, _state_events, selected_events, _selected_seals = VIEW._replay(
+        views, _state_events, selected_events = VIEW._replay(
             messages, SCHEMA, snapshot_lookup=lambda key: (_ for _ in ()).throw(
                 AssertionError("no snapshot expected")), message_lookup=lambda key: (_ for _ in ()).throw(
-                AssertionError("no message expected")), include_selected_events=True)
+                AssertionError("no message expected")))
         self.assertEqual(len(views), total)
         history = VIEW._checked_history_map(messages)
         replay = VIEW._checked_global_event_map(selected_events)
@@ -2255,14 +2223,11 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(report["current"], {"rev": 2, "status": "doing"})
         self.assertEqual(report["event_count"], len(report["events"]))
         self.assertGreater(report["event_count"], 0)
-        self.assertIsNotNone(report["seal_event"])
         self.assertTrue(all(set(event) == {"id", "seq", "refs", "kind", "rev", "status"}
                             for event in report["events"]))
         self.assertNotIn("Private event description", observed.stdout)
         for event in report["events"]:
             self.assertFalse(queue.delivered("work", event["seq"], "operator"))
-        seal = queue.message(report["seal_event"], "operator")
-        self.assertFalse(queue.delivered("work", seal["seq"], "operator"))
 
         missing = self.make_item("thread-audit-missing", "Not indexed", "Description")
         absent = self.view("--item", missing, "--thread-audit")
@@ -2274,7 +2239,6 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(absent_report["current"], None)
         self.assertEqual(absent_report["event_count"], 0)
         self.assertEqual(absent_report["events"], [])
-        self.assertIsNone(absent_report["seal_event"])
 
         without_item = self.view("--thread-audit")
         self.assertEqual(without_item.returncode, 1)
@@ -3127,46 +3091,6 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual({name: queue._stored_head(name) for name in queue_names}, heads)
         self.assertEqual(delivery_facts(), deliveries)
 
-    def test_worker_query_replays_a_sealed_chain_without_delivery(self):
-        ctx = self.context("worker")  # Uses shipped queues capability and work read ACL.
-        queue = self.project.kernel_queues
-        queue.append("work", row("item", ITEM_B, 1, 1)["body"], "operator")
-        checks = ["check-a", "check-b"]
-        wait = {"kind": "outside_fact", "source": "release", "queue": "notices",
-                "fact": "Release installed"}
-        events = [row("item", ITEM_A, 1, 2, created_at=event_time(1)),
-                  row("transition", ITEM_A, 2, 3, status="doing", checks=checks),
-                  row("wait", ITEM_A, 2, 4, status="doing", body=json.dumps(wait))]
-        previous = []
-        for event in events:
-            body = event["body"]
-            event["id"] = work_records.chain_message_id_v5(ITEM_A, body["rev"], body["kind"])
-            event["refs"] = previous
-            previous = [event["id"]]
-        manifest = VIEW.chain_manifest(events)
-        seal = row("transition", ITEM_A, 2, 5, status="doing", refs=previous,
-                   reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
-        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-        chain = [*events, seal]
-        for event in chain:
-            queue.append("work", event["body"], "host", id=event["id"], refs=event["refs"])
-
-        delivery = self.project.root / "queues" / "work" / "delivery"
-        before = set(delivery.rglob("*.json"))
-        self.assertTrue(before)  # Operator appends credit the author, not the worker.
-        pages = query_pages(ctx, item_query(ITEM_A, limit=1))
-
-        self.assertGreater(len(pages), 1)
-        self.assertEqual([entry for _, page in pages for entry in page["rows"]], [
-            {"seq": event["seq"], "id": event["id"], "author": "host",
-             "removed": False,
-             "message": {"body": event["body"], "refs": event["refs"]}}
-            for event in reversed(chain)
-        ])
-        self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA),
-                         [{**events[1]["body"], "wait": wait, "created_at": event_time(1)}])
-        self.assertEqual(set(delivery.rglob("*.json")), before)
-
     def test_worker_query_includes_pending_messages_and_fails_closed_until_due(self):
         ctx = self.context("worker")
         queue = self.project.kernel_queues
@@ -3190,7 +3114,7 @@ outside_fact_digest = {type = "digest"}
             delayed = queue.append(
                 "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
                          "title": "Pending thread", "status": "doing",
-                         "holder": "role:worker"},
+                         **UNBOUND_DELIVERY, "holder": "role:worker"},
                 "role:worker", refs=[seed["id"]], deliver_at=due_at, now=created)
             pages = query_pages(ctx, args)
             self.assertEqual(pages[0][1]["rows"], [{"seq": delayed["seq"], "id": delayed["id"],
@@ -3231,7 +3155,7 @@ outside_fact_digest = {type = "digest"}
         transition = queue.append(
             "work", {"kind": "transition", "item": ITEM_A, "rev": 2,
                     "title": "Active thread", "status": "blocked",
-                    "holder": "role:worker"},
+                    **UNBOUND_DELIVERY, "holder": "role:worker"},
             "role:worker", refs=[seed["id"]])
         wait = {"kind": "code_change"}
         queue.append(
@@ -3244,7 +3168,7 @@ outside_fact_digest = {type = "digest"}
                     "title": "Retired thread", "status": "open"}, "operator")
         retired_transition = queue.append(
             "work", {"kind": "transition", "item": ITEM_B, "rev": 2,
-                    "title": "Retired thread", "status": "dropped"},
+                    "title": "Retired thread", "status": "dropped", **UNBOUND_DELIVERY},
             "operator", refs=[retired_seed["id"]])
         retired_completion = queue.append(
             "work", {"kind": "completion", "item": ITEM_B, "rev": 2,
@@ -3273,7 +3197,7 @@ outside_fact_digest = {type = "digest"}
         seed = queue.append("work", seed_body, "role:worker", id=seed_id, now=created)
         tail_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
                      "title": "Active thread", "status": "doing",
-                     "holder": "role:worker"}
+                     **UNBOUND_DELIVERY, "holder": "role:worker"}
         tail_id = "2" * 32
         tail = queue.append("work", tail_body, "role:worker", id=tail_id,
                             refs=[seed_id], now=created)
@@ -3317,169 +3241,6 @@ outside_fact_digest = {type = "digest"}
         self.assertIsNone(queue._removed("work", seed["seq"]))
         self.assertIsNone(queue._removed("work", tail["seq"]))
 
-    def test_worker_query_keeps_removed_inventory_bridge_until_all_stale_rows_are_gone(self):
-        ctx = self.context("worker")
-        queue = self.project.kernel_queues
-        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=30)
-        created = "2020-01-01T00:00:00+00:00"
-        target_removed = "2020-02-15T00:00:00+00:00"
-        aged = "2020-03-01T00:00:00+00:00"
-        final = "2020-07-01T00:00:00+00:00"
-        body = row("item", ITEM_A, 1, 1)["body"]
-        stale = []
-        for rev, status in ((1, "open"), (2, "doing")):
-            snapshot = {**body, "rev": rev, "status": status}
-            identifier = work_records.inventory_id(snapshot, [])
-            stale.append(queue.append("work", snapshot, "host", id=identifier, refs=[], now=created))
-        current = {**body, "rev": 2, "status": "doing"}
-        other = {**body, "item": ITEM_B}
-        args = item_query(ITEM_A, limit=1)
-        queue.append("work", other, "host", id=work_records.inventory_id(other, []), now=created)
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
-            refs = [entry["id"] for entry in reversed(stale)]
-            bridge = queue.append("work", current, "host", id=work_records.inventory_id(current, refs),
-                                  refs=refs, now=created)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
-            # Superseded stale candidates stay ignored while their live bridge survives.
-            queue.remove(stale[0]["id"], "operator", now=created)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA), [current])
-            other_pages = query_pages(ctx, item_query(ITEM_B))
-            self.assertEqual(VIEW.project_query_pages(other_pages, ITEM_B, SCHEMA), [other])
-
-        # Expire one target before the bridge, but let the second target's
-        # newer removal keep its identity alive at the first aged query.
-        queue.remove(bridge["id"], "operator", now=created)
-        queue.remove(stale[1]["id"], "operator", now=target_removed)
-        with patch("mizu.kernel.queue_query.now", return_value=aged):
-            pages = query_pages_after_retention(ctx, args)
-            rows = {r["id"]: r for _, page in pages for r in page["rows"]}
-            self.assertIsNone(queue._id_pointer(stale[0]["id"]))
-            self.assertIsNotNone(queue._id_pointer(stale[1]["id"]))
-            self.assertIs(rows[stale[1]["id"]]["removed"], True)
-            self.assertIs(rows[bridge["id"]]["removed"], True)
-            self.assertFalse(any(not record["removed"] for record in rows.values()))
-            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
-                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
-            other_pages = query_pages(ctx, item_query(ITEM_B))
-            self.assertEqual(VIEW.project_query_pages(other_pages, ITEM_B, SCHEMA), [other])
-
-        with patch("mizu.kernel.queue_query.now", return_value=final):
-            for _ in range(4):
-                pages = query_pages_after_retention(ctx, args)
-                if not any(page["rows"] for _, page in pages):
-                    break
-        self.assertFalse(any(page["rows"] for _, page in pages))
-        self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
-        self.assertIsNone(queue._id_pointer(bridge["id"]))
-        self.assertIsNone(queue._id_pointer(stale[1]["id"]))
-
-    def test_inventory_bridge_holds_archival_chains_and_independent_projections(self):
-        ctx = self.context("worker")
-        queue = self.project.kernel_queues
-        queue.queues["work"] = replace(queue.queues["work"], operation_retain_days=1)
-        created = "2035-01-01T00:00:00+00:00"
-        removed = "2035-01-01T00:00:01+00:00"
-        aged = "2035-01-03T00:00:00+00:00"
-        chain_retirement = "2035-01-05T00:00:00+00:00"
-        final = "2035-01-08T00:00:00+00:00"
-
-        sealed_seed = {"kind": "item", "item": ITEM_A, "rev": 1,
-                       "title": "Sealed chain", "status": "open",
-                       "created_at": created}
-        sealed_seed_id = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        sealed_transition = {"kind": "transition", "item": ITEM_A, "rev": 2,
-                             "title": "Sealed chain", "status": "doing"}
-        sealed_transition_id = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
-        sealed_events = [
-            {"id": sealed_seed_id, "body": sealed_seed, "refs": []},
-            {"id": sealed_transition_id, "body": sealed_transition,
-             "refs": [sealed_seed_id]},
-        ]
-        manifest = VIEW.chain_manifest(sealed_events)
-        for event in sealed_events:
-            queue.append("work", event["body"], "host", id=event["id"],
-                         refs=event["refs"], now=created)
-        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
-                     "title": "Sealed chain", "status": "doing",
-                     "reason": VIEW.CHAIN_SEAL_REASON,
-                     "body": canonical(manifest).decode("utf-8").rstrip("\n")}
-        seal_id = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-        queue.append("work", seal_body, "host", id=seal_id,
-                     refs=[sealed_transition_id], now=created)
-
-        stale = []
-        for rev, status in ((1, "open"), (2, "doing")):
-            body = {"kind": "item", "item": ITEM_A, "rev": rev,
-                    "title": f"Independent projection {rev}", "status": status}
-            identifier = work_records.inventory_id(body, [])
-            stale.append(queue.append("work", body, "host", id=identifier,
-                                      refs=[], now=created))
-        other = {"kind": "item", "item": ITEM_B, "rev": 1,
-                 "title": "Unrelated", "status": "open"}
-        other_id = work_records.inventory_id(other, [])
-        queue.append("work", other, "host", id=other_id, refs=[], now=created)
-        current = {"kind": "item", "item": ITEM_A, "rev": 3,
-                   "title": "Current projection", "status": "open"}
-        refs = [entry["id"] for entry in reversed(stale)] + [
-            seal_id, sealed_transition_id, sealed_seed_id]
-        bridge = queue.append("work", current, "host", id=work_records.inventory_id(current, refs),
-                              refs=refs, now=created)
-        args = item_query(ITEM_A, limit=1)
-        other_args = item_query(ITEM_B, limit=1)
-        with patch("mizu.kernel.queue_query.now", return_value=created):
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA),
-                             [current])
-            queue.remove(stale[0]["id"], "operator", now=removed)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, args), ITEM_A, SCHEMA),
-                             [current])
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-        queue.remove(bridge["id"], "operator", now=removed)
-
-        with patch("mizu.kernel.queue_query.now", return_value=aged):
-            for _ in range(4):
-                pages = query_pages_after_retention(ctx, args)
-            self.assertTrue(any(
-                row["id"] == bridge["id"] and row["removed"] is True
-                for _, page in pages for row in page["rows"]))
-            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
-                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-
-        for identifier in (seal_id, sealed_transition_id, sealed_seed_id):
-            queue.remove(identifier, "operator", now=aged)
-        # Force a sweep that invalidates a page cursor regardless of scandir order.
-        original_batch = QueueStore._batch
-        stale_restarts = []
-        with patch.object(QueueStore, "_batch", new=staticmethod(
-                lambda directory, budget: sorted(original_batch(directory, budget), reverse=True))):
-            with patch("mizu.kernel.queue_query.now", return_value=chain_retirement):
-                for _ in range(4):
-                    pages = query_pages_after_retention(ctx, args, restarts=stale_restarts)
-            self.assertTrue(stale_restarts)
-            self.assertTrue(any(
-                row["id"] == bridge["id"] and row["removed"] is True
-                for _, page in pages for row in page["rows"]))
-            with self.assertRaisesRegex(VIEW.ConversionError, "removed, null"):
-                VIEW.project_query_pages(pages, ITEM_A, SCHEMA)
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-
-        queue.remove(stale[1]["id"], "operator", now=chain_retirement)
-        with patch("mizu.kernel.queue_query.now", return_value=final):
-            for _ in range(8):
-                pages = query_pages_after_retention(ctx, args)
-                if not any(page["rows"] for _, page in pages):
-                    break
-            self.assertFalse(any(page["rows"] for _, page in pages))
-            self.assertEqual(VIEW.project_query_pages(pages, ITEM_A, SCHEMA), [])
-            self.assertEqual(VIEW.project_query_pages(query_pages(ctx, other_args), ITEM_B, SCHEMA),
-                             [other])
-        retired_ids = {bridge["id"], *refs}
-        self.assertTrue(all(queue._id_pointer(identifier) is None for identifier in retired_ids))
-
     def test_fact_traversal_cannot_hide_disconnected_work_from_full_replay(self):
         queue = self.project.kernel_queues
         item = "wi_" + "d" * 32
@@ -3489,7 +3250,7 @@ outside_fact_digest = {type = "digest"}
         transition = queue.append(
             "work", {"kind": "transition", "item": item, "rev": 2,
                     "title": "Native thread", "status": "blocked",
-                    "holder": "role:worker"},
+                    **UNBOUND_DELIVERY, "holder": "role:worker"},
             "role:worker", refs=[seed["id"]])
         wait = queue.append(
             "work", {"kind": "wait", "item": item, "rev": 2,
@@ -3537,64 +3298,6 @@ outside_fact_digest = {type = "digest"}
         full_replay = self.view()
         self.assertNotEqual(full_replay.returncode, 0)
         self.assertIn("native work event refs do not follow", full_replay.stderr)
-
-    def test_chain_seal_digests_use_shared_validator(self):
-        malformed_manifest = {
-            "version": 1, "count": 1, "last": "a" * 32, "digest": "A" * 64,
-        }
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                   "malformed chain-seal manifest values"):
-            VIEW.checked_seal({}, {"body": canonical(malformed_manifest).decode("utf-8")})
-
-        malformed_reopen = {
-            "version": 2, "count": 1, "last": "b" * 32,
-            "digest": hashlib.sha256(b"manifest").hexdigest(),
-            "reopens": [["c" * 32, 3, 2, "reviewer", "A" * 64]],
-        }
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                   "malformed chain-seal reopen values"):
-            VIEW.checked_seal({}, {"body": canonical(malformed_reopen).decode("utf-8")})
-
-    def test_sealed_reopen_requires_and_preserves_challenge_manifest(self):
-        reason = "Challenge 日本語"
-        seed = row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1), title="Title", status="open")
-        done = row("transition", ITEM_A, 2, 2, author="host", title="Title",
-                   status="done", reason="Completed")
-        completion = row("completion", ITEM_A, 2, 3, author="host", title="Title",
-                         status="done", reason="Completed", **VERIFIED_PROOF)
-        reopen = row("transition", ITEM_A, 3, 4, author="host", title="Title",
-                      status="open", reason=reason)
-        events = [seed, done, completion, reopen]
-        previous = None
-        for event in events:
-            body = event["body"]
-            event["id"] = work_records.chain_message_id_v5(ITEM_A, body["rev"], body["kind"])
-            event["refs"] = [] if previous is None else [previous]
-            previous = event["id"]
-        marker = {"challenged_rev": 2, "challenger": "reviewer",
-                  "reason_digest": hashlib.sha256(canonical(reason)).hexdigest()}
-        entries = [[reopen["id"], 3, 2, "reviewer", marker["reason_digest"]]]
-        manifest = VIEW.chain_manifest(events, entries)
-        seal = row("transition", ITEM_A, 3, 5, author="host", title="Title",
-                   status="open", reason=VIEW.CHAIN_SEAL_REASON,
-                   body=canonical(manifest).decode("utf-8").rstrip("\n"),
-                   refs=[reopen["id"]])
-        seal["id"] = VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-
-        view = VIEW.project([*events, seal], SCHEMA)[0]
-        self.assertEqual(view["status"], "open")
-        self.assertEqual(view["reason"], reason)
-        self.assertEqual(view["reopen"], marker)
-
-        old_manifest = VIEW.chain_manifest(events)
-        old_seal = row("transition", ITEM_A, 3, 5, author="host", title="Title",
-                       status="open", reason=VIEW.CHAIN_SEAL_REASON,
-                       body=canonical(old_manifest).decode("utf-8").rstrip("\n"),
-                       refs=[reopen["id"]])
-        old_seal["id"] = VIEW.chain_seal_id(
-            ITEM_A, old_manifest["count"], old_manifest["digest"])
-        with self.assertRaisesRegex(VIEW.ConversionError, "completion reopen"):
-            VIEW.project([*events, old_seal], SCHEMA)
 
     def test_live_reopen_uses_authenticated_worker_and_refuses_other_authors(self):
         reason = "Review the result"
@@ -3961,118 +3664,24 @@ outside_fact_digest = {type = "digest"}
                 VIEW.ConversionError, "rev is outside its declared integer bound"):
             VIEW.project([seed, beyond_limit], SCHEMA)
 
-    def test_projection_prefers_sealed_chain_and_checks_direct_predecessor_refs(self):
-        stale = row("item", ITEM_A, 1, 1, body="old projection")
-        stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
-        seed = row("item", ITEM_A, 1, 2, body="full description", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 3, status="doing", body="full description")
-        transition["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
-        transition["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, transition])
-        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 2,
-                     "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                     "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")}
-        seal = {"seq": 4, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": seal_body, "refs": [transition["id"]], "queue": "work"}
-
-        state = VIEW.project([stale, seed, transition, seal], SCHEMA)
-        self.assertEqual(len(state), 1)
-        self.assertEqual(state[0]["rev"], 2)
-        self.assertEqual(state[0]["status"], "doing")
-        self.assertEqual(state[0]["body"], "full description")
-
-        transition["refs"] = [stale["id"]]
-        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow"):
-            VIEW.project([stale, seed, transition, seal], SCHEMA)
-
-    def test_linked_live_transition_and_wait_extend_a_sealed_chain(self):
-        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
-        converted["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, converted])
-        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [converted["id"]], "queue": "work"}
-        live_transition = row("transition", ITEM_A, 3, 4, status="blocked",
-                              body="description")
-        live_transition["refs"] = [converted["id"]]
-        wait = {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}
-        live_wait = row("wait", ITEM_A, 3, 5, status="blocked",
-                        body=json.dumps(wait, sort_keys=True, separators=(",", ":")))
-        live_wait["refs"] = [live_transition["id"]]
-
-        state = VIEW.project([seed, converted, seal, live_transition, live_wait], SCHEMA)
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "description"))
-        self.assertEqual(state[0]["wait"], wait)
-
     def test_live_forks_and_bad_predecessors_fail_closed(self):
-        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        converted = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        converted["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
-        converted["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, converted])
-        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [converted["id"]], "queue": "work"}
+        seed = row("item", ITEM_A, 1, 1, body="description")
+        prior = row("transition", ITEM_A, 2, 2, status="doing", body="description")
         first = row("transition", ITEM_A, 3, 4, status="doing", body="description")
-        first["refs"] = [converted["id"]]
+        first["refs"] = [prior["id"]]
         fork = row("transition", ITEM_A, 3, 5, status="doing", body="description")
-        fork["refs"] = [converted["id"]]
-        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend") as fork_error:
-            VIEW.project([seed, converted, seal, first, fork], SCHEMA)
+        fork["refs"] = [prior["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow") as fork_error:
+            VIEW.project([seed, prior, first, fork], SCHEMA)
         self.assertIn(fork["id"], str(fork_error.exception))
         self.assertIn(f"seq {fork['seq']}", str(fork_error.exception))
         self.assertNotIn("description", str(fork_error.exception))
 
-        first["refs"] = [seal["id"]]
-        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not extend") as link_error:
-            VIEW.project([seed, converted, seal, first], SCHEMA)
+        first["refs"] = [seed["id"]]
+        with self.assertRaisesRegex(VIEW.ConversionError, "refs do not follow") as link_error:
+            VIEW.project([seed, prior, first], SCHEMA)
         self.assertIn(first["id"], str(link_error.exception))
         self.assertIn(f"seq {first['seq']}", str(link_error.exception))
-
-        first["refs"] = [converted["id"]]
-        first["seq"] = 3
-        seal_before = {**seal, "seq": 4}
-        with self.assertRaisesRegex(VIEW.ConversionError, "precedes the sealed boundary"):
-            VIEW.project([seed, converted, first, seal_before], SCHEMA)
-
-    def test_incomplete_later_chain_keeps_the_last_sealed_view(self):
-        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        transition = row("transition", ITEM_A, 2, 2, status="doing", body="description")
-        transition["id"] = work_records.chain_message_id_v5(ITEM_A, 2, "transition")
-        transition["refs"] = [seed["id"]]
-        manifest = VIEW.chain_manifest([seed, transition])
-        seal = {"seq": 3, "id": VIEW.chain_seal_id(ITEM_A, manifest["count"],
-                                                       manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 2,
-                         "title": "Title", "status": "doing", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [transition["id"]], "queue": "work"}
-        partial = row("transition", ITEM_A, 3, 4, status="blocked", body="description")
-        partial["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
-        partial["refs"] = [transition["id"]]
-
-        state = VIEW.project([seed, transition, seal, partial], SCHEMA)
-        self.assertEqual((state[0]["rev"], state[0]["status"]), (2, "doing"))
-
-    def test_unsealed_prefix_without_older_view_fails_closed(self):
-        seed = row("item", ITEM_A, 1, 1, body="partial", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        with self.assertRaisesRegex(VIEW.ConversionError, "no complete seal"):
-            VIEW.project([seed], SCHEMA)
 
     def test_projection_is_deterministic_without_delivery_or_work_state_changes(self):
         item = self.make_item("view-again", "Again", "Again description")
@@ -4118,50 +3727,14 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "created_at.*timestamp"):
             VIEW.project([{**seed, "at": "2035-01-01T00:00:00"}], SCHEMA)
         claimed = {**timed, "body": {**seed["body"], "created_at": stamp}}
-        with self.assertRaisesRegex(VIEW.ConversionError, "created_at.*host-authored item"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "undeclared work fields: created_at"):
             VIEW.project([claimed], SCHEMA)
         for author in ("host", "role:worker"):
             with self.subTest(author=author), self.assertRaisesRegex(
-                    VIEW.ConversionError, "created_at.*host-authored item"):
+                    VIEW.ConversionError, "undeclared work fields: created_at"):
                 changed = {**transition, "author": author,
                            "body": {**transition["body"], "created_at": event_time(2)}}
                 VIEW.project([timed, changed], SCHEMA)
-
-    def test_retired_ids_raise_named_error_and_are_never_ranked(self):
-        current = row("item", ITEM_A, 2, 2, author="host", status="doing")
-        current["id"] = work_records.inventory_id(current["body"], [])
-        tags = [("work-item-chain-conversion-v1", "item"),
-                ("work-item-chain-conversion-v2", "item"),
-                ("work-item-chain-conversion-v3", "item"),
-                ("work-item-chain-conversion-v4", "item"),
-                ("work-item-conversion-v1", "open")]
-        for tag, field in tags:
-            raw = json.dumps([tag, ITEM_A, 1, field], separators=(",", ":")).encode()
-            for author in ("host", "role:worker"):
-                retired = row("item", ITEM_A, 1, 1, author=author)
-                retired["id"] = hashlib.sha256(raw).hexdigest()[:32]
-                with self.subTest(tag=tag, author=author), self.assertRaisesRegex(
-                        VIEW.ConversionError, f"retired {tag}"):
-                    VIEW.project([retired, current], SCHEMA)
-
-    def test_seal_binds_the_v5_creation_timestamp(self):
-        seed = row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1))
-        seed.update(id=work_records.chain_message_id_v5(ITEM_A, 1, "item"), at=event_time(3))
-        manifest = work_records.chain_manifest([seed])
-        seal = row("transition", ITEM_A, 1, 2, author="host", refs=[seed["id"]],
-                   reason=work_records.CHAIN_SEAL_REASON,
-                   body=canonical(manifest).decode().rstrip("\n"))
-        seal["id"] = work_records.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"])
-        events = [seed, seal]
-        self.assertEqual(VIEW.project(events, SCHEMA), [seed["body"]])
-        for bad, error in ((None, "created_at.*timestamp"),
-                           (event_time(2), "chain-seal digest")):
-            with self.subTest(value=bad), self.assertRaisesRegex(VIEW.ConversionError, error):
-                tampered = {**seed, "body": {**seed["body"], "created_at": bad}}
-                VIEW.project([tampered, seal], SCHEMA)
-        del seed["body"]["created_at"]
-        with self.assertRaisesRegex(VIEW.ConversionError, "created_at"):
-            VIEW.project([seed, archive_seal([seed])], SCHEMA)
 
     def test_live_holder_projection_matches_authenticated_source_actor(self):
         for status, holder in (("open", "role:worker"),
@@ -4203,12 +3776,6 @@ class ReplayRules(unittest.TestCase):
                                 status="done", holder="role:worker")
         with self.assertRaisesRegex(VIEW.ConversionError, "completion cannot claim a holder"):
             VIEW.project([done_seed, done, forged_completion], SCHEMA)
-
-        # Archive conversion is a projection, not a live action; keep its holder.
-        inventory = row("item", ITEM_B, 3, 1, author="host", status="doing",
-                        holder="role:reviewer")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["holder"], "role:reviewer")
 
     def test_live_wait_resolution_is_bound_and_preserves_its_holder(self):
         wait_value = {"kind": "outside_fact", "source": "release feed",
@@ -4256,11 +3823,8 @@ class ReplayRules(unittest.TestCase):
         ):
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, error):
                 VIEW.project(thread(bad), SCHEMA)
-        for label, events in (("live", thread(include_proof=False)),
-                              ("archived", sealed_archive(thread(include_proof=False)))):
-            with self.subTest(label=label), self.assertRaisesRegex(
-                    VIEW.ConversionError, "proof bundle is missing"):
-                VIEW.project(events, SCHEMA)
+        with self.assertRaisesRegex(VIEW.ConversionError, "proof bundle is missing"):
+            VIEW.project(thread(include_proof=False), SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "completion proof fields"):
             VIEW.project(thread(reason="Ordinary transition"), SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "not bound"):
@@ -4464,32 +4028,6 @@ class ReplayRules(unittest.TestCase):
             with self.subTest(kind=kind), self.assertRaisesRegex(VIEW.ConversionError, "unsupported live wait"):
                 VIEW.project(resolution_thread({"kind": kind}, {"claim": "observed"}), SCHEMA)
 
-    def test_archived_wait_resolution_remains_a_projection(self):
-        # The source's historical facts need not have survived archival conversion.
-        for wait, evidence in (
-            ({"kind": "code_change", "digest": "a" * 64},
-             {"snapshot_id": "b" * 64, "code_digest": "c" * 64}),
-            ({"kind": "outside_fact", "queue": "notices", "observation": "Release installed"},
-             {"queue": "notices", "message_id": "a" * 32}),
-        ):
-            with self.subTest(kind=wait["kind"]):
-                events = resolution_thread(wait, evidence)
-                state = VIEW.project(sealed_archive(events), SCHEMA)[0]
-                self.assertEqual(state["wait_resolution"]["evidence"], evidence)
-
-    def test_live_resolution_extending_a_sealed_archive_still_requires_facts(self):
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
-        message_id = "a" * 32
-        *archive, live = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
-        events = sealed_archive(archive)
-        live.update(seq=5, refs=[archive[-1]["id"], message_id])
-        events.append(live)
-        with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
-            VIEW.project(events, SCHEMA)
-        notice = {"queue": "notices", "id": message_id, "author": "host",
-                  "at": event_time(1), "body": {"body": wait["observation"]}}
-        self.assertEqual(VIEW.project(events, SCHEMA, message_lookup={message_id: notice}.get)[0]["status"], "open")
-
     def test_object_resolution_requires_an_earlier_fully_replayed_terminal_target(self):
         target = [row("item", ITEM_B, 1, 1, author="role:worker"),
                   row("transition", ITEM_B, 2, 2, author="role:worker", status="dropped")]
@@ -4499,23 +4037,9 @@ class ReplayRules(unittest.TestCase):
                  "digest": hashlib.sha256(canonical(projection)).hexdigest()}
         waiter = resolution_thread(wait, proof, seq=4)
         self.assertEqual(VIEW.project(target + waiter, SCHEMA)[0]["wait_resolution"]["evidence"], proof)
-        inventory = row("item", ITEM_B, 2, 1, author="host", status="dropped")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
         for targets in ([], target[:1]):
             with self.subTest(targets=targets), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
                 VIEW.project(targets + waiter, SCHEMA)
-        # An inventory projection carries a different canonical digest, so the
-        # native proof does not match it.
-        with self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
-            VIEW.project([inventory] + waiter, SCHEMA)
-        # The same archived inventory with its own exact digest does prove it:
-        # inventory snapshots are host-validated projections.
-        inventory_projection = VIEW.project([inventory], SCHEMA)[0]
-        inventory_proof = {"event": ITEM_B, "rev": 2, "state": "dropped",
-                           "digest": hashlib.sha256(canonical(inventory_projection)).hexdigest()}
-        inventory_waiter = resolution_thread(wait, inventory_proof, seq=2)
-        self.assertEqual(VIEW.project([inventory] + inventory_waiter, SCHEMA)[0]["wait_resolution"]["evidence"],
-                         inventory_proof)
         partial = [row("item", ITEM_B, 1, 1),
                    row("transition", ITEM_B, 2, 2, status="dropped")]
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
@@ -4523,25 +4047,6 @@ class ReplayRules(unittest.TestCase):
         for bad in ({"digest": "0" * 64}, {"state": "done"}, {"rev": 3}):
             with self.subTest(bad=bad), self.assertRaisesRegex(VIEW.ConversionError, "terminal work evidence"):
                 VIEW.project(target + resolution_thread(wait, {**proof, **bad}, seq=4), SCHEMA)
-
-    def test_object_resolution_uses_ranked_sealed_view_over_stale_inventory(self):
-        sealed = sealed_archive([row("item", ITEM_B, 1, 1),
-                                 row("transition", ITEM_B, 2, 2, status="done"),
-                                 row("completion", ITEM_B, 2, 3, status="done", **VERIFIED_PROOF)])
-        stale = row("item", ITEM_B, 1, 5, author="host", status="open")
-        stale["id"] = work_records.inventory_id(stale["body"], stale["refs"])
-        target = [*sealed, stale]
-        projection = VIEW.project(target, SCHEMA)[0]
-        self.assertEqual((projection["rev"], projection["status"]), (2, "done"))
-
-        wait = {"kind": "object_resolved",
-                "subject": {"type": "work_item", "id": ITEM_B}}
-        proof = {"event": ITEM_B, "rev": 2, "state": "done",
-                 "digest": VIEW.terminal_digest_of(projection)}
-        waiter = resolution_thread(wait, proof, seq=6)
-        views = VIEW.project(target + waiter, SCHEMA)
-        resolved = next(view for view in views if view["item"] == ITEM_A)
-        self.assertEqual(resolved["wait_resolution"]["evidence"], proof)
 
     def test_object_resolution_rejects_historical_terminal_reopened_before_resolution(self):
         seed = row("item", ITEM_B, 1, 1, author="role:worker")
@@ -4738,48 +4243,9 @@ class ReplayRules(unittest.TestCase):
             VIEW.project(events, SCHEMA)
 
     def test_live_worker_cannot_take_another_roles_held_open_item(self):
-        def history(holder):
-            events = [
-                row("item", ITEM_A, 1, 1, author="host", created_at=event_time(1), status="open"),
-                row("transition", ITEM_A, 2, 2, author="host", status="blocked",
-                    holder=holder),
-                row("wait", ITEM_A, 2, 3, author="host", status="blocked",
-                    holder=holder, body='{"kind":"code_change"}'),
-                row("transition", ITEM_A, 3, 4, author="host", status="open",
-                    holder=holder),
-            ]
-            previous = None
-            for event in events:
-                event["id"] = work_records.chain_message_id_v5(
-                    ITEM_A, event["body"]["rev"], event["body"]["kind"])
-                event["refs"] = [] if previous is None else [previous]
-                previous = event["id"]
-            manifest = VIEW.chain_manifest(events)
-            seal = {
-                "seq": 5,
-                "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
-                "author": "host",
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 3,
-                         "title": "Title", "status": "open",
-                         "reason": VIEW.CHAIN_SEAL_REASON,
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [previous], "queue": "work",
-            }
-            live = row("transition", ITEM_A, 4, 6, author="role:worker",
-                        status="doing", holder="role:worker")
-            live["refs"] = [previous]
-            return [*events, seal, live]
-
-        reviewer_history = history("role:reviewer")
-        archived = VIEW.project(reviewer_history[:-1], SCHEMA)
-        self.assertEqual((archived[0]["status"], archived[0]["holder"]),
-                         ("open", "role:reviewer"))
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "does not own held-open work"):
-            VIEW.project(reviewer_history, SCHEMA)
-        state = VIEW.project(history("role:worker"), SCHEMA)
-        self.assertEqual((state[0]["status"], state[0]["holder"]),
-                         ("doing", "role:worker"))
+        with self.assertRaisesRegex(VIEW.ConversionError, "does not own held-open work"):
+            VIEW.check_live_transition({"status": "open", "holder": "role:reviewer"},
+                                       {"author": "role:worker"}, {"status": "doing", "holder": "role:worker"}, None)
 
     def test_native_thread_requires_linked_predecessors(self):
         seed = row("item", ITEM_A, 1, 1, refs=["e" * 32])
@@ -4829,18 +4295,6 @@ class ReplayRules(unittest.TestCase):
         with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work wait"):
             VIEW.project([seed, blocked, wait, duplicate], SCHEMA)
 
-        # A blocked imported seed carries its wait as the next same-revision event.
-        seed_wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_body)
-        blocked_view = VIEW.project([blocked_seed, seed_wait], SCHEMA)[0]
-        self.assertEqual(blocked_view["wait"], {"kind": "code_change"})
-
-        # A partial inventory projection is not a lifecycle seed and has no wait event.
-        inventory = row("item", ITEM_A, 3, 1, status="blocked")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        inventory_view = VIEW.project([inventory], SCHEMA)[0]
-        self.assertEqual(inventory_view["status"], "blocked")
-        self.assertNotIn("wait", inventory_view)
-
         doing = row("transition", ITEM_A, 2, 2, status="doing")
         doing_view = VIEW.project([seed, doing], SCHEMA)[0]
         self.assertNotIn("wait", doing_view)
@@ -4859,104 +4313,26 @@ class ReplayRules(unittest.TestCase):
             VIEW.project([seed, transition, fork], SCHEMA)
         self.assertIn(fork["id"], str(error.exception))
 
-    def test_invalid_sealed_lifecycle_is_not_masked_by_inventory(self):
-        seed = row("item", ITEM_A, 1, 1, body="description", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-        gap = row("transition", ITEM_A, 3, 2, status="blocked", body="gap",
-                  refs=[seed["id"]])
-        gap["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
-        manifest = VIEW.chain_manifest([seed, gap])
-        seal = {"seq": 3,
-                "id": VIEW.chain_seal_id(ITEM_A, manifest["count"], manifest["digest"]),
-                "body": {"kind": "transition", "item": ITEM_A, "rev": 3,
-                         "title": "Title", "status": "blocked", "reason": "chain-seal-v1",
-                         "body": VIEW.canonical(manifest).decode("utf-8").rstrip("\n")},
-                "refs": [gap["id"]], "queue": "work"}
-        inventory = row("item", ITEM_A, 4, 4, status="doing", body="usable snapshot")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-
-        with self.assertRaisesRegex(VIEW.ConversionError, "revision gap"):
-            VIEW.project([seed, gap, seal, inventory], SCHEMA)
-
     def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
         for refs in (["g" * 32], ["a" * 32, "a" * 32]):
-            seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="host", created_at=event_time(1))
-            seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
+            seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="role:worker")
             with self.subTest(refs=refs), self.assertRaisesRegex(
                     VIEW.ConversionError, "smoke_refs"):
                 VIEW.project([seed], SCHEMA)
 
         misplaced = row("completion", ITEM_B, 1, 1, status="dropped",
-                        smoke_refs=["b" * 32], author="host")
-        misplaced["id"] = work_records.chain_message_id_v5(ITEM_B, 1, "completion")
+                        smoke_refs=["b" * 32], author="role:worker")
         with self.assertRaisesRegex(VIEW.ConversionError, "only valid on item or transition"):
             VIEW.project([misplaced], SCHEMA)
 
-        seed = row("item", ITEM_A, 1, 1, status="blocked", author="host", created_at=event_time(1))
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
+        seed = row("item", ITEM_A, 1, 1, author="role:worker")
         wait_payload = json.dumps(
             {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
              "smoke_refs": ["g" * 32]}, sort_keys=True, separators=(",", ":"))
-        wait = row("wait", ITEM_A, 1, 2, status="blocked", body=wait_payload,
-                   refs=[seed["id"]], author="host")
-        wait["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "wait")
-        manifest = work_records.chain_manifest([seed, wait])
-        last = wait["body"]
-        seal_body = {"kind": "transition", "item": ITEM_A, "rev": 1,
-                     "title": last["title"], "status": "blocked",
-                     "reason": work_records.CHAIN_SEAL_REASON,
-                     "body": canonical(manifest).decode("utf-8").rstrip("\n")}
-        seal = {"queue": "work", "seq": 3, "id": work_records.chain_seal_id(
-                    ITEM_A, manifest["count"], manifest["digest"]),
-                "author": "host", "body": seal_body, "refs": [manifest["last"]]}
+        wait = row("transition", ITEM_A, 2, 2, status="blocked", wait=wait_payload,
+                   holder="role:worker", author="role:worker")
         with self.assertRaisesRegex(VIEW.ConversionError, "wait smoke_refs"):
-            VIEW.project([seed, wait, seal], SCHEMA)
-
-    def test_replay_ranks_complete_heads_by_revision_then_source(self):
-        def inventory(seq, rev, status, body):
-            item = row("item", ITEM_A, rev, seq, status=status, body=body)
-            item["id"] = work_records.inventory_id(item["body"], item["refs"])
-            return item
-
-        sealed = sealed_archive([row("item", ITEM_A, 1, 1, body="sealed"),
-                                 row("transition", ITEM_A, 2, 2, status="doing", body="sealed")])
-        extension = row("transition", ITEM_A, 3, 5, status="blocked", body="partial",
-                        refs=[sealed[-2]["id"]])
-        extension["id"] = work_records.chain_message_id_v5(ITEM_A, 3, "transition")
-
-        def check(messages, expected):
-            head, = VIEW.project(messages, SCHEMA)
-            self.assertEqual((head["rev"], head["status"], head["kind"], head["body"]), expected)
-
-        newer = (3, "blocked", "item", "current")
-        messages = [*sealed, inventory(4, 3, "blocked", "current")]
-        check(messages, newer)
-        check([*messages, extension], newer)
-        check([*sealed, inventory(4, 2, "doing", "sealed")],
-              (2, "doing", "transition", "sealed"))
-        late_inventory = inventory(5, 2, "doing", "late")
-        check([*sealed, inventory(4, 2, "doing", "sealed"), late_inventory],
-              (2, "doing", "transition", "sealed"))
-
-    def test_inventory_v2_requires_exact_body_and_ordered_refs(self):
-        inventory = row("item", ITEM_A, 3, 1, status="blocked", author="host",
-                        refs=["a" * 32, "b" * 32])
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        self.assertEqual(VIEW.project([inventory], SCHEMA), [inventory["body"]])
-        for changed in ({"refs": inventory["refs"][::-1]}, {"refs": []},
-                        {"body": {**inventory["body"], "title": "other"}}, {"author": "role:worker"}):
-            with self.subTest(changed=changed), self.assertRaisesRegex(VIEW.ConversionError, "author"):
-                VIEW.project([{**inventory, **changed}], SCHEMA)
-
-    def test_noninitial_inventory_is_a_complete_current_view(self):
-        inventory = row("item", ITEM_A, 3, 1, status="blocked", body="current view")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-
-        state = VIEW.project([inventory], SCHEMA)
-
-        self.assertEqual(len(state), 1)
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "blocked", "current view"))
+            VIEW.project([seed, wait], SCHEMA)
 
     def test_live_worker_drop_is_one_event_completion(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
@@ -5025,22 +4401,6 @@ class ReplayRules(unittest.TestCase):
                               reason="Abandoned")
         self.assertEqual(VIEW.project([row("item", ITEM_B, 1, 1), dropped,
                                        dropped_receipt], SCHEMA)[0]["status"], "dropped")
-
-        inventory = row("item", ITEM_B, 4, 4, status="done")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        self.assertEqual(VIEW.project([inventory], SCHEMA)[0]["status"], "done")
-
-    def test_noninitial_inventory_survives_an_unsealed_seed(self):
-        inventory = row("item", ITEM_A, 3, 1, status="doing", body="current view")
-        inventory["id"] = work_records.inventory_id(inventory["body"], inventory["refs"])
-        seed = row("item", ITEM_A, 1, 2, body="partial conversion", created_at=event_time(1), author="host")
-        seed["id"] = work_records.chain_message_id_v5(ITEM_A, 1, "item")
-
-        state = VIEW.project([inventory, seed], SCHEMA)
-
-        self.assertEqual(len(state), 1)
-        self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["body"]),
-                         (3, "doing", "current view"))
 
     def test_replay_keeps_declared_fields_and_sorts_items(self):
         seed_b = row("item", ITEM_B, 1, 1, title="B", status="open", body="B body",
@@ -5185,7 +4545,8 @@ class ReplayRules(unittest.TestCase):
         evidence = {"statement": "a" * (MAX_EVIDENCE_BYTES - len(canonical(empty))),
                     "nested": nested}
         self.assertEqual(len(canonical(evidence)), MAX_EVIDENCE_BYTES)
-        bundle = {"completion_rule": None, "completion_policy": HOLDER_ATTESTATION, "completion_evidence": evidence}
+        bundle = {"completion_rule": None, "completion_policy": HOLDER_ATTESTATION,
+                  "completion_evidence": evidence, "delivery_schema": 1, "delivery": None}
         fields = proof_fields(bundle)
         self.assertLessEqual(len(fields["proof_bundle"].encode("utf-8")), MAX_EVENT_BYTES)
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
@@ -5205,50 +4566,20 @@ class ReplayRules(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(VIEW.ConversionError, "Only done"):
                 VIEW.project([seed, dropped, bad], SCHEMA)
 
-    def test_host_sealed_completion_checks_format_without_requiring_receipts(self):
-        events = [row("item", ITEM_A, 1, 1, author="host"),
-                  row("transition", ITEM_A, 2, 2, status="done", author="host"),
-                  row("completion", ITEM_A, 2, 3, status="done", author="host")]
-        # Replay does not need historical verification receipts or role policy.
-        for metadata in ({"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT},
-                         {"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT, "completion_evidence": None}):
-            with self.subTest(metadata=metadata):
-                fields = proof_fields({"verification": {"archived": True}, **metadata})
-                events[-1]["body"].update(fields)
-                state = VIEW.project(sealed_archive(events), SCHEMA)[0]
-                self.assertEqual((state["kind"], state["status"], state["proof_bundle"]),
-                                 ("completion", "done", fields["proof_bundle"]))
-        rule = dict(case="ordinary", sealed=False, require_holder=False, require_reason=True,
-                    require_snapshot=True, require_delivery=True, require_retained=False,
-                    required_keys=[], maximum_evidence_bytes=1)
-        # A past declaration need not be selectable under current configuration.
-        historical = dict(rule, require_retained=True, require_snapshot=False)
-        events[-1]["body"].update(proof_fields(dict(completion_policy=VERIFIED_SNAPSHOT,
-                                                    completion_rule=historical)))
-        VIEW.project(sealed_archive(events), SCHEMA)
-        for change in ({}, {"completion_rule": {}}, {"completion_rule": dict(rule, sealed=True)},
-                       {"completion_rule": dict(rule, case="dropped")}):
-            events[-1]["body"].update(proof_fields(dict(completion_policy=VERIFIED_SNAPSHOT, **change)))
-            with self.subTest(change=change), self.assertRaisesRegex(VIEW.ConversionError, "completion_rule"):
-                VIEW.project(sealed_archive(events), SCHEMA)
-        events[-1]["body"].update(proof_fields({"completion_policy": "Bad-Label!"}))
-        with self.assertRaisesRegex(VIEW.ConversionError, "Invalid completion_policy"):
-            VIEW.project(sealed_archive(events), SCHEMA)
-
-    def test_inline_terminal_proofs_match_split_archive_and_refuse_duplicate_completion(self):
+    def test_inline_terminal_proofs_refuse_duplicate_completion(self):
         for bundle in ({"completion_rule": None, "completion_policy": HOLDER_ATTESTATION,
-                        "completion_evidence": {"statement": "Reviewed", "note": "日本語"}},
-                       {"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT, "verification": {"archived": True}}):
+                        "completion_evidence": {"statement": "Reviewed", "note": "日本語"},
+                        "delivery_schema": 1, "delivery": None},
+                       {"completion_rule": None, "completion_policy": VERIFIED_SNAPSHOT,
+                        "verification": {"passed": True}, "delivery_schema": 1, "delivery": None}):
             with self.subTest(policy=bundle["completion_policy"]):
                 proof = proof_fields(bundle)
                 seed = row("item", ITEM_A, 1, 1)
-                transition = row("transition", ITEM_A, 2, 2, status="done")
                 receipt = row("completion", ITEM_A, 2, 3, status="done", **proof)
-                split = VIEW.project(sealed_archive([seed, transition, receipt]), SCHEMA)
                 inline = row("transition", ITEM_A, 2, 2, status="done", **proof)
-                self.assertEqual(VIEW.project(sealed_archive([seed, inline]), SCHEMA), split)
+                self.assertEqual(VIEW.project([seed, inline], SCHEMA)[0]["proof"], proof["proof"])
                 with self.assertRaisesRegex(VIEW.ConversionError, "duplicate work completion"):
-                    VIEW.project(sealed_archive([seed, inline, receipt]), SCHEMA)
+                    VIEW.project([seed, inline, receipt], SCHEMA)
 
     def test_replay_refuses_a_lone_surrogate_proof_bundle(self):
         seed = row("item", ITEM_A, 1, 1)
@@ -5360,7 +4691,9 @@ class ContinuationRules(unittest.TestCase):
         events = [seed, close, receipt, target]
         query = lambda _: self.page(edge)
         view = VIEW.project(events, SCHEMA, queue_query=query)[0]
-        self.assertEqual(view, receipt["body"])
+        expected = {**receipt["body"],
+                    **{name: close["body"][name] for name in ("delivery_schema", "delivery")}}
+        self.assertEqual(view, expected)
         with self.assertRaisesRegex(VIEW.ConversionError, "requires a lineage query"):
             VIEW.project(events, SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "no outgoing edge"):
@@ -5473,23 +4806,6 @@ class ContinuationRules(unittest.TestCase):
             VIEW.project([seed, close, receipt, target, malformed], SCHEMA,
                          queue_query=lambda _: self.page(self.edge(close, malformed)))
 
-    def test_endpoint_from_conversion_requires_its_seal(self):
-        events = self.source()
-        inventory = row("item", ITEM_B, 1, 4, author="host")
-        inventory["id"] = work_records.inventory_id(inventory["body"], [])
-        converted = row("item", ITEM_B, 1, 5, author="host", created_at=event_time(1))
-        converted["id"] = work_records.chain_message_id_v5(ITEM_B, 1, "item")
-        material = [{k: converted[k] for k in ("id", "body", "refs")}]
-        manifest = work_records.chain_manifest(material)
-        seal = row("transition", ITEM_B, 1, 6, author="host", refs=[converted["id"]],
-                   reason=VIEW.CHAIN_SEAL_REASON, body=canonical(manifest).decode().rstrip("\n"))
-        seal["id"] = work_records.chain_seal_id(ITEM_B, manifest["count"], manifest["digest"])
-        query = lambda _: self.page(self.edge(events[1], converted))
-        with self.assertRaisesRegex(VIEW.ConversionError, "target event has no validated"):
-            VIEW.project([*events, inventory, converted], SCHEMA, queue_query=query)
-        self.assertEqual(VIEW.project([*events, inventory, converted, seal], SCHEMA,
-                                      queue_query=query)[0]["status"], "continued")
-
     def test_continued_is_never_object_resolution_evidence(self):
         source = self.source()
         target = row("item", ITEM_B, 1, 4, author="role:worker")
@@ -5535,8 +4851,10 @@ class ContinuationRules(unittest.TestCase):
                     first = VIEW.project_by_id(query, item, SCHEMA, direction=direction, limit=1)
                     self.assertEqual(set(reads), {("work_lineage", item), ("work", item), ("work", neighbor)})
                     self.assertEqual(len(reads), 3)
-                    self.assertEqual(first["item"], {**(a[-1] if item == ITEM_A else c)["body"],
-                                                     "created_at": created[item]})
+                    expected_item = (dict(a[-1]["body"], **{
+                        name: a[1]["body"][name] for name in ("delivery_schema", "delivery")})
+                                     if item == ITEM_A else c["body"])
+                    self.assertEqual(first["item"], {**expected_item, "created_at": created[item]})
                     cursor = first["lineage"]["next"]
                     self.assertIsInstance(cursor, str)
                     second = VIEW.project_by_id(query, item, SCHEMA, direction=direction, limit=1, cursor=cursor)
@@ -5770,86 +5088,6 @@ class ContinuationRules(unittest.TestCase):
                                 for queue, scope in reads))
 
 
-class LifecycleCompanionRecovery(unittest.TestCase):
-    def test_lifecycle_companions_recover_after_partial_publication(self):
-        seed_id, blocked_id, wait_id, transition_id, completion_id = (
-            work_records.chain_message_id_v5(ITEM_A, 1, "item"),
-            work_records.chain_message_id_v5(ITEM_A, 2, "transition"),
-            work_records.chain_message_id_v5(ITEM_A, 2, "wait"),
-            work_records.chain_message_id_v5(ITEM_A, 3, "transition"),
-            work_records.chain_message_id_v5(ITEM_A, 3, "completion"))
-        seed = {"kind": "item", "item": ITEM_A, "rev": 1, "title": "Title",
-                "created_at": event_time(1), "status": "open", "body": "Description", "scope": "Accepted scope"}
-        blocked = {"kind": "transition", "item": ITEM_A, "rev": 2, "title": "Title",
-                   "status": "blocked", "holder": "role:worker", "body": "Description",
-                   "scope": "Accepted scope"}
-        wait = {"kind": "wait", "item": ITEM_A, "rev": 2, "title": "Title",
-                "status": "blocked", "body": json.dumps({"kind": "code_change"},
-                                                            separators=(",", ":"))}
-        transition = {"kind": "transition", "item": ITEM_A, "rev": 3, "title": "Title",
-                      "status": "dropped", "body": "Description",
-                      "scope": "Accepted scope", "reason": "Work abandoned"}
-        completion = {"kind": "completion", "item": ITEM_A, "rev": 3, "title": "Title",
-                      "status": "dropped", "body": "Description",
-                      "scope": "Accepted scope", "reason": "Work abandoned"}
-        with tempfile.TemporaryDirectory() as root:
-            store = QueueStore(Path(root), parse_queues(QUEUES))
-
-            # A converted archival chain uses deterministic chain ids and host authorship;
-            # unlike a live worker drop, its transition and completion are separate.
-            def append(identifier, body, refs):
-                return store.append("work", body, "host", id=identifier, refs=refs)
-
-            def query(args):
-                return query_queue(store, args["queue"], "role:worker",
-                                   query=args["query"], cursor=args.get("cursor"))
-
-            events = [append(seed_id, seed, []), append(blocked_id, blocked, [seed_id])]
-
-            def seal_prefix():
-                seal = archive_seal(events)
-                append(seal["id"], seal["body"], seal["refs"])
-                return seal["id"]
-
-            seal1 = seal_prefix()
-            with self.assertRaisesRegex(VIEW.ConversionError, "missing its same-revision wait"):
-                VIEW.project_by_id(query, ITEM_A, SCHEMA)
-
-            for _ in range(2):  # an uncertain wait write retries the exact immutable message
-                wait_row = append(wait_id, wait, [blocked_id])
-            with self.assertRaises(Denied):
-                append(wait_id, {**wait, "body": '{"kind":"outside_fact"}'}, [blocked_id])
-            events.append(wait_row)
-            seal2 = seal_prefix()
-            result = VIEW.project_by_id(query, ITEM_A, SCHEMA)
-            self.assertEqual(result["item"]["wait"], {"kind": "code_change"})
-
-            events.append(append(transition_id, transition, [wait_id]))
-            seal3 = seal_prefix()
-            with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
-                VIEW.project_by_id(query, ITEM_A, SCHEMA)
-            for _ in range(2):  # an uncertain receipt write retries the exact immutable message
-                receipt = append(completion_id, completion, [transition_id])
-            with self.assertRaises(Denied):
-                append(completion_id, {**completion, "reason": "Changed content"},
-                       [transition_id])
-            events.append(receipt)
-            seal4 = seal_prefix()
-            result = VIEW.project_by_id(query, ITEM_A, SCHEMA)
-            self.assertEqual(result["item"]["status"], "dropped")
-            self.assertEqual(result["item"]["rev"], 3)
-            self.assertEqual(result["lineage"]["edges"], [])
-            page = query_queue(store, "work", "role:worker", query={
-                "scope": {"field": "body.item", "value": ITEM_A},
-                "select": ["seq", "queue", "id", "author", "removed", "message"],
-                "limit": 10,
-            })
-            self.assertEqual(len(page["rows"]), 9)
-            self.assertEqual({row["id"] for row in page["rows"]},
-                             {seed_id, blocked_id, wait_id, transition_id, completion_id,
-                              seal1, seal2, seal3, seal4})
-
-
 class PageRules(unittest.TestCase):
     def test_cli_arguments_and_errors_are_bounded(self):
         for args in (["sample", "--pages", "0"],
@@ -6058,15 +5296,15 @@ class PageRules(unittest.TestCase):
         # so the two replay failures are independent of each other.
         store.append("work", {"kind": "transition", "item": ITEM_A, "rev": 2,
                               "title": "Broken A", "status": "doing",
-                              "holder": "role:worker"},
+                              **UNBOUND_DELIVERY, "holder": "role:worker"},
                      "role:worker", id="44" * 16, refs=["22" * 16])
         store.append("work", {"kind": "transition", "item": ITEM_B, "rev": 2,
                               "title": "Broken B", "status": "doing",
-                              "holder": "role:worker"},
+                              **UNBOUND_DELIVERY, "holder": "role:worker"},
                      "role:worker", id="55" * 16, refs=["33" * 16])
         store.append("work", {"kind": "transition", "item": ITEM_C, "rev": 2,
                               "title": "Valid C", "status": "doing",
-                              "holder": "role:worker"},
+                              **UNBOUND_DELIVERY, "holder": "role:worker"},
                      "role:worker", id="66" * 16, refs=["33" * 16])
         return store
 
@@ -6333,7 +5571,7 @@ class PageRules(unittest.TestCase):
                          "role:worker", id="2" * 32)
             store.append("work", {"kind": "transition", "item": ITEM_B, "rev": 2,
                                    "title": "Unselected", "status": "doing",
-                                   "holder": "role:worker"},
+                                   **UNBOUND_DELIVERY, "holder": "role:worker"},
                          "role:worker", id="3" * 32, refs=["2" * 32])
             work_head = store._stored_head("work")
             project = SimpleNamespace(
@@ -6349,7 +5587,7 @@ class PageRules(unittest.TestCase):
                 (3, "3" * 32,
                  {"kind": "transition", "item": ITEM_B, "rev": 2,
                   "title": "Unselected", "status": "doing",
-                  "holder": "role:worker"}, ["2" * 32]),
+                  **UNBOUND_DELIVERY, "holder": "role:worker"}, ["2" * 32]),
             ):
                 message = store.message(identifier, "operator")
                 expected_rows.append({

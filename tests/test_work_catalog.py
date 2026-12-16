@@ -22,7 +22,7 @@ with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
     import work_ready
     import work_wait_results
-    from work_records import DIGEST, canonical, inventory_id
+    from work_records import DIGEST, canonical
     from work_lineage import edge_id
 
 
@@ -132,12 +132,6 @@ class WorkCatalog(unittest.TestCase):
         malformed_seed = {**self.seed, "refs": ["b" * 32]}
         with self.assertRaisesRegex(catalog.ConversionError, "unreferenced revision-1 seed"):
             self.plan(malformed_seed, SCHEMA)
-        inventory_body = {"kind": "item", "item": ITEM_A, "rev": 1,
-                          "status": "open", "title": "Imported item"}
-        inventory = {"queue": "work", "id": inventory_id(inventory_body, []),
-                     "body": inventory_body, "refs": []}
-        with self.assertRaisesRegex(catalog.ConversionError, "conversion inventory"):
-            self.plan(inventory, SCHEMA)
         malformed_reopen = event("transition", ITEM_A, 2, 2, refs=[])
         with self.assertRaisesRegex(catalog.ConversionError, "referenced transition"):
             self.plan(malformed_reopen, SCHEMA, seed_event=self.seed["id"])

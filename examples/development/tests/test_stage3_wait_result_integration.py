@@ -9,7 +9,6 @@ from unittest.mock import Mock, PropertyMock, patch
 ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
                                 str(Path(__file__).resolve().parents[1]), *sys.path]):
-    from examples.development.tests.work_resolution_fixtures import archive_rows
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
     from examples.development.work_catalog import QUEUE as CATALOG_QUEUE, catalog_id
@@ -34,6 +33,7 @@ from mizu.shared_records import KindPolicy, SharedRecords
 from mizu.vcs_proposal_poll import poll_proposals
 
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 STAMP = "2026-01-01T00:00:00+00:00"
 LATER = "2026-01-01T00:01:00+00:00"
 
@@ -62,7 +62,7 @@ class DeclaredWorkQueues:
         wait = item["wait"] if wait is None else wait
         seed = self.queues.append("work", {**body, "kind": "item", "rev": 1, "status": "open"}, WORKER)
         blocked = {**body, "rev": item["rev"], "status": "blocked", "holder": WORKER}
-        transition = self.queues.append("work", {**blocked, "kind": "transition"}, WORKER, refs=[seed["id"]])
+        transition = self.queues.append("work", {**blocked, **UNBOUND_DELIVERY, "kind": "transition"}, WORKER, refs=[seed["id"]])
         event = self.queues.append("work", {**blocked, "kind": "wait", "body": canonical(wait).decode()},
                                    WORKER, refs=[transition["id"]])
         thread = self.thread(item["id"])
@@ -74,7 +74,7 @@ class DeclaredWorkQueues:
         proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(item["wait"])),
                            "evidence": self.result_evidence(message, detail)})
         return self.queues.append(
-            "work", {"kind": "transition", "item": item["id"], "title": item["title"],
+            "work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "title": item["title"],
                      "status": "open", "rev": item["rev"] + 1, "holder": WORKER,
                      "reason": WAIT_RESOLUTION_REASON, "proof": digest(proof), "proof_bundle": proof.decode()},
             WORKER, refs=[wait["id"], message["id"]])
@@ -183,7 +183,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         entry, = manifest
         item_id = stale["work_item"]
         previous = threads[item_id]["events"][-1][0]
-        self.queues.append("work", {"kind": "transition", "item": item_id, "rev": stale["rev"] + 1,
+        self.queues.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item_id, "rev": stale["rev"] + 1,
                                    "title": items[item_id]["title"], "status": "doing", "holder": WORKER},
                            WORKER, refs=[previous["id"]])
         threads[item_id] = self.thread(item_id)
@@ -237,7 +237,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                     if advanced is not None:  # receipt writing may read the same source again
                         return get(record_id, expected_digest=expected_digest)
                     self.queues.append(
-                        "work", {"kind": "transition", "item": item["id"], "rev": item["rev"] + 1,
+                        "work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "rev": item["rev"] + 1,
                                  "title": item["title"], "status": "doing", "holder": WORKER},
                         WORKER, refs=[event["id"]])
                     advanced = self.thread(item["id"])
@@ -469,7 +469,8 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
                     self.assertEqual(view["wait_resolution"]["evidence"], self.result_evidence(message, detail))
                     # Even identical wait criteria at a later event cannot see the old result.
                     blocked = {**state, "rev": state["rev"] + 1, "status": "blocked"}
-                    tail = self.queues.append("work", blocked, WORKER, refs=[resolution["id"]])
+                    tail = self.queues.append("work", {**blocked, **UNBOUND_DELIVERY}, WORKER,
+                                               refs=[resolution["id"]])
                     newer_wait = self.queues.append("work", {**blocked, "kind": "wait", "body": wait["body"]["body"]},
                                                     WORKER, refs=[tail["id"]])
                     self.assertEqual(replay()["events"][-1][0]["id"], newer_wait["id"])
@@ -524,7 +525,7 @@ class Stage3WaitResultIntegrationTests(DeclaredWorkQueues, CiWaitFixture):
         old_wait_event = first_thread["events"][-1][0]
 
         transition = self.queues.append(
-            "work", {"kind": "transition", "item": item["id"], "rev": item["rev"] + 1,
+            "work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "rev": item["rev"] + 1,
                     "title": item["title"], "status": "doing", "holder": WORKER},
             WORKER, refs=[old_wait_event["id"]])
         self.queues.append(
@@ -796,7 +797,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         row = self.queues.append(QUEUE, actor="host", **result, deliver_at=deliver_at, now=STAMP)
         proof = canonical({"wait_rev": item["rev"], "wait_digest": digest(canonical(wait)),
                            "evidence": self.result_evidence(row, detail)})
-        transition = {"kind": "transition", "item": item["id"], "title": item["title"],
+        transition = {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "title": item["title"],
                       "status": "open", "rev": item["rev"] + 1, "holder": WORKER,
                       "reason": WAIT_RESOLUTION_REASON, "proof": digest(proof),
                       "proof_bundle": proof.decode()}
@@ -835,7 +836,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         late_proof = canonical({"wait_rev": late_item["rev"],
                                 "wait_digest": digest(canonical(late_wait)),
                                 "evidence": self.result_evidence(late_row, late_detail)})
-        late_transition = {"kind": "transition", "item": late_item["id"],
+        late_transition = {"kind": "transition", **UNBOUND_DELIVERY, "item": late_item["id"],
                            "title": late_item["title"], "status": "open",
                            "rev": late_item["rev"] + 1, "holder": WORKER,
                            "reason": WAIT_RESOLUTION_REASON, "proof": digest(late_proof),
@@ -971,7 +972,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         stale, thread = self.declare(wait, catalog=True, key="stale")
         tail = thread["events"][-1][0]["id"]
         closed = {"item": stale["id"], "title": stale["title"], "rev": 3, "status": "dropped", "reason": "Obsolete"}
-        self.queues.append("work", {**closed, "kind": "transition"}, WORKER, refs=[tail])
+        self.queues.append("work", {**closed, **UNBOUND_DELIVERY, "kind": "transition"}, WORKER, refs=[tail])
         read = []
 
         def observe(item_id, current_wait):
@@ -997,7 +998,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
             with self.assertRaisesRegex(ConversionError, "incomplete catalog evidence.*missing_work"):
                 self.schedule(observe)
             tail = thread["events"][-1][0]["id"]
-            self.queues.append("work", {"kind": "transition", "item": item["id"], "title": item["title"],
+            self.queues.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "title": item["title"],
                                        "rev": 3, "status": "blocked", "holder": WORKER,
                                        "smoke_refs": ["f" * 32]}, WORKER, refs=[tail])
             self.wake.unlink(missing_ok=True)
@@ -1017,7 +1018,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         def advance(item_id, current_wait):
             self.assertEqual((item_id, current_wait), (item["id"], wait))
             body = {"item": item_id, "title": item["title"], "rev": 3, "status": "blocked", "holder": WORKER}
-            transition = self.queues.append("work", {**body, "kind": "transition"}, WORKER, refs=[event["id"]])
+            transition = self.queues.append("work", {**body, **UNBOUND_DELIVERY, "kind": "transition"}, WORKER, refs=[event["id"]])
             self.queues.append("work", {**body, "kind": "wait", "body": canonical(replacement_wait).decode()}, WORKER,
                                refs=[transition["id"]])
             self.wake.unlink(missing_ok=True)
@@ -1104,7 +1105,7 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         def advance(envelope, *, writer):
             computed = put(envelope, writer=writer)
             source.extend([envelope["id"], computed])
-            self.queues.append("work", {"kind": "transition", "item": item["id"], "title": item["title"],
+            self.queues.append("work", {"kind": "transition", **UNBOUND_DELIVERY, "item": item["id"], "title": item["title"],
                                        "rev": 3, "status": "doing", "holder": WORKER}, WORKER, refs=[event["id"]])
             self.wake.unlink(missing_ok=True)
             return computed
@@ -1116,229 +1117,3 @@ class QueueOnlyReceiptWaitTests(DeclaredWorkQueues, Fixture):
         self.assertFalse(self.wake.exists())
         for queue in (QUEUE, ACK_QUEUE):
             self.assertEqual(self.queues.read(queue, "host", cursor=0)["head"], 0)
-
-
-class ConvertedQueueReceiptWaitTests(DeclaredWorkQueues, Fixture):
-    """Verify exact sealed-wait handoffs without changing runtime authority."""
-
-    def declared_vcs_overrides(self):
-        return {"ci_branch": "published", "poll_enabled": True, "poll_proposals_enabled": True,
-                "command": ["configured-adapter"], "observation_queue": "proposals"}
-
-    def setUp(self):
-        super().setUp()
-        self.store = self.project.work_items
-        snapshot = self.project.snapshots.get()
-        publication = Publication(
-            self.project.root, "a" * 40, snapshot["code_digest"], "published", "push",
-            projection=public_source_identity(snapshot["files"]))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        self.receipt = publication.complete(
-            intent, SHA, snapshot_id=snapshot["id"], snapshots=self.project.snapshots)
-        self.shared = SharedRecords(self.root / "source-fixtures", {
-            "ci.wait": KindPolicy(frozenset({"host.ci"}), ci_waits._validate_record),
-            "proposal.wait": KindPolicy(frozenset({"host.vcs"}), proposal_waits._validate, maximum=8192),
-        })
-        self.message_lookup = partial(self.queues.message, actor="host")
-        self.proposal_state = {}
-
-    def _wait_input(self, kind):
-        publication_id = self.receipt["publication_id"]
-        if kind == "ci":
-            return {"kind": kind, "publication_id": publication_id, "checks": ["lint", "unit"]}
-        if kind == "publication_ci":
-            return {"kind": kind, "snapshot_id": self.receipt["snapshot_id"],
-                    "checks": ["lint", "unit"]}
-
-        row = {"id": "forge:owner/repo#1", "state": "open", "draft": False,
-               "head": {"repo": "owner/repo", "ref": "refs/heads/published", "sha": SHA},
-               "base": {"repo": "owner/repo", "ref": "refs/heads/main", "sha": "d" * 40}}
-        polled = poll_proposals(
-            self.config, self.project, self.proposal_state, now=1000, interval=15,
-            reader=Mock(return_value={"proposals": [row], "complete": True}))
-        self.assertTrue(polled["ok"], polled)
-        return {"kind": kind, "publication_id": publication_id, "proposal_id": row["id"]}
-
-    def _facts(self, kind, wait):
-        if kind == "proposal_merged":
-            proposal = {"id": wait["proposal_id"], "state": "merged", "draft": False,
-                        "head": wait["head"], "base": wait["base"]}
-            return {"complete": True, "proposals": [proposal]}
-        checks = [{"check": name, "sha": SHA, "state": "failure", "run": f"run-{name}"}
-                  for name in wait["checks"]]
-        return {"complete": True, "branch": "published", "sha": SHA,
-                "checks": [{"check": "unrequested", "sha": SHA, "state": "success",
-                            "run": "run-unrequested"}, *reversed(checks)]}
-
-    def _sealed_thread_and_candidate(self, item):
-        state = dict(item=item["id"], title=item["title"])
-        messages = archive_rows([
-            dict(state, kind="item", rev=1, status="open", created_at=item["created_at"]),
-            dict(state, kind="transition", rev=2, status="blocked", holder=WORKER),
-            dict(state, kind="wait", rev=2, status="blocked", body=canonical(item["wait"]).decode()),
-        ])
-        for message in messages:
-            self.queues.append("work", message["body"], "host",
-                               refs=message.get("refs", []), id=message["id"])
-        thread = project_thread(self.query, item["id"], self.schema,
-                                message_lookup=self.message_lookup)
-        self.assertEqual(thread["item"]["wait"], item["wait"])
-        self.assertEqual(thread["seal_event"], messages[-1]["id"])
-        seed = messages[0]["id"]
-        self.queues.append(CATALOG_QUEUE, {"kind": "active", "item": item["id"], "seed_event": seed},
-                           WORKER, refs=[], id=catalog_id(item["id"], seed))
-        return thread
-
-    def test_sealed_converted_waits_use_exact_archive_referrer(self):
-        for kind in ("ci", "publication_ci", "proposal_merged"):
-            with self.subTest(kind=kind):
-                wait_input = self._wait_input(kind)
-                seed = self.store.create(
-                    actor="worker", idempotency_key=f"converted-{kind}",
-                    title="Converted receipt wait", description="Queue-only integration fixture")
-                item_id = seed["record"]["work_item"]["id"]
-                self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker",
-                                      wait=wait_input)
-                item = self.store.get(item_id)
-                thread = self._sealed_thread_and_candidate(item)
-                event = thread["events"][-1][0]
-                facts = self._facts(kind, item["wait"])
-                seen = []
-
-                def observe(candidate_id, current_wait):
-                    if candidate_id != item_id:
-                        return None
-                    seen.append((candidate_id, current_wait))
-                    return self.receipt["publication_id"], facts
-
-                with patch.object(Project, "work_items", create=True, new_callable=PropertyMock,
-                                  side_effect=AssertionError("queue scheduler read protected work store")):
-                    rows = schedule_receipt_waits(
-                        self.query, self.schema, self.queues, read_observation=observe,
-                        receipt_lookup=partial(Publication.read_receipt, self.project.root),
-                        source_store=self.shared, observed_at=STAMP, snapshot_lookup=None)
-
-                self.assertEqual(seen, [(item_id, item["wait"])])
-                self.assertEqual(len(rows), 1)
-                row, = rows
-                self.assertEqual(row["refs"], [event["id"]])
-                self.assertEqual(row["body"]["wait_event"], event["id"])
-                detail = validate_result(row, event, holder=WORKER)
-                self.assertEqual(row["body"]["kind"], "ci" if kind == "publication_ci" else kind)
-                source_kind = "ci" if kind == "publication_ci" else kind
-                record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], source_kind]))[:32]
-                envelope, record_digest = self.shared.get(record_id)
-                self.assertEqual(detail["record_id"], record_id)
-                self.assertEqual(detail["record_digest"], record_digest)
-                self.assertEqual(envelope["subject"],
-                                 {"work_item": item_id, "rev": item["rev"], "holder": "worker"})
-                self.assertTrue(self.shared.received("worker", record_id, record_digest))
-                self.assertFalse(self.queues.delivered(QUEUE, row["seq"], WORKER))
-                self.assertEqual(self.queues.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
-                self.assertEqual(self.store.get(item_id), item)  # result admission is not work resolution
-                self.assertEqual(project_thread(self.query, item_id, self.schema,
-                                                message_lookup=self.message_lookup)["item"]["status"],
-                                 "blocked")
-
-    def test_sealed_wait_retry_recovers_result_before_source_receipt(self):
-        wait_input = self._wait_input("ci")
-        seed = self.store.create(
-            actor="worker", idempotency_key="converted-ci-ack-retry",
-            title="Converted receipt wait retry", description="Queue-only retry fixture")
-        item_id = seed["record"]["work_item"]["id"]
-        self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker", wait=wait_input)
-        item = self.store.get(item_id)
-        thread = self._sealed_thread_and_candidate(item)
-        event = thread["events"][-1][0]
-        facts = self._facts("ci", item["wait"])
-
-        def observe(candidate_id, current_wait):
-            return (self.receipt["publication_id"], facts) if candidate_id == item_id else None
-
-        acknowledge = self.shared.acknowledge
-        attempts = []
-
-        def fail_first_ack(*args, **kwargs):
-            attempts.append(None)
-            if len(attempts) == 1:
-                raise OSError("simulated source receipt interruption")
-            return acknowledge(*args, **kwargs)
-
-        with patch.object(self.shared, "acknowledge", side_effect=fail_first_ack):
-            with patch.object(Project, "work_items", create=True, new_callable=PropertyMock,
-                              side_effect=AssertionError("queue scheduler read protected work store")):
-                with self.assertRaisesRegex(OSError, "source receipt interruption"):
-                    schedule_receipt_waits(
-                        self.query, self.schema, self.queues, read_observation=observe,
-                        receipt_lookup=partial(Publication.read_receipt, self.project.root),
-                        source_store=self.shared, observed_at=STAMP, snapshot_lookup=None)
-                record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], "ci"]))[:32]
-                _envelope, record_digest = self.shared.get(record_id)
-                self.assertFalse(self.shared.received("worker", record_id, record_digest))
-                rows = schedule_receipt_waits(
-                    self.query, self.schema, self.queues, read_observation=observe,
-                    receipt_lookup=partial(Publication.read_receipt, self.project.root),
-                    source_store=self.shared, observed_at=STAMP, snapshot_lookup=None)
-
-        self.assertEqual(len(rows), 1)
-        row, = rows
-        self.assertEqual(row["refs"], [event["id"]])
-        self.assertTrue(self.shared.received("worker", record_id, record_digest))
-        self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["head"], 1)
-        self.assertEqual(self.queues.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
-        self.assertFalse(self.queues.delivered(QUEUE, row["seq"], WORKER))
-        self.assertEqual(self.store.get(item_id), item)
-
-    def test_concurrent_successor_blocks_a_stale_sealed_result(self):
-        wait_input = self._wait_input("ci")
-        seed = self.store.create(
-            actor="worker", idempotency_key="converted-ci-race",
-            title="Concurrent converted receipt wait", description="Queue-only race fixture")
-        item_id = seed["record"]["work_item"]["id"]
-        self.store.transition(item_id, expected_rev=1, status="blocked", actor="worker", wait=wait_input)
-        item = self.store.get(item_id)
-        thread = self._sealed_thread_and_candidate(item)
-        event = thread["events"][-1][0]
-        facts = self._facts("ci", item["wait"])
-        observed = []
-
-        def observe(candidate_id, current_wait):
-            observed.append((candidate_id, current_wait))
-            return self.receipt["publication_id"], facts
-
-        original_append = self.queues.append
-        advanced = []
-
-        def race_append(queue, body, actor, **kwargs):
-            if queue == QUEUE and not advanced:
-                self.assertEqual(kwargs["_expected_referrers"],
-                                 ("work", event["id"], (thread["seal_event"],)))
-                successor = original_append(
-                    "work", {"kind": "transition", "item": item_id, "title": item["title"],
-                             "status": "doing", "rev": item["rev"] + 1, "holder": WORKER},
-                    WORKER, refs=[event["id"]])
-                advanced.append(successor)
-            return original_append(queue, body, actor, **kwargs)
-
-        with patch.object(self.queues, "append", side_effect=race_append):
-            with patch.object(Project, "work_items", create=True, new_callable=PropertyMock,
-                              side_effect=AssertionError("queue scheduler read protected work store")):
-                rows = schedule_receipt_waits(
-                    self.query, self.schema, self.queues, read_observation=observe,
-                    receipt_lookup=partial(Publication.read_receipt, self.project.root),
-                    source_store=self.shared, observed_at=STAMP, snapshot_lookup=None)
-
-        self.assertEqual(observed, [(item_id, item["wait"])])
-        self.assertEqual(len(advanced), 1)
-        self.assertEqual(rows, [])
-        thread = project_thread(self.query, item_id, self.schema, message_lookup=self.message_lookup)
-        self.assertEqual(thread["item"]["rev"], item["rev"] + 1)
-        self.assertIsNone(thread["item"].get("wait"))
-        self.assertIsNone(thread["seal_event"])
-        record_id = "stage3-fixture-wait:" + digest(canonical([event["id"], "ci"]))[:32]
-        _envelope, record_digest = self.shared.get(record_id)
-        self.assertTrue(self.shared.received("worker", record_id, record_digest))
-        self.assertEqual(self.queues.read(QUEUE, "host", cursor=0)["messages"], [])
-        self.assertEqual(self.queues.read(ACK_QUEUE, "host", cursor=0)["messages"], [])
-        self.assertEqual(self.store.get(item_id), item)

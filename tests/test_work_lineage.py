@@ -217,7 +217,8 @@ class LineagePages(unittest.TestCase):
             store = QueueStore(Path(root), declarations)
             events = (
                 (seed, {"kind": "item", "item": A, "rev": 1, "status": "open"}, []),
-                (SOURCE, {"kind": "transition", "item": A, "rev": 2, "status": "continued"}, [seed]),
+                (SOURCE, {"kind": "transition", "item": A, "rev": 2, "status": "continued",
+                         "delivery_schema": 1, "delivery": "null\n"}, [seed]),
                 (receipt, {"kind": "completion", "item": A, "rev": 2, "status": "continued"}, [SOURCE]),
                 (TARGET, {"kind": "item", "item": B, "rev": 1, "status": "open"}, []),
                 (other_target, {"kind": "item", "item": C, "rev": 1, "status": "open"}, []),

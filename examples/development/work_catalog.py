@@ -6,9 +6,8 @@ import hashlib
 import json
 
 from work_records import (
-    CHAIN_SEAL_REASON, WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
-    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical, is_chain_event,
-    is_inventory,
+    WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
+    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical,
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
@@ -188,7 +187,7 @@ def _activation_writes(event, schema, *, seed_event=None):
         reason = body.get("reason")
         if (type(rev) is not int or not 2 <= rev <= MAX_REOPEN_REV + 1
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_TEXT
-                or "\x00" in reason or reason in {WAIT_RESOLUTION_REASON, CHAIN_SEAL_REASON}
+                or "\x00" in reason or reason == WAIT_RESOLUTION_REASON
                 or body.get("snapshot") is not None or {"proof", "proof_bundle"} & body.keys()):
             raise ConversionError("catalog activation requires a valid reopen reason and open state")
     candidate = _candidate_write(body.get("item"), seed_event, rev)
@@ -201,10 +200,6 @@ def _activation_writes(event, schema, *, seed_event=None):
         raise ConversionError("catalog work request is not canonical JSON") from exc
     if len(raw) > MAX_REQUEST_BYTES:
         raise ConversionError("catalog work request exceeds the activation size bound")
-    if is_inventory(body, event["id"], event["refs"]):
-        raise ConversionError("conversion inventory cannot seed live work")
-    if is_chain_event(body["item"], rev, body["kind"], event["id"]):
-        raise ConversionError("archival event id cannot activate live work")
     encoded = base64.b64encode(raw).decode("ascii")
     total = (len(encoded) + CHUNK_CHARS - 1) // CHUNK_CHARS if encoded else 1
     if total < 1 or total > MAX_PARTS:
@@ -239,8 +234,6 @@ def _activation_generations(events):
     """Derive the seed and generation boundaries from a validated replay."""
     seed_row, seed_body = events[0]
     seed = seed_row["id"]
-    if is_inventory(seed_body, seed, seed_row["refs"]):
-        raise ConversionError("conversion inventory cannot seed a catalog candidate")
     if (seed_body["kind"], seed_body["rev"]) != ("item", 1):
         raise ConversionError("catalog requires a revision-1 work seed")
     revisions, previous = [1], None

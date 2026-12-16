@@ -23,6 +23,7 @@ QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8")
 SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 OPERATOR = "operator"
 WAITER = "wi_" + "f" * 32
 OTHER = "wi_" + "0" * 32
@@ -52,11 +53,13 @@ class _OutsideFactCase(unittest.TestCase):
         self.reads.clear()
 
     def append(self, queue, body, author, **kwargs):
+        if queue == "work" and body.get("kind") == "transition":
+            body = {**UNBOUND_DELIVERY, **body}
         return self.store.append(queue, body, author, **kwargs)
 
     def waiting(self, item, wait, *, status="blocked"):
         seed = self.append("work", {"item": item, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = self.append("work", {"item": item, "title": "Example", "kind": "transition", "rev": 2, "status": status, "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = self.append("work", {"item": item, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": status, "holder": WORKER}, WORKER, refs=[seed["id"]])
         self.append("work", {"item": item, "title": "Example", "kind": "wait", "rev": 2, "status": status, "body": json.dumps(wait)}, WORKER, refs=[transition["id"]])
 
     def notice(self, observation, *, author="host", with_digest=True, digest=None, **kwargs):
@@ -219,7 +222,7 @@ class UnknownTests(_OutsideFactCase):
             self.observe()
         self.reads.clear()
         seed = self.append("work", {"item": OTHER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = self.append("work", {"item": OTHER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = self.append("work", {"item": OTHER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
         self.append("work", {"item": OTHER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps({"kind": "outside_fact", "queue": "notices", "observation": "  "})}, WORKER, refs=[transition["id"]])
         with self.assertRaisesRegex(ConversionError, "malformed observation"):
             self.observe(OTHER)
@@ -268,7 +271,7 @@ class RecurringOutsideFactLivenessTests(_OutsideFactCase):
         tail = thread["events"][-1][0]["id"]
         self.assertEqual(thread["item"]["rev"], 3)
         reblock = self.append(
-            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+            "work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                      "rev": 4, "status": "blocked", "holder": WORKER},
             WORKER, refs=[tail])
         self.append(
@@ -303,7 +306,7 @@ class RecurringOutsideFactLivenessTests(_OutsideFactCase):
             self.query, WAITER, SCHEMA, message_lookup=self.message_lookup)
         tail = thread["events"][-1][0]["id"]
         reblock = self.append(
-            "work", {"item": WAITER, "title": "Example", "kind": "transition",
+            "work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                      "rev": 4, "status": "blocked", "holder": WORKER},
             WORKER, refs=[tail])
         self.append(
@@ -344,7 +347,7 @@ class CliTests(unittest.TestCase):
     def test_cli_liveness_reports_due_without_writing(self):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item", "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 2, "status": "blocked", "holder": WORKER}, WORKER, refs=[seed["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 2, "status": "blocked", "body": json.dumps(outside_wait("notices", "First fact"))}, WORKER, refs=[transition["id"]])
         first = store.append("notices", {"body": "First fact", "outside_fact_digest": outside_digest("First fact")}, "host")
         fake_project = type("FakeProject", (), {})()
@@ -371,7 +374,7 @@ class CliTests(unittest.TestCase):
             query, WAITER, SCHEMA, DECLARATIONS, message_lookup=message_lookup)
         store.append("work", planned["body"], WORKER, refs=planned["refs"])
         thread = work_view.project_thread(query, WAITER, SCHEMA, message_lookup=message_lookup)
-        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
+        reblock = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY, "rev": 4, "status": "blocked", "holder": WORKER}, WORKER, refs=[thread["events"][-1][0]["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait", "rev": 4, "status": "blocked", "body": json.dumps(outside_wait("notices", "Second fact"))}, WORKER, refs=[reblock["id"]])
         second = store.append("notices", {"body": "Second fact", "outside_fact_digest": outside_digest("Second fact")}, "host")
         code, output = run_cli(["--outside-fact-liveness"])

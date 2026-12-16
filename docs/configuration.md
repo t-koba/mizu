@@ -425,13 +425,12 @@ ID. The example selects `verified_snapshot_v1` (delivery plus snapshot,
 retained acceptance on correction); `holder_attestation_v1` is an opt-in
 for inline statements. These names have no built-in meaning for native work.
 The example queue writer enforces the same deployment-declared rules per closing
-actor and replays recorded proof without consulting live policy. Its direct
-sealed `done` instead records the ID selected by `completion_evidence.sealed_handoff`,
-independent of `default` and `by_role`. Both rules of that policy must require
-snapshot and delivery with no inline keys. Empty, unknown or incompatible IDs
-fail configuration loading. Omit the selector to disable new direct sealed
-completions only, as in the inline example below. The worker-only driver grant
-and exact bound passing snapshot checks remain independent of policy.
+actor and replays recorded proof without consulting live policy. The
+worker-only driver grant remains independent of completion policy.
+When upgrading a config that still has `completion_evidence.sealed_handoff`,
+remove that key before restarting. It selected the retired archive-only direct
+completion path; current queue completion uses `default` or `by_role` policy,
+and the old key is not accepted.
 
 ```toml
 [completion_evidence]
@@ -493,8 +492,7 @@ omits `completion_rule`. Closed native rows and `work_action` reads expose
 the declaration alongside the policy ID.
 
 The host records the exact six fields above, plus `case` (`ordinary` or
-`dropped`, according to the predecessor), `sealed` (true only for a direct
-live handoff from a sealed queue tail) and `maximum_evidence_bytes` (integer
+`dropped`, according to the predecessor) and `maximum_evidence_bytes` (integer
 1–65536). Flags are booleans. Neither tool accepts this object from the
 caller. These facts distinguish edits under the same ID. Replay checks the
 exact shape, selection and immutable proofs, not whether evidence would pass

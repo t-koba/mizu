@@ -19,7 +19,6 @@ with patch.object(sys, "path", [str(DEVELOPMENT),
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
-    from work_resolution_fixtures import append_archival_waiter
     import work_lineage
     import work_view
 
@@ -65,9 +64,12 @@ class _WorkQueueCase(unittest.TestCase):
                 for row in rows for principal in principals}
 
     def append(self, item, kind, rev, status, refs=(), **fields):
-        row = self.store.append("work", {"item": item, "title": "Example", "kind": kind,
-                                         "rev": rev, "status": status, **fields}, WORKER,
-                                refs=list(refs))
+        body = {"item": item, "title": "Example", "kind": kind,
+                "rev": rev, "status": status, **fields}
+        if kind == "transition":
+            body.setdefault("delivery_schema", 1)
+            body.setdefault("delivery", "null\n")
+        row = self.store.append("work", body, WORKER, refs=list(refs))
         self.appended.append(row)
         return row["id"]
 
@@ -236,7 +238,8 @@ class ObjectWaitLivenessTests(_WorkQueueCase):
     def test_terminal_targets_are_due_but_a_reopened_target_is_pending(self):
         self.waiting(WAITER, object_wait(A))
         self.waiting(B, object_wait(C))
-        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1"})
+        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1",
+                    "delivery_schema": 1, "delivery": None})
         completion = self.close(A, "done", proof=hashlib.sha256(bundle).hexdigest(), proof_bundle=bundle.decode())
         self.close(C, "dropped")
         for waiter, target in ((WAITER, A), (B, C)):
@@ -330,7 +333,8 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         return build_object_wait_resolution(self.query, waiter, SCHEMA)
 
     def done_target(self, item=A):
-        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1"})
+        bundle = canonical({"completion_rule": None, "completion_policy": "verified_snapshot_v1",
+                    "delivery_schema": 1, "delivery": None})
         return self.close(item, "done", proof=hashlib.sha256(bundle).hexdigest(),
                           proof_bundle=bundle.decode())
 
@@ -374,30 +378,6 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         self.close(A, "dropped")
         self.assert_resolution_replays(state="dropped")
 
-    def test_directly_sealed_archival_waiter_resolution_replays(self):
-        append_archival_waiter(self.store, WAITER, object_wait(A), holder=WORKER)
-        self.close(A, "dropped")
-        before = work_view.project_thread(self.query, WAITER, SCHEMA)
-        self.assertIsNotNone(before["seal_event"])
-        self.reads.clear()
-        self.assert_resolution_replays(state="dropped")
-
-    def test_directly_sealed_non_worker_archival_waiter_refuses_plan(self):
-        append_archival_waiter(self.store, WAITER, object_wait(A), holder="role:auditor")
-        self.close(A, "dropped")
-        before = work_view.project_thread(self.query, WAITER, SCHEMA)
-        self.assertIsNotNone(before["seal_event"])
-        self.assertEqual(before["item"]["holder"], "role:auditor")
-        head = self.store._stored_head("work")
-        self.reads.clear()
-
-        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
-            self.build()
-        self.assert_reads(WAITER)
-        self.assertEqual(self.store._stored_head("work"), head)
-        after = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
-        self.assertEqual((after["status"], after["rev"], after["holder"]),
-                         ("blocked", 2, "role:auditor"))
 
     def test_refuses_absent_nonblocked_and_nonobject_waiters_before_target_reads(self):
         self.waiting(A, object_wait(B), status="doing")

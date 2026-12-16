@@ -155,7 +155,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "description", "wait_resolution", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
-    completion.validate_fields(record, previous_status=previous["status"], sealed=False)
+    completion.validate_fields(record, previous_status=previous["status"])
     if "smoke_refs" in previous and "smoke_refs" not in record:
         raise Denied("A transition cannot remove its smoke reference field")
     if record["blocked_since"] != waits.blocked_start(previous, record):

@@ -1,10 +1,9 @@
 """Delivery bindings and deployment-declared completion contracts.
 
 Live `done` requirements come only from deployment configuration
-(`[completion_evidence.policies.<id>.ordinary/dropped]` plus the optional
-`[completion_evidence].sealed_handoff` contract for direct sealed done).
-History keeps format bounds and exact proof checks; replay never consults
-live policy. No live decision branches on a deployment identifier.
+(`[completion_evidence.policies.<id>.ordinary/dropped]`). History keeps format
+bounds and exact proof checks; replay never consults live policy. No live
+decision branches on a deployment identifier.
 """
 import dataclasses
 import math
@@ -57,7 +56,6 @@ class CompletionEvidence:
     by_role: dict[str, str] = dataclasses.field(default_factory=dict)
     reopen_roles: tuple[str, ...] = ()
     policies: dict[str, CompletionPolicy] = dataclasses.field(default_factory=dict)
-    sealed_handoff: str = ""
 
     def for_actor(self, actor: str) -> str:
         return self.by_role.get(actor, self.default)
@@ -84,23 +82,21 @@ def completion_case(status):
     return "dropped" if status == "dropped" else "ordinary"
 
 
-def effective_provenance(previous_status, sealed, rule, maximum_bytes):
+def effective_provenance(previous_status, rule, maximum_bytes):
     return dict(vars(rule), required_keys=list(rule.required_keys), case=completion_case(previous_status),
-                sealed=sealed, maximum_evidence_bytes=maximum_bytes)
+                maximum_evidence_bytes=maximum_bytes)
 
 
-def check_provenance(value, *, previous_status=None, sealed=None):
+def check_provenance(value, *, previous_status=None):
     """Check format and selection, never whether historical requirements were met."""
     if value is None:  # Explicitly unknown in externally regenerated history.
         return
     if isinstance(value, dict):
         rule = value.copy()
         case = rule.pop("case", None)
-        handoff = rule.pop("sealed", None)
         budget = rule.pop("maximum_evidence_bytes", None)
-        if (case in ("ordinary", "dropped") and type(handoff) is bool
+        if (case in ("ordinary", "dropped")
                 and (previous_status is None or case == completion_case(previous_status))
-                and (sealed is None or sealed is handoff)
                 and type(budget) is int and 1 <= budget <= MAX_EVIDENCE_BYTES
                 and not rule_error(rule)):
             return
@@ -150,7 +146,7 @@ def validate_inline(evidence, required_keys, maximum_bytes, policy_id):
             raise Denied(f"{policy_id}: evidence.{key} is required")
 
 
-def validate_fields(record, *, previous_status=None, sealed=None):
+def validate_fields(record, *, previous_status=None):
     """Historical facts have format bounds, not a live policy allowlist."""
     if record["status"] != "done":
         if COMPLETION_FIELDS.intersection(record):
@@ -165,7 +161,7 @@ def validate_fields(record, *, previous_status=None, sealed=None):
         _check_object(record["completion_evidence"], MAX_EVIDENCE_BYTES, "completion_evidence")
     if "completion_rule" not in record:
         raise Denied("Done requires completion_rule")
-    check_provenance(record["completion_rule"], previous_status=previous_status, sealed=sealed)
+    check_provenance(record["completion_rule"], previous_status=previous_status)
 
 
 def snapshot_completion(record):
@@ -232,7 +228,7 @@ def attach(store, current, record, policy, contract, snapshot_id, evidence, bind
             raise Denied(f"{policy}: snapshot-related fields must be null")
         record.update(completion_policy=policy, completion_evidence=evidence,
                       completion_rule=effective_provenance(
-                          current["status"], False, rule, store.completion_evidence.maximum_evidence_bytes))
+                          current["status"], rule, store.completion_evidence.maximum_evidence_bytes))
     elif binding_request:
         if current["status"] != "doing":
             raise Denied("Delivery binding requires doing-to-doing")
@@ -331,7 +327,7 @@ def validate_page(store, current, history=()):
 
 
 def closed_fields(item):
-    validate_fields(item, previous_status=item.get("transition", {}).get("from"), sealed=False)
+    validate_fields(item, previous_status=item.get("transition", {}).get("from"))
     row = {key: item.get(key) for key in ("snapshot_id", "delivered_tree")}
     if item["status"] == "done":
         row.update(completion_policy=item["completion_policy"], completion_rule=item["completion_rule"])

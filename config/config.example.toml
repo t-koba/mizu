@@ -141,7 +141,6 @@ title = {type = "string", max = 200}
 creator = {type = "string", max = 64}
 body = {type = "string", max = 32768}
 origin = {type = "string", max = 4096}
-created_at = {type = "instant"} # Optional host-projected source creation timestamp
 scope = {type = "string", max = 32768}
 reason = {type = "string", max = 16384}
 status = {type = "string", values = ["open", "doing", "blocked", "done", "dropped"]}
@@ -279,9 +278,6 @@ body = {type = "string", max = 16384, required = true}
 reopen_roles = [] # Audited completion reopening is disabled unless explicitly allowed and granted.
 default = "verified_snapshot_v1"
 maximum_evidence_bytes = 8192  # Canonical JSON bytes, 1..65536; replay uses the format ceiling.
-# Direct sealed queue done uses this ID instead of the role policy. Omit to disable.
-# Both rules must require snapshot and delivery without inline keys.
-sealed_handoff = "verified_snapshot_v1"
 [completion_evidence.by_role]
 # reporter = "holder_attestation_v1"  # Only configured role names; opt-in responsibility.
 # Strict development defaults: snapshot-bound closure by default, holder

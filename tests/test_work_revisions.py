@@ -53,7 +53,8 @@ class ScopeRevisionTest(unittest.TestCase):
             "id": EVENT_ID, "refs": [SEED_ID],
             "body": {"item": ITEM, "title": "Example", "body": "Description",
                      "scope": "Refined scope", "kind": "transition", "status": "open",
-                     "rev": 2, "reason": "Clarified ownership"},
+                     "rev": 2, "delivery_schema": 1, "delivery": "null\n",
+                     "reason": "Clarified ownership"},
         })
         self.assertEqual(work_revisions.plan_scope_revision(
             self.thread(), expected_rev=1, event_id=EVENT_ID,
@@ -86,9 +87,10 @@ class ScopeRevisionTest(unittest.TestCase):
         self.assertEqual(self.thread()["item"]["smoke_refs"], [pin])
 
     def test_transition_builder_inherits_pins_and_allows_explicit_release(self):
-        current = {"item": ITEM, "rev": 2, "status": "doing", "holder": WORKER,
-                   "title": "Example", "body": "Description", "scope": "Scope",
-                   "smoke_refs": ["a" * 32]}
+        current = {"kind": "transition", "item": ITEM, "rev": 2,
+                   "status": "doing", "holder": WORKER, "title": "Example",
+                   "body": "Description", "scope": "Scope", "smoke_refs": ["a" * 32],
+                   "delivery_schema": 1, "delivery": "null\n"}
         inherited = work_transitions.transition_body(current, status="open")
         self.assertEqual(inherited["smoke_refs"], current["smoke_refs"])
         cleared = work_transitions.transition_body(current, status="open", smoke_refs=[])
@@ -96,60 +98,6 @@ class ScopeRevisionTest(unittest.TestCase):
         without_pins = {key: value for key, value in current.items() if key != "smoke_refs"}
         self.assertNotIn(
             "smoke_refs", work_transitions.transition_body(without_pins, status="open"))
-
-    def test_inventory_projection_refuses_scope_append(self):
-        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
-        self.lookup = partial(self.store.message, actor="host")
-        body = {"kind": "item", "item": ITEM, "rev": 2, "status": "open",
-                "title": "Example", "body": "Description", "scope": "Accepted scope",
-                "origin": ORIGIN}
-        self.store.append("work", body, "host", refs=[], id=work_records.inventory_id(body, []))
-        before = self.thread()
-        self.assertIsNone(before["seal_event"])
-        self.assertEqual(before["item"]["rev"], 2)
-        self.assertEqual(before["events"][-1][0]["author"], "host")
-
-        with self.assertRaisesRegex(
-                work_revisions.ConversionError, "unsealed archival work view"):
-            work_revisions.plan_scope_revision(
-                before, expected_rev=2, event_id=EVENT_ID, scope="Refined scope",
-                reason="Clarified ownership", schema=SCHEMA)
-
-        after = self.thread()
-        self.assertEqual(after["item"]["rev"], 2)
-        self.assertEqual(after["item"]["scope"], "Accepted scope")
-        self.assertEqual(len(after["events"]), 1)
-
-    def test_directly_sealed_host_archive_accepts_scope_append(self):
-        self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
-        self.lookup = partial(self.store.message, actor="host")
-        seed_body = {
-            "kind": "item", "item": ITEM, "rev": 1, "status": "open",
-            "title": "Example", "body": "Description", "scope": "Accepted scope",
-            "origin": ORIGIN, "created_at": "2035-01-01T00:00:00+00:00",
-        }
-        seed_id = work_records.chain_message_id_v5(ITEM, 1, "item")
-        events = [{"id": seed_id, "body": seed_body, "refs": []}]
-        manifest = work_view.chain_manifest(events)
-        seal_body = {
-            "kind": "transition", "item": ITEM, "rev": 1, "title": "Example",
-            "status": "open", "reason": work_view.CHAIN_SEAL_REASON,
-            "body": work_view.canonical(manifest).decode("utf-8").rstrip("\n"),
-        }
-        seal_id = work_view.chain_seal_id(ITEM, manifest["count"], manifest["digest"])
-        self.store.append("work", seed_body, "host", refs=[], id=seed_id)
-        self.store.append("work", seal_body, "host", refs=[seed_id], id=seal_id)
-        before = self.thread()
-        self.assertEqual(before["seal_event"], seal_id)
-
-        plan = work_revisions.plan_scope_revision(
-            before, expected_rev=1, event_id=EVENT_ID, scope="Refined scope",
-            reason="Clarified ownership", schema=SCHEMA)
-        self.store.append("work", actor=WORKER, **plan)
-        after = self.thread()
-        self.assertEqual(after["item"]["rev"], 2)
-        self.assertEqual(after["item"]["scope"], "Refined scope")
-        self.assertEqual(after["item"]["status"], "open")
 
     def test_reason_uses_shared_text_bound(self):
         thread = self.thread()
@@ -212,12 +160,11 @@ class ScopeRevisionTest(unittest.TestCase):
 
     def test_reserved_protocol_reasons_refuse_scope_revisions(self):
         thread = self.thread()
-        for reason in (work_view.WAIT_RESOLUTION_REASON, work_view.CHAIN_SEAL_REASON):
-            with self.subTest(reason=reason), self.assertRaisesRegex(
-                    work_revisions.ConversionError, "reserved for protocol use"):
-                work_revisions.plan_scope_revision(
-                    thread, expected_rev=1, event_id=EVENT_ID,
-                    scope="Refined scope", reason=reason, schema=SCHEMA)
+        with self.assertRaisesRegex(
+                work_revisions.ConversionError, "reserved for protocol use"):
+            work_revisions.plan_scope_revision(
+                thread, expected_rev=1, event_id=EVENT_ID,
+                scope="Refined scope", reason=work_view.WAIT_RESOLUTION_REASON, schema=SCHEMA)
 
     def test_event_id_cannot_reuse_a_thread_event(self):
         thread = self.thread()

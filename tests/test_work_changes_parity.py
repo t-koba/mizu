@@ -87,9 +87,7 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         by_title = {entry["current"]["title"]: entry for entry in entries.values()}
         self.assertEqual(set(by_title), {"Alpha", "Beta"})
         for entry in entries.values():
-            self.assertEqual(set(entry) - {"seal_event"}, {"item", "current", "latest_seq"})
-            if "seal_event" in entry:
-                self.assertRegex(entry["seal_event"], r"^[0-9a-f]{32}$")
+            self.assertEqual(set(entry), {"item", "current", "latest_seq"})
             current = entry["current"]
             self.assertNotIn("id", current)
             for field in ("title", "status", "rev"):

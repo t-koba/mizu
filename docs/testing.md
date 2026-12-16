@@ -25,6 +25,25 @@ module or class run against the same digest, from `tests/` with
 not test evidence, and a passing local acceptance record does not substitute
 for the changed test's execution.
 
+## Development work-history contracts
+
+The example work deployment supports current live work-event threads only;
+inventory projections, converted archives and chain seals are operator-owned
+historical data, not runtime formats. The focused contract suites are:
+
+| Contract | Tests |
+|---|---|
+| Kernel work-item transitions, scopes, completion and resolution | `tests/test_work_items.py`, `tests/test_work_item_transitions.py`, `tests/test_work_item_scope.py`, `tests/test_work_item_resolution.py`, `tests/test_work_lineage.py` |
+| Current seed/transition/completion identities, delivery binding, proofs and replay | `tests/test_work_view.py`, `tests/test_work_writer.py`, `examples/development/tests/test_work_delivery_binding.py` |
+| Scope revisions, operator-open transitions and bounded changed-thread views | `tests/test_work_revisions.py`, `tests/test_work_open_requests.py`, `examples/development/tests/test_work_view_changes.py` |
+| Declared queue grants, work policy, action outcomes and holder completion | `tests/test_shipped_queue_declarations.py`, `tests/test_config_limits.py`, `examples/development/tests/test_work_action.py` |
+| Wait registration, object/code/outside-fact resolution and result/ack replay | `examples/development/tests/test_work_object_waits.py`, `examples/development/tests/test_work_code_change_resolutions.py`, `examples/development/tests/test_work_outside_fact_liveness.py`, `examples/development/tests/test_work_outside_fact_resolutions.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
+| Retained catalog coverage, retirement and no-consumption guarantees | `tests/test_work_catalog.py`, `tests/test_work_retained.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
+
+These suites cover only live declared work threads. Inventory projections,
+converted archives, chain seals and unversioned delivery projections are not
+runtime formats; rewrite retained instances externally before restart.
+
 ## Offline test execution (Linux / macOS / Windows)
 
 `make test` and `make check` both run the complete offline acceptance gate in

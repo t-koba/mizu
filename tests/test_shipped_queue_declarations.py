@@ -223,15 +223,11 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("generic `queue_write` to `work` is refused", work)
         self.assertIn("userland writer wiring and cutover are not established", work)
         for instruction in (
-                "before cutover, only host-authored conversion messages go in `work`",
                 '`status="open"` and no holder',
                 "each work event gets its own caller-supplied 32-hex message id",
                 "for each update, append one `transition` at rev+1 with a ref to the current thread tail",
-                "in archival chains, every blocked seed or transition must be followed by its same-revision `wait` before another event or the end of the thread; a doing wait is optional",
-                "a live blocked transition instead carries its normalized wait in the same message, so it never needs a companion `wait`",
-                "in an archival chain, every closing transition must be followed immediately by a same-revision `completion` receipt",
+                "include its normalized wait in that same transition",
                 "a live `done` transition carries its digest-bound completion proof inline and has no separate `completion` receipt; a live `dropped` transition is itself the proof-free completion and requires a reason",
-                "the archival companion receipts described above apply only to archival chain records",
                 "append its exact outgoing lineage edge only after that transition, receipt and target state exist",
                 "retry its exact id, body and refs; the queue accepts an exact retry and refuses changed content or refs under that id",
                 "role policy chooses statuses, wait criteria and completion procedure; replay establishes authenticated record evidence"):
@@ -256,8 +252,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("decode that string before interpreting it", work)
         self.assertIn("do not set `deliver_at`", work)
         self.assertIn("both shipped `work` declarations use `retain_days = 0`", work)
-        self.assertIn("only `host` and `operator` may explicitly remove conversion messages", work)
-        self.assertIn("only when no conversion proof or cutover depends on them", work)
+        self.assertIn("only `host` and `operator` may explicitly remove work messages", work)
         self.assertIn("do not remove a message while its item is open", work)
         self.assertIn("once `work` is authoritative", work)
         self.assertIn("native live threads, even before cutover", work)
@@ -287,8 +282,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
             "select": ["seq", "id", "author", "at", "removed", "message"],
         })
         self.assertIn("complete `body` and `refs`", work)
-        self.assertIn("an indexed tombstone for this item makes replay unknown unless a later live", work)
-        self.assertIn("if the refs bound cannot cover every candidate", work)
+        self.assertIn("an indexed tombstone for this item makes replay unknown", work)
         self.assertIn("creates no delivery fact", work)
         self.assertIn("keep the exact same query and pass each returned `next`", work)
         self.assertIn("require the same `view_at` throughout", work)
@@ -297,8 +291,6 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("a missing query grant, a failed or incomplete cursor chain", work)
         self.assertIn("a removed row or null `message`, an inconsistent page", work)
         self.assertIn("wait state unknown. do not infer absence or satisfaction; keep the item visible", work)
-        self.assertIn("replay the full lifecycle before ranking", work)
-        self.assertIn("invalid sealed/live history refuses even against newer inventory", work)
         self.assertIn("reminder to re-read", work)
         lineage = " ".join(policy.split("## work_lineage", 1)[1].split()).lower()
         self.assertIn("source_event` for exact continuation proofs", lineage)
@@ -340,8 +332,8 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("A burst of live candidates or still-retained receipts can exceed that bound",
                       flat_readme)
         self.assertIn("Active candidates never expire by age", flat_readme)
-        self.assertIn("only the host or operator can remove conversion evidence", flat_readme)
-        self.assertIn("only when no conversion proof or cutover depends on it", flat_readme)
+        self.assertIn("only the host or operator can remove work evidence", flat_readme)
+        self.assertIn("only when no proof or cutover depends on it", flat_readme)
         self.assertIn("projection until the work-item lifecycle cutover", flat_readme)
         migration = " ".join((ROOT / "docs/os-migration.md").read_text(
             encoding="utf-8").split())

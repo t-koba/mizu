@@ -76,7 +76,8 @@ class RetainedWork(DevelopmentWorkFixture):
             wait = dict(wait, digest=self.project.snapshots.get()["code_digest"])
         if status == "blocked":
             fields["wait"] = json.dumps(wait)
-        tail = queue.append("work", dict(state, kind="transition", holder="role:worker", **fields),
+        tail = queue.append("work", dict(state, kind="transition", holder="role:worker",
+                                          delivery_schema=1, delivery="null\n", **fields),
                             "role:worker", refs=[seed["id"]], id=work_writer._message_id(item, 2, "transition"))
         if status == "doing":
             tail = queue.append("work", dict(state, kind="wait", body=json.dumps(wait)),
@@ -560,17 +561,6 @@ class RetainedWork(DevelopmentWorkFixture):
         result = self.run_script(RETAINED_SCRIPT, *args)
         self.assertEqual(result.returncode, 1)
         self.assertIn("stale catalog candidate", result.stderr)
-
-    def test_coverage_refuses_unsealed_chain_beside_live_inventory(self):
-        import work_records
-
-        queue = self.project.kernel_queues
-        seed = dict(kind="item", title="Incomplete", item=ITEM_B, rev=1, status="open")
-        queue.append("work", seed, "host", id=work_records.inventory_id(seed, []))
-        chained = dict(seed, created_at="2035-01-01T00:00:00+00:00")
-        queue.append("work", chained, "host", id=work_records.chain_message_id_v5(ITEM_B, 1, "item"))
-        with self.assertRaisesRegex(work_records.ConversionError, "unsealed retained work chain"):
-            work_retained.retained_work(queue, SCHEMA, 1, None)
 
     def test_native_status_respects_smoke_freeze(self):
         item = self.make_item("gate-frozen", "Blocked", "Description")

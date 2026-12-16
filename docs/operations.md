@@ -894,11 +894,17 @@ A live `item` seed at revision 1 carries the title and optional description
 (`body`), scope, origin and smoke references. Updates are `transition` events.
 A live block carries its wait inline; a doing wait uses a same-revision `wait`
 overlay. Live done transitions carry a proof and canonical `proof_bundle`;
-a live drop requires a reason, not a proof. Retained archives can have separate
-wait and completion events. Each event references its predecessor. Queue
+a live drop requires a reason, not a proof. Continuations use a same-revision
+completion receipt; exhausted retirement closes at the revision ceiling. Each
+update references its immediate predecessor. Queue
 delivery bindings use the exact queue object
 `{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
-A `mizu:wait-resolution-v1` transition always has both `proof` and
+Every transition carries the schema and canonical delivery string (canonical
+`null` when unbound); every `done` proof bundle repeats version 1 and the same
+decoded value. Transitions without these fields and bundle-only delivery forms
+are not current formats. Rewrite any stored instances externally into complete
+current live threads before restart; no reader or converter upgrades them. A
+`mizu:wait-resolution-v1` transition always has both `proof` and
 `proof_bundle`. The bundle is canonical JSON containing `wait_rev`,
 `wait_digest` and `evidence`; `wait_rev` is the blocked revision and `wait_digest`
 is SHA-256 of its canonical wait object. `proof` is SHA-256 of the bundle's
@@ -908,7 +914,7 @@ is invalid. Rewrite affected history offline from verified evidence, rebuilding
 the chain and checking its identities, references and proof before restart; do
 not synthesize missing evidence.
 
-Every development `done` proof bundle, live or archived, must name its
+Every development `done` proof bundle must name its
 `completion_policy` (bounded identifier, at most 64 characters) and include
 `completion_rule` (same declaration or explicit historical null as native), with finite
 `completion_evidence` when present. The example `verified_snapshot_v1` takes no
@@ -916,19 +922,12 @@ inline evidence (the writer omits null `completion_evidence`);
 `holder_attestation_v1` requires a `completion_evidence` object with a nonblank
 `statement`; deployments may rename policies and change requirements. Replay
 refuses malformed identifiers or non-finite evidence but never consults live
-policy; genuine pre-binding proofs without delivery remain replayable. Action
-replay checks exact canonical bundles and immutable snapshot and receipt
-pins. Direct sealed handoffs resolve the explicit
-`completion_evidence.sealed_handoff` policy ID independently of the ordinary
-role policy, record that selected ID, and still require a matching bound
-passing snapshot without inline evidence; generic archive views check format
-only. Omission disables new direct sealed completions; empty, unknown or
-incompatible IDs fail configuration loading. Before
-replay, regenerate the queue externally with writers stopped: add
+policy. Action replay checks exact canonical bundles and immutable snapshot
+and receipt pins. Before replay, regenerate the queue externally with writers
+stopped: add
 `completion_rule` to old bundles lacking it, preserving all other facts.
-A native completion copied into a sealed archive retains `sealed: false`.
 Recompute `proof` over the canonical `proof_bundle` bytes, affected operation
-fingerprints, terminal and resolution digests, seal manifests and IDs, and
+fingerprints, terminal and resolution digests, event IDs, and
 references to changed identities. Rebuild derived indexes and verify complete
 threads before switching generations. No reader upgrades missing fields or
 infers the policy from evidence.
@@ -943,66 +942,31 @@ hash**. `item` is the `wi_<32hex>` string and `rev` the integer revision.
 | Message | Hash input | Encoding | Status |
 | --- | --- | --- | --- |
 | Live worker event | `["live-work-item", item, rev, kind]` | canonical | current |
-| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact | retired, rejected |
-| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact | retired, rejected |
-| Retired chain event | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | retired, rejected |
-| Retired chain event | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | retired, rejected |
-| Retired chain event | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | retired, rejected |
-| Inventory projection | `["work-item-conversion-v2", body, refs]` | canonical | readable fallback only |
-| Converted chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | current |
-| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact | current marker |
+| Retired inventory | `["work-item-conversion-v1", item, rev, status]` | compact | retired |
+| Retired chain event | `["work-item-chain-conversion-v1", item, rev, kind]` | compact | retired |
+| Retired chain event | `["work-item-chain-conversion-v2", item, rev, kind]` | compact | retired |
+| Retired chain event | `["work-item-chain-conversion-v3", item, rev, kind]` | compact | retired |
+| Retired chain event | `["work-item-chain-conversion-v4", item, rev, kind]` | compact | retired |
+| Inventory projection | `["work-item-conversion-v2", body, refs]` | canonical | retired |
+| Converted chain event | `["work-item-chain-conversion-v5", item, rev, kind]` | compact | retired |
+| Chain seal | `["work-item-chain-seal-v1", item, count, digest]` | compact | retired |
 
-In converted archives the seed must carry the source `created_at` (a
-timezone-aware ISO timestamp); no other event may carry it. A seal is a `transition` referencing the last event, with
-`reason="chain-seal-v1"` and the manifest as canonical JSON text **without**
-its final LF in `body`. Manifest versions are independent of id tags:
-version 1 hashes the ordered array of `{id, body, refs}` events; version 2
-adds audited completion-reopen markers under `reopens`; version 3
-additionally binds the terminal record digest under `native_digest`. The
-manifest carries `version`, `count`, `last` (final event id), `digest` and
-any `reopens` or `native_digest`. Seals are append-only checkpoints: each seal
-must validate one event prefix, and every later seal for that item must cover a
-strictly longer prefix. A second seal over the same prefix—including the old
-legacy seal followed by a version-3 rerun—is invalid. Rewrite such histories
-offline to one verified seal for that prefix, recompute its ID, and update every
-dependent reference; do not remove distinct valid prefix checkpoints. If the
-source evidence cannot be reconciled, keep the history offline. The reader
-selects the latest complete sealed chain per item and keeps older projections
-archival without deleting them. An unsealed suffix leaves the previous complete
-view in use, or fails closed when no prior view exists.
-Replay rejects retired ids as
-`retired work-item-conversion-v1 inventory id` or
-`retired work-item-chain-conversion-vN chain id` (N=1-4). Do not hand-write queue
-messages.
+**Before restarting**, stop all writers and preserve the original data. Rewrite
+any persisted inventory projections, converted chains (including live suffixes),
+`chain-seal-v1` transition manifests (versions 1–3), and unversioned delivery
+transitions **outside the product** as complete worker-authored live threads in
+a fresh queue. No archive reader, fallback or converter is provided.
+`--inventory-summary` only counts replayed
+live items; it is not a record format.
 
-Stop writers and preserve the original archive. Reconstruct externally in a
-fresh archive, never by appending to the old queue.
-
-- **Inventory only (v1):** The id proves neither content nor references.
-  Verify the complete projection body against the authoritative item at that
-  revision or an independently authenticated export. Establish the full set
-  of superseded candidates from the source history and queue order. Rebuild
-  oldest first, referencing superseded candidates by their new ids newest
-  first (`[]` if none). Hash the exact body and ordered refs with inventory
-  v2. Remap dependent references. A projection cannot establish a chain.
-- **Unsealed v1 chain:** The last visible event does not prove completeness.
-  Match every revision, including wait and completion evidence, against the
-  authoritative history from creation through an independently verified head.
-  Establish any reopen decisions and retirement from the source records.
-  Rebuild as below and seal the proven complete sequence, not an arbitrary
-  prefix. If the head, contents, ordering or required evidence for either v1
-  form cannot be established, keep the archive offline. Never infer missing
-  transitions or proofs from a title, status or revision number.
-
-For verified v1 and sealed v2–v4 chains, recover the seed timestamp from verified source
-history, never from conversion time; stop if it cannot be established.
-Recompute every event id with v5 and rebuild `refs` in order (empty on the
-seed, then the preceding event id). Remap reopen markers and dependent
-references, including the first live successor pointing to the converted
-tail, not the seal. For each sealed prefix rebuild the manifest with
-`work_records.chain_manifest`, preserving verified reopen and native evidence;
-update the seal body, tail ref and `chain_seal_id` from the new manifest.
-Verify full replay and catalog coverage before using the rewritten archive.
+Verify the entire lifecycle against authoritative evidence. Start open and
+unheld at revision 1, with creation time from authenticated queue `at`, not a
+`created_at` body field. Use the current live IDs above (operator-request
+transitions retain their request-bound identity), predecessor links and proof
+formats. Rebuild all dependent references, digests, catalog entries and indexes;
+verify full replay and catalog coverage before switching generations. Keep
+history offline if ordering, authorship or evidence cannot be established.
+Never infer missing transitions or proofs from a projection or seal.
 
 Run `python3 examples/development/work_retained.py --project-root DIR` with
 `--catalog-coverage` to compare indexed discovery against retained queue replay
@@ -1040,7 +1004,7 @@ current declared fields plus `wait` when present.
 recording delivery. Add `--deliveries` to include a separate diagnostic
 alongside that unchanged thread. It labels `actor: "operator"` and `coverage:
 "selected_thread_events_only"`; its `events` list contains only exact `{id,
-delivered}` pairs for the selected replay events (not the separate seal). An
+delivered}` pairs for the selected replay events. An
 absent thread has an empty event list. Complementary indexed existence and
 non-existence queries check chunks of at most 64 event sequences; each query
 must exhaust within 64 pages of up to 64 rows, and together they must cover

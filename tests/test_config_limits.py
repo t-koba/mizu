@@ -597,17 +597,9 @@ class CompletionEvidenceConfigTests(Fixture):
         for bad in (dict(default="unknown"), dict(default=1), dict(typo=True), dict(by_role=[]),
                     dict(by_role={"missing": base["default"]}), dict(by_role={"worker": "unknown"}),
                     dict(by_role={"worker": False}), dict(policies={}), dict(policies={"bad id": policy}),
-                    dict(policies={base["default"]: {"ordinary": policy["ordinary"]}}),
-                    dict(sealed_handoff=1), dict(sealed_handoff="unknown"),
-                    dict(sealed_handoff="")):
+                    dict(policies={base["default"]: {"ordinary": policy["ordinary"]}})):
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 parse(**bad)
-        for case in ("ordinary", "dropped"):
-            for change in (dict(required_keys=["note"]), dict(require_snapshot=False, require_retained=False),
-                           dict(require_delivery=False)):
-                with self.subTest(case=case, change=change), self.assertRaisesRegex(ConfigError, "sealed_handoff"):
-                    incompatible = {**policy, case: {**policy[case], **change}}
-                    parse(policies={base["default"]: incompatible})
         for budget in (0, 65537, True, 1.5):
             with self.subTest(budget=budget), self.assertRaises(ConfigError):
                 parse(maximum_evidence_bytes=budget)

@@ -14,8 +14,7 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     obtained under the caller's per-item serialization. This planner only
     constructs a request; its caller remains responsible for appending it as
     ``role:worker`` and retrying the identical id, body and refs after an
-    uncertain write. Protocol-reserved wait-resolution and chain-seal reasons
-    are not ordinary scope-revision reasons.
+    uncertain write. The reserved wait-resolution reason is not ordinary scope-revision reasons.
     """
     if not isinstance(thread, dict):
         raise ConversionError("work revision requires a complete projected thread")

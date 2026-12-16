@@ -14,7 +14,6 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_code_change_resolutions import build_code_change_resolution
-    from work_resolution_fixtures import append_archival_waiter
     from work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue
@@ -23,6 +22,7 @@ QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8")
 SCHEMA = QUEUES["work"]["schema"]
 DECLARATIONS = parse_queues(QUEUES)
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 OPERATOR = "operator"
 WAITER = "wi_" + "f" * 32
 OTHER = "wi_" + "0" * 32
@@ -52,6 +52,8 @@ class _CodeChangeResolutionCase(unittest.TestCase):
                            query=request["query"], cursor=request.get("cursor"))
 
     def append(self, queue, body, author, **kwargs):
+        if queue == "work" and body.get("kind") == "transition":
+            body = {**UNBOUND_DELIVERY, **body}
         return self.store.append(queue, body, author, **kwargs)
 
     def waiting(self, item, wait, *, status="blocked", holder=WORKER, scope=None):
@@ -59,7 +61,7 @@ class _CodeChangeResolutionCase(unittest.TestCase):
         if scope is not None:
             seed_body["scope"] = scope
         seed = self.append("work", seed_body, WORKER)
-        transition_body = {"item": item, "title": "Example", "kind": "transition",
+        transition_body = {"item": item, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                            "rev": 2, "status": status, "holder": holder}
         if scope is not None:
             transition_body["scope"] = scope
@@ -175,7 +177,7 @@ class PlanShapeTests(_CodeChangeResolutionCase):
         self.store.append("work", planned["body"], WORKER, refs=planned["refs"])
         thread = work_view.project_thread(self.query, WAITER, SCHEMA, snapshot_lookup=first_lookup)
         tail = thread["events"][-1][0]["id"]
-        reblock = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
+        reblock = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                                        "rev": 4, "status": "blocked", "holder": WORKER},
                               WORKER, refs=[tail])
         self.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
@@ -305,7 +307,7 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
         # is acceptable.
         seed = self.append("work", {"item": WAITER, "title": "Example", "kind": "item",
                                     "rev": 1, "status": "open"}, "host")
-        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
+        transition = self.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                                           "rev": 2, "status": "blocked"}, "host", refs=[seed["id"]])
         self.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
                              "rev": 2, "status": "blocked",
@@ -314,21 +316,6 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
         with self.assertRaises(ConversionError):
             self.build(snapshot_lookup=lookup)
 
-    def test_directly_sealed_non_worker_holder_refuses_before_snapshot_lookup(self):
-        append_archival_waiter(self.store, WAITER, code_change_wait(DIGEST_OLD),
-                             holder="role:auditor")
-        calls = []
-
-        def lookup(key):
-            calls.append(key)
-            return self.binding()
-
-        with self.assertRaisesRegex(ConversionError, "holder to be role:worker"):
-            self.build(snapshot_lookup=lookup)
-        self.assertEqual(calls, [])
-        self.assertEqual([queue for queue, _ in self.reads], ["work"])
-        item = work_view.project_thread(self.query, WAITER, SCHEMA)["item"]
-        self.assertEqual((item["status"], item["holder"]), ("blocked", "role:auditor"))
 
     def test_non_code_change_wait_refuses(self):
         self.waiting(WAITER, {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
@@ -386,7 +373,7 @@ class CliTests(unittest.TestCase):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item",
                                      "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                                            "rev": 2, "status": "blocked", "holder": WORKER},
                                   WORKER, refs=[seed["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait",
@@ -455,7 +442,7 @@ class CliTests(unittest.TestCase):
         store = QueueStore(Path(self.enterContext(tempfile.TemporaryDirectory())), DECLARATIONS)
         seed = store.append("work", {"item": WAITER, "title": "Example", "kind": "item",
                                      "rev": 1, "status": "open"}, WORKER)
-        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition",
+        transition = store.append("work", {"item": WAITER, "title": "Example", "kind": "transition", **UNBOUND_DELIVERY,
                                            "rev": 2, "status": "blocked", "holder": WORKER},
                                   WORKER, refs=[seed["id"]])
         store.append("work", {"item": WAITER, "title": "Example", "kind": "wait",

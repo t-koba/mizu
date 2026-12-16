@@ -14,18 +14,15 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
     from test_host_records import DECLARATION, KIND
     import work_records
-    from examples.development.tests.work_resolution_fixtures import archive_rows
     import work_retained
     import work_action
     import work_catalog
     import work_open_requests
     from work_publication_pulse import publication_pulse
     import work_ready
-    import work_transitions
     import work_view
     import work_writer
 
-from mizu_development import wait_resolutions
 from mizu import acceptance, host_records, proposal_waits, vcs
 from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
@@ -279,8 +276,8 @@ class WorkAction(DevelopmentWorkFixture):
             with self.assertRaisesRegex(Denied, "Invalid work checkpoint"):
                 self.apply(action="doing", item=ids[0], expected_rev=3)
 
-    def test_admission_includes_uncatalogued_and_converted_holders(self):
-        self.install(slots=2)
+    def test_admission_includes_uncatalogued_holder(self):
+        self.install(slots=1)
         store = self.project.kernel_queues
         schema = work_records.declaration()
         hidden = work_writer.append_seed(store, schema, actor="worker", idempotency_key="hidden", title="Hidden")
@@ -288,10 +285,6 @@ class WorkAction(DevelopmentWorkFixture):
         self.apply(action="doing", item=item, expected_rev=1)
         wait = dict(item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
         held = self.apply(action="wait", **wait)
-        imported_body = {"kind": "item", "item": "wi_" + "a" * 32, "rev": 2,
-                         "title": "Imported", "status": "doing", "holder": "role:worker"}
-        store.append("work", imported_body, "host",
-                     id=work_records.inventory_id(imported_body, []))
         other = self.apply(**CREATE)["item"]
         claim = dict(action="doing", item=other, expected_rev=1)
         self.assertEqual(self.call(action="ready")["capacity_in_use"], 0)
@@ -857,7 +850,7 @@ class WorkAction(DevelopmentWorkFixture):
         receipt = self.call(**done)
         body = self.messages()[-1]["body"]
         self.assertNotIn("snapshot", body)
-        rule = dict(case="ordinary", sealed=False, require_holder=True, require_reason=False,
+        rule = dict(case="ordinary", require_holder=True, require_reason=False,
                     require_delivery=False, require_snapshot=False, require_retained=False,
                     required_keys=["statement"], maximum_evidence_bytes=len(canonical(evidence)))
         self.assertEqual(work_view.checked_completion_bundle(body), dict(
@@ -869,7 +862,7 @@ class WorkAction(DevelopmentWorkFixture):
         schema = self.config.drivers["work_action"].tool.response_schema
         validate(dict(read, completion_rule=None), schema)
         with self.assertRaises(Denied):
-            validate(dict(read, completion_rule=dict(rule, sealed=1)), schema)
+            validate(dict(read, completion_rule=dict(rule, unexpected=1)), schema)
         self.assertEqual((read["completion_policy"], read["proof"]), ("holder_attestation_v1", body["proof"]))
         self.assertEqual(self.call(**dict(done, evidence=dict(detail=[True], statement="checked"))), receipt)
         with self.assertRaises(Denied):
@@ -1343,7 +1336,7 @@ require_retained = false
         self.assertEqual(self.call(**resolve), receipt)
 
     def test_reconcile_bounded_code_change(self):
-        item, request = self.imported_work("blocked", wait={"kind": "code_change"})
+        item, request = self.blocked_code_change()
         snapshots = self.project.snapshots
         other = self.call(**dict(CREATE, idempotency_key="deadline-kind"))["item"]
         self.call(action="doing", item=other, expected_rev=1)
@@ -1363,11 +1356,6 @@ require_retained = false
             with self.assertRaises(Denied):
                 self.call(**bad)
         self.assertEqual(self.messages(), before)
-        marker = self.project.root / "smoke-ownership.json"
-        marker.unlink()
-        self.assertIn(item, [entry["item"] for entry in self.catalog()["active"]])
-        self.assert_import_refused(dict(action="reconcile"))
-        write_json(marker, {"version": 1, "provider": "catalog"})
         self.call(action="ready")
         self.call(action="discover")
         self.assertEqual(self.messages(), before)
@@ -1379,7 +1367,7 @@ require_retained = false
         self.assertEqual(self.call(action="read", item=item)["status"], "blocked")
         path.write_text(path.read_text().replace('work_item_wait_resolution = "manual"\n', ""))
         opened = self.call(action="reconcile")
-        self.assertEqual((opened["status"], opened["rev"], opened["outcome"]), ("open", 3, "opened"))
+        self.assertEqual((opened["status"], opened["rev"], opened["outcome"]), ("open", 4, "opened"))
         row = self.messages()[-1]
         self.assertEqual(row["body"]["holder"], work_catalog.WORKER)
         self.assertEqual(row["refs"], [request["expected_event"]])
@@ -1412,7 +1400,7 @@ require_retained = false
             items.remove(opened["item"])
             self.assertEqual(len(self.messages()), before + n)
         (self.project.root / "current.json").unlink()
-        self.assert_import_refused(dict(action="reconcile"))
+        self.assert_refused(dict(action="reconcile"))
 
     def test_reconcile_live_object_hint(self):
         self.install(slots=3)
@@ -1427,7 +1415,7 @@ require_retained = false
         self.project.snapshots.publish(self.changed_snapshot())
         before = self.messages()
         self.assertEqual(self.call(action="reconcile", target_item=code)["outcome"], "missing")
-        self.assert_import_refused(dict(action="reconcile", target_item=target))
+        self.assert_refused(dict(action="reconcile", target_item=target))
         self.assertEqual(self.messages(), before)
         self.assertEqual(self.call(action="reconcile")["item"], code)
         self.apply(action="dropped", item=target, expected_rev=2, reason="done")
@@ -1443,7 +1431,7 @@ require_retained = false
         self.assertEqual(self.call(action="reconcile", target_item=target)["outcome"], "missing")
 
     def test_publication_pulse(self):
-        item, _ = self.imported_work("blocked", wait={"kind": "code_change"})
+        item, _ = self.blocked_code_change()
         prior = self.project.snapshots.get()
         with patch.object(self.ctx, "handle") as handle:
             self.assertEqual(publication_pulse(self.ctx, prior)["outcome"], "same-code")
@@ -2417,481 +2405,18 @@ print((root / 'response').read_text())
             snapshot_lookup=self.project.snapshots.binding,
             message_lookup=work_action.catalog_lookup(self.project.kernel_queues))
 
-    def import_chain(self, status="open", *, complete=True, leftover=False, smoke_refs=None,
-                     actor="worker", wait=None, bind=False, key="ab" * 16, auto_reopen=False, plan_only=False, exhausted=False):
-        native, store = self.project.work_items, self.project.kernel_queues
-        seed = native.create(idempotency_key=key, title="Import", actor="worker", smoke_refs=smoke_refs)
-        item = seed["record"]["work_item"]["id"]
-        if status == "blocked" and wait is None:
-            wait = {"kind": "code_change"}
-        if status != "open":
-            native.transition(item, expected_rev=1, status="doing" if bind or status == "done" else status,
-                              actor=actor, wait=None if bind else wait, scope="review" if bind else None, reason="start")
-        if bind:
-            native.transition(item, expected_rev=2, status="doing", actor=actor,
-                              snapshot_id=self.project.snapshots.get()["id"])
-        if bind and status == "blocked":
-            native.transition(item, expected_rev=3, status=status, actor=actor, wait=wait, reason="start")
-        if status == "done":
-            native.transition(item, expected_rev=3, status="done", actor=actor,
-                              snapshot_id=self.project.snapshots.get()["id"], reason="finished")
-        if auto_reopen:
-            blocked_wait = native.get(item)["wait"]
-            if wait["kind"] == "code_change":
-                self.project.snapshots.publish(self.changed_snapshot())
-            self.project.prepare_queues(actor)
-            current = native.get(item)
-            self.assertEqual(current["holder"], actor)
-            self.assertEqual(current["status"], "open")
-            self.assertIn("wait_resolution", current)
-        # Independent declared queue fixtures. Native waits exercise the same
-        # liveness facts, not an import or a history scan.
-        base = dict(item=item, title="Import")
-        pins = dict(smoke_refs=smoke_refs) if smoke_refs else {}
-        bodies = [dict(base, rev=1, status="open", kind="item", creator="worker", created_at=now(), **pins)]
-        state = dict(base, kind="transition", rev=2, status=status, reason="start", **pins)
-        if status in ("doing", "blocked") or bind:
-            state.update(holder="role:" + actor)
-        if bind:
-            snapshot = self.project.snapshots.get()
-            bodies.append(dict(state, scope="review", status="doing"))
-            delivery = dict(binding_rev=3, snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
-                            scope_digest=work_records.queue_scope_digest("review"))
-            state.update(rev=3, scope="review", delivery_schema=1, delivery=canonical(delivery).decode())
-            bodies.append(dict(state, status="doing"))
-            state.update(rev=4)
-        if status != "open" and not (bind and status == "doing"):
-            bodies.append(state)
-        if exhausted:
-            bodies.extend(dict(state, rev=i, scope=str(i)) for i in range(3, work_view.MAX_REVISIONS + 1))
-        if wait:
-            payload = native.get(item)["wait"] if not auto_reopen else blocked_wait
-            bodies.append(dict(base, kind="wait", rev=state["rev"], status=status,
-                               holder="role:" + actor, body=canonical(payload).decode().rstrip()))
-            if bind:
-                bodies[-1]["scope"] = "review"
-        if auto_reopen:
-            proof = canonical({k: current["wait_resolution"][k] for k in ("wait_rev", "wait_digest", "evidence")})
-            bodies.append(dict(state, rev=3, status="open", reason=work_records.WAIT_RESOLUTION_REASON,
-                               proof=digest(proof), proof_bundle=proof.decode()))
-        terminal = status in ("dropped", "done")
-        if terminal:
-            completion = dict(base, kind="completion", rev=state["rev"], status=status, reason="start")
-            if status == "done":
-                state.pop("holder")
-                state.update(snapshot=snapshot["id"])
-                proof = canonical(dict(delivery_schema=1, delivery=delivery,
-                                       completion_rule=native.get(item)["completion_rule"],
-                                       completion_policy="verified_snapshot_v1",
-                                       verification=snapshot["verification"], delivered_tree=snapshot["code_digest"]))
-                completion.update(snapshot=snapshot["id"], scope="review", proof=digest(proof), proof_bundle=proof.decode())
-            bodies.append(completion)
-        plan = archive_rows(bodies,
-                            native_digest=digest(canonical(native.get(item))) if terminal else None)
-        if plan_only:
-            return item, key, plan
-        if leftover:
-            extra = dict(item=item, title="Import", kind="transition", rev=3, status="doing",
-                         holder="role:worker")
-            store.append("work", extra, "host",
-                         id=work_records.chain_message_id_v5(item, 3, "transition"), refs=[])
-        for row in (plan if complete else plan[:-1]):
-            store.append("work", actor="host", **row)
-        return item, key, plan
+    def blocked_code_change(self):
+        self.install(slots=1)
+        item = self.apply(**dict(CREATE, idempotency_key="code"))["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        blocked = self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
+        return item, dict(item=item, expected_rev=3, expected_event=blocked["event"])
 
-    def imported_work(self, status="open", *, complete=True, leftover=False, **fields):
-        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
-        self.file.write_text(self.file.read_text() +
-                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
-        operator = status == "blocked" and "wait" not in fields
-        if operator:
-            self.install_open_requests()
-        else:
-            self.install(slots=1)
-        store = self.project.kernel_queues
-        item, key, plan = self.import_chain(status, complete=complete, leftover=leftover, **fields)
-        if operator:
-            store.append(work_open_requests.REQUESTS,
-                         work_open_requests.request_body(item, 2, "resume"), "operator", id=key)
-            request = dict(action="open_request", request_id=key)
-        else:
-            action = "resolve" if status == "blocked" else "doing"
-            request = dict(action=action, item=item, expected_rev=plan[-2]["body"]["rev"],
-                           expected_event=plan[-2]["id"])
-        self.lock_work_queue()
-        marker = self.project.root / "smoke-ownership.json"
-        valid = {"version": 1, "provider": "catalog"}
-        write_json(marker, valid)
-        if not complete or leftover:
-            self.assert_import_refused(request)
-            return
-        if status != "doing" and not fields.get("auto_reopen"):
-            view = self.call(action="read", item=item)
-            self.assertEqual((view["event"], view["status"]), (plan[-2]["id"], status))
-            self.assert_import_refused(request)
-        seed_event = plan[0]["id"]
-        store.append("work_catalog", {"kind": "active", "item": item, "seed_event": seed_event},
-                     work_catalog.WORKER, id=work_catalog.catalog_id(item, seed_event))
-        if fields.get("auto_reopen"):
-            return item, dict(request, action="doing")
-        if status == "doing":
-            return item, request
-        marker.unlink()
-        self.assert_import_refused(request)
-        if os.name != "nt":
-            target = self.root / "marker"
-            write_json(target, valid)
-            marker.symlink_to(target)
-            self.assert_import_refused(request)
-            marker.unlink()
-        write_json(marker, {"version": 1, "provider": "unknown"})
-        self.assert_import_refused(request)
-        write_json(marker, valid)
-        return item, request
-
-    def assert_import_refused(self, request):
+    def assert_refused(self, request):
         before = self.messages()
         with self.assertRaises(Denied):
             self.call(**request)
         self.assertEqual(self.messages(), before)
-        if "request_id" in request:
-            with self.assertRaisesRegex(Denied, "No message"):
-                self.project.kernel_queues.message(work_open_requests.result_id(request["request_id"]), "role:worker")
-
-    def test_incomplete_blocked_import(self):
-        self.imported_work("blocked", complete=False)
-
-    def test_unsealed_chain_beside_blocked_import(self):
-        self.imported_work("blocked", leftover=True)
-
-    def test_installed_blocked_handoff(self):
-        item, request = self.imported_work("blocked")
-        before = self.messages()
-        opened = self.call(**request)
-        self.assertEqual(opened["outcome"], "opened")
-        doing = self.call(action="doing", item=item, expected_rev=3)
-        self.assertEqual(self.call(action="discover")["rows"], [dict(item=item, kind="active")])
-        replay = self.call(action="read", item=item)
-        self.assertEqual((replay["status"], replay["event"], replay["previous_event"]),
-                         ("doing", doing["event"], opened["event"]))
-        self.assertEqual(self.call(**request), opened)
-        self.assertEqual(len(self.messages()), len(before) + 2)
-
-    def test_incomplete_open_import(self):
-        self.imported_work(complete=False)
-
-    def test_unsealed_chain_beside_open_import(self):
-        self.imported_work(leftover=True)
-
-    def test_open_claim_requires_only_the_seal_as_referrer(self):
-        store = self.project.kernel_queues
-        item, _, plan = self.import_chain()
-        schema = work_records.declaration()
-        thread = self.open_thread(item)
-        tail = plan[-2]["id"]
-        store.append("work", plan[0]["body"], "host", refs=[tail])
-        with self.assertRaisesRegex(work_records.ConversionError, "no longer the live tail"):
-            work_writer.append_transition(store, schema, previous=thread["item"], previous_event_id=tail,
-                                          expected_rev=1, seal_event=thread["seal_event"],
-                                          actor="worker", status="doing")
-
-    def test_installed_open_claim(self):
-        smoke_key = "cd" * 16
-        pair_path = self.smoke_pair(smoke_key)
-        item, request = self.imported_work(smoke_refs=[smoke_key])
-        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
-        # Capacity is still enforced for sealed claims.
-        filler = self.call(**dict(CREATE, idempotency_key="filler"))
-        self.call(action="doing", item=filler["item"], expected_rev=1)
-        self.assert_import_refused(request)
-        self.call(action="dropped", item=filler["item"], expected_rev=2, reason="free")
-        # Missing smoke pins refuse the guarded claim.
-        shutil.rmtree(pair_path)
-        self.assert_import_refused(request)
-        pair_path = self.smoke_pair(smoke_key)
-        claim = dict(request, scope="review", reason="narrow scope")
-        before = self.messages()
-        doing = self.call(**claim)
-        self.assertEqual((doing["rev"], doing["status"]), (2, "doing"))
-        current = self.open_thread(item)["item"]
-        self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [smoke_key]))
-        self.assertEqual(self.call(action="discover")["rows"], [dict(item=item, kind="active")])
-        self.assertEqual(self.call(**claim), doing)
-        self.assertEqual(len(self.messages()), len(before) + 1)
-        self.assert_import_refused(dict(request, reason=claim["reason"]))  # omitted scope
-        self.assert_import_refused(dict(claim, expected_event=doing["event"]))
-        # Successor and pins work on the live tail.
-        successor = self.call(action="open", item=item, expected_rev=2, expected_event=doing["event"])
-        self.assertEqual((successor["rev"], successor["status"]), (3, "open"))
-        self.assertEqual(self.call(**claim), doing)
-        self.assertEqual(self.call(action="read", item=item)["status"], "open")
-        # Smoke pins stay guarded after adoption.
-        shutil.rmtree(pair_path)
-        with self.assertRaises(Denied):
-            self.call(action="doing", item=item, expected_rev=3)
-        self.smoke_pair(smoke_key)
-        claimed = self.call(action="doing", item=item, expected_rev=3)
-        self.assertEqual(claimed["event"], work_writer._message_id(item, 4, "transition"))
-
-    def test_installed_doing_update(self):
-        pins = ["cd" * 16, "ef" * 16]
-        for pin in pins:
-            self.smoke_pair(pin)
-        item, request = self.imported_work("doing", bind=True, smoke_refs=pins[:1])
-        other = self.call(**CREATE)["item"]
-        claim = dict(action="doing", item=other, expected_rev=1)
-        with self.assertRaisesRegex(Denied, "slots full"):
-            self.apply(**claim)
-        self.assert_import_refused(request)  # no effective change
-        update = dict(request, smoke_refs=pins)
-        self.assert_import_refused(dict(update, expected_event="0" * 64))
-        doing = self.call(**update)
-        self.assertEqual((doing["rev"], doing["status"]), (4, "doing"))
-        current = self.open_thread(item)["item"]
-        self.assertEqual((current["holder"], current["scope"], current["smoke_refs"]),
-                         ("role:worker", "review", pins))
-        snapshot = self.project.snapshots.get()
-        self.assertEqual(work_view.delivery_value(current), dict(
-            snapshot_id=snapshot["id"], code_digest=snapshot["code_digest"],
-            scope_digest=work_records.queue_scope_digest("review"), binding_rev=3))
-        self.call(action="open", item=item, expected_rev=4, expected_event=doing["event"])
-        self.assertEqual(self.call(**claim)["status"], "doing")
-        before = self.messages()
-        self.assertEqual(self.call(**update), doing)
-        self.assertEqual(self.messages(), before)
-
-    def test_installed_sealed_direct_done(self):
-        self.file.write_text(self.file.read_text().replace(
-            '# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"'))
-        first, verified, proof = self.publish_verified()
-        item, request = self.imported_work("doing", bind=True)
-        done = dict(action="done", item=item, expected_rev=request["expected_rev"],
-                    snapshot_id=verified["id"])
-        self.assertEqual(self.config.completion_evidence.for_actor("worker"), "holder_attestation_v1")
-        enabled = self.file.read_text()
-        disabled = enabled.replace('sealed_handoff = "verified_snapshot_v1"\n', '')
-        self.file.write_text(disabled)
-        self.assert_import_refused(done)
-        self.file.write_text(enabled)
-        before = self.messages()
-        for bad in (dict(done, snapshot_id=first["id"]),
-                    dict(done, expected_rev=request["expected_rev"] + 1),
-                    dict(done, evidence=dict(statement="checked")),
-                    dict(done, snapshot_id="0" * 64)):
-            with self.subTest(bad=bad):
-                with self.assertRaises((Denied, ValueError, work_records.ConversionError)):
-                    self.call(**bad)
-        self.assertEqual(self.messages(), before)
-        with patch.object(self.project.snapshots, "binding",
-                          return_value=dict(verified, verification=dict(passed=True, code_digest="0" * 64))):
-            with self.assertRaises((Denied, ValueError, work_records.ConversionError)):
-                self.apply(**done)
-        self.assertEqual(self.messages(), before)
-        receipt = self.call(**done)
-        self.assertEqual((receipt["status"], receipt["rev"]), ("done", request["expected_rev"] + 1))
-        self.assertEqual(receipt["event"], work_writer._message_id(item, receipt["rev"], "transition"))
-        body = self.messages()[-1]["body"]
-        self.assertEqual(work_view.checked_completion_bundle(body)["verification"], proof)
-        self.file.write_text(disabled)
-        self.assertEqual(self.call(**done), receipt)
-        self.assertEqual(self.messages(), before + [self.messages()[-1]])
-        read = self.call(action="read", item=item)
-        self.assertEqual((read["status"], read["event"], read["completion_policy"]),
-                         ("done", receipt["event"], "verified_snapshot_v1"))
-        self.assertTrue(read["completion_rule"]["sealed"])
-        self.assertEqual(json.loads(read["delivery"]), work_view.delivery_value(body))
-        self.assertEqual((self.catalog()["active"], self.catalog()["stale"]), ([], []))
-        self.assertEqual(len(self.project.kernel_queues.read(
-            work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
-
-    def test_installed_sealed_direct_bind(self):
-        first, verified, proof = self.publish_verified()
-        item, request = self.imported_work("doing")
-        bind = dict(request, action="bind", snapshot_id=verified["id"])
-        self.assert_import_refused(dict(bind, expected_event="0" * 32))
-        self.assert_import_refused(dict(bind, snapshot_id="0" * 64))
-        bound = self.call(**bind)
-        self.assertEqual((bound["status"], bound["rev"]), ("doing", 3))
-        current = self.open_thread(item)["item"]
-        self.assertEqual(work_view.delivery_value(current), dict(
-            snapshot_id=verified["id"], code_digest=verified["code_digest"],
-            scope_digest=work_records.queue_scope_digest(current.get("scope")), binding_rev=3))
-        self.assert_import_refused(dict(bind, snapshot_id=first["id"]))
-        self.assertEqual(self.call(**bind), bound)
-        receipt = self.call(action="done", item=item, expected_rev=3, snapshot_id=verified["id"])
-        self.assertEqual((receipt["status"], receipt["rev"]), ("done", 4))
-        self.assertEqual(work_view.checked_completion_bundle(self.messages()[-1]["body"])["verification"], proof)
-
-    def test_installed_sealed_open_drop(self):
-        self.check_sealed_drop("open")
-
-    def test_installed_sealed_doing_drop(self):
-        self.check_sealed_drop("doing")
-
-    def check_sealed_drop(self, status):
-        pin = "cd" * 16
-        self.smoke_pair(pin)
-        item, request = self.imported_work(status, bind=status == "doing", smoke_refs=[pin])
-        previous = self.open_thread(item)["item"]
-        drop = dict(request, action="dropped", reason="obsolete")
-        if status == "open":
-            missing = dict(drop)
-            del missing["expected_event"]
-            self.assert_import_refused(missing)
-            self.assert_import_refused(dict(drop, reason=work_records.CHAIN_SEAL_REASON))
-            self.assert_import_refused(dict(drop, expected_event="0" * 32))
-        result = self.call(**drop)
-        rev = previous["rev"] + 1
-        self.assertEqual(result, dict(item=item, status="dropped", rev=rev,
-                                      event=work_writer._message_id(item, rev, "transition")))
-        self.assertEqual(self.messages()[-1]["refs"], [drop["expected_event"]])
-        self.assertEqual(self.call(**drop), result)
-        if status == "open":
-            self.assert_import_refused(missing)
-        read = self.call(action="read", item=item)
-        self.assertEqual((read["event"], read["reason"], read["smoke_refs"]), (result["event"], "obsolete", [pin]))
-        current = self.open_thread(item)["item"]
-        self.assertIsNone(current.get("holder"))
-        self.assertEqual(current.get("scope"), previous.get("scope"))
-        self.assertEqual(work_view.delivery_value(current), work_view.delivery_value(previous))
-        self.assertEqual(self.catalog()["active"], [])
-
-    def test_sealed_retirement_recovery(self):
-        limit = work_view.MAX_REVISIONS
-        item, request = self.imported_work("doing", exhausted=True)
-        drop = dict(request, action="dropped", reason="obsolete")
-        with patch.object(work_action, "update_catalog", side_effect=InterruptedError), self.assertRaises(InterruptedError):
-            self.apply(**drop)
-        event = work_writer._message_id(item, limit, "completion")
-        with self.assertRaises(ValueError):
-            self.apply(**dict(drop, expected_event=event))
-        result = self.call(**drop)
-        self.assertEqual(result, dict(item=item, status="dropped", rev=limit, event=event))
-        self.assertEqual(self.call(action="read", item=item)["previous_event"], drop["expected_event"])
-        self.assertEqual(self.catalog()["stale"], [])
-        self.assertEqual(len(self.project.kernel_queues.read(
-            work_catalog.RETIREMENTS_QUEUE, "host", cursor=0)["messages"]), 1)
-
-    def test_doing_update_refuses_other_holder(self):
-        item, request = self.imported_work("doing", actor="auditor")
-        self.assertEqual(self.open_thread(item)["item"]["holder"], "role:auditor")
-        self.assert_import_refused(dict(request, scope="other", reason="change"))
-        self.assert_import_refused(dict(request, action="dropped", reason="obsolete"))
-
-    def test_doing_update_refuses_scope_change(self):
-        item, request = self.imported_work("doing", wait=dict(kind="code_change"))
-        self.assert_import_refused(dict(request, scope="other", reason="change"))
-        self.assert_import_refused(dict(request, action="resolve"))
-        # A direct queue append with an unsealed scope change must not make
-        # the same successor readable.
-        body = dict(self.open_thread(item)["events"][-2][1], rev=3, scope="other", reason="change")
-        self.project.kernel_queues.append("work", body, "role:worker", refs=[request["expected_event"]],
-                                          id=work_writer._message_id(item, 3, "transition"))
-        self.assertNotIn("wait", self.open_thread(item)["item"])
-        self.assert_import_refused(dict(action="read", item=item))
-
-    def test_installed_sealed_code_change_resume(self):
-        self.check_held_resume(dict(kind="code_change"))
-
-    def check_held_resume(self, wait):
-        from mizu_development.waits import liveness
-
-        pin = "cd" * 16
-        self.smoke_pair(pin)
-        item, request = self.imported_work("doing", wait=wait, smoke_refs=[pin])
-        native = self.project.work_items
-        current = native.get(item)
-        snapshot = self.project.snapshots.get()
-        self.assertEqual(liveness(native, current["wait"], snapshot, item=current)["state"], "pending")
-        self.assertIsNone(wait_resolutions.observe(native, current))
-        if wait["kind"] == "code_change":
-            catalog = self.catalog()
-            ready = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1, current_time=None,
-                                             current_snapshot_id=snapshot["id"], snapshot_lookup=self.project.snapshots.binding)
-            self.assertEqual((ready["coverage_complete"], ready["total"]), (True, 0))
-
-            missing = dict(action="doing", item=item, expected_rev=2)
-            stale = dict(request, expected_event=work_records.chain_message_id_v5(item, 2, "transition"))
-            for bad in (missing, stale, dict(request, scope="other", reason="change"), dict(request, action="resolve"),
-                        dict(request, action="bind", snapshot_id=snapshot["id"]),
-                        dict(request, action="done", snapshot_id=snapshot["id"])):
-                self.assert_import_refused(bad)
-        before = self.messages()
-        resumed = self.call(**request)
-        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 3))
-        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
-        current = self.open_thread(item)["item"]
-        self.assertEqual((current["holder"], current["smoke_refs"]), ("role:worker", [pin]))
-        self.assertNotIn("wait", current)
-        if wait["kind"] == "code_change":
-            self.assert_import_refused(stale)
-        self.assertEqual(self.call(**request), resumed)
-        self.assertEqual(len(self.messages()), len(before) + 1)
-
-    def test_installed_sealed_object_resume(self):
-        target = self.import_chain("open", key="other-target")[0]
-        self.check_held_resume(
-            dict(kind="object_resolved", subject=dict(type="work_item", id=target)))
-
-    def enable_ci_polling(self):
-        original = self.file.read_text()
-        enabled = original.replace('poll_enabled = false', 'poll_enabled = true').replace(
-            'command = []', 'command = ["true"]').replace('ci_branch = ""', 'ci_branch = "topic"')
-        self.file.write_text(enabled)
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-
-    def test_installed_sealed_publication_supersession(self):
-        self.file.write_text(self.file.read_text().replace(
-            '"work_items_create"', '"work_items_create", "vcs_read"', 1) + DECLARATION)
-        self.enable_ci_polling()
-        first = self.project.snapshots.get()
-        item, request = self.imported_work("blocked", bind=True, wait=dict(
-            kind="publication_ci", snapshot_id=first["id"], checks=["build"]))
-        changed = self.changed_snapshot()
-        self.project.snapshots.publish(changed)
-        replacement = dict(snapshot_id=changed["id"], code_digest=changed["code_digest"])
-        outcome = host_records.write_publisher(
-            self.project, kind=KIND, subject=dict(snapshot_id=first["id"], code_digest=first["code_digest"]),
-            payload=dict(outcome="superseded", replacement=replacement))
-        self.assert_import_refused(request)  # No replacement receipt yet.
-        receipt = self.publication()
-        before = self.messages()
-        transition, overlay, seal = before[-3:]
-        self.assertEqual(overlay["id"], request["expected_event"])
-        # A replay projection cannot substitute another binding of the same snapshot.
-        blocked = self.thread(item)["item"]
-        blocked["delivery"] = canonical(dict(work_view.delivery_value(blocked), binding_rev=2)).decode()
-        store = self.project.kernel_queues
-        with self.assertRaisesRegex(work_records.ConversionError, "sealed publication transition mismatch"):
-            work_writer.append_resolution(
-                store, work_records.declaration(), previous=blocked, previous_event_id=overlay["id"],
-                expected_rev=blocked["rev"], actor="worker", evidence=None, seal_event=seal["id"],
-                snapshot_lookup=work_action.SnapshotFacts(store, self.project.snapshots, self.config))
-        opened = self.call(**request)
-        self.assertEqual(self.call(**request), opened)
-        row, = self.messages()[len(before):]
-        self.assertEqual(row["refs"], [request["expected_event"]])
-        self.assertEqual(row["body"]["delivery"], transition["body"]["delivery"])
-        self.assertEqual(work_view.checked_proof_bundle(row["body"])["evidence"], dict(
-            replacement, publication_id=receipt["publication_id"], receipt_digest=digest(canonical(receipt)),
-            source_digest=outcome["record_digest"]))
-        claimed = self.call(action="doing", item=item, expected_rev=opened["rev"], expected_event=opened["event"])
-        self.assertEqual(self.call(action="read", item=item)["event"], claimed["event"])
-        receipts = self.project.root / "evidence" / "publications"
-        (receipts / f"{receipt['publication_id']}.external.json").unlink()
-        self.assert_import_refused(dict(action="read", item=item))
-
-    def test_installed_sealed_publication_ci_resume(self):
-        self.enable_ci_polling()
-        snapshot = self.project.snapshots.get()
-        self.check_held_resume(
-            dict(kind="publication_ci", snapshot_id=snapshot["id"], checks=["build"]))
-
-    def test_installed_sealed_ci_resume(self):
-        self.enable_ci_polling()
-        key = self.publication()["publication_id"]
-        self.check_held_resume(dict(kind="ci", publication_id=key, checks=["build"]))
 
     def changed_snapshot(self):
         snapshots = self.project.snapshots
@@ -2900,16 +2425,16 @@ print((root / 'response').read_text())
                                 state="", run="update", outcome="wait", summary="Update", verification=None)
 
     def test_installed_blocked_code_change_resume(self):
-        item, resolve = self.imported_work("blocked", wait=dict(kind="code_change"))
+        item, resolve = self.blocked_code_change()
         resume = dict(resolve, action="doing", reason="continue review")
-        stale = dict(resume, expected_event=work_records.chain_message_id_v5(item, 2, "transition"))
-        self.assert_import_refused(stale)
+        stale = dict(resume, expected_event=work_writer._message_id(item, 2, "transition"))
+        self.assert_refused(stale)
         filler = self.call(**CREATE)["item"]
         self.call(action="doing", item=filler, expected_rev=1)
-        self.assert_import_refused(resume)
+        self.assert_refused(resume)
         self.call(action="dropped", item=filler, expected_rev=2, reason="free")
         resumed = self.call(**resume)
-        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 3))
+        self.assertEqual((resumed["status"], resumed["rev"]), ("doing", 4))
         rows = self.messages()
         self.assertEqual(rows[-1]["refs"], [resume["expected_event"]])
         self.assertFalse({"wait", "proof", "proof_bundle", "snapshot"}.intersection(rows[-1]["body"]))
@@ -2917,311 +2442,16 @@ print((root / 'response').read_text())
         current = self.call(action="read", item=item)
         self.assertEqual(current["event"], resumed["event"])
         self.assertNotIn("wait", current)
-        self.assert_import_refused(stale)
-        self.assertEqual(self.call(**resume), resumed)
+        self.assert_refused(stale)
+        self.assert_refused(resume)
         self.assertEqual(self.messages(), rows)
 
     def test_installed_due_code_change_resume(self):
-        item, resolve = self.imported_work("blocked", wait=dict(kind="code_change"))
+        item, resolve = self.blocked_code_change()
         self.project.snapshots.publish(self.changed_snapshot())
         resumed = self.call(**dict(resolve, action="doing", reason="continue review"))
         self.assertEqual(resumed["status"], "doing")
         self.assertNotIn("proof_bundle", self.messages()[-1]["body"])
-
-    def test_installed_sealed_code_change_resolution(self):
-        item, request = self.imported_work("blocked", wait={"kind": "code_change"})
-        self.assert_import_refused(dict(request, action="doing"))
-        snapshots = self.project.snapshots
-        changed = self.changed_snapshot()
-        self.assert_import_refused(request)  # Changed but not published.
-        snapshots.publish(changed)
-        stale = dict(request, expected_event=work_records.chain_message_id_v5(item, 2, "transition"))
-        self.assert_import_refused(stale)
-        before = self.messages()
-        opened = self.call(**request)
-        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
-        row = self.messages()[-1]
-        self.assertEqual(row["refs"], [request["expected_event"]])
-        self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"],
-                         dict(snapshot_id=changed["id"], code_digest=changed["code_digest"]))
-        self.assertEqual(self.call(**request), opened)
-        self.assert_import_refused(stale)
-        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
-        self.assertEqual(len(self.messages()), len(before) + 1)
-        doing = self.call(action="doing", item=item, expected_rev=3, expected_event=opened["event"])
-        self.assertEqual(doing["status"], "doing")
-        dropped = self.call(action="dropped", item=item, expected_rev=4, reason="obsolete")
-        self.assertEqual(self.call(action="read", item=item)["event"], dropped["event"])
-        # Later reads still authenticate the resolution, not just its reason.
-        (self.project.root / "snapshots" / f"{changed['id']}.json").unlink()
-        self.assert_import_refused(dict(action="read", item=item))
-
-    def test_installed_sealed_object_resolution(self):
-        self.sealed_object_resolution("dropped")
-
-    def test_installed_sealed_done_resolution(self):
-        self.sealed_object_resolution("done")
-
-    def test_installed_sealed_open_target_resolution(self):
-        self.sealed_object_resolution("open")
-
-    def sealed_object_resolution(self, status):
-        command = [sys.executable, "-I", "-S", str(DEV / "smoke_ownership.py")]
-        self.file.write_text(self.file.read_text() +
-                             f"\n[smoke_ownership.catalog]\ncommand = {json.dumps(command)}\n")
-        self.install(slots=1)
-        store = self.project.kernel_queues
-        if status != "dropped":
-            _, verified, _ = self.publish_verified()
-        target, _, chain = self.import_chain(status, key=status, bind=status == "done")
-        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=target))
-        item, _, plan = self.import_chain("blocked", wait=wait, key="wait-" + target)
-        request = dict(action="resolve", item=item, expected_rev=2, expected_event=plan[-2]["id"])
-
-        def adopt(subject):
-            seed_event = self.open_thread(subject)["events"][0][0]["id"]
-            store.append("work_catalog", {"kind": "active", "item": subject, "seed_event": seed_event},
-                         work_catalog.WORKER, id=work_catalog.catalog_id(subject, seed_event))
-
-        adopt(item)
-        self.lock_work_queue()
-        write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
-        if status == "open":
-            self.assert_import_refused(request)
-            adopt(target)
-            self.call(action="doing", item=target, expected_rev=1, expected_event=chain[-2]["id"])
-            self.assert_import_refused(request)
-            self.call(action="bind", item=target, expected_rev=2, snapshot_id=verified["id"])
-            self.call(action="done", item=target, expected_rev=3, snapshot_id=verified["id"])
-            status = "done"
-        if status == "done":
-            self.publish_verified()  # Keep a valid current snapshot throughout.
-            manifest = self.project.root / "snapshots" / f"{verified['id']}.json"
-            original = manifest.read_bytes()
-            manifest.unlink()
-            self.assert_import_refused(request)
-            manifest.write_bytes(original)
-
-        if status == "dropped":
-            opened = self.call(action="reconcile", target_item=target)
-            self.assertEqual(opened.pop("outcome"), "opened")
-        else:
-            opened = self.call(**request)
-        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
-        row = self.messages()[-1]
-        self.assertEqual(row["refs"], [request["expected_event"]])
-        self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"], dict(
-            event=target, rev=4 if status == "done" else 2, state=status,
-            digest=work_view.terminal_digest_of(self.open_thread(target)["item"])))
-        self.assertEqual(self.call(**request), opened)
-        doing = self.call(action="doing", item=request["item"], expected_rev=3, expected_event=opened["event"])
-        self.assertEqual(doing["status"], "doing")
-
-        if status == "done":
-            manifest.unlink()
-            self.assert_import_refused(dict(action="read", item=request["item"]))
-            return
-
-        # Replay accepts this correction's format, but a live suffix on the
-        # converted target must not bypass check_done at the seal boundary.
-        done = work_transitions.transition_body(self.open_thread(target)["item"],
-                                                status="done", reason="delivered")
-        proof = canonical(dict(delivery_schema=1, delivery=None,
-                               completion_rule=dict(case="dropped", sealed=True, require_holder=False,
-                                                  require_reason=True, require_delivery=False,
-                                                  require_snapshot=False, require_retained=False,
-                                                  required_keys=["statement"],
-                                                  maximum_evidence_bytes=8192),
-                               completion_policy="holder_attestation_v1",
-                               completion_evidence=dict(statement="checked")))
-        done.update(proof_bundle=proof.decode(), proof=hashlib.sha256(proof).hexdigest())
-        store.append("work", done, work_catalog.WORKER, refs=[chain[-2]["id"]],
-                     id=work_writer._message_id(target, 3, "transition"))
-        self.assertEqual(self.open_thread(request["item"])["item"]["status"], "doing")
-        self.assert_import_refused(dict(action="read", item=request["item"]))
-
-    def test_installed_sealed_blocked_open_reclaim(self):
-        item, resume = self.imported_work("blocked", wait=dict(kind="code_change"))
-        request = dict(resume, action="open", reason="reclaim")
-        wrong = work_records.chain_message_id_v5(item, 2, "transition")
-        for bad in (dict(resume, action="open"), dict(request, reason=" "),
-                    dict(request, reason=work_records.WAIT_RESOLUTION_REASON),
-                    dict(request, reason=work_records.CHAIN_SEAL_REASON),
-                    dict(request, scope="other"), dict(request, expected_event=wrong),
-                    dict(action="open", item=item, expected_rev=2, reason="reclaim")):
-            self.assert_import_refused(bad)
-        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
-        self.call(action="doing", item=filler, expected_rev=1)
-        before = len(self.messages())
-        opened = self.call(**request)
-        self.assertEqual((opened["status"], opened["rev"]), ("open", 3))
-        self.assertEqual(self.call(**request), opened)
-        self.assertEqual(len(self.messages()), before + 1)
-        row = self.messages()[-1]
-        self.assertEqual(row["refs"], [request["expected_event"]])
-        self.assertEqual(row["body"]["reason"], "reclaim")
-        self.assertFalse({"holder", "wait", "proof_bundle", "snapshot"}.intersection(row["body"]))
-        self.assert_import_refused(dict(request, reason="other"))
-        self.assert_import_refused(dict(request, expected_event=wrong))
-        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
-        self.assert_import_refused(resume)
-        self.call(action="doing", item=item, expected_rev=3, expected_event=opened["event"])
-
-    def test_installed_sealed_doing_open_release(self):
-        self.check_doing_release(bind=True)
-
-    def test_installed_sealed_doing_wait_open_release(self):
-        self.check_doing_release(wait=dict(kind="code_change"))
-
-    def check_doing_release(self, **fields):
-        item, resume = self.imported_work("doing", **fields)
-        previous = self.open_thread(item)["item"]
-        delivery = work_view.delivery_value(previous)
-        if fields.get("bind"):
-            self.assertIsNotNone(delivery)
-        request = dict(resume, action="open", reason="reclaim")
-        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
-        claim = dict(action="doing", item=filler, expected_rev=1)
-        self.assert_import_refused(claim)
-        before = len(self.messages())
-        opened = self.call(**request)
-        self.assertEqual(self.call(**request), opened)
-        self.assertEqual(len(self.messages()), before + 1)
-        row = self.messages()[-1]
-        self.assertEqual(row["refs"], [request["expected_event"]])
-        self.assertEqual(row["body"]["reason"], "reclaim")
-        self.assertFalse({"holder", "wait", "proof", "proof_bundle", "snapshot"}.intersection(row["body"]))
-        current = self.open_thread(item)["item"]
-        self.assertEqual((current["status"], current["rev"]), ("open", previous["rev"] + 1))
-        self.assertEqual(current.get("scope"), previous.get("scope"))
-        self.assertEqual(work_view.delivery_value(current), delivery)
-        self.assertEqual(self.call(**claim)["status"], "doing")
-
-    def test_installed_sealed_code_change_reclaim(self):
-        _, resolve = self.imported_work("blocked", wait={"kind": "code_change"})
-        request = dict(resolve, action="open", reason="withdraw")
-        opened = self.call(**request)
-        self.assertEqual(self.call(**request), opened)
-        self.assert_import_refused(resolve)
-
-    def import_held_open(self, status, archive="current"):
-        if status == "done":
-            self.publish_verified()
-        tid, _, plan = self.import_chain(status, key="target", bind=status == "done", plan_only=True)
-        if archive in ("unbound", "mismatch"):
-            current = plan.pop()
-            binding = "0" * 64 if archive == "mismatch" else None
-            manifest = work_records.chain_manifest(plan, native_digest=binding)
-            alternate = dict(current, id=work_records.chain_seal_id(tid, manifest["count"], manifest["digest"]),
-                             body=dict(current["body"], body=canonical(manifest).decode().rstrip()))
-            plan.append(alternate)
-        if archive != "missing":
-            for row in plan:
-                self.project.kernel_queues.append("work", actor="host", **row)
-        wait = dict(kind="object_resolved", subject=dict(type="work_item", id=tid))
-        item, request = self.imported_work("blocked", wait=wait, auto_reopen=True)
-        native = self.project.work_items
-        target = native.get(tid)
-        evidence = native.get(item)["wait_resolution"]["evidence"]
-        self.assertEqual(evidence, dict(event=tid, rev=target["rev"], state=status,
-                                        digest=digest(canonical(target))))
-        self.assertEqual(self.thread(item)["item"]["wait_resolution"]["evidence"], evidence)
-        return tid, request
-
-    def test_held_open_object_dropped_claim(self):
-        _, request = self.import_held_open("dropped")
-        doing = self.call(**request)
-        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
-        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
-        self.assertEqual(self.call(**request), doing)
-        # Sealed claim shares replay checks: bad predecessor refuses.
-        self.assert_import_refused(dict(request, expected_event="0" * 32))
-        self.assert_import_refused(dict(request, action="open", reason="reclaim"))
-
-    def test_held_open_object_done_claim_preserves_snapshot(self):
-        tid, request = self.import_held_open("done")
-        doing = self.call(**request)
-        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
-        # Trusted done check: removing the retained snapshot refuses later reads.
-        self.publish_verified()  # The current snapshot remains available.
-        delivery = work_view.delivery_value(self.thread(tid)["item"])
-        manifest = self.project.root / "snapshots" / f"{delivery['snapshot_id']}.json"
-        saved = manifest.read_bytes()
-        manifest.unlink()
-        self.assert_import_refused(dict(action="read", item=request["item"]))
-        manifest.write_bytes(saved)
-
-    def test_object_reopen_missing_target_refuses(self):
-        _, request = self.import_held_open("dropped", "missing")
-        self.assert_import_refused(request)
-
-    def test_object_reopen_mismatched_target_refuses(self):
-        _, request = self.import_held_open("dropped", "mismatch")
-        self.assert_import_refused(request)
-
-    def test_unbound_target_is_readable_but_cannot_prove_native_resolution(self):
-        tid, request = self.import_held_open("dropped", "unbound")
-        self.assertEqual(self.thread(tid)["item"]["status"], "dropped")
-        self.assert_import_refused(request)
-
-    def test_duplicate_prefix_seals_refuse(self):
-        for archive in ("rerun", "reversed", "discordance"):
-            with self.subTest(archive=archive):
-                self.setUp()
-                tid, _, plan = self.import_chain("dropped", key="target", plan_only=True)
-                current = plan.pop()
-                binding = "0" * 64 if archive == "discordance" else None
-                manifest = work_records.chain_manifest(plan, native_digest=binding)
-                alternate = dict(
-                    current,
-                    id=work_records.chain_seal_id(tid, manifest["count"], manifest["digest"]),
-                    body=dict(current["body"], body=canonical(manifest).decode().rstrip()))
-                plan.extend({"rerun": [alternate, current],
-                             "reversed": [current, alternate],
-                             "discordance": [alternate, current]}[archive])
-                for row in plan:
-                    self.project.kernel_queues.append("work", actor="host", **row)
-                with self.assertRaisesRegex(work_records.ConversionError, "does not advance its prefix"):
-                    self.thread(tid)
-
-    def test_installed_sealed_code_change_auto_reopen_claim(self):
-        item, request = self.imported_work("blocked", wait={"kind": "code_change"}, auto_reopen=True)
-        unpinned = dict(request)
-        unpinned.pop("expected_event")
-        self.assert_import_refused(unpinned)
-        self.assert_import_refused(dict(request, action="dropped", reason="obsolete"))
-        self.assert_import_refused(dict(request, action="open", reason="release"))
-        filler = self.call(**dict(CREATE, idempotency_key="filler"))["item"]
-        self.call(action="doing", item=filler, expected_rev=1)
-        self.assert_import_refused(request)
-        self.call(action="dropped", item=filler, expected_rev=2, reason="free")
-        changed, _, _ = self.publish_verified()  # Check the cited snapshot, not today's head.
-        path = self.project.root / "snapshots" / f"{changed['id']}.json"
-        saved = path.read_bytes()
-        path.unlink()
-        self.assert_import_refused(request)
-        path.write_bytes(saved)
-        doing = self.call(**request)
-        self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
-        self.assertEqual(self.messages()[-1]["refs"], [request["expected_event"]])
-        self.assertEqual(self.call(**request), doing)
-        self.assert_import_refused(unpinned)
-        self.assert_import_refused(dict(request, expected_event="0" * 32))
-        path.unlink()
-        self.assert_import_refused(request)
-        self.assert_import_refused(dict(action="read", item=item))
-
-    def test_sealed_auto_reopen_refuses_other_holder(self):
-        # Import a real held-open proof from a second eligible writer.
-        text = self.file.read_text()
-        route = text[text.index("[queues.worker_resolutions]"):text.index("[queues.resolution_acks]")]
-        self.file.write_text(text + '\n[roles.auditor]\npolicy = "policies/worker.md"\nprofile = "primary"\nworkspace = "write"\n'
-                             'capabilities = ["verify", "work_order", "work_items_transition", "queues", "finish"]\n'
-                             + route.replace("worker", "auditor"))
-        settings = self.project.root / "project.toml"
-        settings.write_text(settings.read_text().replace('"consult"', '"consult", "auditor"'))
-        _, request = self.imported_work("blocked", actor="auditor", wait={"kind": "code_change"}, auto_reopen=True)
-        self.assert_import_refused(request)
 
     def test_open_request_marked_and_unmarked_via_installed_writer(self):
         self.install_open_requests()

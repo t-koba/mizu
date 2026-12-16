@@ -53,10 +53,10 @@ rehearsal, including `work_ready.py` and `work_action`.
 
 ## work
 
-This is the queue-authoritative work protocol for stage 3. Until cutover, use
-`work` only for host-authored conversion evidence; the dedicated store remains
-authoritative, and legacy wait objects are preserved without being
-reinterpreted. Existing native live rows, if any, remain non-authoritative.
+This is the stage-3 `work` protocol. Until cutover the dedicated store remains
+authoritative. Only worker-authored live events are replayable. With writers
+stopped, rewrite retired histories externally before restart; see the exact
+[record identities](../../../docs/operations.md#work-queue-record-shapes).
 A work item is a message. The declared `rev` range is 1-256, preserving the
 current store ceiling; both shipped queue schemas enforce it before replay.
 Replay still requires native live threads, even before cutover, to use a
@@ -69,61 +69,32 @@ cannot traverse. Replay permits a done-to-open edge only with an audited
 challenge and allows a dropped item to be corrected only to done. A same-status
 `open` transition must change effective work state; changing only its reason
 is insufficient. A same-status `blocked` transition is effective only when its
-required same-revision wait overlay follows and validates; the overlay is the
-replacement wait state, not an audit-only transition. Transitions use an
-explicit delivery-binding
-projection: `delivery_schema` (integer version 1) and `delivery` (bounded
-canonical JSON string holding the exact
-`{snapshot_id, code_digest, scope_digest, binding_rev}` object, or canonical `null` when the source carries the schema but no binding; `scope_digest` is the canonical scope hash (or null) at the binding revision as audit provenance only and never gates edits, binding or closure (`verification_scope` stays separate). Queue format is unchanged by the native scope cutover. Only `transition`
-messages may carry these fields. A represented binding change doing-to-doing
-with any scope in force is effective, while a represented identical binding with
-no other state change is refused. Legacy doing-to-doing histories remain
-replayable because their bindings are unrepresented, and doing wait updates stay
-separate overlay events. Replay never infers a binding from status alone: old
-chains without the new fields stay replayable, and every represented object must
-name the binding revision (scope_digest records the scope in force as provenance only), match a trusted retained
-snapshot for that exact snapshot id and code digest, and agree with any delivery
-data in its completion proof bundle. Both fields must be declared in the work
-queue schema, as in the development and example configurations; a deployment
-without them rejects such writes rather than inferring or migrating bindings.
-This schema declaration does not alter active runtime configuration or enable
-cutover.
-Origin and creation time are immutable. Explicit `created_at` is allowed only on host
-inventory item messages or converted chain seeds; it must be a timezone-aware
-ISO timestamp. A native `role:worker` seed takes its creation time from trusted
-kernel `at` metadata when present, never its own body. Omit the field in
-legacy views without a source time. Host-authored archival chains preserve title
-and optional description exactly. An authenticated live `role:worker` transition
-may revise them only when both states are active (`open`, `doing`, `blocked`).
+inline wait changes. Every `transition` carries an explicit delivery projection:
+`delivery_schema: 1` and `delivery`, a bounded canonical JSON string holding
+the exact `{snapshot_id, code_digest, scope_digest, binding_rev}` object or
+canonical `null` when unbound. A seed has no transition projection. A `done`
+proof bundle repeats version 1 and the decoded delivery value, which must match
+the transition; bundle-only bindings are invalid. `scope_digest` is the
+canonical scope hash (or null) at the binding revision as audit provenance
+only and never gates edits, binding or closure (`verification_scope` stays
+separate). Only transitions may carry these fields. A binding change on a
+doing-to-doing transition is effective, while an identical binding with no
+other state change is refused. Doing wait updates stay separate overlay events.
+Replay does not infer a binding from status or accept a transition with omitted
+schema fields. Both fields must be declared in the work queue schema; otherwise
+the deployment refuses the writes rather than inferring or migrating them.
+Rewrite stored transitions and done bundles from older shapes externally before
+restart, as documented in the [record shapes](../../../docs/operations.md#work-queue-record-shapes).
+Origin and creation time are immutable. The seed takes its creation time from
+trusted kernel `at` metadata when present, never its own body. An authenticated
+worker transition may revise title and description only when both states are
+active (`open`, `doing`, `blocked`).
 Its optional `body` description is cleared when omitted. Terminal transitions,
 reopens and
 completions preserve the latest content, and any repeated origin must match
-the seed. An archival `wait` message's `body` is its wait object, not a new
-item description. It is valid only while the current status is `blocked` or
-`doing`, at most once per revision. In archival chains, every blocked seed or
-transition must be followed by its same-revision `wait` before another event or
-the end of the thread; a doing wait is optional. A live blocked transition
-instead carries its normalized wait in the same message, so it never needs a
-companion `wait`. A live `doing` wait remains an optional same-revision overlay.
-Replay refuses missing, duplicate or out-of-state archival wait companions
-and malformed live inline waits. In an archival chain, every closing transition
-must be followed immediately by a same-revision `completion` receipt. Each
-archival wait or completion companion is a separate queue write with its own
-stable 32-hex caller id and exact predecessor `refs`. If either write is
-uncertain, retry its exact id, body and refs; the queue accepts an exact retry
-and refuses changed content or refs under that id. An incomplete archival
-blocked or terminal state is not a complete view, so do not append a later
-event until its required companion is confirmed. This is idempotent append
-recovery, not a multi-message transaction. Live event-specific completion forms are described
-below. An archival `done` receipt must carry a canonical digest-bound proof
-bundle; no completion receipt can rewrite the transition's status, reason,
-scope, holder, title or description. A receipt must repeat every snapshot/checks
-field present on the transition unchanged; it may add these fields only when
-the transition omitted them. Archival `dropped` receipts need no proof bundle
-and must not carry either completion policy or evidence field, even if null.
-Outside exhausted archival retirement, a completion receipt cannot create or
-change terminal state. Retirement is the sole exception: a dropped completion
-with a normalized reason at the exhausted revision bound clears those fields.
+the seed. A doing `wait` overlay carries the wait object in `body`, not a new
+description. Exhausted retirement is a dropped completion with a normalized
+reason at the revision ceiling, clearing the wait and holder.
 Scope is the holder's editable plan, not a grant or restriction. If present,
 it is nonblank UTF-8 text of at most 4,000 characters. Changing it does not
 require a reason or invalidate prior delivery. The driver accepts scope on
@@ -142,9 +113,9 @@ its receipt. `continued` is neither `done` nor `dropped` and cannot satisfy
 `object_resolved`.
 
 Replay validates the completion format in digest-bound proof bundles on live
-`done` transitions and archival `done` receipts. Each requires an explicit
+`done` transitions. Each requires an explicit
 `completion_policy` (`[a-z0-9][a-z0-9_.-]{0,63}`) and `completion_rule` (the
-host-selected rule, case, sealed flag and byte budget; explicit null only
+host-selected rule, case and byte budget; explicit null only
 for unknown history). Optional `completion_evidence`
 is a finite JSON object (depth 32, 65,536 canonical bytes); the bundle has its
 own 131,593-byte ceiling. Never infer policy from the proof. The generic view
@@ -158,19 +129,13 @@ selects requirements. In the shipped example, `role:worker` uses
 to the verified snapshot and, for dropped corrections, independent acceptance.
 `holder_attestation_v1` is an explicit per-role opt-in requiring a nonblank
 `statement` and either the ordinary holder or a
-correction reason. Direct sealed `done` instead records the policy ID from
-`completion_evidence.sealed_handoff`, independent of the worker's role mapping.
-It requires the bound passing snapshot and no inline evidence. Omission disables
-new direct sealed completions, not replay or exact retries.
+correction reason.
 
 Once `work` is authoritative, preserve these direct links
 throughout the thread. A wait is visible work context, not a kernel wait state
 or a gate that hides the item.
 
-Before cutover, only host-authored conversion messages go in `work`; the
-dedicated store remains authoritative and the queue is a projection, not a live
-ledger. At cutover, `role:worker`
-becomes the sole live work-message writer in this example. The work queue
+`role:worker` is the sole live work-message writer in this example. The work queue
 grant is limited to `role:worker`, `host` and `operator`, not `role:*`, preserving
 the existing host/operator grants; other roles report findings through
 `proposals` or `notices`. Native work tools remain the current authority
@@ -181,16 +146,15 @@ thread would write an `item` seed at rev 1 with a new `wi_<32hex>` item id,
 Each work event gets its own caller-supplied 32-hex message id. For each
 update, append one `transition` at rev+1 with a ref to the current thread tail.
 When the live status becomes `blocked`, include its normalized wait in that same
-transition; a separate `wait` companion is archive-only. A `doing` wait is an
+transition. A `doing` wait is an
 optional separate same-revision overlay. A live `done` transition carries its digest-bound completion proof inline and
 has no separate `completion` receipt; a live `dropped` transition is itself
 the proof-free completion and requires a reason. A `continued` split is distinct: its authenticated worker transition has an
 immediate same-revision proof-free completion receipt.
 Append its exact outgoing lineage edge only after that transition, receipt and
 target state exist. Revision-ceiling retirement remains its distinct final
-completion event. The archival companion receipts described above apply only
-to archival chain records. On an uncertain write, use the exact retry rules
-above. Role policy chooses statuses, wait
+completion event. On an uncertain queue write, retry its exact id, body and refs; the queue accepts an exact retry and
+refuses changed content or refs under that id. Role policy chooses statuses, wait
 criteria and completion procedure; replay establishes authenticated record
 evidence and checks its format. The schema stays generic, and replay refuses a
 native live event not authored by the worker. Each live transition's holder
@@ -200,23 +164,10 @@ follows its source rule:
 evidenced `mizu:wait-resolution-v1` transition reopens a blocked item without
 releasing its holder. A worker cannot transition an open item held by another
 principal. Live wait overlays cannot change the holder, and completion metadata
-cannot claim one. These checks apply to authenticated live worker rows;
-host-authored inventory projections, converted events and chain seals remain
-archival conversion evidence, never live descendants, with their recorded
-holder kept as data.
-The deterministic conversion seal is a userland metadata message encoded with
-the existing schema: `kind=transition`, the reserved `reason="chain-seal-v1"`,
-a canonical JSON `body` containing manifest `version`, `count`, `last` and
-`digest`, and a direct `refs` entry naming `last`. Version 2 adds bounded
-`reopens` tuples `[event_id, event_rev, challenged_rev, challenger, reason_digest]`
-to the digest-bound manifest; version 1 stays valid for histories without
-reopen markers. The reader projects a reopened item only when the challenge
-marker and its reason digest match the done-to-open event and the prior done
-revision carries a proof-bearing completion, and exposes the verified marker
-as `reopen`. Archival transitions cannot carry completion
-`proof`/`proof_bundle` fields except for
-`reason="mizu:wait-resolution-v1"` on a blocked-to-open resolution; live
-`done` transitions are the event-specific inline-proof exception. Its canonical
+cannot claim one. A completion reopen requires a proof-bearing prior completion
+and an authenticated worker challenge with a bounded reason. Replay exposes
+the challenged revision, worker and reason digest as `reopen`. A blocked-to-open
+resolution uses `reason="mizu:wait-resolution-v1"`. Its canonical
 `proof_bundle` contains the current `wait_rev`,
 a `wait_digest` computed as SHA-256 over the canonical wait JSON, and a nonempty
 evidence object; `proof` is SHA-256 over the canonical bundle bytes. The bundle
@@ -246,8 +197,7 @@ open transition releases the holder. Replay verifies only these live proofs:
   an outside fact.
 - `publication_ci` publisher supersession: exact evidence `{snapshot_id,
   code_digest, publication_id, receipt_digest, source_digest}` (64-hex identities).
-  The sole ref is the inline blocked event or the adopted split wait
-  (not its blocked transition or seal). `snapshot` and `publication_id`
+  The sole ref is the inline blocked event. `snapshot` and `publication_id`
   repeat the replacement and receipt pins for retention. Replay reads the
   authenticated publisher outcome for the exact wait and compares its record
   digest and replacement, validates the branch receipt and its canonical digest,
@@ -279,52 +229,23 @@ open transition releases the holder. Replay verifies only these live proofs:
   excluding the added `created_at` field so existing terminal proof digests stay stable).
   The target thread must fully replay so that projection is the target's last
   validated state before the resolution sequence and is proven complete before
-  that sequence in `work` order, including any required chain seal. A prior
+  that sequence in `work` order. A prior
   terminal later reopened before the resolution does not prove it; an immutable
   terminal proof stays valid when the target reopens only after the resolution.
-  A valid terminal inventory projection also proves a resolution, as it
-  is host-validated. Active, incomplete, unsealed or missing targets do not
+  Active, incomplete or missing targets do not
   prove a resolution. This is a historical proof, not a check for registration
   cycles: sequential non-overlapping waits are allowed. Validation uses
-  bounded per-item summaries (terminal revisions plus a state timeline) and
+  bounded per-item state timelines and
   never rescans history per claim.
 
 Replay refuses a live resolution if its kind is unsupported, a required source
 is absent or unavailable, or the source does not establish the exact proof.
-Host-authored archived wait-resolution bundles are checked for binding, not
-independently re-evaluated against their original evidence sources. Converted
-chains use v5 event ids throughout and require the source `created_at` on the
-seed alone. A completion reopen cannot retain a holder or snapshot claim;
+A completion reopen cannot retain a holder or snapshot claim;
 the prior proof remains on its earlier completion event. A live
 challenge is attributed to the authenticated worker row;
 queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
-does not infer allowlist membership. The seal caller id is derived from the
-item, count and digest using the `work-item-chain-seal-v1` identity tag.
-Version 1's digest is SHA-256 over canonical JSON bytes for the ordered array
-of converted `{id, body, refs}` event records. Version 2 hashes the canonical
-object containing that `events` array and its `reopens` tuples. Version 3
-hashes an object with `events`, `native_digest` and any `reopens`. All use the
-canonical trailing LF and treat an absent event `refs` as `[]`. A converted
-chain is complete only when its deterministic seal follows
-the last event and its count, digest, final id and predecessor links all
-validate. Do not apply a visible converted prefix without that boundary; retain
-an earlier complete view or fail closed if none exists.
-The reserved seal is metadata, not a lifecycle transition; ignore it when
-replaying item state. Live work must not use the reserved reason.
-After a sealed converted chain, a live transition, wait or completion uses its
-ordinary caller id and a predecessor ref naming the current state-changing tail:
-the final converted event for the first live message, then the preceding live
-event for each later message. The only additional ref is the fact ref for a
-live outside-fact resolution. Never link a live event to the seal. This forms a
-single linear descendant chain; a fork, unlinked same-item event, duplicate seed
-or event interleaved with an unsealed chain makes replay fail closed.
-Retired inventory and chain ids fail replay even with a complete fallback.
-An inventory row is a complete current-state projection, not a lifecycle
-seed, so its `rev` may exceed one. Replay the full lifecycle before ranking:
-invalid sealed/live history refuses even against newer inventory. Choose the
-highest revision among inventory and the latest sealed chain including live
-extensions; the chain wins ties. An incomplete chain alone cannot win.
+does not infer allowlist membership.
 
 In this example, an outside-fact wait is an immediately delivered `kind=wait`
 message whose `body` is a string containing JSON text for an object describing
@@ -343,9 +264,7 @@ Do not set `deliver_at` to guess when an external
 fact will become true, and do not change the item to `blocked` merely because
 that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
 messages do not expire by age; before cutover, only `host` and `operator` may
-explicitly remove conversion messages, and only when no conversion proof or
-cutover depends on them. Keep older inventory projections while removing them
-could expose stale state after tombstones expire. At cutover, an
+explicitly remove work messages. At cutover, an
 unresolved thread stays until policy retires it. Any later worker removal grant
 is also policy: do not remove a message while its item is open or its history is
 still needed for provenance, review or another retained work proof.
@@ -369,14 +288,7 @@ The declared `item` index selects only candidates for this item, including
 scheduled messages. A same-item future row has `removed: false` and
 `message: null`; replay refuses it until it is due in a fresh view. Scheduled
 messages for other items do not enter the proof, before or after delivery.
-An indexed tombstone for this item makes replay unknown unless a later live
-inventory projection explicitly references it and supersedes that archived
-candidate. An inventory projection references the exact ids of older
-host-authored inventory projections and converted archival chain events or
-seals that replay could select. Its removal tombstone stays visible while any
-referenced candidate identity survives, so an older complete chain cannot
-reappear after the bridge ages out. If the refs bound cannot cover every
-candidate, do not assume a bridge is complete. If a retained historical
+An indexed tombstone for this item makes replay unknown. If a historical
 removal has no recoverable item key, the query refuses
 rather than claiming a complete thread. The `message` projection gives the complete `body`
 and `refs` of a visible message, including list-valued fields, and creates no
@@ -391,9 +303,8 @@ and replays the complete body/ref history without CLI or host configuration.
 An exhausted query with no view for the item is still unknown, not evidence
 that no wait exists. Select the queue's authenticated `author` alongside the
 message: the `message` projection itself contains only `body` and `refs`. The
-replay helper requires this author fact. It accepts `host` only for
-deterministic conversion archive rows and `role:worker` for ordinary live work
-messages. A missing or other author makes the thread fail closed.
+replay helper requires `author: role:worker`. A missing or other author makes
+the thread fail closed.
 
 The pure `project` and `project_query_pages` helpers accept optional
 `snapshot_lookup(id)` and `message_lookup(id)` callbacks. Supply trusted facts
@@ -541,8 +452,6 @@ It returns `{"body": ..., "refs": [wait_event_id]}` without
 appending anything. It refuses
 an absent, malformed or unreplayable waiter or target, a nonterminal target, or
 a waiter without both a current blocked work-item wait and holder `role:worker`.
-A directly sealed archival tail does not make a non-worker holder eligible: the
-planned transition must be appendable and replayable by the worker.
 
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside
@@ -716,69 +625,7 @@ The queue's single-reference tail guard cannot guard this two-reference
 append; without per-item serialization do not apply a request. The `work_action.py`
 `open_request` action takes only `request_id` from the worker. It checks the
 result slot and write access before appending work, revalidates inherited smoke
-pins at append, and leaves catalog membership unchanged. Before extending a
-marked sealed import it requires exactly one active candidate matching the
-replayed view and tail, with no stale or incomplete entries for that item.
-Without a wait, unheld open and worker-held doing imports accept a first
-`doing` claim. For a sealed held `open`, only a native automatic `code_change`
-or `object_resolved` reopen retaining `role:worker` admits a write: `doing` at unchanged scope
-under capacity. Pin `expected_event` to that reopen even on retry. Claim and
-replay verify its proof against the preceding blocked wait. Code changes need
-the retained snapshot ID and changed code digest. Objects require the exact
-directly sealed terminal target with matching revision, state and native
-record digest in a version-3 host seal, plus trusted completion verification
-for `done` as below. Converted chains may have multiple append-only seals when
-each commits a strictly longer event prefix. A second seal for the same prefix,
-including a v3 rerun over an earlier seal, invalidates the thread and must be
-rewritten externally to one verified seal. A seal without the matching native
-proof and complete source facts cannot authorize adoption.
-Worker-held doing also accepts `bind` or, if already bound and the sealed
-handoff policy is configured, direct verified-snapshot `done` without inline evidence. A worker-held
-`doing` wait of any canonical kind or a worker-held `blocked` deadline permits
-manual resume with `doing` at unchanged scope. Pin `expected_event` to the split wait
-even on retry. Pending or due, the wait clears without resolution evidence; a `doing`
-wait never resolves. Resuming a blocked deadline requires a free doing slot.
-The queue driver uses `max_doing` from the worker policy part `work_limit.toml`
-(default 1 when absent). Native tools leave that decision to the holder.
-To release sealed `doing` (with or without a wait) or `blocked` (with a split
-wait), use `open` with a nonblank, nonreserved reason. Pin the exact tail
-(the wait if present); only its seal may already reference it. Release clears
-the holder and wait, preserves scope and delivery, and references only that
-tail. It carries no proof and cannot retry `resolve` or `open_request`.
-Adopted unheld `open` and worker-held `doing` or `blocked` may also drop
-directly with a nonblank, nonreserved reason at unchanged scope. Pin the exact
-tail (the split wait if present); only its seal may already reference it. Drop
-clears the holder and wait, preserves scope and delivery, inherits pins unless replaced, retires the
-catalog, and writes the terminal completion at the same revision at the ceiling.
-Exact retries return the committed event.
-For worker-held blocked `code_change`, `object_resolved` and delivered
-`publication_ci` imports, `resolve` pins the converted wait event. For
-`publication_ci`, append and replay bind that host wait to the same-revision
-blocked transition carrying delivery and require the publisher supersession
-proof above, including the replacement receipt. No CI result is inferred.
-Code changes
-require a published snapshot with a different code digest. For objects the
-planner replays the terminal target; the writer checks evidence shape and
-subject. Only this direct target may include a sealed prefix, or its rerun
-legacy-plus-v3 pair on the same tail. A nonterminal
-seal must lead to a terminal result through the same authenticated transitions
-as adopted work. A terminal seal admits no live suffix and must prove `dropped`
-or `done` from `doing` or `blocked`. For directly sealed `done`,
-the action checks the split completion proof against the transition delivery
-and retained snapshot with passing verification on resolution and replay;
-holder attestations and drop corrections fail. Replay checks the wait proof
-and snapshot binding or terminal digest even after later transitions.
-The resulting held `open` accepts an exact resolution retry or a normal
-`doing` claim. Other sealed waits cannot use this resolution path.
-The direct seal and host
-tail come from `work_view.appendable_tail`, the live suffix must still be
-empty, and the ordinary tail check keeps its exact predecessor rule for all
-other calls. The claim preserves holder, delivery and pins under the same
-guarded append, authenticated exact predecessor and sole seal referrer check,
-capacity and catalog proof (retiring the candidate on `done`), refusing other
-holders, waits, attested closes and malformed imports. A `doing` claim’s deterministic id
-makes an exact retry return the committed
-event even after successors.
+pins at append, and leaves catalog membership unchanged.
 An exact retry can
 recover the missing result even after later successors.
 
@@ -788,8 +635,7 @@ at the next revision with `[prior_work_tail_id, request_id]`, preserving
 scope and content and clearing holder and wait. The operator's reason is
 not a proof marker. Replay checks the exact prior work tail and live request
 binding. A stale, missing, nonblocked or exhausted item gets a refusal result
-and no work transition. An archival view that cannot take live descendants
-is not a writable target.
+and no work transition.
 
 ## work_open_results
 
@@ -950,20 +796,10 @@ transaction: if an error stops later admissions, retry with the same fixture
 inputs for any still-current wait. Waking, delivery, acknowledgement and
 resolution remain separate. Even when the pass exhausts the advisory catalog
 without an observed gap, the catalog itself does not prove global coverage.
-This is pre-cutover scheduling evidence only. An integration fixture creates sealed
-chains with `ci`, `publication_ci` and `proposal_merged` waits,
-materializes their catalog candidates, and schedules one result per exact wait.
-The validated thread exposes its seal ID only when that seal directly commits
-the selected event tail. The guarded append pins the wait's exact queue, body
-and refs, then atomically requires the complete bounded set of same-queue
-referrers to equal the seal ID; unsealed live waits still require an empty
-same-queue referrer set. Any additional same-queue referrer appearing under
-the append lock refuses admission. Results retain direct refs to the exact wait event; successful
-source receipts bind the same immutable record. The fixture also races a
-valid advancing work event against admission and proves that no stale result is
-appended; a source is receipted without a result only after complete replay
-proves supersession. It leaves result delivery/acknowledgement and work-status
-resolution separate. The fixture is not global-coverage or runtime-readiness
+This is pre-cutover scheduling evidence only. A new guarded result append pins
+the exact wait event, body and refs and requires no same-queue referrers under
+the append lock. Source receipts bind the immutable observation; receipting
+without a result requires verified supersession. This is not runtime-readiness
 proof: live `ci_waits.poll` and `poll_proposals` still use `Project.work_items`,
 and `schedule_receipt_waits` has no runtime caller. Keep store authority until
 queue-authoritative discovery, exact result delivery, status resolution and all
@@ -1177,7 +1013,7 @@ After cutover the worker serializes each item's writes, including abort,
 retirement and reopen. Keep one live candidate per item. Its exact body is
 `{kind: "active", item: "wi_<32hex>", seed_event: "<32hex>"}` with empty `refs`,
 no delay and no replacement. `seed_event` names the revision-1 event of the
-selected replayable thread, not a conversion inventory projection. Work
+selected replayable thread. Work
 events must not refer to a chunk, candidate or abort receipt.
 
 Every creation and reopen must use the checked planner
@@ -1385,7 +1221,7 @@ and revision (integer 1–256), not to the item's latest state. The edge must
 have authenticated `role:worker` authorship. Work replay verifies the exact
 source is a worker-authored `continued` transition with a valid completion
 receipt. The exact target must be a validated `item`, `transition` or
-`completion` state event, never a wait, seal or unsealed conversion prefix.
+`completion` state event, never a wait.
 Missing, removed, mismatched or malformed endpoint evidence refuses the page.
 An edge does not set either item's status. Its kernel `refs` must be exactly
 `[source_event, target_event]`, in that order. These cross-queue message refs

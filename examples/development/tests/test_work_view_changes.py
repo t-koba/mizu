@@ -28,6 +28,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
 WORKER = "role:worker"
+UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 A = "wi_" + "a" * 32
 B = "wi_" + "b" * 32
 C = "wi_" + "c" * 32
@@ -66,7 +67,7 @@ class _ChangesCase(unittest.TestCase):
     def append_transition(self, item, rev, status, prev_id, **extra):
         row = self.store.append("work", {"item": item, "title": "Example",
                                          "kind": "transition", "rev": rev,
-                                         "status": status, **extra},
+                                         "status": status, **UNBOUND_DELIVERY, **extra},
                                 WORKER, refs=[prev_id])
         return row
 
@@ -152,7 +153,7 @@ class CoalescingTests(_ChangesCase):
     def test_intermediate_zero_item_page_keeps_has_more(self):
         s1 = self.append_item(A)
         s2 = self.append_transition(A, 2, "doing", s1["id"], holder=WORKER)
-        self.append_transition(A, 3, "doing", s2["id"], holder=WORKER)
+        self.append_transition(A, 3, "doing", s2["id"], holder=WORKER, body="Rechecked")
         self.append_item(B)
         # Window (0,4]: seq4 B, seq3 A latest, seq2/seq1 superseded.
         p1 = self.changes(limit=1)
@@ -376,7 +377,8 @@ class DelayedThreadTests(_ChangesCase):
         deliver_at = (start + dt.timedelta(seconds=1)).isoformat()
         delayed = self.store.append("work", {"item": A, "title": "Example",
                                              "kind": "transition", "rev": 2,
-                                             "status": "doing", "holder": WORKER},
+                                             "status": "doing", **UNBOUND_DELIVERY,
+                                             "holder": WORKER},
                                    WORKER, refs=[seed["id"]], deliver_at=deliver_at)
         self.append_transition(A, 3, "doing", delayed["id"], holder=WORKER)
         after_due = (start + dt.timedelta(seconds=2)).isoformat()
@@ -391,7 +393,8 @@ class DelayedThreadTests(_ChangesCase):
 class MalformedAndUnavailableTests(_ChangesCase):
     def test_transition_without_seed_is_refused(self):
         self.store.append("work", {"item": A, "title": "Example", "kind": "transition",
-                                   "rev": 2, "status": "doing", "holder": WORKER},
+                                   "rev": 2, "status": "doing", **UNBOUND_DELIVERY,
+                                   "holder": WORKER},
                           WORKER, refs=[])
         with self.assertRaisesRegex(ConversionError, "seed|malformed|transition"):
             self.changes(limit=64)

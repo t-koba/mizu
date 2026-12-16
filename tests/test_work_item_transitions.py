@@ -119,7 +119,7 @@ class CompletionContractTests(Fixture):
             with self.subTest(changes=changes):
                 self.assert_replay_denied({**done, **changes})
         rule = done["completion_rule"]
-        for value in ({}, [], dict(rule, sealed=True), dict(rule, case="dropped"), dict(rule, require_holder=1),
+        for value in ({}, [], dict(rule, unexpected=True), dict(rule, case="dropped"), dict(rule, require_holder=1),
                       dict(rule, required_keys=["a", "a"]),
                       dict(rule, maximum_evidence_bytes=True), dict(rule, extra=False)):
             with self.subTest(value=value):
@@ -311,8 +311,6 @@ class CompletionContractTests(Fixture):
         self.assertEqual(ctx.handle("work_items_read", {"id": doing["id"]})["history"][-1], done)
 
     def reload(self, text):
-        # Native rule variants need not support direct sealed queue completion.
-        text = text.replace(f'sealed_handoff = "{VERIFIED_SNAPSHOT}"\n', '')
         self.file.write_text(text, encoding="utf-8")
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)

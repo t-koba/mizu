@@ -1,7 +1,7 @@
 """Shared worker eligibility checks and field construction for Stage-3 transitions."""
 from __future__ import annotations
 
-from work_records import ConversionError
+from work_records import ConversionError, canonical
 
 WORKER = "role:worker"
 _UNSET = object()
@@ -25,9 +25,13 @@ def resolution_wait_row(thread: dict) -> dict:
 def transition_body(current: dict, *, status: str, reason: str | None = None,
                     scope: object = _UNSET, smoke_refs: object = _UNSET) -> dict:
     """Build a transition body, inheriting smoke pins unless explicitly replaced."""
+    import work_view
+
     body = {key: current[key] for key in ("title", "body", "scope") if key in current}
+    delivery = work_view.delivery_value(current)
     body.update(kind="transition", status=status, item=current["item"],
-                rev=current["rev"] + 1)
+                rev=current["rev"] + 1, delivery_schema=1,
+                delivery=canonical(delivery).decode("utf-8"))
     if reason is not None:
         body["reason"] = reason
     if scope is not _UNSET:
