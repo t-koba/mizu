@@ -132,7 +132,8 @@ class WorkAction(DevelopmentWorkFixture):
                 body = dict(item=item, title="Test", rev=rev, kind="completion",
                             status="dropped", reason="retired")
             else:
-                body = dict(item=item, title="Test", rev=rev, kind="transition", status="open")
+                body = dict(item=item, title="Test", rev=rev, kind="transition", status="open",
+                            delivery_schema=1, delivery="null\n")
                 if rev % 2 == 0:
                     body.update(status="doing", holder="role:worker")
             event = work_writer._message_id(item, rev, body["kind"])
