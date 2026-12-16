@@ -324,7 +324,7 @@ class BareWaitHandoffTests(Fixture):
         self.assertTrue(check_jobs.waiting(self.project, "worker"))
 
 class BareWaitHeldItemsTests(Fixture):
-    """A writer bare wait must not silently park while its own doing/open work stays actionable."""
+    """A writer bare wait must not silently park while its own actionable work stays ready."""
 
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
@@ -352,6 +352,33 @@ class BareWaitHeldItemsTests(Fixture):
             seed["id"], expected_rev=2, status="doing", actor="worker",
             wait={"kind": "code_change"})
 
+    def _ci_receipt(self):
+        import dataclasses
+        from mizu.config import load
+        from mizu.publication import Publication
+        from mizu.distribution import public_source_identity
+        saved = {name: (role.ready_work_bare_wait, role.capabilities)
+                 for name, role in self.config.roles.items()}
+        raw = self.file.read_text().replace("poll_enabled = false", "poll_enabled = true", 1)
+        raw = raw.replace("command = []", 'command = ["adapter"]', 1)
+        self.file.write_text(raw)
+        self.config = load(self.file)
+        roles = {}
+        for name, role in self.config.roles.items():
+            if name in saved:
+                policy, caps = saved[name]
+                roles[name] = dataclasses.replace(role, ready_work_bare_wait=policy, capabilities=caps)
+            else:
+                roles[name] = role
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        self.project.work_items.vcs = self.config.vcs
+        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
+                                  projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        return publication.complete(intent, "b" * 40)
+
     def _seed(self, kind):
         store = self.project.work_items
         if kind == "held":
@@ -366,6 +393,20 @@ class BareWaitHeldItemsTests(Fixture):
             store.transition(
                 item["id"], expected_rev=item["rev"], status="blocked",
                 actor="worker", wait={"kind": "code_change"})
+        elif kind == "blocked_shared":
+            item = store.create(
+                idempotency_key="blocked", title="Blocked", actor="worker")["record"]["work_item"]
+            store.transition(
+                item["id"], expected_rev=item["rev"], status="blocked",
+                actor="worker", wait={"kind": "code_change"})
+        elif kind == "blocked_ci":
+            receipt = self._ci_receipt()
+            item = store.create(
+                idempotency_key="blocked-ci", title="Blocked CI", actor="worker")["record"]["work_item"]
+            store.transition(
+                item["id"], expected_rev=item["rev"], status="blocked",
+                actor="worker", wait={"kind": "ci", "publication_id": receipt["publication_id"],
+                                      "checks": ["unit"]})
         elif kind == "held_unheld":
             self._doing("held")
             store.create(idempotency_key="unheld", title="Unheld", actor="worker")
@@ -382,13 +423,16 @@ class BareWaitHeldItemsTests(Fixture):
                                      "state": "Now: observed."})
 
     def test_bare_wait_matrix(self):
+        from unittest.mock import patch
         cases = [
             ("refuse", True, "held", (1, 0)),
             ("refuse", True, "unheld", (0, 1)),
             ("refuse", True, "held_unheld", (1, 1)),
             ("refuse", True, "pending_unheld", (0, 1)),
             ("refuse", True, "pending", None),
-            ("refuse", True, "blocked", None),
+            ("refuse", True, "blocked", (1, 0)),
+            ("refuse", True, "blocked_shared", None),
+            ("refuse", True, "blocked_ci", None),
             ("refuse", True, "none", None),
             ("allow", True, "held_unheld", None),
             ("refuse", False, "held_unheld", None),
@@ -399,14 +443,27 @@ class BareWaitHeldItemsTests(Fixture):
                 self._configure(policy, grant)
                 self._seed(seed)
                 ctx = self.context("worker")
-                if expected is None:
-                    self.assertEqual(self._bare(ctx), {"sealed": True})
+                if seed == "blocked_shared":
+                    writers = frozenset({"worker", "other-writer"})
+                    with patch.object(ctx.project.work_items, "writer_roles_lookup",
+                                       return_value=writers):
+                        if expected is None:
+                            self.assertEqual(self._bare(ctx), {"sealed": True})
+                        else:
+                            held, unheld = expected
+                            with self.assertRaisesRegex(
+                                    Denied,
+                                    f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
+                                self._bare(ctx)
                 else:
-                    held, unheld = expected
-                    with self.assertRaisesRegex(
-                            Denied,
-                            f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
-                        self._bare(ctx)
+                    if expected is None:
+                        self.assertEqual(self._bare(ctx), {"sealed": True})
+                    else:
+                        held, unheld = expected
+                        with self.assertRaisesRegex(
+                                Denied,
+                                f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
+                            self._bare(ctx)
 
     def test_non_bare_parks_with_ready_held(self):
         import dataclasses

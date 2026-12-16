@@ -102,21 +102,30 @@ def _held_bare_wait_items(project, role):
     (for example the example ``maintainer`` role) cannot block, defer or claim
     work, so a bare wait always parks regardless of ``ready_work_bare_wait``.
 
-    Readiness gate (review 1264): the canonical predicate shared with
+    Readiness gate (review 1264, fix 1267): the canonical predicate shared with
     ready-work -- ``mizu_development.open_pages.ReadySelection.project``,
     which applies ``waits.visible_to_role`` plus ``waits.liveness``. Held
     ``doing`` rows with ``pending``/``unknown``/``receipt_bound`` waits are
     not ready and never refuse; held ``doing`` rows with no wait or a ``due``
-    wait, and held/unheld ``open`` rows that project as ready, do refuse.
-    The single ``current_items(statuses=("open", "doing"), holder=...,
-    include_unheld=True)`` read (the authoritative current-state read also
-    used by ready-work/admission) supplies candidates; each candidate is kept
-    only when the shared ``ReadySelection.project`` predicate reports it
-    ready, then split into held doing/open rows and unheld open rows. No
-    readiness logic is duplicated here: status-only membership would over-
-    refuse pending/unknown waiters. ``mizu_development.open_pages`` imports
-    only ``mizu.errors``/``mizu.fs`` and sibling development modules, never
-    ``mizu.unit_finish``, so the function-local import adds no layering cycle.
+    wait, held/unheld ``open`` rows that project as ready, and held
+    ``blocked`` rows that project as ready, do refuse. A held ``blocked``
+    ``code_change`` wait pending with ``self_resolvable=sole_writer_*`` for
+    its sole writer is canonical ready work (the only actor who can advance
+    it), so it refuses; the same wait pending without sole actionability
+    (another writer exists) and a pending CI wait without holder-only
+    absence stay not ready and park. REUSE: the single
+    ``current_items(statuses=("open", "doing", "blocked"), holder=...,
+    include_unheld=True)`` read supplies the same candidate set the canonical
+    ready path evaluates (``ready_index.dynamic``/``_active_rows`` include
+    blocked remaining waits; ``ReadySelection.project`` already decides
+    blocked eligibility via ``waits.liveness``), so no readiness predicate is
+    duplicated here: each candidate is kept only when the shared
+    ``ReadySelection.project`` predicate reports it ready, then split into
+    held doing/open/blocked rows and unheld open rows. Status-only membership
+    would over-refuse pending/unknown waiters. ``mizu_development.open_pages``
+    imports only ``mizu.errors``/``mizu.fs`` and sibling development modules,
+    never ``mizu.unit_finish``, so the function-local import adds no layering
+    cycle.
     An unreadable store returns None and does not block parking: the writer
     seal path tolerates unreadable work state elsewhere
     (``finish.record_ready_inventory`` keeps an unknown inventory and
@@ -140,7 +149,7 @@ def _held_bare_wait_items(project, role):
         return [], []
     try:
         items = project.work_items.current_items(
-            statuses=("open", "doing"), holder=role_name, include_unheld=True)
+            statuses=("open", "doing", "blocked"), holder=role_name, include_unheld=True)
     except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
             AttributeError, RecursionError):
         return None
@@ -178,7 +187,7 @@ def _held_bare_wait_items(project, role):
                     AttributeError, RecursionError):
                 continue
             status, holder = item.get("status"), item.get("holder")
-            if holder == role_name and status in ("open", "doing"):
+            if holder == role_name and status in ("open", "doing", "blocked"):
                 held.append(item)
             elif holder is None and status == "open":
                 unheld.append(item)
