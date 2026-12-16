@@ -639,8 +639,8 @@ obsolete work by source age or guesses its relevance.
 For a timed external wait, writable roles can use `finish` with `outcome=wait`
 and `wait_seconds`; the existing persisted wake deadline releases the unit and
 workspace rather than holding a command open. A writer `wait` naming neither
-`wait_for_check` nor `wait_seconds` carries no event or deadline, so it becomes
-a continuation requiring `next_step` and never parks on a default delay. When the wait is on exact-head CI,
+`wait_for_check` nor `wait_seconds` parks for a wake (messages, events,
+operator) with no deadline; it never parks on a default delay. When the wait is on exact-head CI,
 prefer a work-item CI wait bound to the publication receipt and its exact check
 names, so a terminal CI result wakes the holder directly. If no exact CI wait is
 available, use a native finish deadline followed by a receipt-pinned status

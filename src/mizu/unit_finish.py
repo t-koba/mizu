@@ -166,32 +166,6 @@ class ContextFinishMixin:
             elif token in held_facts:
                 held_fact_events.acknowledgement_payload(
                     self.role.name, held_facts[token])
-        # Stage 4: a writer wait naming neither a check nor an instant carries
-        # no event or deadline, so it must continue with a handoff instead of
-        # parking on an invented default delay. Ack validation runs first so
-        # unknown or foreign tokens still fail as acknowledgement errors.
-        if (self.role.workspace == "write"
-                and self.bound_hit is None
-                and args.get("outcome") in effects.waiting
-                and args.get("outcome") not in effects.continuation
-                and not args.get("wait_for_check")
-                and "wait_seconds" not in args):
-            targets = [o for o in self.role.finish_outcomes if o in effects.continuation]
-            if not targets:
-                raise Denied(
-                    "wait needs wait_for_check or wait_seconds for a check or timed wait; "
-                    "no continuation outcome is configured for the handoff")
-            target = targets[0]
-            step = args.get("next_step")
-            if not isinstance(step, str) or not step.strip():
-                raise Denied(
-                    f"wait needs wait_for_check or wait_seconds for a check or timed wait; "
-                    f"without either, outcome becomes {target} which needs next_step "
-                    f"for the writer handoff")
-            args = {**args, "outcome": target}
-            seal = BOUND_OUTCOME if self.bound_hit is not None else args["outcome"]
-            if "next_step" in args or args["outcome"] in effects.continuation:
-                validate_next_step(args.get("next_step"))
         if args.get('wait_for_check'):
             if 'check_job' not in self.role.capabilities or args['outcome'] not in effects.waiting:
                 raise Denied('Check wait requires check_job and a configured waiting outcome')
@@ -242,8 +216,8 @@ class ContextFinishMixin:
             wait = min(self.config.limits.default_wait_seconds,
                        self.config.limits.maximum_wait_seconds)
         else:
-            # No named instant: nothing to schedule. A converted writer wait
-            # continues with next_step; any remaining wait never parks.
+            # No named instant: the wait parks for a wake (messages, events,
+            # operator) with no deadline; never an invented default delay.
             wait = 0
         if self.bound_hit is not None:
             args = {**args, "outcome": seal, "bound": self.bound_hit}

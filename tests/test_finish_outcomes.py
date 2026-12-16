@@ -266,49 +266,28 @@ class FinishOutcomeTests(Fixture):
         self.assertEqual(self.project.snapshots.get()["id"], before["id"])
 
 class BareWaitHandoffTests(Fixture):
-    """Stage 4: a writer wait naming no check or instant continues with a handoff."""
+    """Stage 4: a writer wait naming no check or instant parks for a wake, with no deadline."""
 
-    def test_bare_wait_with_next_step_becomes_continuation_without_park(self):
+    def test_bare_wait_parks_for_a_wake_without_a_deadline(self):
         from mizu.runtime import should_run
-        from mizu.unit_finish import _writer_next_task
         ctx = self.context("worker")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
-                                       "state": "Now: observed.",
-                                       "next_step": "Inspect the remaining work"})
+        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                       "state": "Now: observed."})
         self.assertEqual(result, {"sealed": True})
-        self.assertEqual(ctx.finished["outcome"], "continue")
+        self.assertEqual(ctx.finished["outcome"], "wait")
         self.assertEqual(ctx.finished["wait_seconds"], 0)
-        self.assertTrue(ctx.finished["finish_effects"]["continuation"])
-        self.assertFalse(ctx.finished["finish_effects"]["waiting"])
+        self.assertTrue(ctx.finished["finish_effects"]["waiting"])
         self.assertNotIn("wait_for_check", ctx.finished)
 
         def work(inner, *_):
-            inner.verification = ctx.verification
-            inner.handle("finish", {"outcome": "wait", "summary": "No event yet",
-                                    "state": "Now: observed.",
-                                    "next_step": "Inspect the remaining work"})
+            inner.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                    "state": "Now: observed."})
         engine_result = Engine(self.config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(engine_result["status"], "completed")
-        self.assertNotIn("waiting_for_check", engine_result)
         snapshot = self.project.snapshots.get()
-        self.assertEqual(snapshot["outcome"], "continue")
+        self.assertEqual(snapshot["outcome"], "wait")
         self.assertIsNone(snapshot["wake_at"])
-        self.assertIsNotNone(_writer_next_task(self.project, snapshot, "worker"))
-        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
-
-    def test_bare_wait_without_next_step_is_refused(self):
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "wait needs wait_for_check or wait_seconds"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
-                                   "state": "Now: observed."})
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
-                                   "state": "Now: observed."})
-        except Denied as exc:
-            self.assertIn("next_step", str(exc))
-        else:
-            self.fail("expected Denied")
-        self.assertIsNone(ctx.finished)
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
 
     def test_timed_wait_parks_until_deadline(self):
         from mizu.runtime import should_run

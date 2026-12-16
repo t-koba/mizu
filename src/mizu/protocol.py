@@ -46,7 +46,7 @@ def _wait_deadline_fact(config, role, *, field: bool) -> str:
 
     A writer's timed wait persists wake_at and is re-admitted at that bound;
     a check wait is bounded by the named check and its timeout. A bare writer
-    wait naming neither continues with next_step instead of parking. A reader
+    wait naming neither parks for a wake with no deadline. A reader
     with check_job gets a timeout only through wait_for_check. An ordinary
     reader wait has no timer and resumes only on a wake. The claim must match
     the scheduler, not promise a deadline to every role.
@@ -60,11 +60,11 @@ def _wait_deadline_fact(config, role, *, field: bool) -> str:
             return (f"Sets a wake deadline of at most {maximum} seconds when explicitly "
                     f"supplied; a check wait without it uses the configured default of "
                     f"{default} seconds as its timeout; a wait naming neither wait_for_check "
-                    f"nor wait_seconds continues with next_step instead of parking.")
+                    f"nor wait_seconds parks for a wake with no deadline.")
         return (f"wait_seconds sets a wake deadline of at most {maximum} seconds when "
                 f"explicitly supplied; a check wait without it uses the configured default "
                 f"wait of {default} seconds as its timeout; a writer wait naming neither "
-                f"becomes a continuation requiring next_step and never parks on a default delay.")
+                f"parks for a wake with no deadline and never parks on a default delay.")
     if checker:
         if field:
             return (f"Bounds the check-wait timeout at most {maximum} seconds "
@@ -116,7 +116,7 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
         parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake. "
-                     "A writer wait naming neither wait_for_check nor wait_seconds continues with next_step instead of parking.")
+                     "A writer wait naming neither wait_for_check nor wait_seconds parks for a wake with no deadline.")
     if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):

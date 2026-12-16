@@ -1212,8 +1212,8 @@ the model slot. To pause without polling, finish the unit with
 `outcome=wait, wait_for_check=<owned id>`; its detached `wait_seconds` bound
 (when omitted, `limits.default_wait_seconds`) sets the wake deadline
 (see [results and waiting](check-jobs.md#results-and-waiting)). A writer `wait`
-naming neither `wait_for_check` nor `wait_seconds` becomes a continuation
-requiring `next_step` and never parks on a default delay.
+naming neither `wait_for_check` nor `wait_seconds` parks for a wake
+with no deadline; it never parks on a default delay.
 
 Readiness/status polling has no side effects. After locked admission and prompt
 construction, at the actual prompt handoff immediately before execution, Engine
