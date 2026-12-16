@@ -549,6 +549,33 @@ class BareWaitExternalInflightTests(Fixture):
         store.mark_dispatch(identity, marker)
         return identity
 
+    def _dispatch_with_run_binding(self, publication_id, sha):
+        from mizu.ci_requests import CiRequests
+        from support import ci_binding
+        identity = self._dispatch_unresolved(publication_id, sha)
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        store.record_outcome(identity, {
+            **ci_binding(identity, publication_id), "sha": sha,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [],
+            "runs": [{"workflow": "ci", "run_id": "r1", "head_sha": sha,
+                      "url": "https://ci.invalid/1"}],
+            "possibly_duplicate_spend": False})
+        return identity
+
+    def _dispatch_not_dispatched(self, publication_id, sha):
+        from mizu.ci_requests import CiRequests
+        from support import ci_binding
+        identity = self._dispatch_unresolved(publication_id, sha)
+        store = CiRequests(self.project.root, self.config.ci_requests)
+        store.record_outcome(identity, {
+            **ci_binding(identity, publication_id), "sha": sha,
+            "workflows": ["ci"], "requested_at": "2026-10-20T00:01:00+00:00",
+            "attempt": 1, "covered": [], "outcome": "not_dispatched",
+            "reason_code": "pre_dispatch_refusal", "runs": [],
+            "possibly_duplicate_spend": False})
+        return identity
+
     def _hold_ci(self, publication_id, key="held-ci"):
         store = self.project.work_items
         item = store.create(
@@ -607,33 +634,41 @@ class BareWaitExternalInflightTests(Fixture):
             self.assertEqual(self.context("consult").handle(
                 "finish", {"outcome": "wait", "summary": "Waiting", "state": ""}), {"sealed": True})
 
-    def test_published_unresolved_matrix(self):
+    def test_published_ci_request_matrix(self):
         cases = [
-            # (policy, held_kind, expect_denied)
-            ("refuse", None, True),
-            ("refuse", "ci", False),
-            ("refuse", "ci_other", True),
-            ("allow", None, False),
+            # (policy, held_kind, request_state, expect_denied)
+            ("refuse", None, "unresolved", True),
+            ("refuse", None, "run_bound", True),
+            ("refuse", None, "not_dispatched", False),
+            ("refuse", "ci", "unresolved", False),
+            ("refuse", "ci", "run_bound", False),
+            ("refuse", "ci_other", "unresolved", True),
+            ("allow", None, "unresolved", False),
         ]
-        for policy, held, denied in cases:
-            with self.subTest(policy=policy, held=held):
+        for policy, held, request_state, denied in cases:
+            with self.subTest(policy=policy, held=held, request_state=request_state):
                 self.setUp()
                 self._configure(policy, True)
                 self._select_branch()
                 receipt = self._publish()
-                self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
+                dispatch = {
+                    "unresolved": self._dispatch_unresolved,
+                    "run_bound": self._dispatch_with_run_binding,
+                    "not_dispatched": self._dispatch_not_dispatched,
+                }[request_state]
+                dispatch(receipt["publication_id"], receipt["published_sha"])
                 if held == "ci":
                     self._hold_ci(receipt["publication_id"])
                 elif held == "ci_other":
                     self._hold_ci(self._publish(sha="b" * 40, source="f" * 40, code_digest="d" * 64)["publication_id"])
                 ctx = self.context("worker")
                 if denied:
-                    with self.assertRaisesRegex(Denied, "published-unresolved.*no matching ci wait"):
+                    with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
                         self._bare(ctx)
                 else:
                     self.assertEqual(self._bare(ctx), {"sealed": True})
 
-    def test_published_no_dispatch_and_unknown_park(self):
+    def test_published_no_dispatch_and_unknown_state_refuses(self):
         from unittest.mock import patch
         from mizu.ci_requests import CiRequests
         # No request dispatched: proven absence parks.
@@ -641,16 +676,24 @@ class BareWaitExternalInflightTests(Fixture):
         self._select_branch()
         self._publish()
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
-        # Unknown request state parks (fail-open).
+        # An exact CI query that cannot establish completion is not proof that no run remains.
         self.setUp()
         self._configure("refuse", True)
         self._select_branch()
-        receipt = self._publish()
-        self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
-        with patch.object(CiRequests, "exact_request_state",
-                          return_value={"state": "unknown", "request_ids": [], "truncated": False}):
-            self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
-        # Unreadable work-item index parks (fail-open).
+        for label, failure in (
+                ("unknown", {"return_value": {"state": "unknown", "request_ids": [],
+                                               "truncated": False}}),
+                ("unreadable", {"side_effect": OSError("CI request index unreadable")})):
+            with self.subTest(request_state=label):
+                self.setUp()
+                self._configure("refuse", True)
+                self._select_branch()
+                receipt = self._publish()
+                self._dispatch_unresolved(receipt["publication_id"], receipt["published_sha"])
+                with patch.object(CiRequests, "exact_request_state", **failure):
+                    with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
+                        self._bare(self.context("worker"))
+        # An unreadable work-item index cannot prove a matching wake route.
         self.setUp()
         self._configure("refuse", True)
         self._select_branch()
@@ -659,4 +702,5 @@ class BareWaitExternalInflightTests(Fixture):
         ctx = self.context("worker")
         with patch.object(ctx.project.work_items, "current_items",
                            side_effect=OSError("index unreadable")):
-            self.assertEqual(self._bare(ctx), {"sealed": True})
+            with self.assertRaisesRegex(Denied, "published.*CI.*matching ci wait"):
+                self._bare(ctx)

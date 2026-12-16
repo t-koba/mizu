@@ -901,9 +901,10 @@ class CiRequests:
         Schema: ``{"state", "request_ids", "truncated"}`` where ``state`` is
         ``not_requested`` (proven absence), ``not_dispatched`` (validated
         no-spend), ``unresolved`` (a dispatched request that may still
-        produce evidence), ``resolved``
-        (validated runs), or ``unknown`` (invalid, incomplete or not safely
-        establishable; never ``not_requested``). ``request_ids`` holds at
+        produce evidence), ``resolved`` (validated run identities were
+        returned; this does not establish terminal CI checks), or ``unknown``
+        (invalid, incomplete, or otherwise not safely established; never
+        ``not_requested``). ``request_ids`` holds at
         most ``MAX_EXACT_REQUEST_IDS`` validated matching identities,
         newest first; ``truncated`` marks identities omitted by this display
         count. The opening projection may also set it when row-size bounds

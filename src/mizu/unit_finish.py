@@ -197,13 +197,15 @@ def _held_bare_wait_items(project, role):
 
 
 def _bare_wait_external_denial(context, items):
-    """Refuse bare waits with pending harvest or dispatched CI.
+    """Refuse bare waits without a wake route for pending published work.
 
-    Runs only after the ready-work check passes. ``approved_queued`` always
-    refuses: a ``publication_ci`` notice is non-terminal and cannot wake the
-    holder at receipt time. ``published`` with an unresolved exact CI request
-    refuses without a matching held ``ci`` wait. Unknown or non-actionable
-    states fail open and park. ``items`` is the same current-state read used
+    Runs after the ready-work query; an unreadable candidate inventory still
+    cannot establish a wake route. ``approved_queued`` always refuses: a
+    ``publication_ci`` notice is non-terminal and cannot wake the
+    holder at receipt time. After publication, only a proven no-request or
+    no-dispatch CI state is inactive. A validated run binding is not terminal
+    CI evidence; unresolved, resolved, or unknown state therefore requires a
+    matching held ``ci`` wait. ``items`` is the same current-state read used
     for ready work, so the check adds no scan.
     """
     try:
@@ -236,17 +238,22 @@ def _bare_wait_external_denial(context, items):
             return None
         from .ci_requests import CiRequests
         store = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
-        state = (store.exact_request_state(publication_id, published_sha) or {}).get("state")
-        if state != "unresolved":
+        try:
+            exact = store.exact_request_state(publication_id, published_sha)
+            state = exact.get("state") if isinstance(exact, dict) else None
+        except Exception:
+            state = None
+        if state in ("not_requested", "not_dispatched"):
             return None
-        for item in items:
-            if (isinstance(item, dict) and item.get("holder") == role_name
-                    and item.get("status") in ("open", "doing", "blocked")):
-                wait = item.get("wait")
-                if (isinstance(wait, dict) and wait.get("kind") == "ci"
-                        and wait.get("publication_id") == publication_id):
-                    return None
-        subject = "published-unresolved CI and no matching ci wait"
+        if isinstance(items, (list, tuple)):
+            for item in items:
+                if (isinstance(item, dict) and item.get("holder") == role_name
+                        and item.get("status") in ("open", "doing", "blocked")):
+                    wait = item.get("wait")
+                    if (isinstance(wait, dict) and wait.get("kind") == "ci"
+                            and wait.get("publication_id") == publication_id):
+                        return None
+        subject = "published CI without terminal evidence and no matching ci wait"
         return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
                 "block an item with a matching ci typed wait, finish with a timed wait, "
                 "or set ready_work_bare_wait=allow for this role")
@@ -384,7 +391,11 @@ class ContextFinishMixin:
                     pass
                 else:
                     found = _held_bare_wait_items(self.project, self.role)
-                    if found is not None:
+                    if found is None:
+                        external = _bare_wait_external_denial(self, None)
+                        if external is not None:
+                            raise Denied(external)
+                    else:
                         held, unheld, candidates = found
                         if held or unheld:
                             shown = [*held, *unheld]
