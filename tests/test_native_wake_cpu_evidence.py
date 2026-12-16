@@ -1,4 +1,4 @@
-"""The tracked native-wake CPU evidence record is path-free and git-verifiable."""
+"""Git-verifiable tests for the tracked native-wake CPU evidence record."""
 import json
 import subprocess
 import sys
@@ -35,15 +35,6 @@ def anchor_commits_available(record):
 
 
 class NativeWakeCpuEvidenceTests(unittest.TestCase):
-    def test_record_is_tracked_path_free_and_id_free(self):
-        text = RECORD.read_text(encoding="utf-8")
-        for marker in ("/tmp/", "/workspace", "/usr/", "/home/", "mizu-before-src"):
-            self.assertNotIn(marker, text)
-        for key in ("check_id", "check_command_id", "check_result_recompute",
-                    "check_log_recompute", "command_id", "source_receipt_sha256",
-                    "daemon_src_sha256_recomputed_from_git_tree"):
-            self.assertNotIn(key, text)
-
     def test_tracked_only_verifier_passes_and_scopes_tree_checks(self):
         run = run_verifier(RECORD)
         self.assertEqual(run.returncode, 0, run.stderr)

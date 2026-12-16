@@ -1,9 +1,9 @@
-"""Tests for the tracked stage-4 CPU evidence record and its verifier.
+"""Tests for the tracked CPU evidence records and their verifier.
 
-The record is path-free and ID-free; its in-record checksums give intra-record
-consistency, and ``--repo`` adds external git-tree source naming. A party that
-can rewrite the record can refresh its checksums, so neither is an authenticity
-proof of the recorded CPU numbers.
+Both records are path-free and ID-free; their in-record checksums give
+intra-record consistency, and ``--repo`` adds external git-tree source naming.
+A party that can rewrite a record can refresh its checksums, so neither is an
+authenticity proof of the recorded CPU numbers.
 """
 import hashlib
 import json
@@ -102,14 +102,16 @@ def git_source_record(base_record, tmp):
 
 
 class Stage4CpuEvidenceTests(unittest.TestCase):
-    def test_record_is_tracked_path_free_and_id_free(self):
-        text = RECORD.read_text(encoding="utf-8")
-        for marker in ("/tmp/", "/workspace", "/usr/", "/home/", "mizu-before-src"):
-            self.assertNotIn(marker, text)
-        for key in ("check_id", "check_command_id", "check_result_recompute",
-                    "check_log_recompute", "command_id", "source_receipt_sha256",
-                    "daemon_src_sha256_recomputed_from_git_tree"):
-            self.assertNotIn(key, text)
+    def test_records_are_tracked_path_free_and_id_free(self):
+        for record in (RECORD, NATIVE_RECORD):
+            with self.subTest(record=record.name):
+                text = record.read_text(encoding="utf-8")
+                for marker in ("/tmp/", "/workspace", "/usr/", "/home/", "mizu-before-src"):
+                    self.assertNotIn(marker, text)
+                for key in ("check_id", "check_command_id", "check_result_recompute",
+                            "check_log_recompute", "command_id", "source_receipt_sha256",
+                            "daemon_src_sha256_recomputed_from_git_tree"):
+                    self.assertNotIn(key, text)
 
     def test_tracked_only_verifier_passes_and_scopes_tree_checks(self):
         run = run_verifier()
