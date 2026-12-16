@@ -227,6 +227,64 @@ class ReviewVerdictTests(PublishFixture):
         self.config = dataclasses.replace(self.config, roles=roles)
         self.denied()
 
+    def revoke_reviewer(self):
+        roles = dict(self.config.roles)
+        roles["reviewer"] = dataclasses.replace(roles["reviewer"],
+            capabilities=tuple(cap for cap in roles["reviewer"].capabilities if cap != "review_verdict"))
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+
+    def test_deauthorized_holder_history_stays_visible_but_counts_for_nothing(self):
+        self.review()
+        source = self.project.snapshots.get()
+        cursor = read_json(self.project.root / "observed" / "reviewer.json")
+        self.revoke_reviewer()
+        # Historical fact: the structurally valid receipt still reads under
+        # its recorded holder identity despite the lost trust.
+        self.assertEqual(reviews.cursor_review(
+            self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
+        self.assertEqual(self.publication_state()["cause"], "approved_queued")
+        self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"], source["id"])
+        # New decision: the same receipt no longer counts; publish stays denied.
+        with self.assertRaisesRegex(Denied, "typed approval"):
+            self.approvals()
+        self.denied()
+
+    def test_renamed_holder_receipt_stays_readable_but_counts_for_nothing(self):
+        self.review()
+        source = self.project.snapshots.get()
+        cursor = read_json(self.project.root / "observed" / "reviewer.json")
+        roles = dict(self.config.roles)
+        del roles["reviewer"]
+        roles["successor"] = dataclasses.replace(self.config.roles["worker"], name="successor")
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        # The recorded identity still validates structurally under its own
+        # name even though that holder no longer exists ...
+        self.assertEqual(reviews.cursor_review(
+            self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
+        self.assertEqual(self.publication_state()["cause"], "approved_queued")
+        # ... but never under the new name, and never toward a new publish.
+        with self.assertRaises(Denied):
+            reviews.cursor_review(self.project, self.config, "successor", cursor, source)
+        with self.assertRaisesRegex(Denied, "typed approval"):
+            self.approvals()
+        self.denied()
+
+    def test_tampered_bindings_stay_denied_without_holder_trust(self):
+        self.review()
+        source = self.project.snapshots.get()
+        cursor = read_json(self.project.root / "observed" / "reviewer.json")
+        self.revoke_reviewer()
+        for changed in (
+                {**cursor, "code_digest": "c" * 64},
+                {**cursor, "review": {**cursor["review"], "role": "worker"}},
+                {**cursor, "review_receipt": "b" * 64}):
+            with self.subTest(changed=changed):
+                with self.assertRaises(Denied):
+                    reviews.cursor_review(self.project, self.config, "reviewer", changed, source)
+        self.denied()
+
     def test_typed_approval_seals_immutable_run_and_snapshot_then_publishes(self):
         source = self.project.snapshots.get()
         result = self.review(summary="Findings are tracked separately; this prose does not authorize.")
