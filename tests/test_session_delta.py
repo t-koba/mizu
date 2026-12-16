@@ -98,7 +98,7 @@ class SessionDeltaTests(Fixture):
                                           "next_step": step, 'state': state})
                 # Use a distinct preceding declaration so each case models a new handoff.
                 def clear(ctx, *_):
-                    ctx.handle('finish', {'outcome': 'wait', 'summary': 'Start slice',
+                    ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Start slice',
                                           'state': 'Now: starting.\nNext: Implement the parser.'})
                 Engine(self.config, driver=ScriptDriver(clear)).run(self.project, 'worker')
                 first = Engine(self.config, driver=ScriptDriver(work)).run(self.project, 'worker')
@@ -208,7 +208,7 @@ class SessionDeltaTests(Fixture):
                                      ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                     with self.assertRaisesRegex(Denied, "no capability"):
                         ctx.handle("files", {})
-                    ctx.handle("finish", {"outcome": "wait", "summary": "bounded", "state": "resume"})
+                    ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "bounded", "state": "resume"})
                 engine = Engine(self.config, driver=ScriptDriver(bounded))
                 first = engine.run(self.project, "worker")
                 self.assertEqual(first["finish"]["outcome"], "bounded")
@@ -223,7 +223,7 @@ class SessionDeltaTests(Fixture):
                                      ["mizu_files", "mizu_read", "mizu_finish", "mizu_snapshot_note_read"])
                     self.assertEqual(set(decoded["unit_tool_surface"]), {"tools"})
                     ctx.handle("files", {})  # Restored grant works, not just text.
-                    ctx.handle("finish", {"outcome": "wait", "summary": "new unit", "state": "ready"})
+                    ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "new unit", "state": "ready"})
                 second = Engine(self.config, driver=ScriptDriver(new_unit)).run(self.project, "worker")
                 self.assertEqual(projection(self, second["run"])["prompt_mode"], "delta" if resumed else "full")
                 if resumed:
@@ -256,7 +256,7 @@ class SessionDeltaTests(Fixture):
                         ctx.bound_hit = bound
                         raise DeadlineWrapUp("per-run " + bound)
                     self.assertEqual(ctx.role.capabilities, ("finish",))
-                    ctx.handle("finish", {"outcome": "wait", "summary": "bounded", "state": "ready"})
+                    ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "bounded", "state": "ready"})
                 result = Engine(self.config, driver=ScriptDriver(bounded)).run(self.project, "worker")
                 self.assertEqual(result["status"], "completed")
                 cursor = read_json(path.parent / "prompt_state.json")

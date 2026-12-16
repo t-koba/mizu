@@ -143,7 +143,7 @@ class OperatorMessagesTests(OperatorMessagesFixture):
         role_decision = "Role decision: defer refactoring until the compatibility test exists."
 
         def finish(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "A temporary role decision",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "A temporary role decision",
                                    "state": role_decision})
 
         Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")

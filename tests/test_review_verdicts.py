@@ -34,7 +34,7 @@ class ReviewVerdictTests(PublishFixture):
 
     def review(self, verdict="approve", summary="No material findings.", role="reviewer", **extra):
         def work(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": summary,
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": summary,
                                   **({"review_verdict": verdict} if verdict is not None else {}), **extra})
         result = Engine(self.config, driver=ScriptDriver(work)).run(
             self.project, role, event_trigger=False)
@@ -170,7 +170,7 @@ class ReviewVerdictTests(PublishFixture):
 
         def seal(ctx, *_):
             self.assertTrue(reviews.prompt(ctx)["review_authority"]["authorized"])
-            ctx.handle("finish", {"outcome": "wait", "summary": "Independent review",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Independent review",
                                   "review_verdict": "approve"})
         engine = Engine(self.config, driver=ScriptDriver(seal))
         for name in ("inspector", "auditor"):
@@ -215,7 +215,7 @@ class ReviewVerdictTests(PublishFixture):
                 capabilities=tuple(cap for cap in ctx.role.capabilities if cap != "review_verdict"))
             self.assertFalse(reviews.authorized(ctx.config, ctx.role))
             with self.assertRaises(Denied):
-                ctx.handle("finish", {"outcome": "wait", "summary": "Not authorized",
+                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Not authorized",
                                       "review_verdict": "approve"})
             self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
 
@@ -315,7 +315,7 @@ class ReviewVerdictTests(PublishFixture):
         self.denied()
 
         def no_verdict(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Still reviewing."})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Still reviewing."})
         retry = Engine(self.config, driver=ScriptDriver(no_verdict)).run(
             self.project, "reviewer")
         self.assertEqual(retry.get("status"), "completed", retry)
@@ -513,17 +513,17 @@ class ReviewVerdictTests(PublishFixture):
         for name in ("worker", "searcher"):
             ctx = self.context(name)
             with self.assertRaisesRegex(Denied, "configured independent reviewer"):
-                ctx.handle("finish", {"outcome": "wait", "state": "Saved", "summary": "approve",
+                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "state": "Saved", "summary": "approve",
                                       "review_verdict": "approve"})
             self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
         ctx = self.context("reviewer")
         for extra in ({"reviewed_snapshot": self.project.snapshots.get()["id"]},
                       {"reviewer_role": "reviewer"}, {"review": {"verdict": "approve"}}):
             with self.assertRaises(Denied):
-                ctx.handle("finish", {"outcome": "wait", "summary": "review", **extra})
+                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", **extra})
         for verdict in ("approved", "APPROVE", "approve\n", None, True, {}, []):
             with self.assertRaises(Denied):
-                ctx.handle("finish", {"outcome": "wait", "summary": "review", "review_verdict": verdict})
+                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", "review_verdict": verdict})
         self.denied()
 
     def test_default_closed_and_policy_rejects_writer_or_unknown_identity(self):
@@ -534,7 +534,7 @@ class ReviewVerdictTests(PublishFixture):
         ctx.config = closed
         ctx.role = closed.roles["reviewer"]
         with self.assertRaises(Denied):
-            ctx.handle("finish", {"outcome": "wait", "summary": "review", "review_verdict": "approve"})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review", "review_verdict": "approve"})
         self.review()
         with self.assertRaises(Denied):
             reviews.require_approvals(make_context(self, closed, self.publisher, review=False), current_digest(self))
@@ -558,10 +558,10 @@ class ReviewVerdictTests(PublishFixture):
             self.config.publication, reviewer_role="searcher"))
         ctx = self.context("reviewer")
         with self.assertRaises(Denied):
-            ctx.handle("finish", {"outcome": "wait", "summary": "review",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review",
                                   "review_verdict": "approve"})
         ctx = self.context("searcher")
-        ctx.handle("finish", {"outcome": "wait", "summary": "Material corrections",
+        ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Material corrections",
                               "review_verdict": "changes_requested"})
         self.assertEqual(ctx.finished["review"], {"role": "searcher", "run": ctx.run_dir.name,
             "reviewed_snapshot": ctx.snapshot["id"], "verdict": "changes_requested"})
@@ -578,7 +578,7 @@ class ReviewVerdictTests(PublishFixture):
         ctx.ephemeral = True
         self.assertFalse(reviews.prompt(ctx)["review_authority"]["authorized"])
         with self.assertRaises(Denied):
-            ctx.handle("finish", {"outcome": "wait", "summary": "advice",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "advice",
                                   "review_verdict": "approve"})
         self.denied()
 
@@ -594,7 +594,7 @@ class ReviewVerdictTests(PublishFixture):
     def test_bounded_and_interrupted_runs_cannot_install_approval(self):
         def work(ctx, *_):
             ctx.bound_hit = "requests"
-            ctx.handle("finish", {"outcome": "wait", "summary": "incomplete",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "incomplete",
                                   "review_verdict": "approve"})
         result = Engine(self.config, driver=ScriptDriver(work)).run(self.project, "reviewer")
         self.assertEqual(result["finish"]["outcome"], "bounded")
@@ -602,7 +602,7 @@ class ReviewVerdictTests(PublishFixture):
         self.assertFalse((self.project.root / "runs" / result["run"] / "review.json").exists())
         self.denied()
         def completed(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "review",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "review",
                                   "review_verdict": "approve"})
         with patch("mizu.delivery_settlement.finalized", side_effect=OSError("interrupted finalization")):
             with self.assertRaises(OSError):

@@ -64,8 +64,9 @@ class WriterWaitTests(Fixture):
                 # needs its own independent trigger, even across outcomes.
                 self.project.set_control(wake_generation=f'delegated-{outcome}')
                 def finish(ctx, *_):
+                    extra = {'wait_seconds': 3600} if outcome == 'wait' else {}
                     result = ctx.handle('finish', {'outcome': outcome, 'summary': 'Replan code work',
-                                                   'state': 'Now: prerequisite work remains'})
+                                                   'state': 'Now: prerequisite work remains', **extra})
                     self.assertTrue(result['sealed'])
                 result = Engine(self.config, driver=ScriptDriver(finish)).run(self.project, 'worker')
                 self.assertEqual(result['status'], 'completed')
@@ -345,7 +346,7 @@ class WriterCiWaitTests(CiWaitFixture):
     def test_unknown_ci_inventory_records_unknown_only_for_its_holder(self):
         self.block(key="other-unknown", actor="reviewer")
         args = {"outcome": "wait", "summary": "Waiting on external results",
-                "state": "Now: no eligible ready work"}
+                "state": "Now: no eligible ready work", "wait_seconds": 3600}
         unknown = {"state": "unknown", "reason": "unavailable", "wait_kind": "ci"}
         with patch("mizu_development.waits.liveness", return_value=unknown):
             self.assertTrue(self.context().handle("finish", args)["sealed"])
@@ -402,9 +403,11 @@ class WriterParkingTests(Fixture):
         self.project.snapshots.publish(baseline)
 
     def finish(self, ctx, outcome="wait", **extra):
+        timed = {"wait_seconds": 3600} if outcome == "wait" and "wait_seconds" not in extra and "wait_for_check" not in extra else {}
         return ctx.handle("finish", {"outcome": outcome, "summary": "Disposition check",
                                     "state": "Now: observed.\nNext: Inspect the remaining work",
                                     **({"next_step": "Inspect the remaining work"} if outcome == "continue" else {}),
+                                    **timed,
                                     **extra})
 
     def assert_unsealed(self, ctx):

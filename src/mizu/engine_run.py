@@ -989,7 +989,7 @@ class EngineRunMixin:
                         captured, goal=context.goal, state=finished["state"], run=run_id,
                         outcome=finished["outcome"], summary=finished["summary"], verification=verification,
                         wake_at=(time.time() + finished["wait_seconds"]
-                                 if effects["waiting"] else None),
+                                 if (effects["waiting"] and finished.get("wait_seconds")) else None),
                         wake_generation=context.wake_generation, progress=progress,
                         next_step=finished.get("next_step"), author=role.name,
                         finish_effects=effects,

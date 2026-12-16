@@ -500,7 +500,8 @@ class ScriptDriver:
             self.callback(context, prompt, profile)
         if context.finished is None:
             try:
-                context.handle("finish", {"outcome": "wait", "summary": "One observed result", "state": "Next step is explicit."})
+                context.handle("finish", {"outcome": "wait", "wait_seconds": 1800, "summary": "One observed result",
+                                          "state": "Next step is explicit."})
             except Denied as exc:
                 # Only the explicit refusal naming the reached-bound wrap-up
                 # is expected here. A bound does not excuse a different
@@ -527,4 +528,5 @@ def finish_with_event_acks(context, prompt, profile=None):
     """Test role explicitly handles the events in its delivered prompt."""
     context.handle("finish", {"outcome": "wait", "summary": "Handled delivered events",
                               "state": "Next step is explicit.",
+                              "next_step": "Continue the remaining work",
                               "ack_events": delivered_ack_tokens(prompt)})

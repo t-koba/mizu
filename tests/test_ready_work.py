@@ -307,7 +307,7 @@ class ReadyWorkTests(Fixture):
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "Ready work remains",
-                            "state": "Waiting for the next wake"}), {"sealed": True})
+                            "wait_seconds": 3600, "state": "Waiting for the next wake"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
 
     def ci_receipt(self):
@@ -334,7 +334,7 @@ class ReadyWorkTests(Fixture):
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI and one open item"}), {"sealed": True})
+                            "wait_seconds": 3600, "state": "Waiting on CI and one open item"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["total"], 1)
         self.assertEqual(ctx.finish_ready_inventory["status"], "observed")
@@ -344,7 +344,7 @@ class ReadyWorkTests(Fixture):
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI"}), {"sealed": True})
+                            "wait_seconds": 3600, "state": "Waiting on CI"}), {"sealed": True})
         self.assertEqual(ctx.finished["outcome"], "wait")
 
     def test_ci_wait_removes_doing_item_from_ready_page(self):
@@ -359,7 +359,7 @@ class ReadyWorkTests(Fixture):
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI and one doing item"}), {"sealed": True})
+                            "wait_seconds": 3600, "state": "Waiting on CI and one doing item"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["total"], 1)
         # Registering that ci wait takes the item off the ready page; the
@@ -373,7 +373,7 @@ class ReadyWorkTests(Fixture):
         ctx = self.context()
         self.assertEqual(
             ctx._op_finish({"outcome": "wait", "summary": "CI is still running",
-                            "state": "Waiting on CI"}), {"sealed": True})
+                            "wait_seconds": 3600, "state": "Waiting on CI"}), {"sealed": True})
         self.assertEqual(ctx.finished["outcome"], "wait")
         self.assertFalse(ctx.finish_ready_work)
 
@@ -448,6 +448,11 @@ class ReadySetChangeTests(Fixture):
 
     def engine(self, callback=None):
         self.config.roles['worker'] = dataclasses.replace(self.config.roles['worker'], on_change=True)
+        if callback is None:
+            def callback(ctx, *_):
+                ctx.handle("finish", {"outcome": "wait", "summary": "Idle parked wait",
+                                      "state": "Now: waiting.\nNext: Await work",
+                                      "wait_seconds": 3600})
         return Engine(self.config, driver=ScriptDriver(callback))
 
     def signature(self, role='worker', limit=1):
@@ -573,7 +578,8 @@ class ReadySetChangeTests(Fixture):
                              if q['queue'] == 'worker_resolutions')
             self.assertEqual(message['body']['item'], blocked['id'])
             context.handle('finish', {'outcome': 'wait', 'summary': 'Observed resolution',
-                                      'state': 'Wait resolved', 'ack_events': [message['ack_token']]})
+                                      'state': 'Wait resolved', 'wait_seconds': 3600,
+                                      'ack_events': [message['ack_token']]})
 
         engine.driver = ScriptDriver(acknowledge)
         delivered = engine.run(self.project, 'worker', event_trigger=True)

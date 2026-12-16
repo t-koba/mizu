@@ -410,7 +410,8 @@ class ContextTests(Fixture):
 
     def test_finish_seals_tools_and_model_admission(self):
         ctx = self.context()
-        ctx.handle("finish", {"outcome": "wait", "summary": "Observed", "state": "Waiting"})
+        ctx.handle("finish", {"outcome": "wait", "summary": "Observed", "state": "Waiting",
+                              "next_step": "Continue the remaining work"})
         with self.assertRaises(Denied):
             ctx.handle("read", {"path": "app.py"})
         with self.assertRaises(Denied):
@@ -426,8 +427,9 @@ class ContextTests(Fixture):
             with self.subTest(outcome=outcome):
                 ctx = self.context()
                 ctx.verification = {"passed": True}
+                extra = {"wait_seconds": 60} if outcome == "wait" else {}
                 self.assertTrue(ctx.handle("finish", {"outcome": outcome, "summary": "Observed",
-                                                       "state": "No immediate follow-up"})["sealed"])
+                                                       "state": "No immediate follow-up", **extra})["sealed"])
 
     def test_done_requires_verification(self):
         with self.assertRaises(Denied):
@@ -592,7 +594,10 @@ class EngineTests(Fixture):
         self.assertTrue(should_run(self.project, self.project.snapshots.get()))
 
     def test_wait_does_not_spin(self):
-        Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        def timed_wait(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Observed",
+                                  "state": "Resume when due", "wait_seconds": 3600})
+        Engine(self.config, driver=ScriptDriver(timed_wait)).run(self.project, "worker")
         snap = self.project.snapshots.get()
         self.assertFalse(should_run(self.project, snap, current_time=snap["wake_at"] - 1))
         self.assertTrue(should_run(self.project, snap, current_time=snap["wake_at"] + 1))
@@ -614,7 +619,7 @@ class EngineTests(Fixture):
         self.project.snapshots.publish(baseline)
         def finish_wait(ctx, prompt, profile):
             ctx.handle("finish", {"outcome": "wait", "summary": "Still waiting",
-                                  "state": ctx.snapshot["state"]})
+                                  "state": ctx.snapshot["state"], "wait_seconds": 3600})
         engine = Engine(config, driver=ScriptDriver(finish_wait))
         engine.run(self.project, "worker")
         first = self.project.snapshots.get()

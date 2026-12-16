@@ -1210,8 +1210,10 @@ signal; it does not disable explicit check waits or other wake sources.
 `check_job action=result` reads the current state immediately and never holds
 the model slot. To pause without polling, finish the unit with
 `outcome=wait, wait_for_check=<owned id>`; its detached `wait_seconds` bound
-sets the wake deadline
-(see [results and waiting](check-jobs.md#results-and-waiting)).
+(when omitted, `limits.default_wait_seconds`) sets the wake deadline
+(see [results and waiting](check-jobs.md#results-and-waiting)). A writer `wait`
+naming neither `wait_for_check` nor `wait_seconds` becomes a continuation
+requiring `next_step` and never parks on a default delay.
 
 Readiness/status polling has no side effects. After locked admission and prompt
 construction, at the actual prompt handoff immediately before execution, Engine

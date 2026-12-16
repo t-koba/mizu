@@ -62,7 +62,7 @@ class DispatchEvidenceTests(Fixture):
                 context.handle("_model_usage", {"sequence": 2,
                     "usage": {"input": attempt, "cacheRead": 0}})
                 if attempt == 2:
-                    context.handle("finish", {"outcome": "wait", "summary": "done", "state": "Next step explicit."})
+                    context.handle("finish", {"outcome": "wait", "summary": "done", "state": "Next step explicit.", "next_step": "Continue the work"})
                 return {"usage": [{"input": 99999}]}  # Deliberately ignored.
         Engine(self.config)._execute(ctx, Driver(), "work")
         records = self.records(ctx)
@@ -82,7 +82,7 @@ class DispatchEvidenceTests(Fixture):
                 if context.execution_attempt == 1:
                     context.bound_hit = "requests"
                     raise DeadlineWrapUp("synthetic")
-                context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit."})
+                context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit.", "next_step": "Continue the work"})
                 return {}
         Engine(self.config)._execute(ctx, Driver(), "work")
         records = self.records(ctx)
@@ -118,7 +118,7 @@ class DispatchEvidenceTests(Fixture):
             def execute(self, context, prompt):
                 session_record(context, context.role.profile, settings)
                 if context.execution_attempt == 2:
-                    context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit."})
+                    context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit.", "next_step": "Continue the work"})
                 return {}
         Engine(self.config)._execute(ctx, Driver(), "work")
         session = self.records(ctx)[0]["session"]
@@ -339,7 +339,7 @@ class DispatchEvidenceTests(Fixture):
                 class Driver:
                     def execute(self, context, prompt):
                         session_record(context, context.role.profile, settings)
-                        context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit."})
+                        context.handle("finish", {"outcome": "wait", "summary": "sealed", "state": "Next step explicit.", "next_step": "Continue the work"})
                         return {}
                 Engine(self.config)._execute(ctx, Driver(), "work")
                 session = self.records(ctx)[0]["session"]

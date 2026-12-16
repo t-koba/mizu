@@ -114,7 +114,7 @@ class CompactionSummaryInstructionsTests(Fixture):
         context = self.context()
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         reported = {"durable_result": True, "status": "done", "finish_called": True,
                     "requests": 1, "usage": {"input": 1, "output": 1}}
         fake = types.SimpleNamespace(reason="exited", exit_code=0,
@@ -135,7 +135,7 @@ class CompactionSummaryInstructionsTests(Fixture):
         context2 = self.context()
         context2.handle("_hello", {})
         context2.handle("_budget", {"sequence": 1})
-        context2.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        context2.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         with mock.patch.object(pi_durable, "Bridge") as bridge_cls, \
                 mock.patch.object(pi_durable, "run", return_value=fake):
             bridge_cls.return_value.__enter__.return_value.config_file = str(

@@ -64,7 +64,7 @@ class UnitFinishTests(Fixture):
     def test_wait_and_continue_with_ready_work_are_not_refused(self):
         self.ready()
         ctx = self.context()
-        self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Ready work remains",
+        self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 60, "summary": "Ready work remains",
                                          "state": "Waiting for the next wake"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["total"], 1)
@@ -150,7 +150,7 @@ class UnitFinishTests(Fixture):
         self.project.config = dataclasses.replace(
             self.config, roles={**self.config.roles, "worker": narrowed})
         ctx = self.context()
-        self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Still ready",
+        self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 60, "summary": "Still ready",
                                          "state": "The item is still open"}), {"sealed": True})
         self.assertIs(ctx.finish_ready_work, True)
         self.assertEqual(ctx.finish_ready_inventory["total"], 1)
@@ -199,7 +199,7 @@ class UnitFinishTests(Fixture):
         self.ready("first-ready")
         self.ready("second-ready")
         ctx = self.context()
-        self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Still ready",
+        self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 60, "summary": "Still ready",
                                          "state": "Two items remain"}), {"sealed": True})
         self.assertEqual(ctx.finish_ready_inventory["total"], 2)
         self.assertIs(ctx.finish_ready_work, True)
@@ -225,7 +225,7 @@ class UnitFinishTests(Fixture):
             with self.subTest(field=field, value=value):
                 ctx = self.context()
                 with patch.object(open_pages, "page_ready", return_value={**page, field: value}):
-                    ctx._op_finish({"outcome": "wait", "summary": "Incomplete inventory",
+                    ctx._op_finish({"outcome": "wait", "wait_seconds": 60, "summary": "Incomplete inventory",
                                     "state": "Waiting"})
                 self.assertIsNone(ctx.finish_ready_work)
                 self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
@@ -234,7 +234,7 @@ class UnitFinishTests(Fixture):
         self.ready()
         with patch.object(open_pages, "page_ready", side_effect=OSError("unreadable inventory")):
             ctx = self.context()
-            self.assertEqual(ctx._op_finish({"outcome": "wait", "summary": "Inventory unavailable",
+            self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 60, "summary": "Inventory unavailable",
                                              "state": "Waiting without a ready verdict"}),
                              {"sealed": True})
             self.assertIsNone(ctx.finish_ready_work)
@@ -253,7 +253,7 @@ class UnitFinishTests(Fixture):
             detail = held_fact_events.fact_detail("published", authored["id"], evidence)
             self.assertIsNotNone(held_fact_events.emit_snapshot_fact(
                 self.project, authored, "published", detail, evidence))
-            ctx.handle("finish", {"outcome": "wait", "summary": "A fact arrived while parked",
+            ctx.handle("finish", {"outcome": "wait", "wait_seconds": 60, "summary": "A fact arrived while parked",
                                   "state": "Now: awaiting the next wake"})
 
         result = Engine(self.config, driver=ScriptDriver(arrive)).run(self.project, "worker")
@@ -276,7 +276,7 @@ class UnitFinishTests(Fixture):
         ctx = self.context()
         tokens = ["a" * 64, "b" * 64]
         ctx.message_acks.delivered.update(tokens)
-        args = {"outcome": "wait", "summary": "Handled events", "state": "Wait for next event"}
+        args = {"outcome": "wait", "wait_seconds": 60, "summary": "Handled events", "state": "Wait for next event"}
         with patch("mizu.unit_finish.ack_handle", return_value="c" * 16):
             with self.assertRaisesRegex(Denied, "ambiguous"):
                 ctx._op_finish(dict(args, ack_events=["c" * 16]))

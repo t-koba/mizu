@@ -77,7 +77,7 @@ def record(context, finished):
         captured, goal=context.goal, state=finished.get("state", ""),
         run=context.run_dir.name, outcome=finished["outcome"], summary=finished["summary"],
         wake_at=(time.time() + finished["wait_seconds"]
-                 if effects["waiting"] else None),
+                 if (effects["waiting"] and finished.get("wait_seconds")) else None),
         wake_generation=context.wake_generation,
         next_step=finished.get("next_step"), parent=source["id"], review=review,
         author=context.role.name,

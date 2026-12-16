@@ -834,7 +834,7 @@ class RecoveryProbeTests(SelectionFixture):
         self.assertEqual(self.contribution(action)['role'], 'worker')
         probe_driver = ProbeDriver()
         def main(context, prompt, profile):
-            context.handle('finish', {'outcome': 'wait', 'summary': 'one-shot work',
+            context.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'one-shot work',
                                       'state': 'Next step is explicit.'})
         # No daemon exists for the project in this test. The one-shot worker
         # run must still service the worker-sponsored due contribution using
@@ -883,7 +883,7 @@ class RecoveryProbeTests(SelectionFixture):
         action = self.setup_probe()
         probe_driver = ProbeDriver()
         def main(context, prompt, profile):
-            context.handle('finish', {'outcome': 'wait', 'summary': 'one-shot work',
+            context.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'one-shot work',
                                       'state': 'Next step is explicit.'})
         # Default (standalone/one-shot) still services exactly one due probe.
         with patch('mizu.probes.driver_for', return_value=probe_driver), \
@@ -910,7 +910,7 @@ class RecoveryProbeTests(SelectionFixture):
         from support import ScriptDriver
         action = self.setup_probe(upper=60)
         def main(context, prompt, profile):
-            context.handle('finish', {'outcome': 'wait', 'summary': 'one-shot work',
+            context.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'one-shot work',
                                       'state': 'Next step is explicit.'})
         # The expired upper bound settles without launching any driver.
         result = Engine(self.config, driver=ScriptDriver(main)).run(self.project, 'worker')

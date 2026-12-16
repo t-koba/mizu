@@ -42,7 +42,7 @@ class _Driver:
     def execute(self, context, prompt, *, profile=None):
         self.work(context, prompt, profile)
         if context.finished is None:
-            context.handle('finish', {'outcome': 'wait', 'summary': 'Parent sealed', 'state': 'done'})
+            context.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Parent sealed', 'state': 'done'})
         return {'requests': context.request_count, 'profile': profile or context.role.profile}
 
 
@@ -75,7 +75,7 @@ class AsyncDelegationTests(Fixture):
                 seen['after'] = path.exists()
             else:
                 seen['finish'] = ctx.finished is None
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Sync child done', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Sync child done', 'state': 'x'})
 
         result = self.run_parent(work)
         self.assertEqual(result['status'], 'completed')
@@ -124,7 +124,7 @@ class AsyncDelegationTests(Fixture):
                 seen['child_run'] = ctx.run_dir.name
                 if not release.wait(5):
                     raise AssertionError('child release timed out')
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Async child done',
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Async child done',
                                       'state': 'child state'})
                 return
             began = time.monotonic()
@@ -171,7 +171,7 @@ class AsyncDelegationTests(Fixture):
                 seen['spend_child'] = ctx._spend
                 seen['tools'] = [tool['name'] for tool in tool_definitions(ctx.role.capabilities)]
                 seen['delegate_injection'] = ctx.delegate
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Child', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Child', 'state': 'x'})
                 return
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
                                                'async_mode': True})
@@ -194,7 +194,7 @@ class AsyncDelegationTests(Fixture):
                 count.append(ctx.run_dir.name)
                 child_started.set()
                 release.wait(5)
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Child', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Child', 'state': 'x'})
                 return
             snap = ctx.snapshot
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
@@ -227,7 +227,7 @@ class AsyncDelegationTests(Fixture):
                 count.append(ctx.run_dir.name)
                 child_started.set()
                 release.wait(5)
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Child', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Child', 'state': 'x'})
                 return
             snap = ctx.snapshot
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
@@ -394,7 +394,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
 
         def work(ctx, *_):
             if ctx.role.name == 'helper':
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'not used', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'not used', 'state': 'x'})
                 return
             before = {path.name for path in runs.iterdir()}
             with patch.object(delegation_async, '_gate', side_effect=Denied('unsafe child role')):
@@ -418,7 +418,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
         def work(ctx, *_):
             if ctx.role.name == 'helper':
                 release.wait(5)
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'Child', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Child', 'state': 'x'})
                 return
             accepted = ctx.handle('delegate', {'role': 'helper', 'task': self.task,
                                                'async_mode': True})
@@ -435,7 +435,7 @@ Engine(config, driver=Driver()).run(project, 'worker')
             seen['status'] = status
             # The parent cannot finish while the failed handback holds the tree.
             with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'cannot seal', 'state': 'x'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'cannot seal', 'state': 'x'})
 
         with self.assertRaisesRegex(Denied, 'unavailable while the workspace is reserved'):
             self.run_parent(work)

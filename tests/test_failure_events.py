@@ -305,7 +305,7 @@ class FailureEventRoutingTests(Fixture):
 
         def dispose(context, prompt, profile):
             seen.append(json.loads(prompt)["failure_events"])
-            context.handle("finish", {"outcome": "wait", "summary": "Observed a failure",
+            context.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Observed a failure",
                                       "state": "Next: watch for another failure",
                                       "ack_events": [seen[0][0]["ack_handle"]]})
 
@@ -495,7 +495,7 @@ class FailureEventRoutingTests(Fixture):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
         driver = ScriptDriver(lambda ctx, prompt, profile=None: ctx.handle(
-            "finish", {"outcome": "wait", "summary": "Seen", "state": "Next."}))
+            "finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Seen", "state": "Next."}))
         engine = Engine(self.config, driver=driver)
 
         def fail_projection(*args, **kwargs):

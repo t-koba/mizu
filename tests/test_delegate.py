@@ -123,7 +123,7 @@ class DelegateTests(Fixture):
                     ("delegate", {"role": "helper", "task": "Check the charter"}),
                 ):
                     ctx.handle(operation, args)
-                ctx.handle("finish", {"outcome": "wait", "summary": "Children checked", "state": "Checked"})
+                ctx.handle("finish", {"outcome": "wait", "summary": "Children checked", "state": "Checked", "next_step": "Continue the work"})
             else:
                 decoded = json.JSONDecoder().raw_decode(prompt)[0]
                 self.assertEqual(decoded["unit_tool_surface"]["tools"],
@@ -142,7 +142,7 @@ class DelegateTests(Fixture):
                 self.assertNotIn("goal", decoded)
                 self.assertEqual(decoded["goal_digest"], ctx.goal_digest)
                 observed.append(ctx.role.name)
-                ctx.handle("finish", {"outcome": "wait", "summary": "Pinned charter", "state": "Checked"})
+                ctx.handle("finish", {"outcome": "wait", "summary": "Pinned charter", "state": "Checked", "next_step": "Continue the work"})
         result = Engine(config, driver=ScriptDriver(callback)).run(self.project, "worker")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(observed, ["consult", "helper"])

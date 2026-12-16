@@ -562,7 +562,7 @@ class PerRoleSpendTests(Fixture):
             ctx.handle("files", {"offset": 0, "limit": 1})
         self.assertEqual(ctx.bound_hit, "tools")
         # One wrap-up tool fits the per-role override (1); the next refuses.
-        ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         self.assertEqual(ctx._wrap_up_remaining(), (3, 0))
 
     def test_budget_and_tool_gates_use_role_effective(self):
@@ -584,7 +584,7 @@ class PerRoleSpendTests(Fixture):
             ctx.handle("files", {"offset": 0, "limit": 1})
         self.assertEqual(ctx.bound_hit, "tools")
         # A wrap-up operation is still admitted from the fixed allowance.
-        ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         ctx2 = self.context("worker")
         ctx2.config = config
         ctx2.role = config.roles["worker"]

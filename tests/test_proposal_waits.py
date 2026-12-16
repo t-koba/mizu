@@ -181,9 +181,9 @@ class ProposalWaitTests(Fixture):
         token = original[0]["ack_token"]
         proposal_waits.complete(ctx, {"outcome": "wait"})
         with self.assertRaises(Denied):
-            ctx.handle("finish", {"outcome": "wait", "summary": "bad ack",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "bad ack",
                                   "ack_events": ["f" * 64]})
-        finish = {"outcome": "wait", "summary": "Merge observed", "state": "Merge observed",
+        finish = {"outcome": "wait", "wait_seconds": 60, "summary": "Merge observed", "state": "Merge observed",
                   "ack_events": [token]}
         ctx.handle("finish", finish)
         proposal_waits.complete(ctx, finish)
@@ -211,7 +211,7 @@ class ProposalWaitTests(Fixture):
         retained, _ = shared.get(entry.record_id, expected_digest=entry.record_digest)
         self.assertEqual(retained, original)
 
-        finish = {"outcome": "wait", "summary": "Acknowledge delivered proposal result",
+        finish = {"outcome": "wait", "wait_seconds": 60, "summary": "Acknowledge delivered proposal result",
                   "state": "Now: Proposal result acknowledged.\nNext: Continue work.",
                   "ack_events": [event["ack_token"]]}
         self.assertEqual(ctx.handle("finish", finish), {"sealed": True})
@@ -412,7 +412,7 @@ class ProposalWaitTests(Fixture):
                     if e["kind"] == "proposal_merged"]
             handle = rows[0].pop("ack_handle")
             self.assertEqual(rows, before)
-            ctx.handle("finish", {"outcome": "wait", "summary": "Observed exact merge",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Observed exact merge",
                                   "ack_events": [handle]})
 
         def fail_result(path, value, **kwargs):

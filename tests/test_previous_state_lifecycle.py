@@ -30,6 +30,8 @@ class PreviousStateLifecycleTests(Fixture):
             finish = {"outcome": "wait", "summary": "Parser done", "state": note}
             if next_step is not None:
                 finish["next_step"] = next_step
+            else:
+                finish["wait_seconds"] = 60
             ctx.handle("finish", finish)
 
         capture = Capture(work)
@@ -131,7 +133,7 @@ class PreviousStateLifecycleTests(Fixture):
         writer_snapshot = self.project.snapshots.get()
 
         def report(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Reported",
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Reported",
                                   "state": "Reporter's own working note."})
 
         Engine(self.config, driver=ScriptDriver(report)).run(self.project, "reporter")
@@ -173,7 +175,7 @@ class PreviousStateLifecycleTests(Fixture):
             self.assertNotIn("next_step", decoded["previous_state"])
             self.assertNotIn(note, decoded["unit"])
             seen.append(decoded["unit_tool_surface"]["tools"])
-            ctx.handle("finish", {"outcome": "wait", "summary": "Ignored the note", "state": "Unchanged"})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Ignored the note", "state": "Unchanged"})
 
         result = Engine(self.config, driver=ScriptDriver(resumed)).run(self.project, "worker")
         self.assertEqual(result["finish"]["summary"], "Ignored the note")

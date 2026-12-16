@@ -25,7 +25,7 @@ from mizu.protocol import tool_definitions
 from mizu.runtime import Engine, WRAP_UP_REQUESTS, WRAP_UP_TOOLS
 from mizu.scoped_pause import end_pause, is_paused, read_pauses
 
-FINISH = {"outcome": "wait", "summary": "Saved result", "state": "Next: review."}
+FINISH = {"outcome": "wait", "summary": "Saved result", "state": "Next: review.", "wait_seconds": 60}
 
 
 class ProxyClock:

@@ -43,7 +43,7 @@ class ClaudePreSendTests(Fixture):
 
             async def query(self, prompt):
                 if seal_before_tool:
-                    ctx.handle('finish', {'outcome': 'wait', 'summary': 'sealed'})
+                    ctx.handle('finish', {'outcome': 'wait', 'summary': 'sealed', 'next_step': 'Continue the work'})
                 hook = self.options.hooks['PreToolUse'][0].hooks[0]
 
                 async def permission():

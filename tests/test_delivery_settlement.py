@@ -43,7 +43,7 @@ class DeliverySettlementTests(Fixture):
         self.assertFalse(row['closed'])
         self.assertTrue(all(row['manifests'].values()))
         tokens = [entry.ack_token for entry in ctx.ci_wait_manifest]
-        ctx.handle('finish', {'outcome': 'wait', 'summary': 'Observed exact deliveries',
+        ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Observed exact deliveries',
                               'ack_events': tokens})
 
     def run_role(self, driver=None):

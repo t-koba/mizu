@@ -100,7 +100,7 @@ for raw in sys.stdin.buffer:
         if should_finish:
             if scenario != "finish-on-resume":
                 bridge("read", {"path": "app.py"})
-            bridge("finish", {"outcome": "wait", "summary": "After agent_end: \u2028 verified transport"})
+            bridge("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "After agent_end: \u2028 verified transport"})
         bridge("_request_done", {"sequence": 1})
         if scenario == "aborted-settled":
             emit({"type": "agent_settled", "aborted": True})

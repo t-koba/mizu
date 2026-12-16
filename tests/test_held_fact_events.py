@@ -315,6 +315,7 @@ class HeldFactRoutingTests(Fixture):
                         for row in ctx.held_fact_events]
             self.assertEqual(opening["held_fact_events"], expected)
             ctx.handle("finish", {"outcome": "wait", "summary": "Handled the verdict", "state": "Handled the verdict",
+                                  "next_step": "Continue the remaining work",
                                   "ack_events": [ctx.held_fact_events[0]["ack_token"]]})
 
         engine.driver = ScriptDriver(work)
@@ -572,7 +573,7 @@ class HeldSnapshotFactDispatchTests(Fixture):
                         for row in ctx.held_fact_events]
             self.assertEqual(json.loads(prompt)["held_fact_events"], expected)
             ctx.handle("finish", {"outcome": "wait", "summary": "Handled the fact",
-                                  "state": "Handled the fact",
+                                  "state": "Handled the fact", "next_step": "Continue the remaining work",
                                   "ack_events": [ctx.held_fact_events[0]["ack_token"]]})
 
         engine.driver = ScriptDriver(work)

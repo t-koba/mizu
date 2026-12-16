@@ -62,7 +62,7 @@ def finish(bridge, *, resumed=False):
         if scenario == 'seal-failed':
             for _ in range(2):
                 try:
-                    forward(bridge, 'finish', {'outcome': 'wait', 'summary': 'cannot seal'})
+                    forward(bridge, 'finish', {'outcome': 'wait', 'wait_seconds': 60, 'summary': 'cannot seal'})
                 except Exception:
                     pass
                 else:
@@ -71,7 +71,7 @@ def finish(bridge, *, resumed=False):
         outcome = scenario.removeprefix('seal-')
         forward(bridge, 'finish', {'outcome': outcome, 'summary': 'Synthetic checkpoint seal',
                                  'state': 'Retain state\nNext: Resume the synthetic task',
-                                 **({'next_step': 'Resume the synthetic task'} if outcome == 'continue' else {})})
+                                 **({'next_step': 'Resume the synthetic task'} if outcome == 'continue' else {'wait_seconds': 60} if outcome == 'wait' else {})})
         forward(bridge, '_model_usage', {'sequence': 1, 'usage': {'outputTokens': 5}})
         for operation, args in (('finish', {'outcome': 'continue', 'summary': 'must not overwrite'}),
                                 ('files', {}), ('_budget', {'sequence': 2}), ('_hello', {}),

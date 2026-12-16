@@ -403,7 +403,7 @@ class AutomaticSmokeConfigurationAndRuntimeTests(Fixture):
                 self.assertFalse(held(path), path.name)
             return {"status": "unavailable"}
         def work(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+            ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         with mock.patch.object(retention, "maintain_automatic_smoke_retention", side_effect=maintain), \
              mock.patch.object(Engine, "_admit", side_effect=admit, autospec=True) as admission:
             result = Engine(self.config, driver=ScriptDriver(work), stop=None).run(self.project, "reporter")

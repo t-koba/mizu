@@ -68,9 +68,13 @@ class IdleWithOpenWorkTests(Fixture):
             if finish_page is not None:
                 # Leave the opening reads alone; observe finish through publication.
                 finish_patches.enter_context(patch.object(open_pages, "page_ready", finish_page))
+            extra = {}
+            if outcome == "continue":
+                extra = {"next_step": "Inspect ready work"}
+            elif outcome == "wait":
+                extra = {"wait_seconds": 3600}
             ctx.handle("finish", {"outcome": outcome, "summary": "Writer finished",
-                                  "state": state,
-                                  **({"next_step": "Inspect ready work"} if outcome == "continue" else {})})
+                                  "state": state, **extra})
         with ExitStack() as finish_patches:
             Engine(self.config, driver=ScriptDriver(finish)).run(self.project, "worker")
         return self.project.snapshots.get()

@@ -44,33 +44,40 @@ def _wait_seconds_limit(config, name: str) -> int:
 def _wait_deadline_fact(config, role, *, field: bool) -> str:
     """State exactly when wait_seconds schedules a wake deadline.
 
-    A writer's ordinary wait persists wake_at and is re-admitted at that bound.
-    A reader with check_job gets a timeout only through wait_for_check. An
-    ordinary reader wait has no timer and resumes only on a wake. The claim
-    must match the scheduler, not promise a deadline to every role.
+    A writer's timed wait persists wake_at and is re-admitted at that bound;
+    a check wait is bounded by the named check and its timeout. A bare writer
+    wait naming neither continues with next_step instead of parking. A reader
+    with check_job gets a timeout only through wait_for_check. An ordinary
+    reader wait has no timer and resumes only on a wake. The claim must match
+    the scheduler, not promise a deadline to every role.
     """
     default = _wait_seconds_limit(config, "default_wait_seconds")
     maximum = _wait_seconds_limit(config, "maximum_wait_seconds")
     writer = role is None or getattr(role, "workspace", None) == "write"
     checker = role is not None and "check_job" in (getattr(role, "capabilities", ()) or ())
     if writer:
-        subject = "Sets" if field else "wait_seconds sets"
-        bound = (f"omitted values use the configured default of {default}." if field
-                 else f"without it the configured default wait is {default} seconds.")
-        return f"{subject} a wake deadline of at most {maximum} seconds; " + bound
+        if field:
+            return (f"Sets a wake deadline of at most {maximum} seconds when explicitly "
+                    f"supplied; a check wait without it uses the configured default of "
+                    f"{default} seconds as its timeout; a wait naming neither wait_for_check "
+                    f"nor wait_seconds continues with next_step instead of parking.")
+        return (f"wait_seconds sets a wake deadline of at most {maximum} seconds when "
+                f"explicitly supplied; a check wait without it uses the configured default "
+                f"wait of {default} seconds as its timeout; a writer wait naming neither "
+                f"becomes a continuation requiring next_step and never parks on a default delay.")
     if checker:
         if field:
             return (f"Bounds the check-wait timeout at most {maximum} seconds "
-                    f"(default {default}), only when wait_for_check is supplied; "
-                    "an ordinary wait has no deadline.")
+                    f"(default {default} when omitted), only when wait_for_check is supplied; "
+                    "an ordinary wait has no deadline and never parks on a default delay.")
         return (f"wait_seconds bounds the check-wait timeout of at most {maximum} seconds "
-                f"when wait_for_check is supplied; without it the configured default wait "
-                f"is {default} seconds. An ordinary wait has no deadline.")
+                f"when wait_for_check is supplied (default {default} seconds when omitted); "
+                f"an ordinary wait has no deadline and never parks on a default delay.")
     prefix = ("Recorded but schedules" if field else
               "wait_seconds is recorded but schedules")
     return (f"{prefix} no wake deadline for a read-only unit without check_job; "
-            f"the value (up to {maximum} seconds, default {default}) is recorded and "
-            "an ordinary wait resumes only on a wake.")
+            f"the value (up to {maximum} seconds) is recorded and "
+            "an ordinary wait resumes only on a wake and never parks on a default delay.")
 
 
 def _next_step_carries_handoff(outcomes: tuple[str, ...], config: Config | None = None,
@@ -108,7 +115,8 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
         if writer:
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
-        parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
+        parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake. "
+                     "A writer wait naming neither wait_for_check nor wait_seconds continues with next_step instead of parking.")
     if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):

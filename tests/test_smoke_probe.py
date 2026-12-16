@@ -112,7 +112,7 @@ class SmokeProbeTests(Fixture):
             ctx.handle("_budget", {"sequence": 2})
             ctx.handle("read", {"path": "probe.txt"})
             ctx.handle("_budget", {"sequence": 3})
-            ctx.handle("finish", {"outcome": "wait", "summary": "mizu-probe-x"})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "mizu-probe-x"})
 
         ctx = self.context("consult")
         import dataclasses
@@ -173,7 +173,7 @@ class SmokeProbeTests(Fixture):
         def wrong_summary(ctx, *_):
             ctx.handle("_budget", {"sequence": 1})
             ctx.handle("read", {"path": "probe.txt"})
-            ctx.handle("finish", {"outcome": "wait", "summary": "wrong contents"})
+            ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "wrong contents"})
 
         with unittest.mock.patch("mizu.smoke._platform.is_root", return_value=False), \
                 unittest.mock.patch.object(Engine, "run", lambda self, project, role: {

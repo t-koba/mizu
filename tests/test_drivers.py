@@ -120,7 +120,7 @@ class EngineConfigTests(Fixture):
         ctx.role=dataclasses.replace(ctx.role,engine_tools=('tool',))
         self.assertTrue(ctx.handle('_engine_tool',{'name':'tool','invocation_id':'sdk-tool'})['allowed'])
         with self.assertRaises(Denied): ctx.handle('_engine_tool',{'name':'other','invocation_id':'sdk-other'})
-        ctx.handle('finish',{'outcome':'wait','summary':'done'})
+        ctx.handle('finish',{'outcome':'wait','next_step':'Continue the work','summary':'done'})
         with self.assertRaises(Denied): ctx.handle('_engine_tool',{'name':'tool','invocation_id':'sdk-tool'})
         with self.assertRaises(Denied): ctx.handle('_budget',{'sequence':1})
 
@@ -216,7 +216,7 @@ class SyntheticEngineTests(Fixture):
                 self.attempts.append((context.wrap_up_attempted, context.request_count,
                                       context.wrap_up_requests))
                 context.end_request(0)
-                context.handle('finish', {'outcome':'wait', 'summary':'Bounded result',
+                context.handle('finish', {'outcome':'wait','next_step':'Continue the work', 'summary':'Bounded result',
                                           'state':'Next: continue later.'})
                 return {'requests':context.request_count}
 
@@ -266,7 +266,7 @@ class SyntheticEngineTests(Fixture):
                 with self.assertRaisesRegex(Denied, 'checkpoint seal'):
                     driver.execute(ctx, 'must not launch')
             with self.assertRaisesRegex(Denied, 'one admitted model unit'):
-                ctx.handle('finish', {'outcome': 'wait', 'summary': 'not a model-driven seal'})
+                ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'not a model-driven seal'})
             self.assertIsNone(ctx.finished)
 
     def seal_context(self, engine, scenario='seal-wait', *, role='worker'):
@@ -784,7 +784,7 @@ class SyntheticEngineTests(Fixture):
         ctx = self.context('worker')
         ctx.handle('_hello', {})
         ctx.handle('_budget', {'sequence': 1})
-        ctx.handle('finish', {'outcome': 'wait', 'summary': 'One observed result',
+        ctx.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'One observed result',
                               'state': 'Next step is explicit.'})
         settings = effective(self.config, ctx.role, profile)
         model = self.config.model(profile)

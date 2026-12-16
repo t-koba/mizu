@@ -44,7 +44,7 @@ class TerminalNoticeQueueTests(Fixture):
             [row] = next(q["messages"] for q in opening["queues"] if q["queue"] == "nq")
             rows.append(row)
             if ack:
-                ctx.handle("finish", {"outcome": "wait", "summary": "Reviewed closure",
+                ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Reviewed closure",
                                       "state": "Await more reviews", "ack_events": [row["ack_handle"]]})
 
         result = Engine(self.config, driver=ScriptDriver(act)).run(self.project, "worker", event_trigger=True)

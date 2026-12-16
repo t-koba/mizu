@@ -46,8 +46,8 @@ class FinishOutcomeTests(Fixture):
         self.assertIn("schedules no wake deadline for a read-only unit",
                       fields["wait_seconds"]["description"])
         self.assertNotIn("Sets a wake deadline", fields["wait_seconds"]["description"])
-        self.assertIn(str(self.config.limits.default_wait_seconds),
-                      fields["wait_seconds"]["description"])
+        self.assertNotIn(str(self.config.limits.default_wait_seconds),
+                         fields["wait_seconds"]["description"])
         self.assertEqual(fields["next_step"],
                          {"type": "string", "minLength": 1, "maxLength": 4096,
                           "description": "Recorded in this unit's snapshot; applies no handoff here."})
@@ -264,3 +264,82 @@ class FinishOutcomeTests(Fixture):
         with self.assertRaisesRegex(Denied, "Code changed after verification"):
             Engine(config, driver=ScriptDriver(work)).run(self.project, "worker")
         self.assertEqual(self.project.snapshots.get()["id"], before["id"])
+
+class BareWaitHandoffTests(Fixture):
+    """Stage 4: a writer wait naming no check or instant continues with a handoff."""
+
+    def test_bare_wait_with_next_step_becomes_continuation_without_park(self):
+        from mizu.runtime import should_run
+        from mizu.unit_finish import _writer_next_task
+        ctx = self.context("worker")
+        result = ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
+                                       "state": "Now: observed.",
+                                       "next_step": "Inspect the remaining work"})
+        self.assertEqual(result, {"sealed": True})
+        self.assertEqual(ctx.finished["outcome"], "continue")
+        self.assertEqual(ctx.finished["wait_seconds"], 0)
+        self.assertTrue(ctx.finished["finish_effects"]["continuation"])
+        self.assertFalse(ctx.finished["finish_effects"]["waiting"])
+        self.assertNotIn("wait_for_check", ctx.finished)
+
+        def work(inner, *_):
+            inner.verification = ctx.verification
+            inner.handle("finish", {"outcome": "wait", "summary": "No event yet",
+                                    "state": "Now: observed.",
+                                    "next_step": "Inspect the remaining work"})
+        engine_result = Engine(self.config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(engine_result["status"], "completed")
+        self.assertNotIn("waiting_for_check", engine_result)
+        snapshot = self.project.snapshots.get()
+        self.assertEqual(snapshot["outcome"], "continue")
+        self.assertIsNone(snapshot["wake_at"])
+        self.assertIsNotNone(_writer_next_task(self.project, snapshot, "worker"))
+        self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+
+    def test_bare_wait_without_next_step_is_refused(self):
+        ctx = self.context("worker")
+        with self.assertRaisesRegex(Denied, "wait needs wait_for_check or wait_seconds"):
+            ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
+                                   "state": "Now: observed."})
+        try:
+            ctx.handle("finish", {"outcome": "wait", "summary": "No event yet",
+                                   "state": "Now: observed."})
+        except Denied as exc:
+            self.assertIn("next_step", str(exc))
+        else:
+            self.fail("expected Denied")
+        self.assertIsNone(ctx.finished)
+
+    def test_timed_wait_parks_until_deadline(self):
+        from mizu.runtime import should_run
+        def work(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "External condition pending",
+                                  "state": "Resume when due", "wait_seconds": 420})
+        engine_result = Engine(self.config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(engine_result["status"], "completed")
+        snapshot = self.project.snapshots.get()
+        self.assertEqual(snapshot["outcome"], "wait")
+        self.assertIsNotNone(snapshot["wake_at"])
+        self.assertGreater(snapshot["wake_at"], 0)
+        self.assertEqual(engine_result["finish"]["wait_seconds"], 420)
+        self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+
+    def test_check_wait_parks_on_the_named_check(self):
+        import dataclasses
+        from unittest.mock import patch
+        from mizu import check_jobs
+        roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, "check_job"))
+                 for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        ctx = self.context()
+        _, job = ctx, check_jobs.submit(ctx)
+        def work(inner, *_):
+            inner.handle("finish", {"outcome": "wait", "summary": "Waiting for frozen check",
+                                    "state": "Independent work complete",
+                                    "wait_for_check": job["id"]})
+        engine_result = Engine(self.config, driver=ScriptDriver(work)).run(self.project, "worker")
+        self.assertEqual(engine_result["status"], "waiting")
+        self.assertEqual(engine_result["waiting_for_check"]["id"], job["id"])
+        self.assertEqual(engine_result["finish"]["outcome"], "wait")
+        self.assertTrue(check_jobs.waiting(self.project, "worker"))

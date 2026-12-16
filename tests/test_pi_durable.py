@@ -281,7 +281,7 @@ class PolicyTests(Fixture):
             sealed = len(dispatches) == seal_on
             if sealed:
                 self.assertTrue(call("finish", {"outcome": "wait", "summary": "sealed",
-                                                "state": "done"})["ok"])
+                                                "state": "done", "next_step": "Continue the work"})["ok"])
             self.assertTrue(call("_request_done", {"sequence": 1})["ok"])
             return Result(0, json.dumps({"durable_result": True, "status": "done",
                                         "finish_called": sealed, "requests": 1}), "", "exited", 0)
@@ -393,7 +393,7 @@ class PolicyTests(Fixture):
                     ctx.handle("files", {})
                 ctx.handle("_hello", {})
                 ctx.handle("_budget", {"sequence": 1})
-                ctx.handle("finish", {"outcome": "wait", "summary": "bounded", "state": "done"})
+                ctx.handle("finish", {"outcome": "wait", "summary": "bounded", "state": "done", "next_step": "Continue the work"})
                 ctx.handle("_request_done", {"sequence": 1})
                 return {"engine": "pi-durable", "requests": 1}
             driver._run_once = turn
@@ -581,7 +581,7 @@ class PolicyTests(Fixture):
         context = self.context()
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         context.model_evidence = {"requests": 0, "usage": [], "usage_known": False}
         model = {"provider": "p", "model": "m"}
         with self.assertRaises(LimitExceeded):
@@ -620,7 +620,7 @@ class PolicyTests(Fixture):
         context.handle("_budget", {"sequence": 3})
         context.handle("_model_usage", {"sequence": 4, "usage": {"input": 11, "output": 5},
                                         "model": {"provider": "p", "model": "m"}})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         context.model_evidence = {"profile": "durable", "provider": "p", "model": "m",
                                   "engine": "pi-durable", "requests": 0,
                                   "request_unit": "model_request", "usage": [], "usage_known": False}
@@ -758,7 +758,7 @@ class PolicyTests(Fixture):
                 # turn's 10 input + 2 output cumulative session counters.
                 reported_usage = dispatch_delta
                 ctx.handle("finish", {"outcome": "wait", "summary": "sealed",
-                                       "state": "done"})
+                                       "state": "done", "next_step": "Continue the work"})
                 finish_called = True
             ctx.handle("_request_done", {"sequence": 1})
             reported = {"durable_result": True, "status": "done",
@@ -975,7 +975,7 @@ class AuthPathTests(Fixture):
         context = self.context()
         context.handle("_hello", {})
         context.handle("_budget", {"sequence": 1})
-        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
         reported = {"durable_result": True, "status": "done", "finish_called": True,
                     "requests": 1, "usage": {"input": 1, "output": 1}}
         fake = types.SimpleNamespace(reason="exited", exit_code=0,

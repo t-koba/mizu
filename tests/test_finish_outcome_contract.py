@@ -81,7 +81,8 @@ class FinishOutcomeContractTests(Fixture):
         self.assertIn(DONE_WAKE_FACT, text)
         self.assertNotIn("done is terminal; only an operator can reopen.", text)
         self.assertIn("Writable units accept done only after configured verification passes.", text)
-        self.assertIn("the configured default wait is 47 seconds", text)
+        self.assertIn("47 seconds", text)
+        self.assertIn("never parks on a default delay", text)
         self.assertIn("messages, check results, a deadline, or an operator wake", text)
         self.assertNotIn("Immediate next-step handoff", text)
 
@@ -130,7 +131,8 @@ class FinishOutcomeContractTests(Fixture):
         self.assertEqual(described(text)["done"], {"terminal"})
         self.assertNotIn("47 seconds", text)
         self.assertIn("no wake deadline for a read-only unit", text)
-        self.assertIn(str(Limits().default_wait_seconds), text)
+        self.assertNotIn(str(Limits().default_wait_seconds), text)
+        self.assertIn("never parks on a default delay", text)
         self.assertNotIn("waiting:", text)
 
     def test_read_only_role_omits_writer_only_effects(self):

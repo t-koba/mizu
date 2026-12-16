@@ -139,7 +139,7 @@ class AutomaticPruneTests(Fixture):
             return {"status": "not-due"}
 
         def work(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n"})
+            ctx.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
 
         with mock.patch.object(storage, "maintain_automatic_prune", side_effect=fake):
             Engine(self.config, driver=ScriptDriver(work), stop=None).run(self.project, "reporter")

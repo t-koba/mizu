@@ -107,7 +107,11 @@ class CiWaitFixture(Fixture):
 
 class CiWaitTests(CiWaitFixture):
     def _idle_writer_snapshot(self):
-        engine = Engine(self.config, driver=ScriptDriver())
+        def timed_wait(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Idle parked wait",
+                                  "state": "Now: waiting.\nNext: Await CI",
+                                  "wait_seconds": 3600})
+        engine = Engine(self.config, driver=ScriptDriver(timed_wait))
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         return self.project.snapshots.get()
 
@@ -201,7 +205,11 @@ class CiWaitTests(CiWaitFixture):
     def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
         self.config.roles["worker"] = dataclasses.replace(
             self.config.roles["worker"], on_change=True)
-        engine = Engine(self.config, driver=ScriptDriver())
+        def timed_wait(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Idle parked wait",
+                                  "state": "Now: waiting.\nNext: Await CI",
+                                  "wait_seconds": 3600})
+        engine = Engine(self.config, driver=ScriptDriver(timed_wait))
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         snapshot = self.project.snapshots.get()
         blocked = self.block()
@@ -673,6 +681,7 @@ class CiWaitTests(CiWaitFixture):
                 token, = [entry.ack_token for entry in pin.ci_wait_manifest]
                 finished = {"outcome": "wait", "summary": "Acknowledge delivered CI result",
                             "state": "Now: CI result acknowledged.\nNext: Continue work.",
+                            "next_step": "Continue the remaining work",
                             "ack_events": [token]}
                 pin.role = dataclasses.replace(
                     pin.role, capabilities=(*pin.role.capabilities, "finish"))
@@ -3158,7 +3167,11 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 
     def test_exact_absence_wakes_parked_holder_without_terminal_delivery_or_repeated_edges(self):
         items = self.block_both()
-        engine = Engine(self.config, driver=ScriptDriver())
+        def parked_wait(ctx, *_):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Parked on publication",
+                                  "state": "Now: waiting.\nNext: Await publication",
+                                  "wait_seconds": 3600})
+        engine = Engine(self.config, driver=ScriptDriver(parked_wait))
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         parked = self.project.snapshots.get()
         # The exact publication notice is a legitimate wake even without CI.
@@ -3178,6 +3191,9 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             for item in items:
                 self.store.transition(item["id"], expected_rev=item["rev"], status="dropped",
                                       actor="worker", reason="No runs; change approach")
+            ctx.handle("finish", {"outcome": "wait", "summary": "Dropped stale waits",
+                                  "state": "Now: no waits.\nNext: Await work",
+                                  "wait_seconds": 3600})
 
         engine = Engine(self.config, driver=ScriptDriver(handle))
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")

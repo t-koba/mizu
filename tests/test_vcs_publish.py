@@ -81,7 +81,7 @@ def review_for_publication(fixture, config):
     review_config = dataclasses.replace(config, roles=roles, publication=dataclasses.replace(
         config.publication, reviewer_role="reviewer"))
     def review(ctx, *_):
-        ctx.handle("finish", {"outcome": "wait", "summary": "Fixture independent review",
+        ctx.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "Fixture independent review",
                               "review_verdict": "approve"})
     result = Engine(review_config, driver=ScriptDriver(review)).run(fixture.project, "reviewer")
     fixture.assertEqual(result.get("status"), "completed", result)

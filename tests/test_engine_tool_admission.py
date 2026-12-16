@@ -91,7 +91,7 @@ class EngineToolAdmissionTests(Fixture):
     def test_seal_and_stop_refuse_even_previously_admitted_identity(self):
         ctx = self.granted_context()
         self.admit(ctx)
-        ctx.handle('finish', {'outcome': 'wait', 'summary': 'sealed'})
+        ctx.handle('finish', {'outcome': 'wait', 'summary': 'sealed', 'next_step': 'Continue the work'})
         count = ctx.tool_count
         for identity in ('sdk-id', 'new'):
             with self.assertRaisesRegex(Denied, 'sealed'):

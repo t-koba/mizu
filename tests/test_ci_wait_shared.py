@@ -477,7 +477,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertEqual(self.receipts(), [])
         def selected(context, prompt, profile):
             event = json.loads(prompt)["wait_events"][0]
-            context.handle("finish", {"outcome": "wait", "summary": "CI inspected", "state": "Next step",
+            context.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "CI inspected", "state": "Next step",
                                       "ack_events": [event["ack_handle"]]})
             self.assertEqual(self.receipts(), [])  # intent alone is not completion
         engine.driver = ScriptDriver(selected)
@@ -557,7 +557,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.poll()
         def changed(context, prompt, profile):
             event = json.loads(prompt)["wait_events"][0]
-            context.handle("finish", {"outcome": "wait", "summary": "CI inspected", "state": "Next step",
+            context.handle("finish", {"outcome": "wait", "next_step": "Continue the work", "summary": "CI inspected", "state": "Next step",
                                       "ack_events": [event["ack_token"]]})
             opened = self.store.transition(item["id"], expected_rev=2, status="open", actor="worker",
                                            reason="receipt_route_terminal: source changed after finish intent")
