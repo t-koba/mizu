@@ -83,7 +83,7 @@ class WaitResolutionTests(Fixture):
             queues = json.loads(prompt)['queues']
             [message] = next(q['messages'] for q in queues if q['queue'] == 'worker_resolutions')
             notices.append(message)
-            context.handle('finish', {'outcome': 'wait', 'next_step': 'Continue the work', 'summary': 'Reviewed wait evidence',
+            context.handle('finish', {'outcome': 'wait', 'wait_seconds': 60, 'next_step': 'Continue the work', 'summary': 'Reviewed wait evidence',
                                       'state': 'Await more evidence',
                                       'ack_events': [message['ack_token']] if ack else []})
 
