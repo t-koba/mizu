@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Explicit test citations. Module-only references are checked for existence;
 # fully-qualified ones additionally check the class and method are defined.
-REFERENCE = re.compile(r"tests/(test_\w+)\.py(?:::(\w+)\.(\w+))?")
+REFERENCE = re.compile(
+    r"(?:(examples/development)/)?tests/(test_\w+)\.py(?:::(\w+)\.(\w+))?"
+)
 
 
 def documents():
@@ -27,13 +29,13 @@ class DocReferenceTests(unittest.TestCase):
         modules = {}
         for doc in documents():
             for match in REFERENCE.finditer(doc.read_text(encoding="utf-8")):
-                name, cls, method = match.groups()
-                path = ROOT / "tests" / f"{name}.py"
+                prefix, name, cls, method = match.groups()
+                path = ROOT / (prefix or "") / "tests" / f"{name}.py"
                 self.assertTrue(path.is_file(),
-                                f"{doc.name}: missing test module {path.name}")
+                                f"{doc.name}: missing test module {path.relative_to(ROOT)}")
                 if cls is None:
                     continue
-                tree = modules.setdefault(name, ast.parse(
+                tree = modules.setdefault(path, ast.parse(
                     path.read_text(encoding="utf-8"), filename=str(path)))
                 classes = {
                     node.name: {item.name for item in node.body
