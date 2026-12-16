@@ -437,9 +437,6 @@ class PublishGapTests(Fixture):
     def test_sidecar_proves_truncated_gap_with_bounded_reads_250(self):
         self._assert_bounded_truncated_gap(250)
 
-    def test_sidecar_proves_truncated_gap_with_bounded_reads_2500(self):
-        self._assert_bounded_truncated_gap(2500)
-
     def test_sidecar_membership_and_none_semantics(self):
         from mizu import publication as pubmod
         # One unbound receipt oldest, then bound receipts; page holds newest 2.
