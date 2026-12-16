@@ -14,6 +14,9 @@ from mizu.usage import attempt_usage, normalize, summarize
 class UsageTests(Fixture):
     def write_run(self, name, *, finished_at, provider="acme", model="m1",
                   requests=1, usage=None, status="completed", role="worker"):
+        usage_values = usage if usage is not None else []
+        observations = [{"provider": provider, "model": model, "usage": item}
+                        for item in usage_values]
         run_dir = self.project.root / "runs" / name
         mkdir(run_dir)
         write_json(run_dir / "started.json", {"run": name, "role": role, "started_at": finished_at})
@@ -21,7 +24,8 @@ class UsageTests(Fixture):
                                              "finished_at": finished_at, "finish": {},
                                              "model": {"profile": "primary", "provider": provider,
                                                        "model": model, "requests": requests,
-                                                       "usage": usage if usage is not None else []},
+                                                       "usage": usage_values,
+                                                       "usage_observations": observations},
                                              "snapshot": "x"})
 
     def test_configured_summary_bounds_preserve_totals_and_order(self):
@@ -44,7 +48,7 @@ class UsageTests(Fixture):
         self.assertTrue(facts["truncated"])
         self.assertTrue(facts["entries_truncated"])
         self.project.config = dataclasses.replace(self.project.config,
-                                                  usage=Usage(runs_scanned=3, recent_entries=3, unknown_keys=0))
+                                                  usage=Usage(runs_scanned=3, recent_entries=6, unknown_keys=0))
         exact = summarize(self.project)
         self.assertFalse(exact["truncated"])
         self.assertFalse(exact["entries_truncated"])
@@ -87,11 +91,12 @@ class UsageTests(Fixture):
         self.write_run("b" * 32, finished_at="2026-09-01T14:00:00+00:00",
                        usage=[{"input_tokens": 200, "output_tokens": 20}])
         facts = summarize(self.project)
-        self.assertEqual(len(facts["groups"]), 1)
-        group = facts["groups"][0]
+        self.assertEqual(len(facts["groups"]), 2)
+        group = next(g for g in facts["groups"] if g["provider"] == "acme")
         self.assertEqual((group["input_tokens"], group["output_tokens"]), (300, 30))
         self.assertEqual(facts["totals"]["input_tokens"], 300)
-        hours = sorted(e["finished_at"][11:13] for e in facts["recent_entries"])
+        hours = sorted(e["finished_at"][11:13] for e in facts["recent_entries"]
+                       if e["provider"] == "acme")
         self.assertEqual(hours, ["02", "14"])
         self.assertFalse(facts["truncated"])
         self.assertFalse(facts["entries_truncated"])
@@ -125,8 +130,10 @@ class UsageTests(Fixture):
     def test_parent_consultation_cannot_duplicate_child_usage(self):
         run_dir = self.project.root / "runs" / ("g" * 32)
         mkdir(run_dir)
+        usage_value = {"input_tokens": 3, "output_tokens": 4}
         model = {"provider": "acme", "model": "m2", "requests": 2,
-                 "usage": [{"input_tokens": 3, "output_tokens": 4}]}
+                 "usage": [usage_value], "usage_observations": [
+                     {"provider": "acme", "model": "m2", "usage": usage_value}]}
         write_json(run_dir / "consultation.json", {"request": "q", "answers": [{"run": "child", "model": model}]})
         child = self.project.root / "runs" / "child"
         mkdir(child)
@@ -182,7 +189,9 @@ class UsageTests(Fixture):
                                              "finished_at": "2026-09-01T15:00:00+00:00", "finish": {},
                                              "model": {"profile": "primary", "provider": "acme",
                                                        "model": "m1", "requests": 1,
-                                                       "usage": [{"input_tokens": 1}]},
+                                                       "usage": [{"input_tokens": 1}],
+                                                       "usage_observations": [{"provider": "acme",
+                                                           "model": "m1", "usage": {"input_tokens": 1}}]},
                                              "snapshot": "x"})
         self.assertEqual(summarize(self.project)["groups"][0]["day"], "2026-09-01")
         self.assertEqual(summarize(project)["groups"][0]["day"], "2026-09-02")

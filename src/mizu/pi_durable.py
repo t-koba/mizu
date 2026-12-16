@@ -401,7 +401,8 @@ class PiDurableDriver:
         write_json(context.run_dir / "pi-durable-effective.json", effective_config)
         started = time.monotonic()
         context.model_evidence = {"profile": profile, **model, "engine": ENGINE, "requests": 0,
-                                  "request_unit": "model_request", "usage": [], "usage_known": False}
+                                  "request_unit": "model_request", "usage": [], "usage_known": False,
+                                  "usage_observations": []}
         with Bridge(context.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
             if "input_history" in context.role.capabilities:

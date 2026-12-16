@@ -74,7 +74,7 @@ class RemainingTests(Fixture):
 
     def test_unrecognized_usage_is_unknown_not_zero_known(self):
         path=self.project.root/'runs'/'unknown';path.mkdir(parents=True)
-        write_json(path/'result.json',{'finished_at':'2026-10-03T00:00:00+00:00','model':{'engine':'codex','provider':'test','model':'test','usage_known':True,'usage':[{'unrecognized_tokens':123}]}})
+        write_json(path/'result.json',{'finished_at':'2026-10-03T00:00:00+00:00','model':{'engine':'codex','provider':'test','model':'test','usage_known':True,'usage':[{'unrecognized_tokens':123}],'usage_observations':[{'provider':None,'model':None,'usage':{'unrecognized_tokens':123}}]}})
         facts=summarize(self.project)
         self.assertTrue(facts['recent_entries'])
         self.assertIn('usage_known',facts['recent_entries'][0])
@@ -433,7 +433,7 @@ else:
         from mizu.runtime import Engine
         stop=threading.Event()
         def work(ctx,*_):
-            ctx.model_evidence={'engine':'synthetic','requests':ctx.request_count,'usage_known':True,'usage':[{'input_tokens':9}]}
+            ctx.model_evidence={'engine':'synthetic','requests':ctx.request_count,'usage_known':True,'usage':[{'input_tokens':9}],'usage_observations':[{'provider':None,'model':None,'usage':{'input_tokens':9}}]}
             stop.set()
         from mizu.errors import Cancelled
         result=None
@@ -836,7 +836,7 @@ else:
     def test_uncertain_budget_write_is_not_reported_as_known_zero(self):
         from mizu.drivers import admit_invocation
         from mizu.usage import summarize
-        ctx=self.context();ctx.model_evidence={'engine':'codex','requests':0,'usage':[],'usage_known':False}
+        ctx=self.context();ctx.model_evidence={'engine':'codex','requests':0,'usage':[],'usage_known':False,'usage_observations':[]}
         with patch('mizu.drivers.Budget.take',side_effect=OSError('sync failed after replace')):
             with self.assertRaises(OSError):admit_invocation(ctx,unit="turn")
         write_json(ctx.run_dir/'error.json',{'finished_at':'2026-10-03T00:00:00+00:00','model':ctx.model_evidence})

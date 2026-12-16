@@ -247,17 +247,17 @@ def _day(record, path, tz: dt.tzinfo):
 def usage_views(model):
     """Split explicitly attributed observations without assigning invocation counts to models.
 
-    Legacy evidence keeps its recorded grouping. New adapters mark unknown
-    attribution explicitly. Admissions occupy the unknown/unknown bucket;
-    token-only views never multiply admission totals.
+    Only current observation objects attribute usage to a provider/model.
+    Admissions occupy the unknown/unknown bucket; token-only views never
+    multiply admission totals.
     """
     observations = model.get("usage_observations")
     if not isinstance(observations, list):
-        return [model]
+        return []
     views = {}
     for observation in observations:
         if not isinstance(observation, dict):
-            observation = {"usage": observation}
+            continue
         identity = tuple(observation.get(k) if isinstance(observation.get(k), str) and observation[k] else "unknown"
                          for k in ("provider", "model"))
         view = views.setdefault(identity, {**model, "provider": identity[0], "model": identity[1],
@@ -307,8 +307,9 @@ def summarize(project) -> dict:
                     source = record["model"]
                     unknown_request_runs += source.get("requests_known", True) is False
                     observations = source.get("usage_observations")
-                    usages = ([item.get("usage") if isinstance(item, dict) else item for item in observations]
-                              if isinstance(observations, list) else source.get("usage"))
+                    usages = ([item.get("usage") if isinstance(item, dict) else item
+                               for item in observations]
+                              if isinstance(observations, list) else [])
                     known = isinstance(usages, list) and bool(usages) and source.get("usage_known", True)
                     unknown_usage_runs += not (known and all(
                         not normalize(item, str(source.get("engine", "unknown")),

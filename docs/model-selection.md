@@ -541,15 +541,19 @@ different session namespaces;
 conversations are not transplanted. Consultations resolve each answering role through a bounded selector preview (no routing consumption, no classifier inference) instead of overriding its profile. A selector role
 requires `smoke --profile` so the paid probe has an exact target.
 
-New adapters provide `usage_observations` pairing each reported usage fragment
-with its actual provider/model when available. Missing attribution is grouped
-as `unknown`, never assigned to the configured virtual/fallback model. Pi can
-supply both names; Claude supplies model names but not per-model providers;
-Codex turn aggregates do not establish attribution for auxiliary calls and stay
-unknown. Admission counts belong to the unknown/unknown bucket because they
-cannot be distributed among these observations reliably. Legacy records without
-`usage_observations` retain their existing grouping. Group run counts can overlap
-when one run used multiple models; `totals.runs` and total unknown-run counters count unique canonical runs.
+Current run results carry `usage_observations`, one object per reported usage
+fragment, with the provider/model only when actually observed. Missing identity
+is grouped as `unknown`, never assigned to the configured virtual/fallback
+model. Pi can supply both names; Claude supplies model names but not per-model
+providers; Codex turn aggregates do not establish attribution for auxiliary
+calls and stay unknown. Admission counts belong to the unknown/unknown bucket
+because they cannot be distributed among observations reliably. Usage reports
+read only this current list; an older aggregate-only run remains unknown rather
+than being grouped by its configured model. Operations may rewrite old run
+records by creating observations from reported fragments and carrying identity
+only when it was actually observed; Mizu does not infer or migrate them. Group
+run counts can overlap when one run used multiple models; `totals.runs` and total
+unknown-run counters count unique canonical runs.
 Token observations, logical admissions and external quota facts are distinct;
 none is a bill or a remaining-quota reservation.
 

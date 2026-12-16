@@ -170,7 +170,8 @@ class PiDriver:
         observed = []
         started = time.monotonic()
         context.model_evidence = {"profile": profile, **model, "engine": "pi", "requests": 0,
-                                  "request_unit": "model_request", "usage": [], "usage_known": False}
+                                  "request_unit": "model_request", "usage": [], "usage_known": False,
+                                  "usage_observations": []}
         tools = tool_definitions(context.role.capabilities, role=context.role, config=self.config)
         with Bridge(reselection.handle, tools,
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:

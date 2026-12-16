@@ -76,7 +76,8 @@ class CodexDriver:
         postponed = []
         started = time.monotonic()
         context.model_evidence = {'profile': profile, 'engine': 'codex', **self.config.model(profile),
-                                  'request_unit': 'turn', 'requests': 0, 'usage': [], 'usage_known': False}
+                                  'request_unit': 'turn', 'requests': 0, 'usage': [],
+                                  'usage_known': False, 'usage_observations': []}
         home = path.parent / 'home'
         mkdir(home)
         cwd = context.run_dir / 'controller'

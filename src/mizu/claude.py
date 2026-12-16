@@ -197,7 +197,8 @@ class ClaudeDriver:
         path, saved = session_record(context, profile, settings)
         started = time.monotonic()
         context.model_evidence = {'profile': profile, **self.config.model(profile), 'engine': 'claude',
-                                  'requests': 0, 'request_unit': 'query', 'usage': [], 'usage_known': False}
+                                  'requests': 0, 'request_unit': 'query', 'usage': [],
+                                  'usage_known': False, 'usage_observations': []}
         cwd = (path.parent if settings['session'] == 'persistent' and not context.ephemeral else context.run_dir)/'controller'
         _skill_stage_directory(cwd)
         tools = tool_definitions(context.driver_capabilities, role=context.role, config=self.config)

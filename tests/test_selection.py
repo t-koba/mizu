@@ -1439,15 +1439,26 @@ class AttributionTests(Fixture):
                     {'provider': 'provider-a', 'model': 'free', 'usage': {'input': 10, 'output': 2}},
                     {'provider': 'provider-b', 'model': 'paid', 'usage': {'input': 20, 'output': 4}},
                     {'provider': None, 'model': None, 'usage': {'input': 5, 'output': 1}}]}})
+        empty = self.project.root/'runs'/'synthetic-empty'
+        write_json(empty/'result.json', {'run': 'synthetic-empty', 'status': 'completed',
+            'finished_at': '2026-10-03T00:01:00+00:00', 'model': {
+                'engine': 'claude', 'provider': 'virtual', 'model': 'router', 'requests': 2,
+                'request_unit': 'query', 'usage': [], 'usage_known': False,
+                'usage_observations': []}})
+        aggregate_only = self.project.root/'runs'/'aggregate-only'
+        write_json(aggregate_only/'result.json', {'run': 'aggregate-only', 'status': 'completed',
+            'finished_at': '2026-10-03T00:02:00+00:00', 'model': {
+                'engine': 'claude', 'provider': 'virtual', 'model': 'router', 'requests': 0,
+                'usage_known': True, 'usage': [{'input_tokens': 999}]}})
         summary = summarize(self.project)
-        self.assertEqual(summary['totals']['runs'], 1)
-        self.assertEqual(summary['totals']['requests'], 3)
+        self.assertEqual(summary['totals']['runs'], 3)
+        self.assertEqual(summary['totals']['requests'], 5)
         self.assertEqual(summary['totals']['input_tokens'], 35)
         self.assertEqual(summary['totals']['unknown_request_runs'], 0)
-        self.assertEqual(summary['totals']['unknown_usage_runs'], 0)
+        self.assertEqual(summary['totals']['unknown_usage_runs'], 2)
         groups = {(g['provider'], g['model']): g for g in summary['groups']}
         self.assertNotIn(('virtual', 'router'), groups)
         self.assertEqual(groups['provider-a', 'free']['input_tokens'], 10)
         self.assertEqual(groups['provider-b', 'paid']['input_tokens'], 20)
         self.assertEqual(groups['unknown', 'unknown']['input_tokens'], 5)
-        self.assertEqual(groups['unknown', 'unknown']['requests'], 3)
+        self.assertEqual(groups['unknown', 'unknown']['requests'], 5)
