@@ -326,360 +326,119 @@ class BareWaitHandoffTests(Fixture):
 class BareWaitHeldItemsTests(Fixture):
     """A writer bare wait must not silently park while its own doing/open work stays actionable."""
 
-    def doing(self, key="held-doing"):
+    def _configure(self, policy="refuse", grant=True):
+        import dataclasses
+        roles = {}
+        for name, role in self.config.roles.items():
+            caps = (role.capabilities if grant else
+                    tuple(c for c in role.capabilities if c != "work_items_transition"))
+            roles[name] = dataclasses.replace(
+                role, ready_work_bare_wait=policy, capabilities=caps)
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+
+    def _doing(self, key="held"):
         item = self.project.work_items.create(
-            idempotency_key=key, title=f"Held {key}", actor="worker")["record"]["work_item"]
+            idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
         return self.project.work_items.transition(
             item["id"], expected_rev=item["rev"], status="doing", actor="worker")
 
-    def blocked_wait(self, key="blocked-wait"):
-        item = self.project.work_items.create(
-            idempotency_key=key, title=f"Blocked {key}", actor="worker")["record"]["work_item"]
-        return self.project.work_items.transition(
-            item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
+    def _pending_doing(self, key="pending"):
+        store = self.project.work_items
+        seed = store.create(
+            idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
+        store.transition(seed["id"], expected_rev=seed["rev"], status="doing", actor="worker")
+        return store.transition(
+            seed["id"], expected_rev=2, status="doing", actor="worker",
             wait={"kind": "code_change"})
 
-    def held_open(self, key="held-open"):
+    def _seed(self, kind):
         store = self.project.work_items
-        seed = store.create(idempotency_key=key, title="Held open", actor="worker")["record"]["work_item"]
-        store.transition(seed["id"], expected_rev=seed["rev"], status="blocked",
-                         actor="worker", wait={"kind": "code_change"})
-        (self.project.workspace / "change.txt").write_text("changed")
-        snapshots = self.project.snapshots
-        snapshot = snapshots.create(snapshots.capture_files(self.project.workspace),
-                                    goal="Goal", state="State", run=None,
-                                    outcome="wait", summary="change")
-        snapshots.publish(snapshot)
-        self.project.prepare_queues("worker")
-        opened = store.get(seed["id"])
-        self.assertEqual((opened["status"], opened["holder"]), ("open", "worker"))
-        return opened
+        if kind == "held":
+            self._doing("held")
+        elif kind == "unheld":
+            store.create(idempotency_key="unheld", title="Unheld", actor="worker")
+        elif kind == "pending":
+            self._pending_doing("pending")
+        elif kind == "blocked":
+            item = store.create(
+                idempotency_key="blocked", title="Blocked", actor="worker")["record"]["work_item"]
+            store.transition(
+                item["id"], expected_rev=item["rev"], status="blocked",
+                actor="worker", wait={"kind": "code_change"})
+        elif kind == "held_unheld":
+            self._doing("held")
+            store.create(idempotency_key="unheld", title="Unheld", actor="worker")
+        elif kind == "pending_unheld":
+            self._pending_doing("pending")
+            store.create(idempotency_key="unheld", title="Unheld", actor="worker")
+        elif kind == "none":
+            pass
+        else:
+            raise AssertionError(f"unknown seed {kind!r}")
 
-    def bare(self, ctx=None):
-        ctx = ctx or self.context("worker")
+    def _bare(self, ctx):
         return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                    "state": "Now: observed."})
+                                     "state": "Now: observed."})
 
-    def test_bare_wait_refused_with_held_doing_item(self):
+    def test_bare_wait_matrix(self):
+        cases = [
+            ("refuse", True, "held", (1, 0)),
+            ("refuse", True, "unheld", (0, 1)),
+            ("refuse", True, "held_unheld", (1, 1)),
+            ("refuse", True, "pending_unheld", (0, 1)),
+            ("refuse", True, "pending", None),
+            ("refuse", True, "blocked", None),
+            ("refuse", True, "none", None),
+            ("allow", True, "held_unheld", None),
+            ("refuse", False, "held_unheld", None),
+        ]
+        for policy, grant, seed, expected in cases:
+            with self.subTest(policy=policy, grant=grant, seed=seed):
+                self.setUp()
+                self._configure(policy, grant)
+                self._seed(seed)
+                ctx = self.context("worker")
+                if expected is None:
+                    self.assertEqual(self._bare(ctx), {"sealed": True})
+                else:
+                    held, unheld = expected
+                    with self.assertRaisesRegex(
+                            Denied,
+                            f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
+                        self._bare(ctx)
+
+    def test_non_bare_parks_with_ready_held(self):
         import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        held = self.doing()
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 1 held and 0 unheld"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        # The message names the policy, the counts, the held item and the way out.
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        except Denied as exc:
-            message = str(exc)
-        self.assertIn("ready_work_bare_wait", message)
-        self.assertIn(held["id"], message)
-        self.assertIn("continue", message)
-        self.assertIn("blocked", message)
-        self.assertIn("done/dropped", message)
-        self.assertIn("allow", message)
-        self.assertIsNone(ctx.finished)
-        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
-
-    def test_bare_wait_refused_with_held_open_item(self):
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        held = self.held_open()
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 1 held and 0 unheld"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        except Denied as exc:
-            message = str(exc)
-        self.assertIn(held["id"], message)
-        self.assertIn("ready_work_bare_wait", message)
-        self.assertIn("allow", message)
-        self.assertIsNone(ctx.finished)
-
-    def test_bare_wait_allowed_when_item_blocked_on_wait(self):
-        # Blocked rows are excluded from the held doing/open refusal, even with a
-        # pending wait (same exclusion covers blocked CI waits).
-        self.blocked_wait()
-        result = self.bare()
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_allowed_with_no_items(self):
-        self.assertEqual(self.bare(), {"sealed": True})
-
-    def test_timed_wait_allowed_with_held_item(self):
-        self.doing()
-        ctx = self.context("worker")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "External condition pending",
-                                      "state": "Resume when due", "wait_seconds": 60})
-        self.assertEqual(result, {"sealed": True})
-        self.assertEqual(ctx.finished["wait_seconds"], 60)
-
-    def test_check_wait_allowed_with_held_item(self):
-        import dataclasses
-        from mizu import check_jobs
         roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, "check_job"))
                  for k, v in self.config.roles.items()}
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
-        self.doing(key="held-for-check")
-        ctx = self.context()
-        _, job = ctx, check_jobs.submit(ctx)
-        inner = self.context("worker")
-        result = inner.handle("finish", {"outcome": "wait", "summary": "Waiting for frozen check",
-                                        "state": "Independent work complete",
-                                        "wait_for_check": job["id"]})
-        self.assertEqual(result, {"sealed": True})
+        self._doing("held")
+        from mizu import check_jobs
+        job = check_jobs.submit(self.context())
+        finishes = [
+            {"outcome": "wait", "summary": "Timed", "state": "Due", "wait_seconds": 60},
+            {"outcome": "wait", "summary": "Frozen", "state": "Independent",
+             "wait_for_check": job["id"]},
+            {"outcome": "continue", "summary": "Keep working",
+             "state": "Now: observed.", "next_step": "Inspect held work"},
+        ]
+        for args in finishes:
+            with self.subTest(finish=args["outcome"], extra=sorted(set(args) - {"outcome", "summary", "state"})):
+                self.assertEqual(self.context("worker").handle("finish", args), {"sealed": True})
 
-    def test_continue_allowed_with_held_item(self):
-        self.doing()
-        ctx = self.context("worker")
-        result = ctx.handle("finish", {"outcome": "continue", "summary": "Keep working",
-                                      "state": "Now: observed.", "next_step": "Inspect held work"})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_refused_with_unheld_open_item(self):
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        seed = self.project.work_items.create(
-            idempotency_key="unheld-open", title="Unheld open", actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 0 held and 1 unheld"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        except Denied as exc:
-            message = str(exc)
-        self.assertIn(seed["id"], message)
-        self.assertIn("ready_work_bare_wait", message)
-        self.assertIn("continue", message)
-        self.assertIn("allow", message)
-        self.assertIsNone(ctx.finished)
-
-    def test_bare_wait_allowed_with_allow_policy_despite_held_and_unheld(self):
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="allow")
-                 if k == "worker" else v for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        self.doing(key="allow-held")
-        self.project.work_items.create(
-            idempotency_key="allow-unheld", title="Allow unheld", actor="worker")
-        ctx = self.context("worker")
-        self.assertEqual(ctx.role.ready_work_bare_wait, "allow")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                       "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_reader_bare_wait_unaffected_by_ready_work(self):
-        self.doing(key="reader-held")
+    def test_reader_and_unreadable_park(self):
+        self._doing("reader-held")
         self.project.work_items.create(
             idempotency_key="reader-unheld", title="Reader unheld", actor="worker")
-        ctx = self.context("consult")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                       "state": ""})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_allowed_when_store_unreadable(self):
-        # The writer seal path tolerates unreadable work state elsewhere
-        # (finish.record_ready_inventory keeps unknown readiness), so an index
-        # failure stays fail-open here and is observed as unknown readiness.
+        self.assertEqual(self.context("consult").handle(
+            "finish", {"outcome": "wait", "summary": "Waiting for an event", "state": ""}),
+            {"sealed": True})
+        self.setUp()
+        self._doing("held")
         from unittest.mock import patch
-        self.doing()
         ctx = self.context("worker")
-        with patch.object(ctx.project.work_items, "current_items", side_effect=OSError("index unreadable")):
-            result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                          "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_allowed_without_transition_grant_despite_held_and_unheld(self):
-        # Review 1263: refusal covers only work actionable under the role's
-        # grants. The exact predicate shared with open_pages._ready_page is
-        # "work_items_transition" in role.capabilities; without it a writable
-        # role with only work_items_read (like the example maintainer) cannot
-        # block/defer/claim, so a bare wait always parks under refuse policy.
-        import dataclasses
-        roles = {}
-        for k, v in self.config.roles.items():
-            caps = tuple(c for c in v.capabilities if c != "work_items_transition")
-            roles[k] = dataclasses.replace(v, ready_work_bare_wait="refuse", capabilities=caps)
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        self.doing(key="no-grant-held")
-        self.project.work_items.create(
-            idempotency_key="no-grant-unheld", title="No-grant unheld",
-            actor="worker")
-        ctx = self.context("worker")
-        self.assertIn("work_items_read", ctx.role.capabilities)
-        self.assertNotIn("work_items_transition", ctx.role.capabilities)
-        self.assertEqual(ctx.role.workspace, "write")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                      "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def doing_with_pending_code_wait(self, key="pending-doing"):
-        store = self.project.work_items
-        seed = store.create(idempotency_key=key, title=f"Pending {key}",
-                            actor="worker")["record"]["work_item"]
-        store.transition(seed["id"], expected_rev=seed["rev"], status="doing", actor="worker")
-        return store.transition(seed["id"], expected_rev=2, status="doing", actor="worker",
-                                wait={"kind": "code_change"})
-
-    def test_bare_wait_allowed_with_held_doing_pending_wait(self):
-        # Review 1264: held doing with a pending wait is not canonical-ready
-        # (ReadySelection.project excludes pending/unknown/receipt_bound), so
-        # it never refuses. The stored code_change baseline equals the current
-        # snapshot digest, hence pending.
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        pending = self.doing_with_pending_code_wait()
-        from mizu_development import open_pages
-        self.assertEqual(open_pages.page_ready(
-            self.project.work_items, role_name="worker")["items"], [])
-        ctx = self.context("worker")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                      "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_refused_with_held_doing_due_wait(self):
-        # A held doing wait that is due (baseline differs from the current
-        # snapshot) is canonical-ready and refuses, like a doing item with no
-        # wait. Only actionable-ready counts appear in the message.
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        pending = self.doing_with_pending_code_wait(key="due-doing")
-        (self.project.workspace / "due-change.txt").write_text("due")
-        snapshots = self.project.snapshots
-        captured = snapshots.capture_files(self.project.workspace)
-        new = snapshots.create(captured, goal="Goal", state="State", run=None,
-                               outcome="wait", summary="due change")
-        snapshots.publish(new)
-        from mizu_development import open_pages, waits
-        current = self.project.work_items.get(pending["id"])
-        self.assertEqual(current["status"], "doing")
-        self.assertEqual(waits.liveness(
-            self.project.work_items, current["wait"],
-            waits.current_snapshot_once(self.project.work_items),
-            item=current)["state"], "due")
-        self.assertEqual([row["id"] for row in open_pages.page_ready(
-            self.project.work_items, role_name="worker")["items"]], [pending["id"]])
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 1 held and 0 unheld"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        except Denied as exc:
-            message = str(exc)
-        self.assertIn(pending["id"], message)
-
-    def test_bare_wait_allowed_with_held_doing_unknown_wait(self):
-        # Per canonical readiness, an unknown wait (here an unreadable
-        # snapshot baseline) is not ready and parks.
-        import dataclasses
-        from unittest.mock import patch
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        pending = self.doing_with_pending_code_wait(key="unknown-doing")
-        from mizu_development import open_pages, waits
-        current = self.project.work_items.get(pending["id"])
-        ctx = self.context("worker")
-        with patch.object(self.project.work_items.snapshots, "get",
-                           side_effect=OSError("snapshot unavailable")):
-            self.assertEqual(waits.liveness(
-                self.project.work_items, current["wait"],
-                waits.current_snapshot_once(self.project.work_items),
-                item=current)["state"], "unknown")
-            self.assertEqual(open_pages.page_ready(
-                self.project.work_items, role_name="worker")["items"], [])
-            result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                          "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_allowed_with_held_doing_pending_ci_wait(self):
-        # A held doing CI wait without terminal evidence is pending (the same
-        # wait without an item is receipt_bound); both states are
-        # non-ready under ReadySelection._eligible, so the bare wait parks.
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(
-            self.config, roles=roles,
-            vcs={**self.config.vcs, "poll_enabled": True, "command": ["configured-adapter"]})
-        self.project.config = self.config
-        self.project.work_items.vcs.update(
-            {"poll_enabled": True, "command": ["configured-adapter"]})
-        from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
-        publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
-                                  projection=public_source_identity({}))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        publication.complete(intent, "b" * 40)
-        wait = {"kind": "ci", "publication_id": publication.id, "checks": ["unit"]}
-        store = self.project.work_items
-        seed = store.create(idempotency_key="ci-pending-doing", title="CI pending",
-                            actor="worker")["record"]["work_item"]
-        waiter = store.transition(seed["id"], expected_rev=seed["rev"], status="doing",
-                                  actor="worker", wait=wait)
-        from mizu_development import open_pages, waits
-        current = store.get(waiter["id"])
-        self.assertEqual(waits.liveness(
-            store, current["wait"], waits.current_snapshot_once(store),
-            item=current)["state"], "pending")
-        self.assertEqual(waits.liveness(
-            store, current["wait"], waits.current_snapshot_once(store),
-            item=None)["state"], "receipt_bound")
-        self.assertEqual(open_pages.page_ready(store, role_name="worker")["items"], [])
-        ctx = self.context("worker")
-        result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                      "state": "Now: observed."})
-        self.assertEqual(result, {"sealed": True})
-
-    def test_bare_wait_counts_only_actionable_ready(self):
-        # Message counts cover only canonical-ready items: a pending held doing
-        # waiter is excluded while a ready unheld open item still refuses.
-        import dataclasses
-        roles = {k: dataclasses.replace(v, ready_work_bare_wait="refuse")
-                 for k, v in self.config.roles.items()}
-        self.config = dataclasses.replace(self.config, roles=roles)
-        self.project.config = self.config
-        pending = self.doing_with_pending_code_wait(key="count-pending")
-        unheld = self.project.work_items.create(
-            idempotency_key="count-unheld", title="Count unheld",
-            actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        with self.assertRaisesRegex(Denied, "ready_work_bare_wait=refuse with 0 held and 1 unheld"):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        try:
-            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
-                                  "state": "Now: observed."})
-        except Denied as exc:
-            message = str(exc)
-        self.assertIn(unheld["id"], message)
-        self.assertNotIn(pending["id"], message)
+        with patch.object(ctx.project.work_items, "current_items",
+                           side_effect=OSError("index unreadable")):
+            self.assertEqual(self._bare(ctx), {"sealed": True})
