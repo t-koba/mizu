@@ -3168,7 +3168,7 @@ print((root / 'response').read_text())
         self.assertEqual(self.thread(tid)["item"]["status"], "dropped")
         self.assert_import_refused(request)
 
-    def test_duplicate_chain_seals_refuse(self):
+    def test_duplicate_prefix_seals_refuse(self):
         for archive in ("rerun", "reversed", "discordance"):
             with self.subTest(archive=archive):
                 self.setUp()
@@ -3185,7 +3185,7 @@ print((root / 'response').read_text())
                              "discordance": [alternate, current]}[archive])
                 for row in plan:
                     self.project.kernel_queues.append("work", actor="host", **row)
-                with self.assertRaisesRegex(work_records.ConversionError, "exactly one seal"):
+                with self.assertRaisesRegex(work_records.ConversionError, "does not advance its prefix"):
                     self.thread(tid)
 
     def test_installed_sealed_code_change_auto_reopen_claim(self):

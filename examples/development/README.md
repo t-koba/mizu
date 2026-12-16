@@ -728,10 +728,11 @@ nothing here specially.
   wait to the same-revision blocked transition carrying delivery and require
   the same publisher supersession and replacement receipt as live blocks.
   No CI result is inferred. For objects, only the direct dependency may
-  include a sealed prefix, and each converted chain has exactly one seal.
-  Duplicate seals (including a v3 rerun seal over an earlier seal) make the
-  history invalid; rewrite retained history externally to one seal before
-  loading it. A nonterminal prefix requires an authenticated live continuation;
+  include a sealed prefix. Converted chains may contain multiple append-only
+  checkpoints, but each later seal must cover a strictly longer event prefix;
+  a duplicate seal over the same prefix (including a v3 rerun over an earlier
+  seal) is invalid and must be rewritten externally to one verified seal.
+  A nonterminal prefix requires an authenticated live continuation;
   a terminal seal permits no continuation. Directly sealed `done` requires
   completion from `doing` or `blocked` with a matching delivery and retained
   passing snapshot on resolution and replay. An exact retry at `open` returns

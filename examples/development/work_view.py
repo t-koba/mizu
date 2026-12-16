@@ -2080,12 +2080,18 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         live_rows = live_events.get(item, [])
         inventory = inventories.get(item, [])
         if item in seals:
-            if len(seals[item]) != 1:
-                raise ConversionError("work chain must have exactly one seal")
-            seal_row, seal_body, seal_manifest = seals[item][0]
+            # Seals checkpoint successive append-only prefixes. Every seal
+            # must validate, and each later one must include at least one new
+            # event; a same-prefix rerun is not another checkpoint.
             events.sort(key=lambda event: event[0]["seq"])
-            chain = [event for event in events if event[0]["seq"] < seal_row["seq"]]
-            markers = validate_sealed_events((seal_row, seal_body, seal_manifest), chain)
+            previous_count = 0
+            for latest in sorted(seals[item], key=lambda seal: seal[0]["seq"]):
+                seal_row, seal_body, seal_manifest = latest
+                chain = [event for event in events if event[0]["seq"] < seal_row["seq"]]
+                markers = validate_sealed_events(latest, chain)
+                if seal_manifest["count"] <= previous_count:
+                    raise ConversionError("work chain seal does not advance its prefix")
+                previous_count = seal_manifest["count"]
             if live_rows and len(chain) != len(events):
                 raise ConversionError("live work events intersect an unsealed chain")
             if any(row["seq"] <= seal_row["seq"] for row, _ in live_rows):
