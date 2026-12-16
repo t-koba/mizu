@@ -28,7 +28,7 @@ snapshot; unbound external callers use schemas 3 and 4.
 
 The writer-owned key index (``publication-keys/receipt-key-index.json``) also
 serves as the complete receipt inventory of a non-strict listing. Only the
-current schema-4 index is read: its entries carry the ordering instant and
+current schema index is read: its entries carry the ordering instant and
 exact filter fields of a validated receipt, so one bounded fixed-path read
 can order, filter and count a page while only that page's receipts are
 revalidated from bytes and cross-checked against their metadata. A requested
@@ -47,7 +47,7 @@ import re
 import stat
 import sys
 import threading
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 
@@ -168,7 +168,7 @@ MALFORMED_RECEIPT_NAME = re.compile(r"(?:external|receipt)\.json")
 KEY_INDEX_DIR = "publication-keys"
 KEY_INDEX_FILE = "receipt-key-index.json"
 KEY_INDEX_LOCK = "receipt-key-index.lock"
-KEY_INDEX_SCHEMA = 4
+KEY_INDEX_SCHEMA = 5
 BRANCH_HEADS_FILE = "branch-heads.json"
 KEY_INDEX_BYTES = 1 << 20
 
@@ -237,6 +237,14 @@ def _history_file_name(branch):
     return digest(canonical({"branch": branch})) + ".jsonl"
 
 
+#: Bytes of one sorted snapshot-ID sidecar record: 64 hex chars plus newline.
+_ID_LINE_BYTES = 65
+
+
+def _id_file_name(branch):
+    return digest(canonical({"branch": branch})) + ".ids"
+
+
 def _tail_branch_history(path, size):
     """Read the newest ``size + 1`` history lines, newest first.
 
@@ -295,55 +303,117 @@ def _tail_branch_history(path, size):
 
 
 class _OffPage:
-    """Lazy off-page snapshot-ID witness of one branch history file."""
+    """Lazy off-page snapshot-ID witness backed by the sorted sidecar.
 
-    def __init__(self, path, skip, truncated, expected_stat):
-        self._path = Path(path)
-        self._skip = skip
+    The writer stores every bound snapshot ID of a branch once, sorted
+    lexically as fixed-width ``64 hex + newline`` records. Membership of a
+    truncated page is proved without reading older history rows: a string
+    ID is binary-searched with ``O(log n)`` line reads, while ``None``
+    (an unbound receipt off the page) is decided from the bound/unbound
+    counts alone. The page's own IDs are excluded with duplicate-aware
+    counting, so a repeated snapshot ID reports off-page presence only
+    when more copies exist than the page holds. Any stat mismatch or
+    malformed sidecar line denies the page; an untruncated page holds
+    nothing off page.
+    """
+
+    def __init__(self, ids_path, ids_stat, ids_count, total_count,
+                 page_counts, page_none, truncated):
+        self._ids_path = Path(ids_path)
+        self._ids_stat = list(ids_stat)
+        self._ids_count = ids_count
+        self._total_count = total_count
+        self._page_counts = dict(page_counts)
+        self._page_none = page_none
         self._truncated = truncated
-        self._expected_stat = expected_stat
-        self._ids = None
 
     def __bool__(self):
         return self._truncated
 
     def __contains__(self, item):
-        if self._ids is None:
-            self._ids = self._load()
-        return item in self._ids
-
-    def _load(self):
+        if not self._truncated:
+            return False
+        if item is None:
+            try:
+                current = _index_stat(self._ids_path)
+            except OSError as exc:
+                raise Denied("Unavailable publication history") from exc
+            if current != self._ids_stat:
+                raise Denied("Incomplete or changed publication history")
+            if current[3] != self._ids_count * _ID_LINE_BYTES:
+                raise Denied("Invalid publication history")
+            return (self._total_count - self._ids_count - self._page_none) > 0
+        if not isinstance(item, str) or DIGEST.fullmatch(item) is None:
+            return False
+        on_page = self._page_counts.get(item, 0)
         try:
-            current = _index_stat(self._path)
+            current = _index_stat(self._ids_path)
         except OSError as exc:
             raise Denied("Unavailable publication history") from exc
-        if current != self._expected_stat:
+        if current != self._ids_stat:
             raise Denied("Incomplete or changed publication history")
-        skip = self._skip
-        window = deque(maxlen=skip) if skip > 0 else None
-        off = set()
+        if current[3] != self._ids_count * _ID_LINE_BYTES:
+            raise Denied("Invalid publication history")
+        if self._ids_count == 0:
+            return False
         try:
-            with open(self._path, "rb") as stream:
-                for raw in stream:
-                    line = raw.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = loads_finite(line)
-                    except (ValueError, UnicodeError, RecursionError) as exc:
-                        raise Denied("Invalid publication history") from exc
-                    snapshot_id = entry.get("snapshot_id") if isinstance(entry, dict) else None
-                    if not isinstance(snapshot_id, str) and snapshot_id is not None:
-                        snapshot_id = None
-                    if window is None:
-                        off.add(snapshot_id)
-                    else:
-                        if len(window) == skip:
-                            off.add(window[0])
-                        window.append(snapshot_id)
+            with open(self._ids_path, "rb") as stream:
+                found = self._binary_search(stream, item)
+                if found is None:
+                    return False
+                if on_page == 0:
+                    return True
+                return self._has_off_page_copy(stream, found, item, on_page)
         except OSError as exc:
             raise Denied("Unavailable publication history") from exc
-        return off
+
+    def _read_at(self, stream, index):
+        stream.seek(index * _ID_LINE_BYTES)
+        raw = stream.read(_ID_LINE_BYTES)
+        if len(raw) != _ID_LINE_BYTES or raw[64:65] != b"\n":
+            raise Denied("Invalid publication history")
+        try:
+            line = raw[:64].decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise Denied("Invalid publication history") from exc
+        if DIGEST.fullmatch(line) is None:
+            raise Denied("Invalid publication history")
+        return line
+
+    def _binary_search(self, stream, item):
+        low, high = 0, self._ids_count - 1
+        while low <= high:
+            mid = (low + high) // 2
+            line = self._read_at(stream, mid)
+            if line == item:
+                return mid
+            if line < item:
+                low = mid + 1
+            else:
+                high = mid - 1
+        return None
+
+    def _has_off_page_copy(self, stream, found, item, on_page):
+        # Total copies above the on-page count prove an off-page copy.
+        # Only on_page + 1 copies are read, so cost stays logarithmic.
+        total = 1
+        index = found - 1
+        while index >= 0 and total <= on_page:
+            if self._read_at(stream, index) != item:
+                break
+            total += 1
+            if total > on_page:
+                return True
+            index -= 1
+        index = found + 1
+        while index < self._ids_count and total <= on_page:
+            if self._read_at(stream, index) != item:
+                break
+            total += 1
+            if total > on_page:
+                return True
+            index += 1
+        return total > on_page
 
 
 def _receipt_file_name(publication_id, kind):
@@ -1230,11 +1300,12 @@ class Publication:
         """Publish a prepared index from the writer that holds its lock.
 
         Only branches in ``changed_branches`` are rewritten; any other
-        branch reuses its previous history file when the previous
-        ``branch-heads.json`` is present with a matching checksum, the entry
-        count and head entry are unchanged, and the file still carries the
-        recorded stat. ``changed_branches=None`` repairs by rewriting every
-        branch file, as do a missing or mismatched previous heads view.
+        branch reuses its previous history and sorted-ID files when the
+        previous ``branch-heads.json`` is present with a matching checksum,
+        the entry count and head entry are unchanged, and both files still
+        carry their recorded stats. ``changed_branches=None`` repairs by
+        rewriting every branch file, as do a missing or mismatched
+        previous heads view.
         """
         directory, index_path, _ = _key_index_paths(store)
         value["stamp"] = _directory_stamp(store.root)
@@ -1247,6 +1318,7 @@ class Publication:
         # Previous heads supply the reuse witnesses. Any unreadable,
         # oversized, invalid or checksum-mismatched view forces repair mode.
         prev_histories = None
+        prev_ids = None
         prev_heads = None
         if changed_branches is not None:
             try:
@@ -1262,8 +1334,11 @@ class Publication:
                 if heads.get("schema") != KEY_INDEX_SCHEMA:
                     raise ValueError("Unsupported publication branch heads")
                 histories_view = heads.get("histories")
+                ids_view = heads.get("ids")
                 heads_entries = heads.get("entries")
-                if not isinstance(histories_view, dict) or not isinstance(heads_entries, list):
+                if (not isinstance(histories_view, dict)
+                        or not isinstance(ids_view, dict)
+                        or not isinstance(heads_entries, list)):
                     raise ValueError("Invalid publication branch heads")
                 parsed = {}
                 for item in heads_entries:
@@ -1273,27 +1348,43 @@ class Publication:
                         raise ValueError("Duplicate publication branch head")
                     parsed[item["branch"]] = item
                 prev_histories = histories_view
+                prev_ids = ids_view
                 prev_heads = parsed
             except Exception:
                 prev_histories = None
+                prev_ids = None
                 prev_heads = None
         current_heads = _branch_heads(value["entries"])
         histories = {}
+        id_sets = {}
         expected = set()
         for branch, branch_entries in grouped.items():
             name = _history_file_name(branch)
+            id_name = _id_file_name(branch)
             expected.add(name)
+            expected.add(id_name)
             branch_entries.sort(key=_entry_order)
+            sorted_ids = sorted(
+                entry["snapshot_id"] for entry in branch_entries
+                if isinstance(entry.get("snapshot_id"), str)
+                and DIGEST.fullmatch(entry["snapshot_id"]) is not None)
             reuse = False
             if (changed_branches is not None and branch not in changed_branches
-                    and prev_histories is not None and prev_heads is not None):
+                    and prev_histories is not None and prev_ids is not None
+                    and prev_heads is not None):
                 prev_info = prev_histories.get(branch)
+                prev_id_info = prev_ids.get(branch)
                 if (isinstance(prev_info, dict) and set(prev_info) == {"stat", "count"}
                         and prev_info.get("count") == len(branch_entries)
-                        and prev_heads.get(branch) == current_heads.get(branch)):
+                        and prev_heads.get(branch) == current_heads.get(branch)
+                        and isinstance(prev_id_info, dict)
+                        and set(prev_id_info) == {"stat", "count"}
+                        and prev_id_info.get("count") == len(sorted_ids)):
                     try:
-                        if _index_stat(branches_dir / name) == prev_info["stat"]:
+                        if (_index_stat(branches_dir / name) == prev_info["stat"]
+                                and _index_stat(branches_dir / id_name) == prev_id_info["stat"]):
                             histories[branch] = prev_info
+                            id_sets[branch] = prev_id_info
                             reuse = True
                     except OSError:
                         reuse = False
@@ -1302,12 +1393,17 @@ class Publication:
                              b"".join(canonical(entry) for entry in branch_entries))
                 histories[branch] = {"stat": _index_stat(branches_dir / name),
                                      "count": len(branch_entries)}
+                atomic_write(branches_dir / id_name,
+                             b"".join((sid + "\n").encode("ascii") for sid in sorted_ids))
+                id_sets[branch] = {"stat": _index_stat(branches_dir / id_name),
+                                   "count": len(sorted_ids)}
         try:
             names = os.listdir(branches_dir)
         except FileNotFoundError:
             names = []
         for name in names:
-            if not name.endswith(".jsonl") or name in expected:
+            if (not (name.endswith(".jsonl") or name.endswith(".ids"))
+                    or name in expected):
                 continue
             stale = branches_dir / name
             try:
@@ -1323,7 +1419,8 @@ class Publication:
         heads = {"schema": KEY_INDEX_SCHEMA, "stamp": value["stamp"],
                  "index_stat": _index_stat(index_path), "incomplete": value["incomplete"],
                  "entries": list(_branch_heads(value["entries"]).values()),
-                 "histories": histories}
+                 "histories": histories,
+                 "ids": id_sets}
         write_json(directory / BRANCH_HEADS_FILE, {**heads, "checksum": digest(canonical(heads))})
         sync_dir(branches_dir)
         sync_dir(directory)
@@ -1466,7 +1563,7 @@ class Publication:
         therefore returns a shorter real page with a continuation cursor
         rather than dropping the index. The index is one
         bounded fixed-path read, and its fresh, complete, structurally checked
-        schema-4 metadata supplies the inventory, order, filters and count.
+        current-schema metadata supplies the inventory, order, filters and count.
         Every page row is revalidated from its no-follow bounded receipt bytes
         and checked against that metadata; any disagreement, unreadable
         receipt or unusable current index falls back to the bounded scan,
@@ -1515,7 +1612,8 @@ class Publication:
         if view is None:
             return {}, False
         checksum = view.pop("checksum", None)
-        if (set(view) != {"schema", "stamp", "index_stat", "entries", "histories", "incomplete"}
+        if (set(view) != {"schema", "stamp", "index_stat", "entries", "histories", "ids",
+                          "incomplete"}
                 or checksum != digest(canonical(view)) or view["incomplete"] is not False
                 or view["stamp"] != _directory_stamp(store.root)
                 or view["index_stat"] != _index_stat(path)):
@@ -1536,6 +1634,22 @@ class Publication:
                 raise Denied("Invalid publication branch history")
             if type(count) is not int or count < 1:
                 raise Denied("Invalid publication branch history")
+        id_sets = view["ids"]
+        if not isinstance(id_sets, dict) or set(id_sets) != set(heads):
+            raise Denied("Invalid publication branch history")
+        for branch, info in id_sets.items():
+            if not isinstance(info, dict) or set(info) != {"stat", "count"}:
+                raise Denied("Invalid publication branch history")
+            stat_value, count = info["stat"], info["count"]
+            if (not isinstance(stat_value, list) or len(stat_value) != 4
+                    or any(type(part) is not int for part in stat_value)):
+                raise Denied("Invalid publication branch history")
+            if type(count) is not int or count < 0:
+                raise Denied("Invalid publication branch history")
+            if count > histories[branch]["count"]:
+                raise Denied("Invalid publication branch history")
+            if stat_value[3] != count * _ID_LINE_BYTES:
+                raise Denied("Invalid publication branch history")
 
         limit = min(policy.name_processing_limit, policy.record_limit)
         branches = sorted(heads)[:limit]
@@ -1550,20 +1664,38 @@ class Publication:
         def page(branch):
             yield cls._indexed_summary(project_root, heads[branch])
             info = histories[branch]
+            id_info = id_sets[branch]
             count = info["count"]
             size = min(count, LIST_PAGE_LIMIT, remaining + 1)
             hist_path = directory / "branches" / _history_file_name(branch)
+            ids_path = directory / "branches" / _id_file_name(branch)
             try:
                 current_stat = _index_stat(hist_path)
+                current_ids_stat = _index_stat(ids_path)
             except OSError as exc:
                 raise Denied("Unavailable publication history") from exc
             if current_stat != info["stat"]:
                 raise Denied("Incomplete or changed publication history")
+            if current_ids_stat != id_info["stat"]:
+                raise Denied("Incomplete or changed publication history")
+            if current_ids_stat[3] != id_info["count"] * _ID_LINE_BYTES:
+                raise Denied("Invalid publication history")
             entries, truncated = _tail_branch_history(hist_path, size)
             if not entries or entries[0] != heads[branch]:
                 raise Denied("Incomplete or changed publication history")
             cls._validate_entries(entries[1:size])
-            yield (older(entries[1:size]), _OffPage(hist_path, size, truncated, info["stat"]))
+            page_slice = entries[:size] if len(entries) >= size else entries
+            page_counts: dict[str, int] = {}
+            page_none = 0
+            for item in page_slice:
+                sid = item.get("snapshot_id") if isinstance(item, dict) else None
+                if isinstance(sid, str) and DIGEST.fullmatch(sid) is not None:
+                    page_counts[sid] = page_counts.get(sid, 0) + 1
+                else:
+                    page_none += 1
+            yield (older(entries[1:size]),
+                   _OffPage(ids_path, id_info["stat"], id_info["count"],
+                            count, page_counts, page_none, truncated))
 
         return {branch: page(branch) for branch in branches}, len(heads) > limit
 
@@ -1729,7 +1861,7 @@ class Publication:
 class ReceiptKeyObservation:
     """One bounded, call-local answer set for writer-indexed receipt keys.
 
-    The first answer reads the current schema-4 index once, pins its
+    The first answer reads the current schema index once, pins its
     directory stamp and checks the SHA-256 of every indexed receipt against
     one bounded no-follow read of its bytes. Later answers resolve distinct
     (branch, code_digest) keys from those same bytes with the ordinary
