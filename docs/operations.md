@@ -1227,6 +1227,26 @@ the record lock and never changes, recovers or deletes records or the index
   `explain` the by-ID history; the `closed=true` page uses
   the unlocked, non-recovering `page_closed` reader.
 
+#### Work-item history recovery
+
+`work_history` is the source of truth: creation writes immutable revision 1
+before a transition can append revision 2, and each later event links to its
+predecessor. A revision without its seed therefore indicates missing or
+corrupt source history (or a stale derived index), not a state that a normal
+transition can create. `--audit` validates the source chain; `--repair` only
+rebuilds the derived SQLite index after every source chain validates. It never
+reconstructs a seed or repairs a history gap.
+
+For a missing seed, pause writes and restore a verified project archive from
+before the loss into a new project name with `mizu restore`. Run
+`mizu work-items NEW_PROJECT --audit` and confirm the item history before
+re-enabling the restored project. Keep the damaged project unchanged until the
+restore is verified. If no known-good archive contains the seed, there is no
+safe in-place recovery: do not fabricate a seed, edit queue files, or label the
+item done/dropped. Preserve the damaged project and migrate any still-needed
+work into a new project from an independently trusted scope, with a new item
+whose `origin` identifies the damaged item.
+
 #### Incremental current projections
 
 For incremental consumers, `mizu work-items PROJECT --changes [--limit N]`

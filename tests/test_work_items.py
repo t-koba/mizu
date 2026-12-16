@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from mizu_development import lifecycle, open_pages
 from support import (Fixture, corrupt_history_body, corrupt_history_record, fill_history, forget_ledger,
-                     history_message, history_message_path, history_ordinals, history_record,
-                     remove_history_message)
+                     history_fingerprint, history_message, history_message_path, history_ordinals,
+                     history_record, remove_history_message)
 from support import history_write_json as write_json
 from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
@@ -516,6 +516,23 @@ class WorkItemTests(Fixture):
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         corrupt_history_record(self.project, self.item_id, 2, record=event)
+
+        # A later revision cannot substitute for its missing immutable seed.
+        seed_path = history_message_path(self.project, self.item_id, 1)
+        seed_bytes = seed_path.read_bytes()
+        remove_history_message(self.project, self.item_id, 1)
+        corrupt_history = history_fingerprint(self.project)
+        with self.assertRaises(Denied):
+            self.store.get(self.item_id)
+        with self.assertRaises(Denied):
+            self.change("dropped", expected_rev=2, reason="Abandon")
+        with self.assertRaises(Denied):
+            self.store.audit(repair=True)
+        self.assertEqual(history_fingerprint(self.project), corrupt_history)
+        seed_path.write_bytes(seed_bytes)
+        forget_ledger(self.project.root)
+        self.assertEqual(self.store.get(self.item_id), event)
+
         corrupt_history_body(self.project, self.item_id, 2, lambda body: {**body, "ordinal": 3})
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
