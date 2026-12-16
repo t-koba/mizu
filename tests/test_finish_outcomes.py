@@ -322,3 +322,120 @@ class BareWaitHandoffTests(Fixture):
         self.assertEqual(engine_result["waiting_for_check"]["id"], job["id"])
         self.assertEqual(engine_result["finish"]["outcome"], "wait")
         self.assertTrue(check_jobs.waiting(self.project, "worker"))
+
+class BareWaitHeldItemsTests(Fixture):
+    """A writer bare wait must not silently park while its own doing/open work stays actionable."""
+
+    def doing(self, key="held-doing"):
+        item = self.project.work_items.create(
+            idempotency_key=key, title=f"Held {key}", actor="worker")["record"]["work_item"]
+        return self.project.work_items.transition(
+            item["id"], expected_rev=item["rev"], status="doing", actor="worker")
+
+    def blocked_wait(self, key="blocked-wait"):
+        item = self.project.work_items.create(
+            idempotency_key=key, title=f"Blocked {key}", actor="worker")["record"]["work_item"]
+        return self.project.work_items.transition(
+            item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
+            wait={"kind": "code_change"})
+
+    def held_open(self, key="held-open"):
+        store = self.project.work_items
+        seed = store.create(idempotency_key=key, title="Held open", actor="worker")["record"]["work_item"]
+        store.transition(seed["id"], expected_rev=seed["rev"], status="blocked",
+                         actor="worker", wait={"kind": "code_change"})
+        (self.project.workspace / "change.txt").write_text("changed")
+        snapshots = self.project.snapshots
+        snapshot = snapshots.create(snapshots.capture_files(self.project.workspace),
+                                    goal="Goal", state="State", run=None,
+                                    outcome="wait", summary="change")
+        snapshots.publish(snapshot)
+        self.project.prepare_queues("worker")
+        opened = store.get(seed["id"])
+        self.assertEqual((opened["status"], opened["holder"]), ("open", "worker"))
+        return opened
+
+    def bare(self, ctx=None):
+        ctx = ctx or self.context("worker")
+        return ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                    "state": "Now: observed."})
+
+    def test_bare_wait_refused_with_held_doing_item(self):
+        held = self.doing()
+        ctx = self.context("worker")
+        with self.assertRaisesRegex(Denied, "Bare writer wait refused with 1 held doing/open"):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        # The message names the held item and the way out.
+        try:
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        except Denied as exc:
+            message = str(exc)
+        self.assertIn(held["id"], message)
+        self.assertIn("continue", message)
+        self.assertIn("blocked", message)
+        self.assertIn("done/dropped", message)
+        self.assertIsNone(ctx.finished)
+        self.assertFalse((ctx.run_dir / "finish-intent.json").exists())
+
+    def test_bare_wait_refused_with_held_open_item(self):
+        held = self.held_open()
+        ctx = self.context("worker")
+        with self.assertRaisesRegex(Denied, held["id"]):
+            ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                  "state": "Now: observed."})
+        self.assertIsNone(ctx.finished)
+
+    def test_bare_wait_allowed_when_item_blocked_on_wait(self):
+        # Blocked rows are excluded from the held doing/open refusal, even with a
+        # pending wait (same exclusion covers blocked CI waits).
+        self.blocked_wait()
+        result = self.bare()
+        self.assertEqual(result, {"sealed": True})
+
+    def test_bare_wait_allowed_with_no_items(self):
+        self.assertEqual(self.bare(), {"sealed": True})
+
+    def test_timed_wait_allowed_with_held_item(self):
+        self.doing()
+        ctx = self.context("worker")
+        result = ctx.handle("finish", {"outcome": "wait", "summary": "External condition pending",
+                                      "state": "Resume when due", "wait_seconds": 60})
+        self.assertEqual(result, {"sealed": True})
+        self.assertEqual(ctx.finished["wait_seconds"], 60)
+
+    def test_check_wait_allowed_with_held_item(self):
+        import dataclasses
+        from mizu import check_jobs
+        roles = {k: dataclasses.replace(v, capabilities=(*v.capabilities, "check_job"))
+                 for k, v in self.config.roles.items()}
+        self.config = dataclasses.replace(self.config, roles=roles)
+        self.project.config = self.config
+        self.doing(key="held-for-check")
+        ctx = self.context()
+        _, job = ctx, check_jobs.submit(ctx)
+        inner = self.context("worker")
+        result = inner.handle("finish", {"outcome": "wait", "summary": "Waiting for frozen check",
+                                        "state": "Independent work complete",
+                                        "wait_for_check": job["id"]})
+        self.assertEqual(result, {"sealed": True})
+
+    def test_continue_allowed_with_held_item(self):
+        self.doing()
+        ctx = self.context("worker")
+        result = ctx.handle("finish", {"outcome": "continue", "summary": "Keep working",
+                                      "state": "Now: observed.", "next_step": "Inspect held work"})
+        self.assertEqual(result, {"sealed": True})
+
+    def test_bare_wait_allowed_when_store_unreadable(self):
+        # The writer seal path tolerates unreadable work state elsewhere
+        # (finish.record_ready_inventory keeps unknown readiness), so an index
+        # failure stays fail-open here and is observed as unknown readiness.
+        from unittest.mock import patch
+        self.doing()
+        ctx = self.context("worker")
+        with patch.object(ctx.project.work_items, "current_items", side_effect=OSError("index unreadable")):
+            result = ctx.handle("finish", {"outcome": "wait", "summary": "Waiting for an event",
+                                          "state": "Now: observed."})
+        self.assertEqual(result, {"sealed": True})

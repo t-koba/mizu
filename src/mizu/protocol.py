@@ -115,6 +115,8 @@ def _writer_continuation_contract(outcomes: tuple[str, ...], config: Config | No
             parts.append(f"Writable units accept {names} only after configured verification passes.")
     if "waiting" in used:
         parts.append("Waiting outcomes park until a wake from messages, check results, a deadline, or an operator wake.")
+    if writer and "waiting" in used:
+        parts.append("A bare writer wait with held doing/open work is refused; finish with continue, or first move held items to blocked with a wait, or to done/dropped.")
     if any(outcome in effects.waiting for outcome in outcomes):
         parts.append(_wait_deadline_fact(config, role, field=False))
         if "check_job" in (getattr(role, "capabilities", ()) or ()):
