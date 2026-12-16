@@ -88,30 +88,56 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
     return _writer_handoff(project, snapshot, role_name)[0]
 
 
-def _held_bare_wait_items(project, role_name):
-    """Return ``(held, unheld)`` ready rows for a bare-wait refusal, or None when unreadable.
+def _held_bare_wait_items(project, role):
+    """Return ``(held, unheld)`` canonical-ready rows for a bare-wait refusal.
 
-    Ready means actionable for this role under ``waits.visible_to_role``: an
-    ``open`` or ``doing`` row held by the sealing role (doing claims the actor
-    via ``lifecycle.manual_holder``; open holds only through an automatic
-    wait-resolution that keeps the holder), or an ``open`` row with no holder
-    (``holder is None``) that any role with a work capability may claim.
-    Blocked/done/dropped rows are excluded by the status filter. The native
-    store statuses are ``open``/``doing``/``blocked``/``done``/``dropped``
-    (``mizu_development.lifecycle.STATUSES``): no distinct ``new`` state
-    exists, so no extra status is included; a future ``new`` state would be
-    included exactly as ``ready_work`` defines readiness for this role.
+    Returns ``([], [])`` when the sealing role holds no actionable ready work
+    (including when it lacks the ``work_items_transition`` grant), or None when
+    the work state is unreadable. Only actionable-ready counts are returned,
+    so the refusal message names exactly the items that block parking.
+
+    Grant gate (review 1263): the exact predicate shared with
+    ``mizu_development.open_pages._ready_page`` -- ``"work_items_transition"
+    in role.capabilities``. A writable role with only ``work_items_read``
+    (for example the example ``maintainer`` role) cannot block, defer or claim
+    work, so a bare wait always parks regardless of ``ready_work_bare_wait``.
+
+    Readiness gate (review 1264): the canonical predicate shared with
+    ready-work -- ``mizu_development.open_pages.ReadySelection.project``,
+    which applies ``waits.visible_to_role`` plus ``waits.liveness``. Held
+    ``doing`` rows with ``pending``/``unknown``/``receipt_bound`` waits are
+    not ready and never refuse; held ``doing`` rows with no wait or a ``due``
+    wait, and held/unheld ``open`` rows that project as ready, do refuse.
     The single ``current_items(statuses=("open", "doing"), holder=...,
     include_unheld=True)`` read (the authoritative current-state read also
-    used by ready-work/admission) returns held rows plus unheld rows for
-    visibility; code then keeps held doing/open rows and unheld open rows,
-    bounded by the existing index reads. An unreadable store returns None
-    and does not block parking: the writer seal path tolerates unreadable
-    work state elsewhere (``finish.record_ready_inventory`` keeps an unknown
-    inventory and ``open_pages._writer_wait_liveness`` returns unknown), so
-    an index failure stays fail-open here and is observed as unknown
-    readiness rather than a refusal.
+    used by ready-work/admission) supplies candidates; each candidate is kept
+    only when the shared ``ReadySelection.project`` predicate reports it
+    ready, then split into held doing/open rows and unheld open rows. No
+    readiness logic is duplicated here: status-only membership would over-
+    refuse pending/unknown waiters. ``mizu_development.open_pages`` imports
+    only ``mizu.errors``/``mizu.fs`` and sibling development modules, never
+    ``mizu.unit_finish``, so the function-local import adds no layering cycle.
+    An unreadable store returns None and does not block parking: the writer
+    seal path tolerates unreadable work state elsewhere
+    (``finish.record_ready_inventory`` keeps an unknown inventory and
+    ``open_pages._writer_wait_liveness`` returns unknown), so an index failure
+    stays fail-open here and is observed as unknown readiness rather than a
+    refusal.
     """
+    role_name = getattr(role, "name", role)
+    caps = getattr(role, "capabilities", ())
+    if isinstance(role, str):
+        try:
+            roles = getattr(getattr(project, "config", None), "roles", None)
+            resolved = roles.get(role) if isinstance(roles, dict) else None
+            caps = getattr(resolved, "capabilities", ()) or ()
+        except (AttributeError, TypeError, KeyError):
+            caps = ()
+    try:
+        if "work_items_transition" not in (caps or ()):
+            return [], []
+    except TypeError:
+        return [], []
     try:
         items = project.work_items.current_items(
             statuses=("open", "doing"), holder=role_name, include_unheld=True)
@@ -119,9 +145,37 @@ def _held_bare_wait_items(project, role_name):
             AttributeError, RecursionError):
         return None
     try:
+        from mizu_development.open_pages import ReadySelection
+    except (ImportError, AttributeError, ValueError):
+        return None
+    try:
+        store = project.work_items
+        try:
+            lookup = getattr(store, "writer_roles_lookup", None)
+            writer_roles = lookup() if lookup is not None else None
+        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+                AttributeError, RecursionError):
+            writer_roles = None
+        try:
+            hints = store._ci_unreachable_hints(role_name=role_name)
+        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+                AttributeError, RecursionError):
+            hints = {}
+        selection = ReadySelection(store, role_name=role_name,
+                                   writer_roles=writer_roles, ci_unreachable=hints)
+    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RecursionError):
+        return None
+    try:
         held, unheld = [], []
         for item in items:
             if not isinstance(item, dict):
+                continue
+            try:
+                if selection.project(item) is None:
+                    continue
+            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+                    AttributeError, RecursionError):
                 continue
             status, holder = item.get("status"), item.get("holder")
             if holder == role_name and status in ("open", "doing"):
@@ -262,7 +316,7 @@ class ContextFinishMixin:
                 if policy == "allow":
                     pass
                 else:
-                    found = _held_bare_wait_items(self.project, self.role.name)
+                    found = _held_bare_wait_items(self.project, self.role)
                     if found is not None:
                         held, unheld = found
                         if held or unheld:
