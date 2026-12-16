@@ -727,16 +727,15 @@ nothing here specially.
   target. For delivered `publication_ci`, append and replay bind the host
   wait to the same-revision blocked transition carrying delivery and require
   the same publisher supersession and replacement receipt as live blocks.
-  No CI result is inferred. For objects, only the direct dependency
-  may include a sealed prefix. Only a direct terminal dependency may have
-  two seals: one legacy seal immediately followed in its thread by a version-3
-  seal from a rerun. Both must validate against the same events and agree on
-  tail, count and reopen metadata. A nonterminal prefix requires an authenticated
-  live continuation; a terminal seal permits no continuation. Directly sealed
-  `done` requires completion from `doing` or `blocked` with a matching delivery
-  and retained passing snapshot on resolution and replay.
-  An exact retry at `open` returns the same event; claim it with `doing` and
-  continue normally.
+  No CI result is inferred. For objects, only the direct dependency may
+  include a sealed prefix, and each converted chain has exactly one seal.
+  Duplicate seals (including a v3 rerun seal over an earlier seal) make the
+  history invalid; rewrite retained history externally to one seal before
+  loading it. A nonterminal prefix requires an authenticated live continuation;
+  a terminal seal permits no continuation. Directly sealed `done` requires
+  completion from `doing` or `blocked` with a matching delivery and retained
+  passing snapshot on resolution and replay. An exact retry at `open` returns
+  the same event; claim it with `doing` and continue normally.
   A converted automatic `code_change` or `object_resolved` reopen retains
   its holder. Only a worker-held `open` of this kind accepts `doing` at
   unchanged scope with a free slot. Pin `expected_event` to the reopen
@@ -745,8 +744,8 @@ nothing here specially.
   or the exact directly sealed target for objects. Its version-3 manifest
   must match the original native proof by item, revision, status and digest;
   `done` also requires the same trusted passing completion as live resolution.
-  Only the version-3 seal proves the native record. Legacy seals alone remain
-  readable but cannot authorize this claim. There is no native-ledger fallback.
+  A standalone seal without that matching native proof cannot authorize this
+  claim. There is no native-ledger fallback.
   Live resolutions still use queue projection digests.
   Updating held work uses its existing slot and carries the delivery
   binding. The write references the converted tail and requires

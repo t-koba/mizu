@@ -102,14 +102,12 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
     # Exact indexed pages arrive newest first, one complete thread at a time.
     newer = None
     sealed_tail = sealed_target = sealed_done = reopened = None
-    legacy_for = None
     newer_open = False
     claim_seal = {}
     pending_native = {}
 
     def query(args):
         nonlocal newer, reopened, sealed_done, sealed_tail, sealed_target, newer_open
-        nonlocal legacy_for
         scope = args["query"]["scope"]
         if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
             raise ValueError
@@ -117,7 +115,6 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
         page = query_queue(store, actor="role:" + actor, **args)
         if "cursor" not in args:
             newer = reopened = sealed_done = sealed_tail = None
-            legacy_for = None
             newer_open = False
             if item == selected:
                 sealed_target = None
@@ -126,17 +123,6 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
             rev = body["rev"]
             if row.get("author") == "host":
                 if sealed_tail:
-                    # Only the row immediately beneath a direct terminal v3
-                    # may be its legacy seal. Replay binds both to the events.
-                    if legacy_for is not None:
-                        native, legacy_for = legacy_for, None
-                        if body.get("reason") == work_records.CHAIN_SEAL_REASON:
-                            legacy = work_view.checked_seal(
-                                dict(id=row["id"], refs=row["message"]["refs"]), body)
-                            if (body["kind"] != "transition" or "native_digest" in legacy
-                                    or any(legacy.get(k) != native.get(k) for k in ("last", "count", "reopens"))):
-                                raise ValueError
-                            continue
                     if sealed_done is not None:
                         # Native completions split the proof and delivery over
                         # two rows. Replay proves their linkage and scope.
@@ -244,8 +230,6 @@ def live_reader(store, schema, actor, *, config, request, selected, vcs_wait, lo
                         # A terminal seal proves only the direct target, never a suffix.
                         if not dependency or newer:
                             raise ValueError
-                        if manifest["version"] == 3:
-                            legacy_for = manifest
                         if status == "done":
                             if sealed_tail != work_records.chain_message_id_v5(item, rev, "completion"):
                                 raise ValueError

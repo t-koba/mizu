@@ -3112,15 +3112,13 @@ print((root / 'response').read_text())
         if status == "done":
             self.publish_verified()
         tid, _, plan = self.import_chain(status, key="target", bind=status == "done", plan_only=True)
-        if archive not in ("current", "missing"):
+        if archive in ("unbound", "mismatch"):
             current = plan.pop()
-            binding = "0" * 64 if archive in ("mismatch", "discordance") else None
+            binding = "0" * 64 if archive == "mismatch" else None
             manifest = work_records.chain_manifest(plan, native_digest=binding)
             alternate = dict(current, id=work_records.chain_seal_id(tid, manifest["count"], manifest["digest"]),
                              body=dict(current["body"], body=canonical(manifest).decode().rstrip()))
-            plan.extend({"legacy": [alternate], "mismatch": [alternate],
-                         "rerun": [alternate, current], "reversed": [current, alternate],
-                         "discordance": [alternate, current]}[archive])
+            plan.append(alternate)
         if archive != "missing":
             for row in plan:
                 self.project.kernel_queues.append("work", actor="host", **row)
@@ -3145,7 +3143,7 @@ print((root / 'response').read_text())
         self.assert_import_refused(dict(request, action="open", reason="reclaim"))
 
     def test_held_open_object_done_claim_preserves_snapshot(self):
-        tid, request = self.import_held_open("done", "rerun")
+        tid, request = self.import_held_open("done")
         doing = self.call(**request)
         self.assertEqual((doing["status"], doing["rev"]), ("doing", 4))
         # Trusted done check: removing the retained snapshot refuses later reads.
@@ -3165,18 +3163,30 @@ print((root / 'response').read_text())
         _, request = self.import_held_open("dropped", "mismatch")
         self.assert_import_refused(request)
 
-    def test_legacy_target_is_readable_but_cannot_prove_native_resolution(self):
-        tid, request = self.import_held_open("dropped", "legacy")
+    def test_unbound_target_is_readable_but_cannot_prove_native_resolution(self):
+        tid, request = self.import_held_open("dropped", "unbound")
         self.assertEqual(self.thread(tid)["item"]["status"], "dropped")
         self.assert_import_refused(request)
 
-    def test_held_open_reversed_seals_refuse(self):
-        _, request = self.import_held_open("dropped", "reversed")
-        self.assert_import_refused(request)
-
-    def test_held_open_conflicting_native_seals_refuse(self):
-        _, request = self.import_held_open("dropped", "discordance")
-        self.assert_import_refused(request)
+    def test_duplicate_chain_seals_refuse(self):
+        for archive in ("rerun", "reversed", "discordance"):
+            with self.subTest(archive=archive):
+                self.setUp()
+                tid, _, plan = self.import_chain("dropped", key="target", plan_only=True)
+                current = plan.pop()
+                binding = "0" * 64 if archive == "discordance" else None
+                manifest = work_records.chain_manifest(plan, native_digest=binding)
+                alternate = dict(
+                    current,
+                    id=work_records.chain_seal_id(tid, manifest["count"], manifest["digest"]),
+                    body=dict(current["body"], body=canonical(manifest).decode().rstrip()))
+                plan.extend({"rerun": [alternate, current],
+                             "reversed": [current, alternate],
+                             "discordance": [alternate, current]}[archive])
+                for row in plan:
+                    self.project.kernel_queues.append("work", actor="host", **row)
+                with self.assertRaisesRegex(work_records.ConversionError, "exactly one seal"):
+                    self.thread(tid)
 
     def test_installed_sealed_code_change_auto_reopen_claim(self):
         item, request = self.imported_work("blocked", wait={"kind": "code_change"}, auto_reopen=True)

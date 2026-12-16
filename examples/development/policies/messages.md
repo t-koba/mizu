@@ -727,9 +727,10 @@ replay verify its proof against the preceding blocked wait. Code changes need
 the retained snapshot ID and changed code digest. Objects require the exact
 directly sealed terminal target with matching revision, state and native
 record digest in a version-3 host seal, plus trusted completion verification
-for `done` as below. A rerun legacy seal may sit under that v3 on the same tail
-with shared validation and no conflicting seals. Older seals alone and missing
-facts cannot authorize adoption.
+for `done` as below. Each converted chain has exactly one seal; duplicate
+seals, including a v3 rerun over an earlier seal, invalidate the thread. Rewrite
+retained histories externally to one seal before loading them. A seal without
+the matching native proof and complete source facts cannot authorize adoption.
 Worker-held doing also accepts `bind` or, if already bound and the sealed
 handoff policy is configured, direct verified-snapshot `done` without inline evidence. A worker-held
 `doing` wait of any canonical kind or a worker-held `blocked` deadline permits

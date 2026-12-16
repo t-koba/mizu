@@ -2080,12 +2080,12 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         live_rows = live_events.get(item, [])
         inventory = inventories.get(item, [])
         if item in seals:
-            # Check every prefix; only the last seal defines the live boundary.
+            if len(seals[item]) != 1:
+                raise ConversionError("work chain must have exactly one seal")
+            seal_row, seal_body, seal_manifest = seals[item][0]
             events.sort(key=lambda event: event[0]["seq"])
-            for latest in sorted(seals[item], key=lambda seal: seal[0]["seq"]):
-                seal_row = latest[0]
-                chain = [event for event in events if event[0]["seq"] < seal_row["seq"]]
-                markers = validate_sealed_events(latest, chain)
+            chain = [event for event in events if event[0]["seq"] < seal_row["seq"]]
+            markers = validate_sealed_events((seal_row, seal_body, seal_manifest), chain)
             if live_rows and len(chain) != len(events):
                 raise ConversionError("live work events intersect an unsealed chain")
             if any(row["seq"] <= seal_row["seq"] for row, _ in live_rows):
@@ -2108,7 +2108,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             # prior_complete_view raises when no complete candidate exists.
             assert selected is not None
             if (not live_rows and selected[3]
-                    and selected[3][-1][0]["id"] == latest[2]["last"]):
+                    and selected[3][-1][0]["id"] == seal_manifest["last"]):
                 selected_seals[item] = seal_row["id"]
         elif events or inventory:
             if live_rows:

@@ -951,10 +951,15 @@ version 1 hashes the ordered array of `{id, body, refs}` events; version 2
 adds audited completion-reopen markers under `reopens`; version 3
 additionally binds the terminal record digest under `native_digest`. The
 manifest carries `version`, `count`, `last` (final event id), `digest` and
-any `reopens` or `native_digest`. The reader selects the complete
-sealed chain per item and keeps older projections archival without
-deleting them. An unsealed prefix leaves the previous complete view in use,
-or fails closed when no prior view exists. Replay rejects retired ids as
+any `reopens` or `native_digest`. Each item has exactly one chain seal; replay
+rejects duplicate seals, including a prior seal followed by a version-3 rerun.
+Rewrite such histories offline to one seal containing the verified reopen and
+native evidence, recompute its ID, and update every dependent reference. If the
+source evidence cannot be reconciled into one manifest, keep the history
+offline. The reader selects the complete sealed chain per item and keeps older
+projections archival without deleting them. An unsealed prefix leaves the
+previous complete view in use, or fails closed when no prior view exists.
+Replay rejects retired ids as
 `retired work-item-conversion-v1 inventory id` or
 `retired work-item-chain-conversion-vN chain id` (N=1-4). Do not hand-write queue
 messages.
