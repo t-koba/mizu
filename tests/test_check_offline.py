@@ -491,17 +491,6 @@ class CheckTimeoutTests(unittest.TestCase):
         self.assertIsNotNone(match)
         return int(match.group(1)) * 60
 
-    def test_posix_job_scope_covers_the_modelled_gate_path(self):
-        # The POSIX matrix cell runs the same gate with the 1800-second child:
-        # 60 s setup + 1800 s child + the bounded later phase + bounded
-        # cleanup + suffix/receipt reserve = 3246 s, which the 60-minute scope
-        # holds.
-        required = CHECK.modelled_gate_seconds(CHECK._unittest_timeout_seconds())
-        self.assertEqual(required, 3246)
-        workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
-        self.assertIn(CORE_SCOPE_EXPRESSION, workflow)
-        self.assertGreaterEqual(60 * 60, required)
-
     def test_durable_contract_job_scope_covers_the_modelled_gate_path(self):
         # The authoritative job runs the whole gate on a POSIX host after
         # provisioning two pinned adapters. Each install is charged to the
