@@ -172,9 +172,6 @@ class RetryGateTests(unittest.TestCase):
     def test_retry_without_a_preceding_attempt_is_refused(self):
         self._retry(Mock())
 
-    def test_retry_after_a_spent_preceding_attempt_is_refused(self):
-        self._retry(Mock())
-
     def test_retry_at_attempt_three_checks_every_prior_without_dispatch(self):
         # Attempt 3 with a corrupt first attempt and a clean second attempt must
         # still refuse without invoking the adapter; the gate checks all priors,
