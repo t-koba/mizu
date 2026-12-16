@@ -449,8 +449,10 @@ any snapshot/check fields already present. At ``MAX_REVISIONS``, the distinct
 retirement completion clears exhausted state with a normalized reason and no
 proof fields. A done item reopens only through an
 audited challenge; that transition cannot retain holder/snapshot state.
-Archival transitions omit completion proof fields except for an evidenced
-``mizu:wait-resolution-v1`` event; live ``done`` transitions carry proof inline.
+Archival transitions omit completion proof fields except for a proof-bound
+``mizu:wait-resolution-v1`` event. Its ``proof_bundle`` is canonical JSON with
+``wait_rev``, ``wait_digest`` and ``evidence``; ``proof`` is its SHA-256. Live
+``done`` transitions carry proof inline.
 Dropped work can
 only be corrected to done. A seed's ``origin`` and ``created_at`` are immutable.
 Only host-authored item projections can carry an explicit ``created_at``;
@@ -1348,15 +1350,13 @@ def supersession_evidence(snapshot_lookup, blocked, wait, event):
 
 def checked_wait_resolution(current: dict, row: dict, body: dict,
                             verify_resolution=None, *, wait_event: dict | None = None) -> dict | None:
-    """Verify a live resolution's exact wait binding and bounded evidence bundle."""
+    """Verify one wait resolution's exact binding and bounded evidence bundle."""
     has_proof = "proof" in body or "proof_bundle" in body
     marked = body.get("reason") == WAIT_RESOLUTION_REASON
     if not marked:
         return None
     if not has_proof:
-        if row.get("author") == "role:worker":
-            raise ConversionError("live wait resolution proof bundle is missing")
-        return None  # Older host-authored records may use this ordinary reason text.
+        raise ConversionError("wait resolution proof bundle is missing")
     bundle = checked_proof_bundle(body)
     wait = current.get("wait")
     evidence = bundle.get("evidence") if isinstance(bundle, dict) else None

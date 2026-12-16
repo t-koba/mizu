@@ -898,6 +898,15 @@ a live drop requires a reason, not a proof. Retained archives can have separate
 wait and completion events. Each event references its predecessor. Queue
 delivery bindings use the exact queue object
 `{snapshot_id, code_digest, scope_digest, binding_rev}` with `delivery_schema: 1`.
+A `mizu:wait-resolution-v1` transition always has both `proof` and
+`proof_bundle`. The bundle is canonical JSON containing `wait_rev`,
+`wait_digest` and `evidence`; `wait_rev` is the blocked revision and `wait_digest`
+is SHA-256 of its canonical wait object. `proof` is SHA-256 of the bundle's
+canonical bytes. The
+former host-authored marker-only shape (reserved reason without proof fields)
+is invalid. Rewrite affected history offline from verified evidence, rebuilding
+the chain and checking its identities, references and proof before restart; do
+not synthesize missing evidence.
 
 Every development `done` proof bundle, live or archived, must name its
 `completion_policy` (bounded identifier, at most 64 characters) and include

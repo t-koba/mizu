@@ -4256,8 +4256,11 @@ class ReplayRules(unittest.TestCase):
         ):
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, error):
                 VIEW.project(thread(bad), SCHEMA)
-        with self.assertRaisesRegex(VIEW.ConversionError, "proof bundle is missing"):
-            VIEW.project(thread(include_proof=False), SCHEMA)
+        for label, events in (("live", thread(include_proof=False)),
+                              ("archived", sealed_archive(thread(include_proof=False)))):
+            with self.subTest(label=label), self.assertRaisesRegex(
+                    VIEW.ConversionError, "proof bundle is missing"):
+                VIEW.project(events, SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "completion proof fields"):
             VIEW.project(thread(reason="Ordinary transition"), SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "not bound"):
@@ -4464,7 +4467,8 @@ class ReplayRules(unittest.TestCase):
     def test_archived_wait_resolution_remains_a_projection(self):
         # The source's historical facts need not have survived archival conversion.
         for wait, evidence in (
-            ({"kind": "code_change"}, {"legacy": "archival evidence"}),
+            ({"kind": "code_change", "digest": "a" * 64},
+             {"snapshot_id": "b" * 64, "code_digest": "c" * 64}),
             ({"kind": "outside_fact", "queue": "notices", "observation": "Release installed"},
              {"queue": "notices", "message_id": "a" * 32}),
         ):
