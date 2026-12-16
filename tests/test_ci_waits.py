@@ -1351,7 +1351,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             "branch": evidence["branch"], "sha": evidence["sha"],
             "checks": stable_checks, "conclusion": evidence["conclusion"],
         }))
-        return f"{kind}:{snapshot['id']}:{identity}"
+        return f"{kind}:{snapshot['id']}:{evidence['publication_id']}:{identity}"
 
     def assert_author_wakes_on_ci(self, conclusion, kind):
         snapshot = self.park_author()

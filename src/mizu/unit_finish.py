@@ -249,8 +249,8 @@ def _bare_wait_external_denial(context, items):
         snapshot_id = (context.snapshot or {}).get("id")
         if (state == "resolved" and isinstance(snapshot_id, str)
                 and receipt.get("snapshot_id") == snapshot_id
-                and held_fact_events.terminal_ci_for_snapshot(
-                    context.project, role_name, snapshot_id)):
+                and held_fact_events.terminal_ci_for_publication(
+                    context.project, role_name, snapshot_id, publication_id)):
             return None
         if isinstance(items, (list, tuple)):
             for item in items:

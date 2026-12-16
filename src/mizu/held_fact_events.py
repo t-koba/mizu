@@ -11,7 +11,9 @@ Each author role owns one bounded fact file and one bounded acknowledgement
 file, so reads touch only the named role's files. Review rows keep their v1
 keys and acknowledgement tokens exactly; later fact rows use the same identity,
 author, observer and delivery state with an explicit ``kind`` and a ``detail``
-binding the snapshot and evidence identity. Both shapes are validated, so a
+binding the snapshot and evidence identity. Terminal CI details also name the
+publication receipt, so a fact for another publication cannot authorize a bare
+wait. Both shapes are validated, so a
 malformed or oversized row fails closed. A fact is offered to its author once:
 handing it into an opening records delivery, and an explicit acknowledgement
 selected in a completed unit records receipt. Attempts that never reached a
@@ -40,7 +42,7 @@ VERDICTS = frozenset({"approve", "changes_requested"})
 CI_CONCLUSIONS = frozenset({"ci_succeeded", "ci_failed"})
 FACT_KINDS = frozenset({"published", "ci_passed", *CI_CONCLUSIONS})
 _IDENTITY = re.compile(r"held_fact:([a-z0-9][a-z0-9_-]{0,62}):(0|[1-9][0-9]*)\Z")
-_DETAIL = re.compile(r"([a-z_]+):([0-9a-f]{64}):([0-9a-f]{64})\Z")
+_DETAIL = re.compile(r"([a-z_]+):([0-9a-f]{64}):([0-9a-f]{64})(?::([0-9a-f]{64}))?\Z")
 
 _SHARED_KEYS = frozenset({"event", "source", "role", "at", "generation", "evidence"})
 #: v1 review rows: unchanged keys, tokens and acknowledgement identities.
@@ -110,7 +112,8 @@ def _validate_fact_row(row, author):
             or not isinstance(row["detail"], str)):
         raise Denied("Malformed held-fact fact row")
     match = _DETAIL.fullmatch(row["detail"])
-    if match is None or match.group(1) != row["kind"]:
+    if (match is None or match.group(1) != row["kind"]
+            or (row["kind"] not in CI_CONCLUSIONS and match.group(4) is not None)):
         raise Denied("Malformed held-fact detail")
     return generation
 
@@ -239,12 +242,18 @@ def emit(project, source, receipt):
         return None
 
 
-def fact_detail(kind, snapshot_id, evidence_id):
-    """Bound the fact string to one kind, one snapshot and one evidence id."""
+def fact_detail(kind, snapshot_id, evidence_id, *, publication_id=None):
+    """Bind facts to their snapshot/evidence; terminal CI also names its receipt."""
+    if kind in CI_CONCLUSIONS:
+        if not isinstance(publication_id, str) or DIGEST.fullmatch(publication_id) is None:
+            raise Denied("Terminal CI fact requires a publication receipt")
+        return f"{kind}:{snapshot_id}:{publication_id}:{evidence_id}"
+    if publication_id is not None:
+        raise Denied("Only terminal CI facts carry a publication receipt")
     return f"{kind}:{snapshot_id}:{evidence_id}"
 
 
-def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
+def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id, *, publication_id=None):
     """Record one publication/CI fact for an authored snapshot.
 
     Additive and non-fatal like ``emit``: authorless or invalid snapshots,
@@ -263,7 +272,8 @@ def emit_snapshot_fact(project, snapshot, kind, detail, evidence_id):
         if (not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None
                 or not isinstance(kind, str) or kind not in FACT_KINDS
                 or not isinstance(evidence_id, str) or DIGEST.fullmatch(evidence_id) is None
-                or detail != fact_detail(kind, snapshot_id, evidence_id)):
+                or detail != fact_detail(kind, snapshot_id, evidence_id,
+                                         publication_id=publication_id)):
             return None
 
         def build(generation):
@@ -316,18 +326,21 @@ def terminal_fact_confirmed(project, author, detail):
         return False
 
 
-def terminal_ci_for_snapshot(project, author, snapshot_id):
-    """Return whether this author's retained facts prove terminal CI for one snapshot.
+def terminal_ci_for_publication(project, author, snapshot_id, publication_id):
+    """Return whether retained terminal CI evidence names this exact publication.
 
     CI conclusions are emitted only after the host validates a terminal result
-    against a publication receipt. Read the bounded current fact file, including
-    its replay key, so acknowledgement or waiter retirement does not erase the
-    terminal wake evidence. Missing, unreadable, or malformed evidence proves
-    nothing; no status poll or readiness mutation occurs here.
+    against a publication receipt. The detail binds snapshot, publication and
+    result evidence. Read the bounded current fact file, including its replay
+    key, so acknowledgement or waiter retirement does not erase the terminal
+    wake evidence. Older unbound CI details cannot authorize this route.
+    Missing, unreadable, or malformed evidence proves nothing; no status poll
+    or readiness mutation occurs here.
     """
     try:
         author = identifier(author)
-        if not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None:
+        if (not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None
+                or not isinstance(publication_id, str) or DIGEST.fullmatch(publication_id) is None):
             return False
         current = _read_facts(project, author)
         if current is None:
@@ -338,12 +351,11 @@ def terminal_ci_for_snapshot(project, author, snapshot_id):
         return any(
             (match := _DETAIL.fullmatch(detail)) is not None
             and match.group(1) in CI_CONCLUSIONS and match.group(2) == snapshot_id
+            and match.group(3) == publication_id and match.group(4) is not None
             for detail in details)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError,
             AttributeError, KeyError):
         return False
-
-
 
 def _retained_event_ids(project, observer):
     """Return current exact event identities; None means retention is unknown."""

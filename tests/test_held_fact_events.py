@@ -359,11 +359,15 @@ class HeldSnapshotFactTests(Fixture):
         return {"id": snapshot_id, "author": author, "code_digest": "c" * 64}
 
     def detail(self, kind, snapshot, evidence_id="b" * 64):
-        return routing.fact_detail(kind, snapshot.get("id", "x"), evidence_id)
+        publication_id = "c" * 64 if kind in routing.CI_CONCLUSIONS else None
+        return routing.fact_detail(kind, snapshot.get("id", "x"), evidence_id,
+                                   publication_id=publication_id)
 
     def emit_fact(self, snapshot, kind="published", evidence_id="b" * 64):
+        publication_id = "c" * 64 if kind in routing.CI_CONCLUSIONS else None
         detail = self.detail(kind, snapshot, evidence_id)
-        return routing.emit_snapshot_fact(self.project, snapshot, kind, detail, evidence_id)
+        return routing.emit_snapshot_fact(self.project, snapshot, kind, detail, evidence_id,
+                                          publication_id=publication_id)
 
     def page(self, observer="worker"):
         return routing.delivery(observer, routing.pending(
@@ -434,7 +438,10 @@ class HeldSnapshotFactTests(Fixture):
             row = self.emit_fact(snapshot, kind, evidence_id)
             self.assertEqual(row["event"], f"held_fact:worker:{generation}")
             self.assertEqual(row["kind"], kind)
-            self.assertEqual(row["detail"], f"{kind}:{snapshot['id']}:{evidence_id}")
+            expected = (f"{kind}:{snapshot['id']}:{'c' * 64}:{evidence_id}"
+                        if kind in routing.CI_CONCLUSIONS
+                        else f"{kind}:{snapshot['id']}:{evidence_id}")
+            self.assertEqual(row["detail"], expected)
             self.assertNotIn("reviewer", row)
             self.assertNotIn("verdict", row)
             self.assertEqual(row["role"], "worker")

@@ -1357,9 +1357,12 @@ def _emit_author_fact(project, records_lock, snapshot, record):
         "checks": checks, "conclusion": record["conclusion"],
     }))
     kind = _CI_FACT[record["conclusion"]]
-    detail = held_fact_events.fact_detail(kind, snapshot["id"], evidence_id)
+    publication_id = record["publication_id"]
+    detail = held_fact_events.fact_detail(
+        kind, snapshot["id"], evidence_id, publication_id=publication_id)
     with reuse_owned_locks((records_lock,)):
-        row = held_fact_events.emit_snapshot_fact(project, snapshot, kind, detail, evidence_id)
+        row = held_fact_events.emit_snapshot_fact(
+            project, snapshot, kind, detail, evidence_id, publication_id=publication_id)
         if row is not None:
             return row
         # Deduplicated terminal facts return None; only clear the replay marker

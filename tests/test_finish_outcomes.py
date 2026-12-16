@@ -692,18 +692,32 @@ class BareWaitExternalInflightTests(Fixture):
         snapshot = self.project.snapshots.get()
         self.assertEqual(snapshot["parent"], parent["id"])
         evidence_id = "f" * 64
-        detail = held_fact_events.fact_detail("ci_succeeded", snapshot["id"], evidence_id)
+        other_publication = "e" * 64
+        detail = held_fact_events.fact_detail(
+            "ci_succeeded", snapshot["id"], evidence_id, publication_id=other_publication)
         held_fact_events.emit_snapshot_fact(
-            self.project, snapshot, "ci_succeeded", detail, evidence_id)
+            self.project, snapshot, "ci_succeeded", detail, evidence_id,
+            publication_id=other_publication)
+        self.assertFalse(held_fact_events.terminal_ci_for_publication(
+            self.project, "worker", receipt["snapshot_id"], receipt["publication_id"]))
+        with self.assertRaisesRegex(Denied, "published CI without terminal evidence"):
+            self._bare(self.context("worker"))
+
+        detail = held_fact_events.fact_detail(
+            "ci_succeeded", snapshot["id"], evidence_id,
+            publication_id=receipt["publication_id"])
+        held_fact_events.emit_snapshot_fact(
+            self.project, snapshot, "ci_succeeded", detail, evidence_id,
+            publication_id=receipt["publication_id"])
         page = held_fact_events.pending(self.project, "worker")
         delivered = held_fact_events.delivery("worker", page)["events"]
         held_fact_events.record_delivery(self.project, "worker", delivered)
         held_fact_events.acknowledge(self.project, "worker", delivered)
 
-        self.assertTrue(held_fact_events.terminal_ci_for_snapshot(
-            self.project, "worker", receipt["snapshot_id"]))
-        self.assertFalse(held_fact_events.terminal_ci_for_snapshot(
-            self.project, "worker", "b" * 64))
+        self.assertTrue(held_fact_events.terminal_ci_for_publication(
+            self.project, "worker", receipt["snapshot_id"], receipt["publication_id"]))
+        self.assertFalse(held_fact_events.terminal_ci_for_publication(
+            self.project, "worker", "b" * 64, receipt["publication_id"]))
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_published_no_dispatch_and_unknown_state_refuses(self):
