@@ -2735,8 +2735,11 @@ bounded rotating window (or, with `change_stream_enabled`, the change-driven
 selection below) queries each selected pair at most once per tick and
 fans the parsed response out to matching current waiters, keeping separate
 immutable per-item evidence and exact declared-check semantics. Failed reads
-advance the pair cursor too; legacy item-token cursors restart safely. Partial
-or ambiguous evidence never resolves a wait. No unbounded waiter list is
+advance the pair cursor too. The persisted `ci_wait_cursor` is exactly a
+two-string `[branch, SHA]` pair or `null`; invalid values refuse the tick rather
+than being silently reset. Operations must reset older cursor data to `null` before
+upgrade (see [CI wait scheduling](scheduling.md)). Partial or ambiguous evidence
+never resolves a wait. No unbounded waiter list is
 retained; memory follows the target budget, parsed status-row limits and, in
 change mode, one wait's retained candidate history.
 

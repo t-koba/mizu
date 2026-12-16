@@ -917,8 +917,12 @@ On each due VCS polling tick, the host selects at most
 budget; duplicate items or candidate snapshots on one pair consume only one
 slot. There is no newest/nearest-only selection. With `change_stream_enabled`
 disabled (the default), a rotating lexicographic window uses one durable pair
-cursor in `vcs-poll.json`; legacy item-token cursors restart safely. Failed reads
-and pending/unknown responses advance the window too. When enabled, healthy
+cursor in `vcs-poll.json`, exactly a two-string `[branch, SHA]` pair or `null`
+before the first poll. Invalid cursor state refuses the tick without resetting
+the cursor. Operations upgrading a store with an older item-token cursor set
+`ci_wait_cursor` to JSON `null`; the next successful tick starts a fresh window.
+Mizu does not convert old cursor data. Failed reads and pending/unknown responses
+advance the window too. When enabled, healthy
 change pages instead select exact-branch invalidations plus new/unobserved
 wait candidates; empty pages do not cause periodic status reads. Unsupported or
 invalid pages fall back to the bounded rotating window for that tick. Page

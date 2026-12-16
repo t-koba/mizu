@@ -1107,8 +1107,16 @@ class CiWaitTests(CiWaitFixture):
             publication.complete(intent, f"{i:040x}")
             self.block(str(i), wait={"kind": "ci", "publication_id": publication.id,
                                      "checks": [str(i)]})
-        # A legacy item-token cursor must restart, not strand any exact targets.
-        self.state["ci_wait_cursor"] = "wi_" + "f" * 64 + ":00000000000000000002:"
+        # Unrecognized persisted state is not silently accepted or reset.
+        invalid_cursor = {"unrecognized": True}
+        refresh_poll_state(self.state, {"ci_wait_cursor": invalid_cursor})
+        invalid, invalid_reader = self.poll()
+        self.assertEqual(invalid, {"event": "ci_wait_poll", "ok": False,
+                                   "error": "invalid"})
+        invalid_reader.assert_not_called()
+        self.assertEqual(self.state["ci_wait_cursor"], invalid_cursor)
+        self.assertEqual(self.state["last_ci_wait_poll"], self.clock)
+        refresh_poll_state(self.state, {"ci_wait_cursor": None})
         seen = []
         def reader(settings, op, params):
             seen.append((params["branch"], params["sha"]))

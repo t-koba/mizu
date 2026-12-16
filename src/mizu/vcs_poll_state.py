@@ -47,7 +47,9 @@ def refresh_poll_state(state: dict, shared: dict, config=None, *, refresh_ci=Tru
         current = _wall(target.get(key))
         if current is None or seen > current:
             target[key] = seen
-    if isinstance(shared.get("ci_wait_cursor"), (str, list)):
+    # The CI-wait controller owns the cursor schema. Preserve a present value
+    # unchanged so it can refuse invalid state rather than silently resetting it.
+    if "ci_wait_cursor" in shared:
         state["ci_wait_cursor"] = shared["ci_wait_cursor"]
     # Copy even corrupt stream state: the CI-wait controller must recover by
     # full reads, not silently retain an apparently caught-up local cursor.

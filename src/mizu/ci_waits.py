@@ -1421,11 +1421,16 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         return None
     state["last_ci_wait_poll"] = now
     limit = vcs_poll_max_ci_wait_targets(config)
-    cursor = state.get("ci_wait_cursor")
-    # Legacy item/revision/candidate strings have a different ordering. Restart
-    # their window safely; subsequent ticks use only exact target pairs.
-    cursor = (tuple(cursor) if isinstance(cursor, list) and len(cursor) == 2
-              and all(isinstance(part, str) for part in cursor) else ())
+    stored_cursor = state.get("ci_wait_cursor")
+    if stored_cursor is None:
+        cursor = ()
+    elif (isinstance(stored_cursor, list) and len(stored_cursor) == 2
+          and all(isinstance(part, str) for part in stored_cursor)):
+        cursor = tuple(stored_cursor)
+    else:
+        # This traversal hint has no authority. Refuse unrecognized state
+        # without advancing or resetting it; operations must reset old cursors.
+        return {"event": "ci_wait_poll", "ok": False, "error": "invalid"}
     after, before = set(), set()
     errors = []
     store = project.work_items
