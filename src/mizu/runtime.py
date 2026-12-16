@@ -392,7 +392,8 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
         self.sandbox = Sandbox(config, project.root, role.name, run_dir, cancel=self.tools_cancelled)
         self.web = Web(config.web, config.data / "web-cache", run_dir / "sources", role.name,
                        decoder=sandbox_decoder(config.sandbox, project.root, run_dir, role.name,
-                                               cancel=self.tools_cancelled))
+                                               cancel=self.tools_cancelled),
+                       run=run_dir.name)
 
     def _protocol_inputs(self, operation: str, arguments: dict) -> context_protocol.ProtocolInputs:
         """Compose one host call's inputs from live gate and state holders."""

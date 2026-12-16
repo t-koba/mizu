@@ -894,6 +894,7 @@ class Role:
     #: Independent exact retained-evidence read sources; grants remain explicit.
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
+    fetch_receipt_sources: str = "own"
     #: Whether a red operator-selected ``ci_branch`` wakes this role.
     #: Default true for writable roles (the writer keeps its sticky-red wake),
     #: false otherwise, so event-only/read roles never spend runs on CI they
@@ -1991,7 +1992,7 @@ def load(file: Path) -> Config:
         keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
                     "compaction_summary_instructions",
                     "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "command_evidence_sources", "experiment_evidence_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
         profile = string(role.get("profile", ""), f"roles.{name}.profile")
         selector = string(role.get("selector", ""), f"roles.{name}.selector")
         if ("profile" in role) == ("selector" in role):
@@ -2145,7 +2146,8 @@ def load(file: Path) -> Config:
         if role_daemon_spacing is not None:
             number(role_daemon_spacing, f"roles.{name}.daemon_spacing_seconds", 1, 1073741824)
         evidence_sources = {}
-        for field in ("command_evidence_sources", "experiment_evidence_sources"):
+        for field in ("command_evidence_sources", "experiment_evidence_sources",
+                          "fetch_receipt_sources"):
             value = string(role.get(field, "own"), f"roles.{name}.{field}")
             if value not in ("own", "any"):
                 raise ConfigError(f"roles.{name}.{field} must be own or any")

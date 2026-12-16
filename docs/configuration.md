@@ -2100,17 +2100,22 @@ reservation and reduced-grant fences still apply.
 Neither `read`, `exec` nor `experiment` implies either retained-evidence grant.
 The two grants are independent and expose only their own record kind. Their
 scope is confined to the current project (current or prior runs). Independent
-role settings `command_evidence_sources` and `experiment_evidence_sources` each
-accept only `"own"` (default, caller's role only) or `"any"` (any source role
-configured globally and included in this project's roles). Each setting affects
-only the matching read capability; it neither grants that capability nor changes
-SharedRecords, event routing, writes or acknowledgements. For example, a reviewer
-may explicitly hold both read grants with `command_evidence_sources = "any"`
-while leaving `experiment_evidence_sources = "own"`. Run metadata must name the
-same source role as the record on every page. A current grant and source setting
-authorize retained records regardless of the original run's capability set;
-the original command is not reauthorized. See [retained-evidence reads](operations.md#retained-evidence-reads)
-for locators, paging, byte bounds, trust and failure behavior.
+role settings `command_evidence_sources`, `experiment_evidence_sources` and
+`fetch_receipt_sources` each accept only `"own"` (default, caller's role only)
+or `"any"` (any source role configured globally and included in this project's
+roles). Each setting affects only the matching read capability; it neither grants
+that capability nor changes SharedRecords, event routing, writes or
+acknowledgements. For example, a reviewer may explicitly hold both read grants
+with `command_evidence_sources = "any"` while leaving
+`experiment_evidence_sources = "own"`. `fetch_receipt_sources` applies to
+`fetch`/`probe` replay only: the caller's own receipts replay by `receipt_id`
+alone, while another run's exact receipt additionally needs `run` (both full
+digests, no listing) and records its producing role and run. Run metadata must
+name the same source role as the record on every page. A current grant and
+source setting authorize retained records regardless of the original run's
+capability set; the original command is not reauthorized. See
+[retained-evidence reads](operations.md#retained-evidence-reads) for locators,
+paging, byte bounds, trust and failure behavior.
 
 Consultation and delegation require a live caller execution-slot lease from `Engine.run` (unadmitted calls fail with `Busy` before child inference). They use that held slot without acquiring another; consultation fan-out is bounded by `parallel_consults`, and child contexts cannot lend onward.
 

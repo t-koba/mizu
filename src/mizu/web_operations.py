@@ -6,14 +6,42 @@ from .errors import Denied
 from .fs import PREVIEW_BYTES, page, text_preview, DIGEST
 
 
+def _replay(context, kind: str, args: dict) -> dict:
+    """Replay one retained receipt: own run by address, or an exact other run.
+
+    Cross-run replay resolves one exact ``run``/``receipt_id`` address under
+    this project's retained run sources only. It requires the caller's
+    ``fetch_receipt_sources`` policy to be ``any`` and a producer role that
+    is a configured project role; everything else fails as today.
+    """
+    identity = args["receipt_id"]
+    run = args.get("run")
+    if run is None:
+        return context.web.replay(identity, kind)
+    if not isinstance(run, str):
+        raise Denied("Cross-run replay requires an exact run address")
+    if run == context.run_dir.name:
+        return context.web.replay(identity, kind)
+    if getattr(context.role, "fetch_receipt_sources", "own") != "any":
+        raise Denied("Cross-run receipt requires fetch_receipt_sources any")
+    record = context.web.replay_foreign(context.project.root, run, identity, kind)
+    producer = record.get("producer_role")
+    if (not isinstance(producer, str) or producer not in context.config.roles
+            or producer not in context.project.roles):
+        raise Denied("Receipt producer is not a configured project role")
+    return record
+
+
 def fetch(context, args: dict) -> dict:
     if "receipt_id" in args:
         if "url" in args:
             raise Denied("Supply receipt_id or url, not both")
-        record = context.web.replay(args["receipt_id"], "fetch")
+        record = _replay(context, "fetch", args)
     else:
         if "url" not in args:
             raise Denied("Fetch requires url or receipt_id")
+        if "run" in args:
+            raise Denied("Supply receipt_id with run, not a new request")
         record = context._bounded_web_operation(context.config, context.run_dir, "fetch", args["url"],
                                             context.tools_cancelled, context.role.name)
     text = record.get('text','')
@@ -27,10 +55,12 @@ def probe(context, args: dict) -> dict:
     if "receipt_id" in args:
         if any(key in args for key in ("url", "method", "headers", "body")):
             raise Denied("Supply receipt_id or a new probe request, not both")
-        record = context.web.replay(args["receipt_id"], "probe")
+        record = _replay(context, "probe", args)
     else:
         if "url" not in args or "method" not in args:
             raise Denied("Probe requires url and method, or receipt_id")
+        if "run" in args:
+            raise Denied("Supply receipt_id with run, not a new request")
         payload = {"url": args["url"], "method": args["method"],
                    "headers": args.get("headers", []), "body": args.get("body", "")}
         record = context._bounded_web_operation(context.config, context.run_dir, "probe", payload,

@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import time
@@ -53,6 +54,8 @@ DECODED_REPRESENTATION = "decoded-fetch-text"
 #: by ``max_bytes`` raw bytes, so its persisted text needs at most this
 #: multiple of that bound; CRLF folding can only shrink it.
 DECODED_REPLACEMENT_EXPANSION = 3
+#: Exact retained run locators for cross-run fetch/probe replay, never prefixes.
+RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 #: Credential/framing headers never sent from role input (fixed mechanism).
 PROBE_REFUSED_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "cookie2",
@@ -300,25 +303,98 @@ def _feed_root(source: str):
     return ET.fromstring(source)
 
 
+def _scope_for(receipts: Path) -> str:
+    return digest(str(receipts.resolve()).encode())
+
+
+def _producer_of(record: dict) -> dict:
+    producer = record.get("producer")
+    if (isinstance(producer, dict) and isinstance(producer.get("role"), str) and producer["role"]
+            and isinstance(producer.get("run"), str) and producer["run"]):
+        return {"producer_role": producer["role"], "producer_run": producer["run"]}
+    return {}
+
+
+def _with_producer(result: dict, record: dict) -> dict:
+    for key, value in _producer_of(record).items():
+        result.setdefault(key, value)
+    return result
+
+
+def _load_record(receipts: Path, scope: str, settings: dict, identity: str, kind: str) -> dict:
+    if not isinstance(identity, str) or not DIGEST.fullmatch(identity):
+        raise Denied("Invalid continuation ID")
+    name = f"search-{identity}.json" if kind == "search" else f"{identity}/receipt.json"
+    # Match the existing worker body/metadata envelopes, not unbounded JSON.
+    maximum = (2 * 1024 * 1024 + 1024 if kind == "search" else
+               6 * settings["max_bytes"] + 4 * 1024 * 1024)
+    try:
+        record = json.loads(safe_read(receipts, name, maximum))
+        if (not isinstance(record, dict) or digest(canonical(record)) != identity
+                or record.get("kind") != kind or record.get("scope") != scope
+                or not isinstance(record.get("result"), dict)):
+            raise ValueError("identity, scope or kind mismatch")
+    except (OSError, ValueError, TypeError) as exc:
+        raise Denied("Invalid or corrupt continuation record") from exc
+    return record
+
+
+def _read_body_file(receipts: Path, settings: dict, identity: str, record: dict) -> bytes:
+    metadata = record.get("body")
+    if not isinstance(metadata, dict):
+        raise Denied("Fetch receipt has no retained raw body")
+    if (record["result"].get("raw_available") is not True
+            or metadata.get("representation") != "raw-response-body"):
+        raise Denied("Fetch receipt has no retained raw body")
+    raw = safe_read(receipts, f"{identity}/payload/body", settings["max_bytes"])
+    if (type(metadata.get("byte_length")) is not int
+            or len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256")
+            or metadata.get("sha256") != record["result"].get("sha256")):
+        raise Denied("Retained raw body length or SHA-256 mismatch")
+    return raw
+
+
+def _read_decoded_file(receipts: Path, settings: dict, identity: str, record: dict) -> str:
+    metadata = record.get("decoded")
+    if metadata is None:
+        raise Denied("Retained decoded text missing")
+    if (not isinstance(metadata, dict)
+            or metadata.get("representation") != DECODED_REPRESENTATION
+            or type(metadata.get("byte_length")) is not int):
+        raise Denied("Invalid retained decoded text metadata")
+    raw = safe_read(receipts, f"{identity}/decoded",
+                    DECODED_REPLACEMENT_EXPANSION * settings["max_bytes"])
+    if len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256"):
+        raise Denied("Retained decoded text length or SHA-256 mismatch")
+    try:
+        return raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError as exc:
+        raise Denied("Retained decoded text is not UTF-8") from exc
+
+
 class Web:
-    def __init__(self, settings: dict, cache: Path, receipts: Path, role: str = "", *, decoder: Decoder | None = None):
+    def __init__(self, settings: dict, cache: Path, receipts: Path, role: str = "", *, decoder: Decoder | None = None,
+                 run: str = ""):
         self.settings, self.cache, self.receipts, self.role = settings, cache, receipts, role
         self.decoder = decoder
+        self.run = run
 
     def _scope(self) -> str:
         # Bind content-addressed records to this evidence area, not a shared cache.
-        return digest(str(self.receipts.resolve()).encode())
+        return _scope_for(self.receipts)
 
     def retain(self, kind: str, result: dict, raw: bytes | None = None) -> dict:
         """Publish one immutable, run-scoped result; raw records hold no text.
 
         A declared decoder's bounded output is a separate verified artifact.
         """
-        result = {k: v for k, v in result.items() if k not in ("id", "receipt_id", "result_id")}
+        result = {k: v for k, v in result.items()
+                  if k not in ("id", "receipt_id", "result_id", "producer_role", "producer_run")}
         stored = dict(result)
         if kind == "fetch":
             result["raw_available"] = stored["raw_available"] = raw is not None
-        record = {"kind": kind, "scope": self._scope(), "result": stored}
+        record = {"kind": kind, "scope": self._scope(), "result": stored,
+                  "producer": {"role": self.role, "run": self.run}}
         decoded: bytes | None = None
         if raw is not None:
             if kind != "fetch" or len(raw) > self.settings["max_bytes"]:
@@ -355,39 +431,14 @@ class Web:
             (payload_dir / "body").chmod(0o444)
         write_json(target, record, exclusive=True)
         if kind == "search":
-            return {**result, "result_id": identity}
-        return {**result, "id": identity, "receipt_id": identity}
+            return {**_with_producer(result, record), "result_id": identity}
+        return {**_with_producer(result, record), "id": identity, "receipt_id": identity}
 
     def _load(self, identity: str, kind: str) -> dict:
-        if not isinstance(identity, str) or not DIGEST.fullmatch(identity):
-            raise Denied("Invalid continuation ID")
-        name = f"search-{identity}.json" if kind == "search" else f"{identity}/receipt.json"
-        # Match the existing worker body/metadata envelopes, not unbounded JSON.
-        maximum = (2 * 1024 * 1024 + 1024 if kind == "search" else
-                   6 * self.settings["max_bytes"] + 4 * 1024 * 1024)
-        try:
-            record = json.loads(safe_read(self.receipts, name, maximum))
-            if (not isinstance(record, dict) or digest(canonical(record)) != identity
-                    or record.get("kind") != kind or record.get("scope") != self._scope()
-                    or not isinstance(record.get("result"), dict)):
-                raise ValueError("identity, scope or kind mismatch")
-        except (OSError, ValueError, TypeError) as exc:
-            raise Denied("Invalid or corrupt continuation record") from exc
-        return record
+        return _load_record(self.receipts, self._scope(), self.settings, identity, kind)
 
     def _body(self, identity: str, record: dict) -> bytes:
-        metadata = record.get("body")
-        if not isinstance(metadata, dict):
-            raise Denied("Fetch receipt has no retained raw body")
-        if (record["result"].get("raw_available") is not True
-                or metadata.get("representation") != "raw-response-body"):
-            raise Denied("Fetch receipt has no retained raw body")
-        raw = safe_read(self.receipts, f"{identity}/payload/body", self.settings["max_bytes"])
-        if (type(metadata.get("byte_length")) is not int
-                or len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256")
-                or metadata.get("sha256") != record["result"].get("sha256")):
-            raise Denied("Retained raw body length or SHA-256 mismatch")
-        return raw
+        return _read_body_file(self.receipts, self.settings, identity, record)
 
     def raw_source(self, identity: str) -> tuple[Path, dict]:
         """Verify exact bytes immediately before an experiment; never retrieve."""
@@ -397,32 +448,17 @@ class Web:
 
     def _decoded(self, identity: str, record: dict) -> str:
         """Verify the persisted decoder output."""
-        metadata = record.get("decoded")
-        if metadata is None:
-            raise Denied("Retained decoded text missing")
-        if (not isinstance(metadata, dict)
-                or metadata.get("representation") != DECODED_REPRESENTATION
-                or type(metadata.get("byte_length")) is not int):
-            raise Denied("Invalid retained decoded text metadata")
-        raw = safe_read(self.receipts, f"{identity}/decoded",
-                        DECODED_REPLACEMENT_EXPANSION * self.settings["max_bytes"])
-        if len(raw) != metadata["byte_length"] or digest(raw) != metadata.get("sha256"):
-            raise Denied("Retained decoded text length or SHA-256 mismatch")
-        try:
-            return raw.decode("utf-8", "surrogatepass")
-        except UnicodeDecodeError as exc:
-            raise Denied("Retained decoded text is not UTF-8") from exc
+        return _read_decoded_file(self.receipts, self.settings, identity, record)
 
-    def replay(self, identity: str, kind: str) -> dict:
-        record = self._load(identity, kind)
-        result = dict(record["result"])
+    def _finish(self, record: dict, receipts: Path, identity: str, kind: str) -> dict:
+        result = _with_producer(dict(record["result"]), record)
         if "body" in record:
-            raw = self._body(identity, record)
+            raw = _read_body_file(receipts, self.settings, identity, record)
             if result.get("decoder"):
                 # Decoder receipts must carry persisted decoded text (the
                 # current writer always writes it when a decoder is present).
                 # Never re-decode raw bytes with the recorded declaration.
-                result["text"] = self._decoded(identity, record)
+                result["text"] = _read_decoded_file(receipts, self.settings, identity, record)
             else:
                 media = result.get("content_type", "")
                 # Plain/HTML receipts never ran a decoder: replay with no
@@ -433,6 +469,29 @@ class Web:
         if kind == "search":
             return {**result, "result_id": identity}
         return {**result, "id": identity, "receipt_id": identity}
+
+    def replay(self, identity: str, kind: str) -> dict:
+        record = self._load(identity, kind)
+        return self._finish(record, self.receipts, identity, kind)
+
+    def replay_foreign(self, project_root: Path, run: str, identity: str, kind: str) -> dict:
+        """Replay one exact receipt from another run of this project.
+
+        Only an exact ``run``/``identity`` address resolves, rooted at this
+        project's retained run sources; there is no listing, search or
+        traversal. Records without a matching producer stamp stay own-only.
+        """
+        if kind not in ("fetch", "probe"):
+            raise Denied("Only fetch and probe receipts replay across runs")
+        if not isinstance(run, str) or not RUN_ID.fullmatch(run):
+            raise Denied("Invalid cross-run receipt address")
+        receipts = Path(project_root) / "runs" / run / "sources"
+        record = _load_record(receipts, _scope_for(receipts), self.settings, identity, kind)
+        producer = record.get("producer")
+        if (not isinstance(producer, dict) or producer.get("run") != run
+                or not isinstance(producer.get("role"), str) or not producer["role"]):
+            raise Denied("Receipt has no authorized cross-run producer")
+        return self._finish(record, receipts, identity, kind)
 
     def check_url(self, url: str, capability: str, hop: int = 0, method: str = "") -> tuple[str, str]:
         """Gate one destination: static lists or the configured decider.

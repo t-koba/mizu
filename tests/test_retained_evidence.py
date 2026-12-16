@@ -58,7 +58,8 @@ class RetainedEvidenceTests(Fixture):
         self.assertTrue(any(set(OPS) <= set(role.capabilities) for role in configured.roles.values()))
 
     def test_source_configuration_defaults_validation_and_independence(self):
-        fields = ("command_evidence_sources", "experiment_evidence_sources")
+        fields = ("command_evidence_sources", "experiment_evidence_sources",
+                  "fetch_receipt_sources")
         for role in self.config.roles.values():
             for field in fields:
                 self.assertEqual(getattr(role, field), "own")

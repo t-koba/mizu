@@ -51,7 +51,7 @@ def bounded(config, run_dir, operation, value, cancel, role: str = "", *, projec
     root = Path(__file__).resolve().parents[1]
     request = {"settings": config.web, "cache": str(config.data / "web-cache"),
                "receipts": str(run_dir / "sources"), "operation": operation, "value": value,
-               "role": role}
+               "role": role, "run": run_dir.name}
     marker = None
     if operation != "probe" and config.web.get("decoders"):
         marker = run_dir / "commands" / ("mizu-web-" + uuid.uuid4().hex)
@@ -99,7 +99,8 @@ def main():
         if "sandbox" in data:
             decoder = sandbox_decoder(SandboxSettings(**data["sandbox"]), Path(data["project"]),
                                       receipts.parent, role, owner_marker=Path(data["owner_marker"]))
-        web = Web(data["settings"], Path(data["cache"]), receipts, role, decoder=decoder)
+        web = Web(data["settings"], Path(data["cache"]), receipts, role, decoder=decoder,
+                  run=data.get("run", ""))
         if data["operation"] == "fetch":
             result = web.fetch(data["value"])
         elif data["operation"] == "probe":
