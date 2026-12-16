@@ -1188,11 +1188,12 @@ def _ci_timestamp(value, label: str) -> dt.datetime:
 
 
 def parse_status_runs(data: dict) -> list:
-    """Validate independent workflow observations, never derived from checks."""
+    """Normalize bounded workflow observations; only exact success passes."""
     runs = data.get("runs", [])
     if not isinstance(runs, list) or len(runs) > MAX_CHECKS:
         raise Denied("VCS status runs must be an array with at most 1024 entries")
     seen = set()
+    out = []
     for row in runs:
         if not isinstance(row, dict) or set(row) != {"run_id", "sha", "status", "conclusion"}:
             raise Denied("Invalid CI run observation")
@@ -1202,13 +1203,25 @@ def parse_status_runs(data: dict) -> list:
         _reject_terminal_controls(run, "Invalid CI run identity")
         _validate_ci_utf8(run)
         seen.add(run)
-        if not isinstance(row["sha"], str) or not _SHA.fullmatch(row["sha"]):
+        sha = row["sha"]
+        if not isinstance(sha, str) or not _SHA.fullmatch(sha):
             raise Denied("Invalid CI run sha")
         status = row["status"]
-        conclusions = ("success", "failure") if status == "completed" else (None,)
-        if status not in ("queued", "in_progress", "completed") or row["conclusion"] not in conclusions:
-            raise Denied("Invalid CI run status or conclusion")
-    return runs
+        if status not in ("queued", "in_progress", "completed"):
+            raise Denied("Invalid CI run status")
+        conclusion = row["conclusion"]
+        if status == "completed":
+            if not isinstance(conclusion, str) or not 1 <= len(conclusion) <= 64:
+                raise Denied("Invalid CI run conclusion")
+            _reject_terminal_controls(conclusion, "Invalid CI run conclusion")
+            _validate_ci_utf8(conclusion)
+            # A CI gate is green only on explicit success; provider-specific
+            # terminal alternatives (cancelled, skipped, timed out, etc.) fail.
+            conclusion = "success" if conclusion == "success" else "failure"
+        elif conclusion is not None:
+            raise Denied("Nonterminal CI run cannot carry a conclusion")
+        out.append({"run_id": run, "sha": sha, "status": status, "conclusion": conclusion})
+    return out
 
 
 def parse_status_checks(data: dict) -> list:

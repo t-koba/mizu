@@ -961,9 +961,10 @@ covered wait and report each dispatched run ID at that SHA as `completed`
 in `runs`. Check rows need not carry `run`; if supplied it must belong to
 that batch. Checks never prove run completion. The host retains the covered
 checks and `request_runs` summaries `{run_id, status:"completed", conclusion}`.
-A failed run makes the result `failure` even for a green check set; otherwise
-all declared checks must succeed for `success`. Adapter failures or incomplete
-status responses leave the wait unresolved.
+Only an explicit run conclusion `success` is successful; every other completed
+conclusion makes the result `failure`, even for a green check set. All declared
+checks must also succeed for `success`. Adapter failures or incomplete status
+responses leave the wait unresolved.
 
 Before any wake, the host rechecks the current blocked revision and writes a
 create-only record under `evidence/ci-waits/<item>.<rev>.result.json` (128 KiB,

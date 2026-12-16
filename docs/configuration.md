@@ -3389,9 +3389,11 @@ most 1024 independent `{run_id, sha, status, conclusion}` observations. Only
 host polling retains this field, not `vcs_read status`. Each unique `run_id`
 is the exact opaque ID from a request outcome (1–128 characters without terminal
 controls); `sha` is 40 or 64 lowercase hex characters. For `queued` and
-`in_progress`, `conclusion` must be null. For `completed`, the adapter reports
-`success` or maps any other completed outcome to `failure`. Malformed or
-duplicate observations deny the response. Omission is valid for generic waits
+`in_progress`, `conclusion` must be null. For `completed`, it is a nonempty
+safe string of at most 64 characters; only exact `success` is successful, and
+every other provider conclusion (including `cancelled`, `timed_out`, or
+`skipped`) is normalized to failure. Malformed or duplicate observations deny
+the response. Omission is valid for generic waits
 but cannot settle request-bound waits. These external observations share the
 status response byte limit, completeness requirements and polling schedule.
 

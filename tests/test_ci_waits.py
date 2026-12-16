@@ -552,8 +552,12 @@ class CiWaitTests(CiWaitFixture):
                 result, _ = self.poll(rows)
                 self.assertEqual(result["observed"], 0)
                 self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        # An undeclared row is not a requirement and cannot decide the conclusion.
-        result, _ = self.poll(good + [{"check": "other", "state": "pending", "sha": SHA}])
+        # Unrelated run conclusions do not block an exact check wait.
+        unrelated = {"run_id": "other-run", "sha": SHA, "status": "completed",
+                     "conclusion": "cancelled"}
+        extra = {"check": "other", "state": "pending", "sha": SHA}
+        result, _ = self.poll(good + [extra], reader=Mock(return_value={
+            "checks": good + [extra], "runs": [unrelated]}))
         self.assertEqual(result["observed"], 1)
         self.assertEqual(ci_waits.pending(self.store, "worker")[0]["conclusion"], "success")
         self.assertEqual(self.store.get(item["id"])["status"], "blocked")
@@ -627,7 +631,7 @@ class CiWaitTests(CiWaitFixture):
             seed["id"], expected_rev=seed["rev"], status="blocked", actor="worker",
             wait={**self.wait, "checks": ["unit"], "request_id": identity})
         check = {"check": "unit", "sha": SHA, "state": "success"}
-        run = {"run_id": "run-unit", "sha": SHA, "status": "completed", "conclusion": "failure"}
+        run = {"run_id": "run-unit", "sha": SHA, "status": "completed", "conclusion": "cancelled"}
         for extra in ({}, {"runs": [dict(run, sha="d" * 40)]},
                       {"runs": [dict(run, status="in_progress", conclusion=None)]},
                       {"runs": [{k: v for k, v in run.items() if k != "status"}]},
