@@ -784,7 +784,7 @@ class Web:
 
         Schema: ``(results, errors, feeds_total, feeds_consulted, feed_overflow)``.
         Each result carries ``"source"`` naming the feed it came from. Bounds:
-        titles 300, summaries 1500, and at most the configured
+        titles 300, summaries 1500 (each with a ``*_truncated`` flag), and at most the configured
         ``search_feed_item_limit`` items kept per feed. ``feed_overflow`` is True
         when any feed held another eligible ``item``/``entry`` with an
         ``https://`` link beyond that bound
@@ -822,7 +822,9 @@ class Web:
                     # Fixed discovery shaping: keyword overlap only. Operator
                     # ranking lives in `search_command` when configured.
                     score = sum(word.lower() in (title + " " + summary).lower() for word in query.split())
-                    results.append({"title": title[:300], "url": link, "summary": summary[:1500],
+                    results.append({"title": title[:300], "title_truncated": len(title) > 300,
+                                    "url": link, "summary": summary[:1500],
+                                    "summary_truncated": len(summary) > 1500,
                                     "source": feed, "source_receipt": receipt["id"], "score": score})
                     kept += 1
             except (Denied, OSError, ET.ParseError, http.client.HTTPException) as exc:
@@ -835,7 +837,8 @@ class Web:
 
         Schema: ``{"results": [{title,url,source,...}], "errors": [...],
         "scope", "trust", "truncated": bool, "feeds_total": int,
-        "feeds_consulted": int}``. Bounds: titles 300, summaries 1500,
+        "feeds_consulted": int}``. Bounds: titles 300, summaries 1500
+        (each result keeps ``title_truncated``/``summary_truncated``),
         at most ``SEARCH_RESULT_LIMIT`` retained candidates (matches the tool
         page limit, so callers page the full retained set). ``truncated`` is
         True when the adapter overflows, any feed holds an eligible item beyond
@@ -881,7 +884,9 @@ class Web:
                 # never a whole-call failure, so one bad row keeps the rest.
                 if not item["url"].startswith("https://"):
                     continue
+                item["title_truncated"] = len(item["title"]) > 300
                 item["title"] = item["title"][:300]
+                item["summary_truncated"] = len(item["summary"]) > 1500
                 item["summary"] = item["summary"][:1500]
                 item["source"] = "search-adapter"
                 kept.append(item)

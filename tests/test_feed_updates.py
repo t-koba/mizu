@@ -117,7 +117,8 @@ class FeedUpdatesTests(Fixture):
                               '<description>News</description>' + links + '</item>')
                 web.fetch = Mock(return_value={"text": xml, "id": "a" * 64})
                 self.assertEqual(web._search_feeds("article news"), ([{
-                    "title": "Article", "url": article, "summary": "News",
+                    "title": "Article", "title_truncated": False, "url": article,
+                    "summary": "News", "summary_truncated": False,
                     "source": FEED, "source_receipt": "a" * 64, "score": 2,
                 }], [], 1, 1, False))
                 self.assertEqual(web.feed_entries(FEED)["entries"][0]["url"], article)

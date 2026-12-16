@@ -88,7 +88,9 @@ def search(context, args: dict) -> dict:
     for item in record.get('results',[]):
         row={}
         for key,bound in (('title',300),('url',4096),('summary',1500),('source',4096)):
-            row[key],row[key+'_truncated']=text_preview(item.get(key,''),bound)
+            preview,later=text_preview(item.get(key,'') if isinstance(item.get(key,''),str) else '',bound)
+            row[key]=preview
+            row[key+'_truncated']=bool(item.get(key+'_truncated') is True or later)
         receipt=item.get('source_receipt')
         if isinstance(receipt,str) and DIGEST.fullmatch(receipt):row['source_receipt']=receipt
         score=item.get('score')

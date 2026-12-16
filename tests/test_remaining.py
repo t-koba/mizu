@@ -703,6 +703,93 @@ else:
         self.assertEqual(len(out["results"]), item_limit + 1)
         self.assertFalse(out["truncated"])
 
+    def test_search_field_truncation_survives_normalization(self):
+        import tempfile
+        from mizu.web import Web
+        def make_web(xml):
+            tmp = Path(tempfile.mkdtemp())
+            self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+            feed = "https://example.org/feed"
+            web = Web({**self.config.web, "hosts": ["example.org"], "feeds": [feed],
+                       "cache_seconds": 0, "timeout_seconds": 1, "max_bytes": 1048576,
+                       "search_command": [], "intranet": False}, tmp / "c", tmp / "r")
+            web.fetch = lambda url: {"id": "r", "text": xml}
+            return web
+        def item_xml(title, summary):
+            return ("<rss><channel><item><title>%s</title>"
+                    "<link>https://example.org/x</link><description>%s</description>"
+                    "</item></channel></rss>" % (title, summary))
+        def full_response(out):
+            ctx = self.context("searcher")
+            with patch("mizu.context_web_tools.bounded", return_value=out):
+                return ctx._op_search({"query": "hi", "limit": 1000})
+        # Boundary: exactly at the char limit keeps the flag clear.
+        out = make_web(item_xml("t" * 300, "s" * 1500)).search("hi")
+        self.assertFalse(out["results"][0]["title_truncated"])
+        self.assertFalse(out["results"][0]["summary_truncated"])
+        response = full_response(out)
+        self.assertFalse(response["results"][0]["title_truncated"])
+        self.assertFalse(response["results"][0]["summary_truncated"])
+        self.assertFalse(response["source_truncated"])
+        self.assertFalse(response["truncated"])
+        # Limit+1: initial char shaping is flagged and stays visible after the
+        # later byte preview (ASCII needs no later cut), independent of coverage
+        # and continuation signals.
+        out = make_web(item_xml("t" * 301, "s" * 1501)).search("hi")
+        self.assertTrue(out["results"][0]["title_truncated"])
+        self.assertTrue(out["results"][0]["summary_truncated"])
+        response = full_response(out)
+        row = response["results"][0]
+        self.assertEqual(row["title"], "t" * 300)
+        self.assertEqual(row["summary"], "s" * 1500)
+        self.assertTrue(row["title_truncated"])
+        self.assertTrue(row["summary_truncated"])
+        self.assertFalse(response["source_truncated"])
+        self.assertFalse(response["truncated"])
+        self.assertIsNone(response["next_offset"])
+        # Later-only loss: 200 multibyte chars pass the char bound but exceed
+        # the later 300-byte preview; the flag appears there, with no split char.
+        out = make_web(item_xml("é" * 200, "s")).search("hi")
+        self.assertFalse(out["results"][0]["title_truncated"])
+        response = full_response(out)
+        row = response["results"][0]
+        self.assertTrue(row["title_truncated"])
+        self.assertEqual(row["title"], "é" * 150)
+        self.assertLessEqual(len(row["title"].encode("utf-8")), 300)
+        self.assertFalse(response["source_truncated"])
+        # Initial multibyte loss stays flagged after the later byte preview.
+        out = make_web(item_xml("é" * 301, "s")).search("hi")
+        self.assertTrue(out["results"][0]["title_truncated"])
+        response = full_response(out)
+        row = response["results"][0]
+        self.assertTrue(row["title_truncated"])
+        self.assertEqual(row["title"], "é" * 150)
+        # Adapter shaping carries the same flags through the same path.
+        import json
+        import mizu.web as webmod
+        from mizu.process import Result
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        web = Web({**self.config.web, "hosts": [], "feeds": [],
+                   "cache_seconds": 0, "timeout_seconds": 5, "max_bytes": 1048576,
+                   "search_command": ["python3", "adapter"], "intranet": False},
+                  tmp / "c", tmp / "r")
+        payload = json.dumps({"results": [{"title": "t" * 301, "url": "https://x/",
+                                            "summary": "s" * 1501}]})
+        with patch.object(webmod, "run", return_value=Result(0, payload, "", "exited", 0.1)):
+            out = web.search("q")
+        self.assertTrue(out["results"][0]["title_truncated"])
+        self.assertTrue(out["results"][0]["summary_truncated"])
+        response = full_response(out)
+        self.assertTrue(response["results"][0]["title_truncated"])
+        self.assertTrue(response["results"][0]["summary_truncated"])
+        # Replay keeps the flags without rerunning the source.
+        ctx = self.context("searcher")
+        with patch("mizu.context_web_tools.bounded", return_value=out):
+            response = ctx._op_search({"query": "q", "limit": 1000})
+        replayed = ctx._op_search({"result_id": response["result_id"], "limit": 1000})
+        self.assertTrue(replayed["results"][0]["title_truncated"])
+
     def test_feed_overflow_forces_truncated_with_room_remaining(self):
         import json
         import tempfile
