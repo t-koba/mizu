@@ -502,7 +502,7 @@ class BareWaitHeldItemsTests(Fixture):
 
 
 class BareWaitExternalInflightTests(Fixture):
-    """Bare waits cannot park on harvest without a wake or dispatched CI without a wait."""
+    """Bare waits need a wake route or retained terminal evidence for published CI."""
 
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
@@ -536,6 +536,9 @@ class BareWaitExternalInflightTests(Fixture):
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
+        if code_digest in (None, snap["code_digest"]):
+            return publication.complete(
+                intent, sha, snapshot_id=snap["id"], snapshots=self.project.snapshots)
         return publication.complete(intent, sha)
 
     def _dispatch_unresolved(self, publication_id, sha):
@@ -667,6 +670,41 @@ class BareWaitExternalInflightTests(Fixture):
                         self._bare(ctx)
                 else:
                     self.assertEqual(self._bare(ctx), {"sealed": True})
+
+    def test_published_ci_terminal_fact_allows_bare_wait_after_waiter_is_dropped(self):
+        from mizu import held_fact_events
+
+        self._configure("refuse", True)
+        self._select_branch()
+        parent = self.project.snapshots.get()
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        snapshot = self.project.snapshots.create(
+            captured, goal=self.goal.read_text(), state="Authored test snapshot", run=None,
+            outcome="continue", summary="Authored test snapshot", author="worker")
+        self.project.snapshots.publish(snapshot)
+        receipt = self._publish()
+        self._dispatch_with_run_binding(receipt["publication_id"], receipt["published_sha"])
+        waiter = self._hold_ci(receipt["publication_id"])
+        self.project.work_items.transition(
+            waiter["id"], expected_rev=waiter["rev"], status="dropped", actor="worker",
+            reason="The terminal CI result was already handled")
+
+        snapshot = self.project.snapshots.get()
+        self.assertEqual(snapshot["parent"], parent["id"])
+        evidence_id = "f" * 64
+        detail = held_fact_events.fact_detail("ci_succeeded", snapshot["id"], evidence_id)
+        held_fact_events.emit_snapshot_fact(
+            self.project, snapshot, "ci_succeeded", detail, evidence_id)
+        page = held_fact_events.pending(self.project, "worker")
+        delivered = held_fact_events.delivery("worker", page)["events"]
+        held_fact_events.record_delivery(self.project, "worker", delivered)
+        held_fact_events.acknowledge(self.project, "worker", delivered)
+
+        self.assertTrue(held_fact_events.terminal_ci_for_snapshot(
+            self.project, "worker", receipt["snapshot_id"]))
+        self.assertFalse(held_fact_events.terminal_ci_for_snapshot(
+            self.project, "worker", "b" * 64))
+        self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_published_no_dispatch_and_unknown_state_refuses(self):
         from unittest.mock import patch

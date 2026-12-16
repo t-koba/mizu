@@ -203,10 +203,11 @@ def _bare_wait_external_denial(context, items):
     cannot establish a wake route. ``approved_queued`` always refuses: a
     ``publication_ci`` notice is non-terminal and cannot wake the
     holder at receipt time. After publication, only a proven no-request or
-    no-dispatch CI state is inactive. A validated run binding is not terminal
-    CI evidence; unresolved, resolved, or unknown state therefore requires a
-    matching held ``ci`` wait. ``items`` is the same current-state read used
-    for ready work, so the check adds no scan.
+    no-dispatch CI state is inactive. A run binding is not terminal evidence;
+    unresolved or unknown state requires a matching held ``ci`` wait. A
+    resolved request may also park when its snapshot author has a retained
+    terminal CI fact for the exact published snapshot. ``items`` is the same
+    current-state read used for ready work, so the check adds no scan.
     """
     try:
         if "work_items_transition" not in context.role.capabilities:
@@ -244,6 +245,12 @@ def _bare_wait_external_denial(context, items):
         except Exception:
             state = None
         if state in ("not_requested", "not_dispatched"):
+            return None
+        snapshot_id = (context.snapshot or {}).get("id")
+        if (state == "resolved" and isinstance(snapshot_id, str)
+                and receipt.get("snapshot_id") == snapshot_id
+                and held_fact_events.terminal_ci_for_snapshot(
+                    context.project, role_name, snapshot_id)):
             return None
         if isinstance(items, (list, tuple)):
             for item in items:
