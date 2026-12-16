@@ -37,6 +37,7 @@ historical data, not runtime formats. The focused contract suites are:
 | Current seed/transition/completion identities, delivery binding, proofs and replay | `tests/test_work_view.py`, `tests/test_work_writer.py`, `examples/development/tests/test_work_delivery_binding.py` |
 | Scope revisions, operator-open transitions and bounded changed-thread views | `tests/test_work_revisions.py`, `tests/test_work_open_requests.py`, `examples/development/tests/test_work_view_changes.py` |
 | Declared queue grants, work policy, action outcomes and holder completion | `tests/test_shipped_queue_declarations.py`, `tests/test_config_limits.py`, `examples/development/tests/test_work_action.py` |
+| Role-visible ready-work projection, due-wait visibility, coverage and capacity | `tests/test_work_ready.py`, `tests/test_work_ready_ci.py`, `tests/test_work_ready_object.py`, `tests/test_work_ready_code_change.py`, `tests/test_work_ready_outside_fact.py` |
 | Wait registration, object/code/outside-fact resolution and result/ack replay | `examples/development/tests/test_work_object_waits.py`, `examples/development/tests/test_work_code_change_resolutions.py`, `examples/development/tests/test_work_outside_fact_liveness.py`, `examples/development/tests/test_work_outside_fact_resolutions.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
 | Retained catalog coverage, retirement and no-consumption guarantees | `tests/test_work_catalog.py`, `tests/test_work_retained.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
 
@@ -447,9 +448,10 @@ late receipt projection and exact-ID replay, corruption/digest/scope refusals,
 forward dropped correction, schema downgrade refusal, publication-lock ordering
 and storage protection of historical delivery manifests. The publication race
 uses bounded event synchronization and a 60-second host-cost backstop, not CPU
-saturation. Existing completion fixtures explicitly record doing and delivery
-revisions; legacy unmarked history remains tested separately. No real external
-CI or deployment is asserted by these offline tests.
+saturation. Completion fixtures explicitly record doing and delivery revisions.
+Retained-manifest tests cover exact bindings, replay, corruption refusal, and
+eviction/reclaim; they do not preserve prior schemas. No real external CI or
+deployment is asserted by these offline tests.
 
 ### Shared smoke retention (synthetic only)
 
