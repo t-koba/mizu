@@ -243,7 +243,8 @@ class ReviewVerdictTests(PublishFixture):
         # its recorded holder identity despite the lost trust.
         self.assertEqual(reviews.cursor_review(
             self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
-        self.assertEqual(self.publication_state()["cause"], "approved_queued")
+        # Readiness is current trust, not history: no authorized approval.
+        self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         self.assertEqual(self.context("reviewer").handle("diff", {})["base_snapshot"], source["id"])
         # New decision: the same receipt no longer counts; publish stays denied.
         with self.assertRaisesRegex(Denied, "typed approval"):
@@ -263,7 +264,8 @@ class ReviewVerdictTests(PublishFixture):
         # name even though that holder no longer exists ...
         self.assertEqual(reviews.cursor_review(
             self.project, self.config, "reviewer", cursor, source)[1], cursor["review"])
-        self.assertEqual(self.publication_state()["cause"], "approved_queued")
+        # Readiness counts currently authorized holders only.
+        self.assertEqual(self.publication_state()["cause"], "awaiting_review")
         # ... but never under the new name, and never toward a new publish.
         with self.assertRaises(Denied):
             reviews.cursor_review(self.project, self.config, "successor", cursor, source)

@@ -163,7 +163,12 @@ def _current_reviews(context, holders, *, trusted_only=False):
 
 
 def publication_state(context) -> dict:
-    """Describe recorded publication and review evidence without granting publication."""
+    """Describe recorded publication and current review readiness.
+
+    Readiness counts only currently authorized holders: a structurally valid
+    receipt from a since-deauthorized holder stays readable as history via
+    cursor_review, but never signals approval readiness here.
+    """
     state = {"cause": "awaiting_review", "verdict": None, "reviewer": None}
     code_digest = context.snapshot["code_digest"]
     if code_digest is not None:  # None would list receipts without a digest filter.
@@ -184,7 +189,7 @@ def publication_state(context) -> dict:
 
     approvals = set()
     rejecting_holder = None
-    for _, review, _ in _current_reviews(context, holders):
+    for _, review, _ in _current_reviews(context, holders, trusted_only=True):
         if review["verdict"] == "approve":
             approvals.add(review["role"])
             if len(approvals) >= required:
