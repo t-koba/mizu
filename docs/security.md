@@ -24,22 +24,14 @@ hard-link fallback that could expose a multiply-linked file to strict readers
 or leave one behind after a crash. Existing identical content remains an
 idempotent retry; conflicting content is never overwritten.
 
-Legacy upstream-ref cleanup is destructive but best-effort: fetch still updates
-its host-side `upstream-refs` store if obsolete workspace paths are unsafe or
-unavailable. Cleanup pins `workspace`, `refs`, `remotes`, `upstream` and nested
-directories from the trusted project root; static symlinks, Windows reparse
-points (including junctions), hardlinked files and special files are left alone.
-POSIX uses no-follow directory descriptors and relative unlink/rmdir, never
-chmod; a directory renamed after opening remains the cleanup authority, not a
-replacement symlink. A leaf substituted immediately before unlink can itself be
-unlinked, but is never followed and its target's data/permissions are not edited.
-Windows opens no-follow handles without write/delete sharing to pin ancestors,
-and deletes the opened object with `FileDispositionInfoEx` (including read-only
-refs, without path-based chmod). This requires Windows 10 1809+ and filesystem
-support; unsupported operations, sharing/I/O failures or Python recursion limits
-leave leftovers for a later refresh, with no weaker path-based deletion fallback. Cleanup prunes only
-empty ref-prefix parents, never the workspace or unrelated siblings. The project
-root and its ancestors remain trusted operator-owned state.
+The virtual upstream refs live in the operator-owned `upstream-refs/` store
+outside the workspace. The matching `refs/remotes/upstream/` workspace prefix
+is reserved: capture omits and reports entries there, and reads refuse
+collisions. Mizu does not import or delete workspace content under this path.
+Before using the virtual refs, operators must remove obsolete in-workspace
+cache data offline and move genuine project files elsewhere. Refresh prunes
+stale entries only inside the host-side store; the project root and its
+ancestors remain trusted operator-owned state.
 
 The state root is never mounted into a sandbox; agents change it only through
 host operations that validate each write. Only the operator account and its

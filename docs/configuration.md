@@ -2696,18 +2696,13 @@ escapes refused), so harness state never appears in the product working
 tree and product tooling (e.g. Git) never sees it. The `files`/`read`
 tools serve the store read-only under the virtual prefix
 `refs/remotes/upstream/*` (read roles included; `none` sees none);
-snapshots capture the workspace only, so refs never affect `code_digest`
-by construction. `Snapshots.excluded` still excludes the legacy workspace
-subtree of the same virtual path, so not-yet-refreshed workspaces keep
-their digest across the migration. The reservation is reported, never
-silent: captures record reserved paths in the snapshot record (`reserved`;
-`code_digest` still covers files only, so existing digests do not move),
-plain-directory import refuses when reserved paths are present, and `read`
-of a virtual-ref path that also exists as a workspace file is refused as
-a collision. Each refresh also removes the legacy
-`workspace/refs/remotes/upstream` subtree when present. Do not keep
-project source under that prefix; relocate genuine files out of it.
-Content stays `external-untrusted` until merged and verified.
+snapshots capture the workspace only, so host refs never affect `code_digest`.
+The same workspace path is a reserved virtual namespace: captures report and
+omit entries there (`reserved`), plain-directory import refuses them, and
+`read` refuses collisions. Mizu does not import or delete workspace copies.
+Before using the virtual refs, operators must remove obsolete in-workspace
+cache files offline and relocate genuine project files out of the reserved
+prefix. Content stays `external-untrusted` until merged and verified.
 
 The `sync` tool refreshes that view on demand: it calls `fetch` on the
 adapter, then `inject_refs` into the project harness store, and returns the

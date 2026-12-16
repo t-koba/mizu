@@ -19,10 +19,10 @@ read-only files under the project-local harness store
 ``upstream-refs/*`` (a sibling of ``workspace/``, never inside the product
 working tree, so product tooling never sees harness state). The
 ``files``/``read`` tools serve them read-only under the virtual prefix
-``refs/remotes/upstream/*``. ``Snapshots.excluded`` still excludes the
-legacy workspace subtree of the same virtual path, so workspaces that
-have not yet refreshed never affect ``code_digest``; only a host-side
-fetch refreshes the store.
+``refs/remotes/upstream/*``. The workspace uses the same path as a reserved
+namespace: captures omit entries there and reads refuse collisions. Sync
+refreshes only the host-side store; it does not import or delete a workspace
+copy.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from .process import (
 #: paths use this prefix; on disk the store lives outside the product
 #: working tree (see ``REF_STORE_NAME``) so harness state never appears
 #: in the product tree. ``REF_PREFIX`` is kept for the virtual path and
-#: the legacy workspace guard in ``Snapshots.excluded``.
+#: the reserved-prefix rule used by snapshot capture and workspace reads.
 REF_PREFIX = ("refs", "remotes", "upstream")
 REF_PREFIX_PATH = "/".join(REF_PREFIX)
 #: On-disk harness store for injected refs: ``<project-root>/upstream-refs``,

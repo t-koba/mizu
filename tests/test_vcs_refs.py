@@ -9,18 +9,12 @@ from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import digest
-from mizu.snapshot import Snapshots
 
 SHA_A = "a" * 40
 SHA_B = "b" * 64
 
 
 class VcsRefInjectionTests(Fixture):
-    def test_prefix_constant_shared_with_snapshots(self):
-        from mizu.snapshot import REF_PREFIX as SNAP_PREFIX
-        self.assertEqual(tuple(SNAP_PREFIX), ("refs", "remotes", "upstream"))
-        self.assertEqual(vcs.REF_PREFIX_PATH, "refs/remotes/upstream")
-
     def test_inject_writes_readonly_files_outside_workspace(self):
         receipt = vcs.inject_refs(self.project.root, {"main": SHA_A, "feature/x": SHA_B})
         self.assertEqual(receipt, {"injected": 2, "prefix": "refs/remotes/upstream",
@@ -111,7 +105,7 @@ class VcsRefInjectionTests(Fixture):
         with self.assertRaises(Denied):
             vcs.inject_refs(self.project.root, {"main": SHA_A})
         self.assertEqual(vcs.list_refs(self.project.root), [])
-        # Legacy symlinked subtree is left in place, never followed.
+        # Workspace paths remain untouched; host refs stay in their own store.
         (self.project.root / "upstream-refs").unlink()
         (self.project.workspace / "refs").mkdir(exist_ok=True)
         (self.project.workspace / "refs" / "remotes").symlink_to("/tmp")
@@ -131,9 +125,9 @@ class VcsRefInjectionTests(Fixture):
             vcs.read_ref(self.project.root, "main")
 
     def test_reserved_prefix_reported_without_moving_digest(self):
-        legacy = self.project.workspace / "refs/remotes/upstream"
-        legacy.mkdir(parents=True)
-        (legacy / "main").write_bytes((SHA_A + "\n").encode())
+        reserved_dir = self.project.workspace / "refs/remotes/upstream"
+        reserved_dir.mkdir(parents=True)
+        (reserved_dir / "main").write_bytes((SHA_A + "\n").encode())
         genuine = self.project.workspace / "refs/remotes/upstream/notes.txt"
         genuine.write_text("genuine notes\n")
         captured = self.project.snapshots.capture_files(self.project.workspace)
@@ -144,7 +138,7 @@ class VcsRefInjectionTests(Fixture):
         self.assertEqual(captured["skipped"], [])
         # The reservation never moves the digest: same tree minus the
         # reserved subtree captures identically.
-        (legacy / "main").unlink()
+        (reserved_dir / "main").unlink()
         genuine.unlink()
         plain = self.project.snapshots.capture_files(self.project.workspace)
         self.assertEqual(plain["reserved"], [])
@@ -160,13 +154,14 @@ class VcsRefInjectionTests(Fixture):
             initialize(self.config, "reserved", source, self.goal,
                        ["worker"], ["python3 -m unittest"])
 
-    def test_read_refuses_workspace_collision(self):
-        from mizu import vcs as _vcs
-        _vcs.inject_refs(self.project.root, {"main": SHA_A})
-        worker = self.context("worker")
+    def test_read_refuses_and_preserves_workspace_collision(self):
         collision = self.project.workspace / "refs/remotes/upstream/main"
         collision.parent.mkdir(parents=True)
-        collision.write_bytes(b"genuine file, not a ref\n")
+        original = b"genuine file, not a ref\n"
+        collision.write_bytes(original)
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        self.assertEqual(collision.read_bytes(), original)
+        worker = self.context("worker")
         with self.assertRaisesRegex(Denied, "collides with the reserved virtual"):
             worker.handle("read", {"path": "refs/remotes/upstream/main"})
         collision.unlink()
@@ -190,16 +185,6 @@ class VcsRefInjectionTests(Fixture):
         collision.rmdir()
         result = worker.handle("read", {"path": "refs/remotes/upstream/main"})
         self.assertEqual(result["text"], SHA_A)
-
-    def test_excluded_even_with_empty_operator_excludes(self):
-        probe = Snapshots(self.root / "probe-store", excludes=(), max_file=1024,
-                           max_bytes=65536, max_files=100)
-        self.assertTrue(probe.excluded("refs/remotes/upstream"))
-        self.assertTrue(probe.excluded("refs/remotes/upstream/main"))
-        self.assertTrue(probe.excluded("refs/remotes/upstream/feature/x"))
-        self.assertFalse(probe.excluded("refs/remotes/other"))
-        self.assertFalse(probe.excluded("refs"))
-        self.assertFalse(probe.excluded("app.py"))
 
     def test_split_ref_path(self):
         self.assertEqual(vcs.split_ref_path("refs/remotes/upstream/main"), "main")

@@ -120,12 +120,11 @@ class Snapshots:
     def _reserved_prefix(name: str) -> bool:
         """Whether a workspace path falls under the reserved virtual-ref prefix.
 
-        The ``refs/remotes/upstream/**`` subtree is reserved for virtual
-        upstream refs served from the harness store, plus the legacy
-        in-workspace subtree that the migration still excludes. Unlike
-        operator excludes (chosen policy, silent by design), a reservation
-        hit is reported in the capture record, refused at plain-directory
-        import, and refused on colliding reads.
+        The ``refs/remotes/upstream/**`` path is the current virtual VCS
+        namespace, backed by refs stored outside the workspace. Workspace
+        entries there are reported as reserved and omitted from captures;
+        plain-directory import and colliding reads refuse them. This
+        reservation is distinct from operator-selected excludes.
         """
         parts = name.split("/")
         return len(parts) >= len(REF_PREFIX) and tuple(parts[:len(REF_PREFIX)]) == REF_PREFIX
@@ -167,16 +166,10 @@ class Snapshots:
         return is_private_name(name.rsplit("/", 1)[-1])
 
     def excluded(self, name: str) -> bool:
-        # Legacy in-workspace upstream-ref subtree (pre-move): the store now
-        # lives outside the working tree, so this only guards workspaces
-        # that have not yet refreshed. It stays excluded so the migration
-        # never moves code_digest. Operators must not keep project source
-        # here.
-        parts = name.split("/")
-        if len(parts) >= len(REF_PREFIX) and tuple(parts[:len(REF_PREFIX)]) == REF_PREFIX:
+        if self._reserved_prefix(name):
             return True
         match = _exclude_matcher(tuple(self.excludes))
-        return any(match(part) for part in parts)
+        return any(match(part) for part in name.split("/"))
 
     def check_bounds(self, workspace: Path) -> None:
         """Fail with the offending paths when the workspace cannot be captured.
