@@ -209,22 +209,16 @@ def _dispatch_reservation(directory, generation, *, reserve=True):
                 raise ValueError("Missing dispatch lock witness")
             previous = loads_finite(raw)
             if (not isinstance(previous, dict)
-                    or set(previous) not in ({"generation", "ordinal"},
-                                            {"generation", "ordinal", "sequence_id"})
+                    or set(previous) != {"generation", "ordinal", "sequence_id"}
                     or type(previous["generation"]) is not int
                     or not 0 <= previous["generation"] <= generation
                     or type(previous["ordinal"]) is not int
                     or not 1 <= previous["ordinal"] <= MAX_ORDINAL
                     or canonical(previous) != raw):
                 raise ValueError("Invalid dispatch counter")
-            if "sequence_id" in previous:
-                sequence_id = previous["sequence_id"]
-                if not _sequence_id(sequence_id):
-                    raise ValueError("Invalid dispatch sequence identity")
-            else:
-                # Upgrade the old bounded counter in place. Historical attempts
-                # lack this identity and therefore remain unsequenced.
-                sequence_id = secrets.token_hex(SEQUENCE_ID_HEX // 2)
+            sequence_id = previous["sequence_id"]
+            if not _sequence_id(sequence_id):
+                raise ValueError("Invalid dispatch sequence identity")
         ordinal = previous["ordinal"] + 1 if previous["generation"] == generation else 1
         if ordinal > MAX_ORDINAL:
             raise ValueError("Exhausted dispatch counter")

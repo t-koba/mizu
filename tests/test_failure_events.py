@@ -250,25 +250,22 @@ class FailureEventRoutingTests(Fixture):
         lock.assert_not_called()
         self.assertFalse(self.ack_path("reviewer").exists())
 
-    def test_legacy_ack_state_upgrades_on_delivery(self):
+    def test_obsolete_schema1_ack_state_is_denied(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
         path = self.ack_path("reviewer")
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, {"schema": 1, "role": "reviewer", "acked": {}})
-        row = self.page("reviewer")["events"][0]
-        routing.record_delivery(self.project, "reviewer", [row])
-        state = read_json(path)
-        self.assertEqual(state, {"schema": 3, "role": "reviewer",
-                                 "acked": {}, "seen": {"worker": 0}, "attempted": {}})
-        self.assertEqual(self.page("reviewer")["events"], [])
+        with self.assertRaises(Denied):
+            self.page("reviewer")
 
     def test_malformed_ack_state_fails_closed(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
         path = self.ack_path("reviewer")
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, {"schema": 1, "role": "reviewer", "acked": {"worker": "0"}})
+        write_json(path, {"schema": 3, "role": "reviewer", "acked": {"worker": "0"},
+                          "seen": {}, "attempted": {}})
         with self.assertRaises(Denied):
             self.page("reviewer")
         path.write_bytes(b"x" * (routing.MAX_ACK_BYTES + 1))
@@ -459,22 +456,15 @@ class FailureEventRoutingTests(Fixture):
         self.assertEqual(state["seen"], {"worker": 0})
         self.assertEqual(state["attempted"]["worker"]["generation"], 0)
 
-    def test_legacy_schema2_state_reads_and_upgrades_on_attempt(self):
+    def test_obsolete_schema2_ack_state_is_denied(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))
         self.subscribe("reviewer", ("unit_failure",))
-        row = self.page("reviewer")["events"][0]
         path = self.ack_path("reviewer")
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, {"schema": 2, "role": "reviewer",
                           "acked": {"worker": 0}, "seen": {}})
-        self.assertEqual(self.page("reviewer")["events"], [])
-        routing.record_attempt(self.project, "reviewer", [row],
-                               at="2026-01-01T00:00:00Z")
-        state = read_json(path)
-        self.assertEqual(state, {"schema": 3, "role": "reviewer",
-                                 "acked": {"worker": 0}, "seen": {},
-                                 "attempted": {"worker": {
-                                     "generation": 0, "at": "2026-01-01T00:00:00Z"}}})
+        with self.assertRaises(Denied):
+            self.page("reviewer")
 
     def test_malformed_attempt_state_paces_without_raising(self):
         emit_failure_event(self.project, "worker", "r1", ProtocolError("boom"))

@@ -199,20 +199,18 @@ class DispatchEvidenceTests(Fixture):
         reset_state = read_json(path.parent / "dispatch-order.json")
         self.assertNotEqual(reset_state["sequence_id"], sequence_id)
 
-    def test_legacy_counter_migrates_with_a_new_sequence_identity(self):
-        directory = self.context().run_dir / "legacy-counter"
+    def test_counter_without_sequence_identity_stays_unsequenced(self):
+        directory = self.context().run_dir / "unsequenced-counter"
         directory.mkdir()
         self.assertEqual(evidence._dispatch_ordinal(directory, 0), 1)
         target = directory / "dispatch-order.json"
         state = read_json(target)
-        sequence_id = state.pop("sequence_id")
+        del state["sequence_id"]
         write_json(target, state)
-        ordinal, migrated_id = evidence._dispatch_reservation(directory, 0)
-        self.assertEqual(ordinal, 2)
-        self.assertNotEqual(migrated_id, sequence_id)
-        self.assertTrue(evidence._sequence_id(migrated_id))
-        self.assertEqual(read_json(target), {"generation": 0, "ordinal": 2,
-                                             "sequence_id": migrated_id})
+        # An obsolete counter is never upgraded or bridged: the call stays
+        # unsequenced and the stored counter is left untouched.
+        self.assertIsNone(evidence._dispatch_reservation(directory, 0))
+        self.assertEqual(read_json(target), state)
 
     def test_counter_contention_is_nonblocking_and_cannot_bridge_lost_evidence(self):
         ctx = self.context()

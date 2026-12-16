@@ -72,23 +72,21 @@ def _row(fact):
             "at": fact["at"], "generation": generation, "evidence": _evidence(source)}
 
 
-_ACK_KEYS = {1: {"schema", "role", "acked"},
-             2: {"schema", "role", "acked", "seen"},
-             SCHEMA: {"schema", "role", "acked", "seen", "attempted"}}
+_ACK_KEYS = {"schema", "role", "acked", "seen", "attempted"}
 
 
 def _validate_acks(value, observer, *, check_attempted=True):
-    # Earlier schemas held only `acked`, then `acked` and `seen`; both are read
-    # as empty new maps for the missing generations and upgraded on the next
-    # write. Writers validate every map; readers may leave pacing state to the
-    # caller so malformed attempts fail closed instead of admitting a fact.
+    # Ack state exists only in the current schema; obsolete shapes are
+    # malformed, never upgraded. Writers validate every map; readers may
+    # leave pacing state to the caller so malformed attempts fail closed
+    # instead of admitting a fact.
     if (not isinstance(value, dict) or value.get("role") != observer
-            or type(value.get("schema")) is not int or value["schema"] not in _ACK_KEYS
+            or type(value.get("schema")) is not int or value["schema"] != SCHEMA
             or not isinstance(value.get("acked"), dict)):
         raise Denied("Malformed unit-failure acknowledgement state")
-    if set(value) != _ACK_KEYS[value["schema"]]:
+    if set(value) != _ACK_KEYS:
         raise Denied("Malformed unit-failure acknowledgement state")
-    seen = value.get("seen", {})
+    seen = value["seen"]
     if (not isinstance(seen, dict)
             or len(canonical({"acked": value["acked"], "seen": seen})) > MAX_ACK_BYTES):
         raise Denied("Malformed unit-failure acknowledgement state")
@@ -98,7 +96,7 @@ def _validate_acks(value, observer, *, check_attempted=True):
             if (type(generation) is not int
                     or not 0 <= generation <= MAX_FAILURE_GENERATION):
                 raise Denied("Malformed unit-failure acknowledgement generation")
-    attempted = value.get("attempted", {})
+    attempted = value["attempted"]
     if not check_attempted:
         return
     if not isinstance(attempted, dict):
@@ -125,9 +123,9 @@ def _read_acks(project, observer, roles=None, *, check_attempted=True):
     if value is None:
         return {"schema": SCHEMA, "role": observer, "acked": {}, "seen": {}, "attempted": {}}
     _validate_acks(value, observer, check_attempted=check_attempted)
-    attempted = value.get("attempted", {})
+    attempted = value["attempted"]
     state = {"schema": SCHEMA, "role": observer, "acked": value["acked"],
-             "seen": value.get("seen", {}),
+             "seen": value["seen"],
              "attempted": attempted if isinstance(attempted, dict) else None}
     if roles is None:
         return state
