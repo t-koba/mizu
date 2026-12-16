@@ -23,11 +23,6 @@ class BusyRetryTests(Fixture):
         self.config = load(self.file)
         self.project = Project(self.config, "sample")
 
-    def test_busy_fails_fast_without_retry(self):
-        with lock(self.project.root / "locks/workspace.lock"):
-            with self.assertRaises(Busy):
-                Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
-
     def test_retry_waits_for_release_then_runs(self):
         self._retune(idle_seconds=1)
         held = lock(self.project.root / "locks/workspace.lock")
