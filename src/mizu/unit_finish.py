@@ -197,66 +197,58 @@ def _held_bare_wait_items(project, role):
 
 
 def _bare_wait_external_denial(context, items):
-    """Refuse a bare wait stalled on harvest publication or dispatched CI.
+    """Refuse bare waits with pending harvest or dispatched CI.
 
-    Runs only after the ready-work check passes. ``approved_queued`` refuses
-    without a matching held ``publication_ci`` wait; ``published`` with an
-    unresolved exact CI request refuses without a matching held ``ci`` wait.
-    Unknown or non-actionable states fail open and park. ``items`` is the
-    same current-state read used for ready work, so the check adds no scan.
+    Runs only after the ready-work check passes. ``approved_queued`` always
+    refuses: a ``publication_ci`` notice is non-terminal and cannot wake the
+    holder at receipt time. ``published`` with an unresolved exact CI request
+    refuses without a matching held ``ci`` wait. Unknown or non-actionable
+    states fail open and park. ``items`` is the same current-state read used
+    for ready work, so the check adds no scan.
     """
     try:
         if "work_items_transition" not in context.role.capabilities:
             return None
         role_name = context.role.name
         cause = reviews.publication_state(context).get("cause")
-        target_field = None
-        target = None
-        kind = None
         if cause == "approved_queued":
-            kind = "publication_ci"
-            target_field = "snapshot_id"
-            target = (context.snapshot or {}).get("id")
-        elif cause == "published":
-            code_digest = (context.snapshot or {}).get("code_digest")
-            if not isinstance(code_digest, str) or not code_digest:
-                return None
-            from .publication import Publication
-            page = Publication.list_receipts(
-                context.project.root, code_digest=code_digest, limit=1,
-                policy=getattr(context.config, "publication_evidence", None))
-            pubs = (page or {}).get("publications") or []
-            if not pubs:
-                return None
-            receipt = pubs[0]
-            publication_id = receipt.get("publication_id")
-            published_sha = receipt.get("published_sha")
-            if not isinstance(publication_id, str) or not isinstance(published_sha, str):
-                return None
-            from .ci_requests import CiRequests
-            store = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
-            state = (store.exact_request_state(publication_id, published_sha) or {}).get("state")
-            if state != "unresolved":
-                return None
-            kind = "ci"
-            target_field = "publication_id"
-            target = publication_id
-        else:
+            return ("Bare writer wait refused by ready_work_bare_wait=refuse with an "
+                    "approved_queued publication: a publication_ci wait does not wake on receipt. "
+                    "Finish with a timed wait or set ready_work_bare_wait=allow for this role")
+        if cause != "published":
             return None
-        if not isinstance(role_name, str) or not role_name or not isinstance(target, str) or not target:
+        code_digest = (context.snapshot or {}).get("code_digest")
+        if not isinstance(code_digest, str) or not code_digest:
+            return None
+        from .publication import Publication
+        page = Publication.list_receipts(
+            context.project.root, code_digest=code_digest, limit=1,
+            policy=getattr(context.config, "publication_evidence", None))
+        pubs = (page or {}).get("publications") or []
+        if not pubs:
+            return None
+        receipt = pubs[0]
+        publication_id = receipt.get("publication_id")
+        published_sha = receipt.get("published_sha")
+        if (not isinstance(role_name, str) or not role_name
+                or not isinstance(publication_id, str) or not publication_id
+                or not isinstance(published_sha, str) or not published_sha):
+            return None
+        from .ci_requests import CiRequests
+        store = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
+        state = (store.exact_request_state(publication_id, published_sha) or {}).get("state")
+        if state != "unresolved":
             return None
         for item in items:
             if (isinstance(item, dict) and item.get("holder") == role_name
                     and item.get("status") in ("open", "doing", "blocked")):
                 wait = item.get("wait")
-                if (isinstance(wait, dict) and wait.get("kind") == kind
-                        and wait.get(target_field) == target):
+                if (isinstance(wait, dict) and wait.get("kind") == "ci"
+                        and wait.get("publication_id") == publication_id):
                     return None
-        subject = ("an approved_queued publication and no matching publication_ci wait"
-                   if kind == "publication_ci" else
-                   "published-unresolved CI and no matching ci wait")
+        subject = "published-unresolved CI and no matching ci wait"
         return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
-                f"block an item with a matching {kind} typed wait, finish with a timed wait, "
+                "block an item with a matching ci typed wait, finish with a timed wait, "
                 "or set ready_work_bare_wait=allow for this role")
     except Exception:
         return None

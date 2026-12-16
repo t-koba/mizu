@@ -502,7 +502,7 @@ class BareWaitHeldItemsTests(Fixture):
 
 
 class BareWaitExternalInflightTests(Fixture):
-    """Bare waits park only with a typed wait while harvest/CI stays inflight."""
+    """Bare waits cannot park on harvest without a wake or dispatched CI without a wait."""
 
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
@@ -557,18 +557,10 @@ class BareWaitExternalInflightTests(Fixture):
             item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
             wait={"kind": "ci", "publication_id": publication_id, "checks": ["unit"]})
 
-    def _hold_publication_ci(self, key="held-pubci", snapshot_id=None):
+    def _hold_publication_ci(self, key="held-pubci"):
         store = self.project.work_items
         snap = self.project.snapshots.get()
-        if snapshot_id is None:
-            snapshot_id = snap["id"]
-        else:
-            captured = self.project.snapshots.capture_files(self.project.workspace)
-            other = self.project.snapshots.create(
-                captured, goal="Goal", state="Other", run="offline",
-                outcome="wait", summary="Other snapshot")
-            self.project.snapshots.publish(other)
-            snapshot_id = other["id"]
+        snapshot_id = snap["id"]
         item = store.create(
             idempotency_key=key, title=key, actor="worker")["record"]["work_item"]
         return store.transition(
@@ -580,10 +572,10 @@ class BareWaitExternalInflightTests(Fixture):
         from unittest.mock import patch
         from mizu import reviews
         cases = [
+            # A publication_ci wait reports receipt but does not wake its holder.
             # (policy, held_kind, expect_denied)
             ("refuse", None, True),
-            ("refuse", "publication_ci", False),
-            ("refuse", "publication_ci_other", True),
+            ("refuse", "publication_ci", True),
             ("allow", None, False),
         ]
         for policy, held, denied in cases:
@@ -594,12 +586,10 @@ class BareWaitExternalInflightTests(Fixture):
                 ctx = self.context("worker")
                 if held == "publication_ci":
                     self._hold_publication_ci()
-                elif held == "publication_ci_other":
-                    self._hold_publication_ci(snapshot_id="other")
                 with patch.object(reviews, "publication_state",
                                   return_value={"cause": "approved_queued"}):
                     if denied:
-                        with self.assertRaisesRegex(Denied, "approved_queued.*publication_ci"):
+                        with self.assertRaisesRegex(Denied, "approved_queued.*publication_ci.*does not wake on receipt"):
                             self._bare(ctx)
                     else:
                         self.assertEqual(self._bare(ctx), {"sealed": True})
