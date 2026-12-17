@@ -22,7 +22,7 @@ release_status = "terminal-after-proven-quiescence"
 parent_control_plane = [
   "fetch", "probe", "search", "result_read", "work_items_read",
   "work_items_create", "work_items_transition", "work_order",
-  "research_read", "research",
+  "work_order_migrate", "research_read", "research",
 ]
 
 # Bridge protocol needed to run a parent control-plane turn. Native tool
