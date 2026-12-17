@@ -21,8 +21,10 @@ invalid inventories fail closed. The hint schedules observation but never
 proves request or run state; exact ledger records remain authoritative. New
 outcomes enroll when written, and terminal or no-dispatch outcomes leave the
 active index. Provider fields are immutable; the status poll can add a bound
-terminal conclusion once, without another dispatch. Runs bind to the exact
-workflow and SHA; typed `not_dispatched` proves
+terminal conclusion once, without another dispatch. Only explicit `success` is
+green; every other completed provider conclusion (including cancellation,
+timeout and skip) is terminal but normalized to non-passing failure. Runs bind
+to the exact workflow and SHA; typed `not_dispatched` proves
 that no run could have been created and retains its bounded reason. A marker
 without validated terminal evidence is `unresolved`, not no-spend. A partial
 response retains the known outcomes independently of omitted or unknown siblings.

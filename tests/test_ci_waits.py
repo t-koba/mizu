@@ -1499,8 +1499,12 @@ class PublicationCiWaitTests(CiWaitFixture):
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         ledger = ci_requests.CiRequests(self.project.root, self.config.ci_requests)
         successful = None
-        for workflow, conclusion, kind in (("a", "success", "ci_succeeded"),
-                                            ("b", "cancelled", "ci_failed")):
+        for workflow, conclusion, kind in (
+                ("a", "success", "ci_succeeded"),
+                ("b", "failure", "ci_failed"),
+                ("c", "cancelled", "ci_failed"),
+                ("d", "timed_out", "ci_failed"),
+                ("e", "skipped", "ci_failed")):
             identity = ci_requests.request_id(pub, sha, [workflow])
             if conclusion == "success":
                 successful = identity
@@ -1522,7 +1526,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             with patch("mizu.vcs.invoke", return_value={"checks": [], "runs": [{"run_id": "other"}, row]}):
                 self.clock += 30
                 result = ci_waits.poll(self.config, self.project, self.state, now=self.clock, interval=15)
-            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["ok"], (workflow, conclusion, result))
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
             self.assertEqual([fact["kind"] for fact in self.author_facts() if fact not in before], [kind])
             self.poll()[1].assert_not_called()
