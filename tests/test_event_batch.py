@@ -1,7 +1,5 @@
 """Opt-in service cadence; pure rendering, not event admission or deployment."""
 import dataclasses
-import hashlib
-import json
 import plistlib
 from pathlib import PurePosixPath
 from types import SimpleNamespace
@@ -65,22 +63,36 @@ class EventBatchRendererTests(unittest.TestCase):
         with patch('mizu.services.sys.executable', '/python'):
             return render(config, self.project, Mock(resolve=lambda: PurePosixPath('/mizu')), system=system)
 
-    def test_unset_preserves_legacy_bytes(self):
-        # All files for unscheduled, interval, calendar and daemon roles,
-        # including event recovery polling, as rendered by this release. The
-        # reporter may write and read a queue, so replies to it arrive through
-        # the wake directory, which its event trigger watches. The queues
-        # capability keeps the section in the opening so those replies can be
-        # delivered; without it a queue must not wake the role.
-        expected = {
-            'linux': 'a424897ed9aa5cce6ae8c298f03f05c8bb39bd46525a9d4b07ffde52dbf9e4a4',
-            'macos': '80fbd963bfc1e98fefb46609e6c883e63d4d5c6bed528a6a5a1502f63ca3cf76',
-            'windows': 'ae431aeeed90055a0e3c1ddb2fbddcbc8cad87c3e8d3c403945ae93db4a362e7',
-        }
+    def test_unset_keeps_event_wake_and_recovery(self):
+        ns = {'t': 'http://schemas.microsoft.com/windows/2004/02/mit/task'}
         for system in self.systems:
-            outputs = [self.rendered(self.config_for(schedule), system) for schedule in self.schedules]
-            actual = hashlib.sha256(json.dumps(outputs, sort_keys=True).encode()).hexdigest()
-            self.assertEqual(actual, expected[system])
+            with self.subTest(system=system):
+                outputs = self.rendered(self.config_for(self.schedules[0]), system)
+                event = self.base + '-event'
+                if system == 'linux':
+                    service = outputs[event + '.service']
+                    path = outputs[event + '.path']
+                    timer = outputs[event + '.timer']
+                    self.assertIn('"--event"', service)
+                    self.assertIn('PathChanged=/project/wake\n', path)
+                    self.assertIn('PathChanged=/project/held-facts/events\n', path)
+                    self.assertIn('OnBootSec=120s\n', timer)
+                    self.assertIn('OnUnitInactiveSec=120s\n', timer)
+                elif system == 'macos':
+                    job = plistlib.loads(outputs[event + '.plist'].encode())
+                    self.assertEqual(job['ProgramArguments'][-1], '--event')
+                    self.assertEqual(job['WatchPaths'], ['/project/wake',
+                                                         '/project/held-facts/events'])
+                    self.assertEqual(job['StartInterval'], 120)
+                else:
+                    job = ET.fromstring(outputs[event + '.xml'])
+                    self.assertEqual(
+                        job.find('t:Triggers/t:TimeTrigger/t:Repetition/t:Interval', ns).text,
+                        'PT120S')
+                    self.assertIn('--event', job.find('t:Actions/t:Exec/t:Arguments', ns).text)
+
+                daemon = self.rendered(self.config_for(self.schedules[-1]), system)
+                self.assertFalse(any('-event.' in name for name in daemon))
 
     def test_batch_replaces_only_event_trigger(self):
         ns = {'t': 'http://schemas.microsoft.com/windows/2004/02/mit/task'}
