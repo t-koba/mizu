@@ -895,9 +895,7 @@ class Role:
     command_evidence_sources: str = "own"
     experiment_evidence_sources: str = "own"
     fetch_receipt_sources: str = "own"
-    #: Bare-wait parking policy for writable roles: ``"refuse"`` refuses a
-    #: bare ``wait`` finish while this role has ready work (own held
-    #: doing/open items or unheld open items), ``"allow"`` parks anyway.
+    #: Policy for a bare wait with known role-actionable work.
     ready_work_bare_wait: str = "refuse"
     #: Allowed work-item wait kinds this role may register on
     #: ``work_items_transition`` (subset of the supported wait kinds).

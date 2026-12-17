@@ -58,6 +58,19 @@ class FinishOutcomeTests(Fixture):
                        "For a writable role, outcome=done requires successful verification."):
             self.assertNotIn(advice, finish["description"])
 
+    def test_ready_work_bare_wait_policy_parses_and_fails_closed(self):
+        original = self.file.read_text()
+        header = "[roles.worker]\n"
+        for policy in ("refuse", "allow"):
+            with self.subTest(policy=policy):
+                self.file.write_text(original.replace(
+                    header, header + f'ready_work_bare_wait = "{policy}"\n', 1))
+                self.assertEqual(load(self.file).roles["worker"].ready_work_bare_wait, policy)
+        self.file.write_text(original.replace(
+            header, header + 'ready_work_bare_wait = "unknown"\n', 1))
+        with self.assertRaisesRegex(ConfigError, "must be refuse or allow"):
+            load(self.file)
+
     def test_check_wait_fact_and_schema_follow_the_capability(self):
         role = self.config.roles["consult"]
         checker = replace(role, capabilities=(*role.capabilities, "check_job"))
@@ -324,7 +337,7 @@ class BareWaitHandoffTests(Fixture):
         self.assertTrue(check_jobs.waiting(self.project, "worker"))
 
 class BareWaitHeldItemsTests(Fixture):
-    """A writer bare wait must not silently park while its own actionable work stays ready."""
+    """The default bare-wait policy refuses known ready work and unknown inventories."""
 
     def _configure(self, policy="refuse", grant=True):
         import dataclasses
@@ -367,7 +380,8 @@ class BareWaitHeldItemsTests(Fixture):
         for name, role in self.config.roles.items():
             if name in saved:
                 policy, caps = saved[name]
-                roles[name] = dataclasses.replace(role, ready_work_bare_wait=policy, capabilities=caps)
+                roles[name] = dataclasses.replace(
+                    role, ready_work_bare_wait=policy, capabilities=caps)
             else:
                 roles[name] = role
         self.config = dataclasses.replace(self.config, roles=roles)
@@ -455,15 +469,14 @@ class BareWaitHeldItemsTests(Fixture):
                                     Denied,
                                     f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
                                 self._bare(ctx)
+                elif expected is None:
+                    self.assertEqual(self._bare(ctx), {"sealed": True})
                 else:
-                    if expected is None:
-                        self.assertEqual(self._bare(ctx), {"sealed": True})
-                    else:
-                        held, unheld = expected
-                        with self.assertRaisesRegex(
-                                Denied,
-                                f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
-                            self._bare(ctx)
+                    held, unheld = expected
+                    with self.assertRaisesRegex(
+                            Denied,
+                            f"ready_work_bare_wait=refuse with {held} held and {unheld} unheld"):
+                        self._bare(ctx)
 
     def test_non_bare_parks_with_ready_held(self):
         import dataclasses
@@ -485,7 +498,7 @@ class BareWaitHeldItemsTests(Fixture):
             with self.subTest(finish=args["outcome"], extra=sorted(set(args) - {"outcome", "summary", "state"})):
                 self.assertEqual(self.context("worker").handle("finish", args), {"sealed": True})
 
-    def test_reader_and_unreadable_park(self):
+    def test_reader_can_park_but_unknown_ready_inventory_cannot(self):
         self._doing("reader-held")
         self.project.work_items.create(
             idempotency_key="reader-unheld", title="Reader unheld", actor="worker")
@@ -493,12 +506,15 @@ class BareWaitHeldItemsTests(Fixture):
             "finish", {"outcome": "wait", "summary": "Waiting for an event", "state": ""}),
             {"sealed": True})
         self.setUp()
+        self._configure("allow", True)
         self._doing("held")
         from unittest.mock import patch
+        from mizu_development import open_pages
         ctx = self.context("worker")
-        with patch.object(ctx.project.work_items, "current_items",
-                           side_effect=OSError("index unreadable")):
-            self.assertEqual(self._bare(ctx), {"sealed": True})
+        with patch.object(open_pages, "page_ready", side_effect=OSError("index unreadable")):
+            with self.assertRaisesRegex(Denied, "role-ready work inventory is unknown or incomplete"):
+                self._bare(ctx)
+        self.assertIsNone(ctx.finished)
 
 
 class BareWaitExternalInflightTests(Fixture):
@@ -650,12 +666,10 @@ class BareWaitExternalInflightTests(Fixture):
         from mizu import reviews
         cases = [
             # A publication_ci wait reports receipt but does not wake its holder.
-            # (policy, held_kind, expect_denied)
-            ("refuse", None, True),
-            ("refuse", "publication_ci", True),
-            ("allow", None, False),
+            ("refuse", None), ("refuse", "publication_ci"),
+            ("allow", None), ("allow", "publication_ci"),
         ]
-        for policy, held, denied in cases:
+        for policy, held in cases:
             with self.subTest(policy=policy, held=held):
                 self.setUp()
                 self._configure(policy, True)
@@ -665,11 +679,9 @@ class BareWaitExternalInflightTests(Fixture):
                     self._hold_publication_ci()
                 with patch.object(reviews, "publication_state",
                                   return_value={"cause": "approved_queued"}):
-                    if denied:
-                        with self.assertRaisesRegex(Denied, "approved_queued.*publication_ci.*does not wake on receipt"):
-                            self._bare(ctx)
-                    else:
-                        self.assertEqual(self._bare(ctx), {"sealed": True})
+                    with self.assertRaisesRegex(
+                            Denied, "approved_queued.*publication_ci.*does not wake on receipt"):
+                        self._bare(ctx)
 
     def test_approved_queued_timed_and_reader_park(self):
         from unittest.mock import patch
@@ -693,7 +705,7 @@ class BareWaitExternalInflightTests(Fixture):
             ("refuse", "ci", "unresolved", True),
             ("refuse", "ci", "run_bound", True),
             ("refuse", "ci_other", "unresolved", True),
-            ("allow", None, "unresolved", False),
+            ("allow", None, "unresolved", True),
         ]
         for policy, held, request_state, denied in cases:
             with self.subTest(policy=policy, held=held, request_state=request_state):

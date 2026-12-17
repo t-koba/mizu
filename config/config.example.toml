@@ -668,11 +668,9 @@ capabilities = ["files", "read", "diff", "exec", "experiment", "verify", "fetch"
 # Cross-run fetch/probe replay (default "own"): "any" replays exact receipts
 # retained by other runs of this project, addressed by full run and receipt_id.
 # fetch_receipt_sources = "own"
-# Bare-wait parking policy for writable roles (default "refuse"): "refuse"
-# refuses a bare wait while this role has ready work (own held doing/open or
-# sole-writer actionable blocked items, or unheld open items), while an approved
-# publication awaits harvest (a publication_ci wait does not wake on receipt),
-# or while published-unresolved CI awaits without a matching ci wait; "allow" parks anyway.
+# Bare-wait policy for known actionable work (default "refuse"); "allow"
+# permits parking only with a complete inventory and an independent wake owner.
+# Unknown inventory and pending publication/CI evidence still refuse.
 # ready_work_bare_wait = "refuse"
 # Allowed work-item wait kinds for work_items_transition (optional subset of
 # code_change, snapshot_identity, object_resolved, ci, publication_ci,

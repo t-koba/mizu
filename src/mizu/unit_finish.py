@@ -88,118 +88,36 @@ def _writer_next_task(project, snapshot, role_name) -> str | None:
     return _writer_handoff(project, snapshot, role_name)[0]
 
 
-def _held_bare_wait_items(project, role):
-    """Return ``(held, unheld)`` for a bare-wait refusal.
-
-    Returns empty ready lists when the sealing role holds no actionable
-    ready work (including when it lacks the ``work_items_transition`` grant), or None when
-    the work state is unreadable. Only actionable-ready counts are returned,
-    so the refusal message names exactly the items that block parking.
-
-    Grant gate (review 1263): the exact predicate shared with
-    ``mizu_development.open_pages._ready_page`` -- ``"work_items_transition"
-    in role.capabilities``. A writable role with only ``work_items_read``
-    (for example the example ``maintainer`` role) cannot block, defer or claim
-    work, so a bare wait always parks regardless of ``ready_work_bare_wait``.
-
-    Readiness gate (review 1264, fix 1267): the canonical predicate shared with
-    ready-work -- ``mizu_development.open_pages.ReadySelection.project``,
-    which applies ``waits.visible_to_role`` plus ``waits.liveness``. Held
-    ``doing`` rows with ``pending``/``unknown``/``receipt_bound`` waits are
-    not ready and never refuse; held ``doing`` rows with no wait or a ``due``
-    wait, held/unheld ``open`` rows that project as ready, and held
-    ``blocked`` rows that project as ready, do refuse. A held ``blocked``
-    ``code_change`` wait pending with ``self_resolvable=sole_writer_*`` for
-    its sole writer is canonical ready work (the only actor who can advance
-    it), so it refuses; the same wait pending without sole actionability
-    (another writer exists) and a pending CI wait without holder-only
-    absence stay not ready and park. REUSE: the single
-    ``current_items(statuses=("open", "doing", "blocked"), holder=...,
-    include_unheld=True)`` read supplies the same candidate set the canonical
-    ready path evaluates (``ready_index.dynamic``/``_active_rows`` include
-    blocked remaining waits; ``ReadySelection.project`` already decides
-    blocked eligibility via ``waits.liveness``), so no readiness predicate is
-    duplicated here: each candidate is kept only when the shared
-    ``ReadySelection.project`` predicate reports it ready, then split into
-    held doing/open/blocked rows and unheld open rows. Status-only membership
-    would over-refuse pending/unknown waiters. ``mizu_development.open_pages``
-    imports only ``mizu.errors``/``mizu.fs`` and sibling development modules,
-    never ``mizu.unit_finish``, so the function-local import adds no layering
-    cycle.
-    An unreadable store returns None and does not block parking: the writer
-    seal path tolerates unreadable work state elsewhere
-    (``finish.record_ready_inventory`` keeps an unknown inventory and
-    ``open_pages._writer_wait_liveness`` returns unknown), so an index failure
-    stays fail-open here and is observed as unknown readiness rather than a
-    refusal.
-    """
-    role_name = getattr(role, "name", role)
-    caps = getattr(role, "capabilities", ())
-    if isinstance(role, str):
-        try:
-            roles = getattr(getattr(project, "config", None), "roles", None)
-            resolved = roles.get(role) if isinstance(roles, dict) else None
-            caps = getattr(resolved, "capabilities", ()) or ()
-        except (AttributeError, TypeError, KeyError):
-            caps = ()
-    try:
-        if "work_items_transition" not in (caps or ()):
-            return [], []
-    except TypeError:
-        return [], []
-    try:
-        items = project.work_items.current_items(
-            statuses=("open", "doing", "blocked"), holder=role_name, include_unheld=True)
-    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-            AttributeError, RecursionError):
+def _bare_wait_work_denial(context):
+    """Apply bare-wait policy only to a complete canonical ready inventory."""
+    if "work_items_transition" not in context.role.capabilities:
         return None
-    try:
-        from mizu_development.open_pages import ReadySelection
-    except (ImportError, AttributeError, ValueError):
+    inventory = getattr(context, "finish_ready_inventory", None)
+    if (not isinstance(inventory, dict) or inventory.get("status") != "observed"
+            or inventory.get("coverage_complete") is not True):
+        return ("Bare writer wait refused because role-ready work inventory is unknown or "
+                "incomplete; continue or resolve the work-item read before parking")
+    total, items = inventory.get("total"), inventory.get("items")
+    if (type(total) is not int or not isinstance(items, list) or len(items) != total
+            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                   or item.get("holder") not in (None, context.role.name) for item in items)):
+        return "Bare writer wait refused because role-ready work inventory is malformed"
+    if not total or context.role.ready_work_bare_wait == "allow":
         return None
-    try:
-        store = project.work_items
-        try:
-            lookup = getattr(store, "writer_roles_lookup", None)
-            writer_roles = lookup() if lookup is not None else None
-        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-                AttributeError, RecursionError):
-            writer_roles = None
-        try:
-            hints = store._ci_unreachable_hints(role_name=role_name)
-        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-                AttributeError, RecursionError):
-            hints = {}
-        selection = ReadySelection(store, role_name=role_name,
-                                   writer_roles=writer_roles, ci_unreachable=hints)
-    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-            AttributeError, RecursionError):
-        return None
-    try:
-        held, unheld = [], []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            try:
-                if selection.project(item) is None:
-                    continue
-            except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
-                    AttributeError, RecursionError):
-                continue
-            status, holder = item.get("status"), item.get("holder")
-            if holder == role_name and status in ("open", "doing", "blocked"):
-                held.append(item)
-            elif holder is None and status == "open":
-                unheld.append(item)
-    except (AttributeError, TypeError, KeyError):
-        return None
-    return held, unheld
+    role_name = context.role.name
+    held = sum(item.get("holder") == role_name for item in items)
+    unheld = total - held
+    first = ", ".join(item["id"] for item in items[:3])
+    suffix = f" (+{total - 3} more)" if total > 3 else ""
+    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {held} held "
+            f"and {unheld} unheld ready "
+            f"item(s) [{first}{suffix}]: finish with continue, or first block/defer each "
+            "ready item (held: move to blocked with a concrete wait, or to done/dropped)")
 
 
 def _bare_wait_refusal(subject):
-    return (f"Bare writer wait refused by ready_work_bare_wait=refuse with {subject}: "
-            "use a timed wait while CI evidence is pending, "
-            "or set ready_work_bare_wait=allow for this role")
+    return (f"Bare writer wait refused with {subject}: use a timed wait while external "
+            "evidence is pending or continue working")
 
 
 def _bare_wait_external_denial(context):
@@ -210,9 +128,8 @@ def _bare_wait_external_denial(context):
         role_name = context.role.name
         cause = reviews.publication_state(context).get("cause")
         if cause == "approved_queued":
-            return ("Bare writer wait refused by ready_work_bare_wait=refuse with an "
-                    "approved_queued publication: publication_ci does not wake on receipt. "
-                    "Finish with a timed wait or set ready_work_bare_wait=allow for this role")
+            return ("Bare writer wait refused with an approved_queued publication: "
+                    "publication_ci does not wake on receipt. Finish with a timed wait")
         if cause != "published":
             return None
         code_digest = (context.snapshot or {}).get("code_digest")
@@ -371,32 +288,6 @@ class ContextFinishMixin:
             # applies to this role.
             self.capture_limit = None
             self.capture_resolved = True
-            if (seal in effects.waiting and "wait_seconds" not in args
-                    and "wait_for_check" not in args):
-                policy = getattr(self.role, "ready_work_bare_wait", "refuse")
-                if policy not in ("refuse", "allow"):
-                    policy = "refuse"
-                if policy == "allow":
-                    pass
-                else:
-                    found = _held_bare_wait_items(self.project, self.role)
-                    if found is not None:
-                        held, unheld = found
-                        if held or unheld:
-                            shown = [*held, *unheld]
-                            first = ", ".join(item["id"] for item in shown[:3])
-                            suffix = (f" (+{len(shown) - 3} more)"
-                                      if len(shown) > 3 else "")
-                            raise Denied(
-                                f"Bare writer wait refused by ready_work_bare_wait=refuse "
-                                f"with {len(held)} held and {len(unheld)} unheld ready "
-                                f"item(s) [{first}{suffix}]: finish with continue, or first "
-                                f"block/defer each ready item (held: move to blocked with a "
-                                f"concrete wait, or to done/dropped), or set "
-                                f"ready_work_bare_wait=allow for this role")
-                    external = _bare_wait_external_denial(self)
-                    if external is not None:
-                        raise Denied(external)
         explicit_wait = args.get("wait_seconds")
         if explicit_wait is not None:
             wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)
@@ -415,6 +306,14 @@ class ContextFinishMixin:
         if self.role.workspace == "write":
             from mizu_development import open_pages
             self._record_writer_finish_facts(args)
+            if (seal in effects.waiting and "wait_seconds" not in args
+                    and "wait_for_check" not in args):
+                work_denial = _bare_wait_work_denial(self)
+                if work_denial is not None:
+                    raise Denied(work_denial)
+                external = _bare_wait_external_denial(self)
+                if external is not None:
+                    raise Denied(external)
             if args["finish_effects"]["waiting"]:
                 args["wait_liveness"] = open_pages._writer_wait_liveness(
                     self.project, self.role, releases=releases)
