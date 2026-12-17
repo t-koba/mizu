@@ -17,7 +17,7 @@ class ReadySet:
     wake_label = "ready_work"
 
     def changed(self, project, effective, name, role, record) -> bool:
-        # The index and queue head are host-owned; no history payload is read.
+        # The index and bounded host-owned cursors need no history payload reads.
         if (name not in project.roles or role.name != name or role.workspace == 'write'
                 or "work_items_transition" not in role.capabilities
                 or project.work_items.queues.get(self.history.name) != self.history):

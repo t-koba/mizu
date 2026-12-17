@@ -743,7 +743,7 @@ class ReadOnlyProgressTests(Fixture):
         self.run_observer()
         cursor = self.cursor()
         current = cursor["progress"]
-        self.assertEqual(current["schema"], 10)
+        self.assertEqual(current["schema"], 11)
         self.assertIsNone(current["ready_work"])
         seal = {key: value for key, value in current.items()
                 if key != "ready_work_event_signature"}
@@ -751,7 +751,8 @@ class ReadOnlyProgressTests(Fixture):
                     parked_with_undelivered_facts=None)
         validate_progress(seal, writer=True)
         for progress in ({}, seal, dict(current, ready_work=True),
-                         dict(current, schema=2), dict(current, schema=3)):
+                         dict(current, schema=2), dict(current, schema=3),
+                         dict(current, schema=10)):
             write_json(self.project.root / "observed" / "reviewer.json",
                        dict(cursor, progress=progress))
             self.assertEqual(self.run_observer()["skipped"], "unchanged")

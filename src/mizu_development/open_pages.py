@@ -117,18 +117,25 @@ def ready_admission(store, *, role_name=None, writer_roles=None, max_dynamic=Non
             return selection.admission(db, max_dynamic=max_dynamic)
 
 
-def _event_signature(queue_name, head):
-    return digest(canonical(["work-history-event-cursor-v1", queue_name, head]))
+def _event_signature(queue_name, head, snapshot):
+    return digest(canonical(["ready-work-event-cursor-v2", queue_name, head,
+                             snapshot["id"], snapshot["code_digest"]]))
 
 
 def ready_work_event_signature(store, queue_name: str) -> str | None:
-    """Fingerprint one immutable history-queue head without reading its rows."""
+    """Fingerprint bounded work and published-state cursors without reading history."""
     try:
         from mizu.kernel.queues import QueueStore
         head = QueueStore(store.root, store.queues)._head(queue_name)
-        if type(head) is not int or head < 0:
+        snapshot = store.snapshots.get()
+        if (type(head) is not int or head < 0
+                or not isinstance(snapshot, dict)
+                or not isinstance(snapshot.get("id"), str)
+                or DIGEST.fullmatch(snapshot["id"]) is None
+                or not isinstance(snapshot.get("code_digest"), str)
+                or DIGEST.fullmatch(snapshot["code_digest"]) is None):
             return None
-        return _event_signature(queue_name, head)
+        return _event_signature(queue_name, head, snapshot)
     except Exception:
         return None
 
@@ -138,9 +145,11 @@ def ready_work_event_changed(store, record, role_name: str, queue_name: str, *, 
 
     Static and published contributions come from the maintained index. At most
     ``max_dynamic`` other wait rows are decoded; overflow is unknown, not an
-    incomplete signature. Only then does the immutable history-queue head act
-    as a conservative event trigger. It may wake on an unrelated transition,
-    but the role's bounded prompt page still establishes actionable work.
+    incomplete signature. Only then do the immutable history-queue head and
+    current published snapshot identity act as conservative event triggers.
+    They may wake on unrelated transitions, but the role's bounded prompt page
+    still establishes actionable work. Receipt-bound CI waits use their separate
+    admission event rather than a duplicate scan here.
     """
     try:
         current = ready_admission(store, role_name=role_name, max_dynamic=max_dynamic)
@@ -168,9 +177,9 @@ def ready_work_event_changed(store, record, role_name: str, queue_name: str, *, 
         return False
     baseline = (previous.get("ready_work_event_signature")
                 if previous is not None and previous.get("role") == role_name else None)
-    if baseline is None:
-        baseline = _event_signature(queue_name, 0)
-    return event_signature != baseline
+    # Without a trusted opening cursor, an overflow cannot prove that the
+    # ready set is unchanged. Admit once so the next completion records it.
+    return baseline is None or event_signature != baseline
 
 
 # Saturating display bound, not an admission/aging policy.

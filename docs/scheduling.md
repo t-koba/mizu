@@ -135,24 +135,28 @@ Read-only on-change admission bounds its dynamic wait probe by the configured
 index; at most that many other wait rows are decoded. If the probe is complete,
 its exact ready-set signature preserves readiness-change semantics. On overflow,
 the `ready_set` consumer compares a fixed digest of the host-only
-`work_history` queue head with the observer's opening cursor. Reading the head
-is constant work with respect to active rows and retained history; no history
-body is read. This fallback is conservative and may wake on an unrelated
-transition, but only when the bounded probe cannot establish the complete set.
+`work_history` queue head and current published snapshot identity/code digest
+with the observer's opening cursor. Reading these cursors is constant work with
+respect to active rows and retained history; no history body is read. This
+fallback is conservative and may wake on an unrelated transition, but only
+when the bounded probe cannot establish the complete set.
 The trigger is not readiness evidence: the observer's bounded prompt page
 establishes which work is actionable. The cursor is captured before that page,
 so arrivals during a run remain pending for the next inspection, including
-after restart. An unreadable queue head supplies no fallback wake. The ready
-index still maintains its bounded aggregates during work-item transactions and
-audits/rebuilds them from the authoritative ledger.
+after restart. An unreadable history head or snapshot supplies no fallback
+wake. The ready index still maintains its bounded aggregates during work-item
+transactions and audits/rebuilds them from the authoritative ledger.
 Tool, prompt and finish pages still use the full `open_pages.page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer snapshots (schema 8) and observer completion
-cursors (schema 10) store `ready_work_signature` (64 lowercase hex,
+cursors (schema 11) store `ready_work_signature` (64 lowercase hex,
 or null when unavailable). Observer cursors also store
-`ready_work_event_signature`, a digest of the declared history queue and its
-head sequence (or null when unavailable). Every writer finish reads the bounded
-role-scoped ready page and stores its complete raw rows, total, signature and
+`ready_work_event_signature`, a digest of the declared history queue head,
+published snapshot identity and code digest (or null when unavailable). This
+constant-size cursor catches published-wait changes even when no work-history
+row is appended. Receipt-bound CI wait results remain a separate routed
+admission event; they are not duplicated in this cursor. Every writer finish
+reads the bounded role-scoped ready page and stores its complete raw rows, total, signature and
 coverage in progress, or an explicit unknown inventory when evidence is
 incomplete. Ready work never refuses a finish. When the writer page is complete
 and empty, its signature may reset the no-progress input baseline; otherwise
@@ -183,13 +187,15 @@ finish records the complete bounded role-scoped ready rows, total, signature
 and coverage when readable; an incomplete or unreadable page is recorded as
 unknown. It also records the count of pending held facts for its author, or
 unknown when that bounded state cannot be read. These facts are exposed in
-snapshot progress and project status. When dynamic candidates exceed the configured probe bound, a new history
-record conservatively wakes the subscribed read-only observer once, even when
-readiness is unchanged; the opening queue-head cursor ensures arrivals during a
-run remain visible across restart. Missing or retired cursors restart from
-sequence zero. An unreadable current queue head supplies no fallback wake. The event never wakes a
-writer, proves readiness or overrides control/goal/operator gates. No mutable
-index, ordering policy or new configuration is added.
+snapshot progress and project status. When dynamic candidates exceed the
+configured probe bound, a new history record or published snapshot identity
+conservatively wakes the subscribed read-only observer once, even when readiness
+is unchanged; the opening composite
+cursor ensures changes during a run remain visible across restart. A missing or
+retired cursor admits once to establish a trusted baseline. An unreadable
+history head or snapshot supplies no fallback wake. The event never wakes a
+writer, proves readiness or overrides control/goal/operator gates. Receipt-bound
+CI wait results use the separate `ci_wait` admission route.
 Next, an eligible owned check-result wake or unacknowledged receipt-pinned CI
 wait evidence admits the role (daemon reason `ci_wait`), including after `done`.
 The CI wait routes only to its current blocked holder. Without an internal
@@ -466,8 +472,9 @@ acknowledge it. An operator wake therefore admits each observer once, even
 via `--event`, without requiring publication or spinning on a stale global
 snapshot generation.
 
-The progress field uses schema 10 (`ready_work` is null), storing both the
-ready-page baseline and the `ready_work_event_signature` queue-head cursor, with
+The progress field uses schema 11 (`ready_work` is null), storing both the
+ready-page baseline and the `ready_work_event_signature` bounded cursor over the
+work-history head and current published snapshot identity/code digest, with
 the `role_progress_signals` / `progress_disposition` policy. Supported tool,
 state, message, input and delivered role-input signals are recorded; code
 progress is always false. State comparison uses a digest of the role's last

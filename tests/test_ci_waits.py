@@ -165,6 +165,49 @@ class CiWaitTests(CiWaitFixture):
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
             self.assertEqual(wait_due.call_count, 2)
 
+    def test_terminal_ci_event_wakes_after_ready_probe_overflows(self):
+        reviewer = dataclasses.replace(
+            self.config.roles['reviewer'],
+            capabilities=(*self.config.roles['reviewer'].capabilities, 'work_items_transition'))
+        self.config = dataclasses.replace(
+            self.config, roles={**self.config.roles, 'reviewer': reviewer})
+        self.project = Project(self.config, 'sample')
+        self.store = self.project.work_items
+        target = self.store.create(actor='maintainer', idempotency_key='ci-overflow-target',
+                                   title='External pending item')['record']['work_item']
+        self.store.transition(target['id'], expected_rev=1, status='doing', actor='maintainer')
+        waiter = self.block('ci-overflow-holder', actor='reviewer')
+        for index in range(self.config.limits.work_items_prompt + 1):
+            item = self.store.create(actor='reviewer', idempotency_key=f'ci-overflow-{index}',
+                                     title='Pending external dependency')['record']['work_item']
+            self.store.transition(
+                item['id'], expected_rev=1, status='blocked', actor='reviewer',
+                wait={'kind': 'object_resolved',
+                      'subject': {'type': 'work_item', 'id': target['id']}})
+
+        Engine(self.config, driver=ScriptDriver()).run(self.project, 'reviewer')
+        cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
+        from mizu_development.consumers import ReadySet
+        consumer = next(value for value in self.config.queue_consumers.values()
+                        if isinstance(value, ReadySet))
+        self.assertIsNone(open_pages.ready_admission(
+            self.store, role_name='reviewer',
+            max_dynamic=self.config.limits.work_items_prompt))
+        self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
+                                          reviewer, cursor))
+        from mizu.kernel.queues import QueueStore
+        from mizu.work_items import HISTORY_QUEUE
+        queue = QueueStore(self.project.root, self.store.queues)
+        history_head = queue._head(HISTORY_QUEUE)
+
+        self.poll()
+        self.assertEqual(queue._head(HISTORY_QUEUE), history_head)
+        self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
+                                          reviewer, cursor))
+        self.assertTrue(should_run(self.project, self.project.snapshots.get(),
+                                   role_name='reviewer', config=self.config))
+        self.assertEqual(self.store.get(waiter['id'])['status'], 'blocked')
+
     def test_cancelled_notice_wakes_once_without_settling_receipt(self):
         snapshot = self._idle_writer_snapshot()
         item = self.block()

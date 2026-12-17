@@ -5,7 +5,7 @@ ready-set signature and finish facts. The host keeps only generic snapshot integ
 (content identity, files, parent); it validates progress/next-step through
 this codec. Pure: imports only host primitives, never ``mizu.snapshot``.
 
-Only observer cursors (10) and sealed writer progress (8) are current.
+Only observer cursors (11) and sealed writer progress (8) are current.
 """
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
     if not isinstance(value, dict) or type(value.get("schema")) is not int:
         raise Denied("Invalid snapshot progress record")
     schema = value["schema"]
-    if schema not in (10, 8):
+    if schema not in (11, 8):
         raise ObsoleteProgressRecord(f"Unsupported progress schema {schema}; rewrite externally")
     if writer is not None and writer != (schema == 8):
         raise Denied("Progress does not match writer snapshot or observer cursor")
@@ -95,7 +95,7 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
             raise ObsoleteProgressRecord(f"Retired progress fields {sorted(retired)}; rewrite externally")
         raise Denied("Invalid snapshot progress fields")
     ready = value["ready_work"]
-    if schema == 10:
+    if schema == 11:
         if ready is not None:
             raise Denied("Invalid snapshot ready-work observation")
     elif ready is not None and type(ready) is not bool:
@@ -103,7 +103,7 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
     signature = value["ready_work_signature"]
     if signature is not None and (not isinstance(signature, str) or not DIGEST.fullmatch(signature)):
         raise Denied("Invalid snapshot ready-work signature")
-    if schema == 10:
+    if schema == 11:
         event_signature = value["ready_work_event_signature"]
         if (event_signature is not None
                 and (not isinstance(event_signature, str) or not DIGEST.fullmatch(event_signature))):

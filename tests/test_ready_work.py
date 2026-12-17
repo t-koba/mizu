@@ -788,6 +788,69 @@ class ReadySetChangeTests(Fixture):
                                               effective.roles['reviewer'], current))
             self.assertEqual(decode.call_count, 1)
 
+    def test_overflow_cursor_detects_published_snapshot_identity_change(self):
+        role = dataclasses.replace(self.config.roles['reviewer'],
+                                   capabilities=('work_items_transition', 'finish'))
+        self.config.roles['reviewer'] = role
+        self.project.settings['published_snapshot_identity_change'] = {
+            'register': True, 'reopen': True, 'sole_writer_actionable': True}
+
+        target = self.project.work_items.create(
+            idempotency_key='snapshot-target', title='Pending external work',
+            actor='maintainer')['record']['work_item']
+        self.project.work_items.transition(target['id'], expected_rev=1,
+                                           status='doing', actor='maintainer')
+        identity = self.project.work_items.create(
+            idempotency_key='snapshot-identity-wait', title='Observe a new snapshot',
+            actor='reviewer')['record']['work_item']
+        self.project.work_items.transition(
+            identity['id'], expected_rev=1, status='blocked', actor='reviewer',
+            wait={'kind': 'snapshot_identity'})
+        for index in range(2):
+            waiter = self.project.work_items.create(
+                idempotency_key=f'snapshot-dynamic-{index}', title='Wait for external work',
+                actor='reviewer')['record']['work_item']
+            self.project.work_items.transition(
+                waiter['id'], expected_rev=1, status='blocked', actor='reviewer',
+                wait={'kind': 'object_resolved',
+                      'subject': {'type': 'work_item', 'id': target['id']}})
+
+        Engine(self.config, driver=ScriptDriver()).run(self.project, 'reviewer')
+        cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
+        baseline = cursor['progress']['ready_work_event_signature']
+        from mizu_development.consumers import ReadySet
+        consumer = next(value for value in self.config.queue_consumers.values()
+                        if isinstance(value, ReadySet))
+        effective = dataclasses.replace(
+            self.config,
+            limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
+        self.assertIsNone(open_pages.ready_admission(
+            self.project.work_items, role_name='reviewer', max_dynamic=1))
+        self.assertFalse(consumer.changed(self.project, effective, 'reviewer',
+                                          role, cursor))
+
+        previous = self.project.snapshots.get()
+        from mizu.kernel.queues import QueueStore
+        from mizu.work_items import HISTORY_QUEUE
+        head_before = QueueStore(self.project.root, self.project.work_items.queues)._head(HISTORY_QUEUE)
+        replacement = self.project.snapshots.create(
+            self.project.snapshots.capture_files(self.project.workspace),
+            goal=self.project.goal, state='New published identity', run=None,
+            outcome='continue', summary='Same code, new snapshot', parent=previous['id'])
+        self.project.snapshots.publish(replacement)
+        current = self.project.snapshots.get()
+        self.assertEqual(current['code_digest'], previous['code_digest'])
+        self.assertNotEqual(current['id'], previous['id'])
+        self.assertEqual(QueueStore(self.project.root, self.project.work_items.queues)._head(HISTORY_QUEUE),
+                         head_before)
+        self.assertNotEqual(open_pages.ready_work_event_signature(
+            self.project.work_items, HISTORY_QUEUE), baseline)
+        self.assertIsNone(open_pages.ready_admission(
+            self.project.work_items, role_name='reviewer', max_dynamic=1))
+        page = open_pages.page_ready(self.project.work_items, role_name='reviewer')
+        self.assertIn(identity['id'], [row['id'] for row in page['items']])
+        self.assertTrue(consumer.changed(self.project, effective, 'reviewer', role, cursor))
+
     def test_observer_requires_matching_source_grants_and_assignment(self):
         name = 'reviewer'
         original = self.config.roles[name]
