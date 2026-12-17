@@ -2142,7 +2142,6 @@ class UnittestTimingEvidenceTests(unittest.TestCase):
                         mock.patch.object(CHECK, 'terminate_process'), \
                         mock.patch.object(CHECK.shutil, 'which', return_value=None), \
                         mock.patch.object(CHECK, 'bash_available', return_value=False), \
-                        mock.patch.object(CHECK, 'check_python_syntax'), \
                         mock.patch.object(CHECK.sys, 'stdout', io.StringIO()), \
                         mock.patch.object(CHECK, 'write_timings_artifact') as writer:
                     self.assertEqual(CHECK.main(), 1)  # unprovisioned tools

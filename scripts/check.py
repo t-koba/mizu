@@ -1604,7 +1604,7 @@ def main():
         checks.append(entry)
         return ended_at
     # AST checks avoid leaving bytecode inside an immutable source release.
-    check_python_syntax()
+    check_python_syntax(ROOT)
     checks.append({'name': 'python-syntax', 'status': 'pass'})
     def unittest_counts(output):
         import re
