@@ -179,7 +179,8 @@ class WorkView(DevelopmentWorkFixture):
                               text=True, encoding="utf-8", env=self.env(), check=False)
 
     def view(self, *args):
-        with patch.dict(os.environ, MIZU_CONFIG=str(self.file)):
+        with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
+              patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path])):
             return capture_main(VIEW.main, ["sample", *args])
 
     def view_process(self, *args):
