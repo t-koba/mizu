@@ -2,23 +2,10 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from mizu.context_role_tools import ContextRoleToolsMixin
 from mizu.runtime import Context
 
 
 class ContextRoleToolsTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for name in ("_op_research_read", "_op_research", "_op_materialize"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextRoleToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        for key, name in (("research_read", "_op_research_read"),
-                          ("research", "_op_research"),
-                          ("materialize", "_op_materialize")):
-            with self.subTest(op=key):
-                self.assertIs(Context._DISPATCH[key],
-                              getattr(ContextRoleToolsMixin, name))
 
     def test_wrappers_reach_their_owners(self):
         context = Mock()

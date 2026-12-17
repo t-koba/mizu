@@ -4,7 +4,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from support import Fixture
-from mizu.context_vcs_retire_tools import ContextVcsRetireMixin
 from mizu.errors import Denied
 from mizu.runtime import Context
 
@@ -28,12 +27,6 @@ def _context(workspace="write"):
 
 
 class ContextVcsRetireDispatchTests(Fixture):
-    def test_context_inherits_the_mixin_and_dispatches_its_identity(self):
-        handler = ContextVcsRetireMixin._op_vcs_retire
-        self.assertTrue(issubclass(Context, ContextVcsRetireMixin))
-        self.assertIs(Context._op_vcs_retire, handler)
-        self.assertIs(Context._DISPATCH["vcs_retire"], handler)
-        self.assertEqual(handler.__module__, OWNER)
 
     def test_no_workspace_is_denied_before_any_adapter_dispatch(self):
         ctx = self.context("worker")

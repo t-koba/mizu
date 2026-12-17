@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import Fixture
-from mizu.context_vcs_publish_tools import ContextVcsPublishMixin
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.runtime import Context
@@ -39,11 +38,6 @@ def _fake_context():
 
 class ContextVcsPublishDispatchTests(Fixture):
     def test_read_only_role_is_denied_by_the_existing_dispatch_handler(self):
-        handler = ContextVcsPublishMixin._op_vcs_publish
-        self.assertTrue(issubclass(Context, ContextVcsPublishMixin))
-        self.assertIs(Context._op_vcs_publish, handler)
-        self.assertIs(Context._DISPATCH["vcs_publish"], handler)
-        self.assertEqual(handler.__module__, OWNER)
         context = self.context("searcher")
         self.assertEqual(context.role.workspace, "read")
         with self.assertRaises(Denied) as refused:

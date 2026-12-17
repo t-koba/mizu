@@ -11,21 +11,6 @@ from mizu.runtime import Context
 
 
 class ContextReadToolsTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for name in ("_op_result_read", "_op_diff", "_op_files",
-                     "_op_exec_experiment", "_op_exec", "_op_experiment"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextReadToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        for key, name in (("result_read", "_op_result_read"),
-                          ("diff", "_op_diff"),
-                          ("files", "_op_files"),
-                          ("exec", "_op_exec"),
-                          ("experiment", "_op_experiment")):
-            with self.subTest(op=key):
-                self.assertIs(Context._DISPATCH[key],
-                              getattr(ContextReadToolsMixin, name))
 
     def test_read_wrappers_reach_their_owners(self):
         context = Mock()

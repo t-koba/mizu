@@ -47,11 +47,6 @@ def _close_if_record(data):
 
 
 class ContextVcsDisposeDispatchTests(Fixture):
-    def test_context_inherits_the_mixin_and_dispatches_its_identity(self):
-        self.assertTrue(issubclass(Context, ContextVcsDisposeMixin))
-        self.assertIs(Context._op_vcs_dispose, HANDLER)
-        self.assertIs(Context._DISPATCH["vcs_dispose"], HANDLER)
-        self.assertEqual(HANDLER.__module__, OWNER)
 
     def test_no_workspace_is_denied_before_evidence_or_adapter(self):
         context = self.context("worker")

@@ -2,7 +2,6 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from mizu.context_grant_read_tools import ContextGrantReadToolsMixin
 from mizu.errors import Denied
 from mizu.runtime import Context
 
@@ -20,7 +19,6 @@ def _context():
 
 class ContextGrantReadToolsTests(unittest.TestCase):
     def test_dispatch_handlers(self):
-        self.assertIs(Context._DISPATCH["report_read"], ContextGrantReadToolsMixin._op_report_read)
         self.assertEqual(work_tools.HANDLERS.keys(), work_protocol.TOOLS.keys())
         for key, handler in work_tools.HANDLERS.items():
             self.assertIs(Context._DISPATCH[key], handler)

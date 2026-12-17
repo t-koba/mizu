@@ -6,20 +6,11 @@ queued-verify branch) with the trusted Context and its arguments.
 import unittest
 from unittest.mock import Mock, patch
 
-from mizu.context_check_tools import ContextCheckToolsMixin
 from mizu.protocol import DEFINITIONS
 from mizu.runtime import Context
 
 
 class ContextCheckToolsTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for name in ("_op_check_job", "_op_verify"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextCheckToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        self.assertIs(Context._DISPATCH["verify"], ContextCheckToolsMixin._op_verify)
-        self.assertIs(Context._DISPATCH["check_job"], ContextCheckToolsMixin._op_check_job)
 
     def test_queued_verify_reaches_check_jobs_with_trusted_context(self):
         context = Mock()

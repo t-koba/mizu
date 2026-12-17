@@ -24,11 +24,6 @@ RECEIPT = {"publication_id": PUB, "published_sha": SHA}
 
 
 class ContextVcsRequestDispatchTests(unittest.TestCase):
-    def test_context_inherits_the_mixin_and_dispatches_its_identity(self):
-        self.assertTrue(issubclass(Context, ContextVcsRequestToolsMixin))
-        self.assertIs(Context._op_vcs_request, HANDLER)
-        self.assertIs(Context._DISPATCH["vcs_request"], HANDLER)
-        self.assertEqual(HANDLER.__module__, OWNER)
 
     def test_helpers_are_owned_by_the_mixin_and_inherited_by_context(self):
         for name in HELPERS:

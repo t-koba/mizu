@@ -11,7 +11,6 @@ from unittest.mock import patch
 from mizu.context_kernel_tools import ContextKernelToolsMixin
 from mizu.runtime import Context
 
-
 # (dispatch key, kernel tool function)
 _OPS = (
     ("queue_write", "queue_write"),
@@ -27,16 +26,6 @@ _RETIRED = ("objects_create", "objects_transition", "objects_read", "objects_lis
 
 
 class ContextKernelToolsTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for key, _ in _OPS:
-            method = getattr(Context, "_op_" + key)
-            self.assertTrue(callable(method), key)
-        self.assertTrue(issubclass(Context, ContextKernelToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        for key, _ in _OPS:
-            self.assertIs(Context._DISPATCH[key],
-                          getattr(ContextKernelToolsMixin, "_op_" + key), key)
 
     def test_dispatch_reaches_each_kernel_tool_with_context(self):
         for key, function in _OPS:

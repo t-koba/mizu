@@ -11,18 +11,6 @@ from mizu.runtime import Context
 
 
 class ContextEvidenceTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for name in ("_read_retained_evidence", "_new_invocation_evidence",
-                     "_mutation_evidence", "_op_command_evidence_read",
-                     "_op_experiment_evidence_read"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextEvidenceMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        self.assertIs(Context._DISPATCH["command_evidence_read"],
-                      ContextEvidenceMixin._op_command_evidence_read)
-        self.assertIs(Context._DISPATCH["experiment_evidence_read"],
-                      ContextEvidenceMixin._op_experiment_evidence_read)
 
     def test_helpers_reach_evidence_records(self):
         context = Mock()

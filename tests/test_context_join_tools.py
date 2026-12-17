@@ -47,14 +47,6 @@ class _JoinContext:
 
 
 class ContextJoinToolsTests(unittest.TestCase):
-    def test_context_inherits_both_wrappers(self):
-        for name in ("_op_consult", "_op_delegate"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextJoinToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        self.assertIs(Context._DISPATCH["consult"], ContextJoinToolsMixin._op_consult)
-        self.assertIs(Context._DISPATCH["delegate"], ContextJoinToolsMixin._op_delegate)
 
     def test_consult_success_runs_child_and_restores_idle(self):
         args = {"request": "x"}

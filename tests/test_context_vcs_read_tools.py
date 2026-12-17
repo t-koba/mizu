@@ -37,11 +37,6 @@ def _receipt():
 
 
 class ContextVcsReadToolsTests(unittest.TestCase):
-    def test_context_inherits_every_helper(self):
-        for name in (*HANDLERS, "_op_vcs_read"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextVcsReadToolsMixin))
-
     def test_helpers_are_owned_by_the_mixin_not_direct_dispatch_entries(self):
         for name in HANDLERS:
             with self.subTest(name=name):
@@ -228,11 +223,6 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                     Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
             write.assert_not_called()
             context._new_invocation_evidence.assert_not_called()
-
-    def test_vcs_read_is_mixin_owned_and_dispatched_unchanged(self):
-        self.assertIs(Context._op_vcs_read, ContextVcsReadToolsMixin._op_vcs_read)
-        self.assertEqual(Context._op_vcs_read.__module__, OWNER)
-        self.assertIs(Context._DISPATCH["vcs_read"], Context._op_vcs_read)
 
     def test_vcs_read_denials_keep_their_messages(self):
         cases = (

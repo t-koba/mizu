@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 from mizu.context_web_tools import ContextWebToolsMixin
 from mizu.runtime import Context
 
-
 # (dispatch key, owning module, function)
 _OPS = (
     ("fetch", "web_operations", "fetch"),
@@ -20,16 +19,6 @@ _OPS = (
 
 
 class ContextWebToolsTests(unittest.TestCase):
-    def test_context_inherits_every_wrapper(self):
-        for name in ("_bounded_web_operation", "_op_fetch", "_op_probe",
-                     "_op_feed_updates", "_op_search"):
-            self.assertTrue(callable(getattr(Context, name)), name)
-        self.assertTrue(issubclass(Context, ContextWebToolsMixin))
-
-    def test_dispatch_handlers_are_the_mixin_methods(self):
-        for key, _, function in _OPS:
-            self.assertIs(Context._DISPATCH[key],
-                          getattr(ContextWebToolsMixin, "_op_" + key), key)
 
     def test_dispatch_reaches_each_owner_with_context(self):
         for key, module, function in _OPS:

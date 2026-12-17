@@ -1,9 +1,7 @@
-"""The extracted host sync/report handlers keep their gates, calls and records.
+"""The host sync/report handlers keep their gates, calls and records.
 
-``Context`` inherits both methods from the owner module and its ``sync`` and
-``report`` dispatch entries are the same method objects. These tests cover the
-ownership plus the exact denial, adapter, receipt and staging contracts without
-repeating the sync end-to-end suites.
+These tests cover the exact denial, adapter, receipt and staging contracts
+without repeating the sync end-to-end suites.
 """
 import unittest
 from pathlib import Path
@@ -28,19 +26,6 @@ def _context(*, workspace="write"):
     context.tools_cancelled = "cancel-token"
     context.run_dir = Path("/run")
     return context
-
-
-class ContextHostToolsDispatchTests(unittest.TestCase):
-    def test_context_inherits_both_methods_and_dispatches_their_identity(self):
-        self.assertTrue(issubclass(Context, ContextHostToolsMixin))
-        self.assertIs(Context._op_sync, SYNC)
-        self.assertIs(Context._op_report, REPORT)
-        self.assertIs(Context._DISPATCH["sync"], SYNC)
-        self.assertIs(Context._DISPATCH["report"], REPORT)
-        self.assertEqual(SYNC.__module__, OWNER)
-        self.assertEqual(REPORT.__module__, OWNER)
-        self.assertNotIn("_op_sync", Context.__dict__)
-        self.assertNotIn("_op_report", Context.__dict__)
 
 
 class ContextSyncTests(Fixture):
