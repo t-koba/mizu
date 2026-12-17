@@ -3665,6 +3665,44 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                                                    policy=tight_policy)
         self.assertEqual(diagnostics["ci_request_state"]["state"], "unresolved")
 
+    def test_incomplete_active_index_migration_does_not_block_exact_wait(self):
+        from mizu.ci_requests import CiRequests
+        from mizu.config import CiRequestEvidence
+
+        policy = CiRequestEvidence(record_limit=1)
+        other_sha = "f" * 40
+        other = Publication(self.project.root, "d" * 40, "e" * 64, "other",
+                            "push", projection=public_source_identity({}))
+        intent, _ = other.prepare("approval", "run")
+        other.mark_dispatch()
+        other.complete(intent, other_sha)
+        ledger = CiRequests(self.project.root, self.config.ci_requests)
+        for attempt in (1, 2):
+            identity, marker = self._marker_for(other.id, other_sha, ("unit",), attempt=attempt)
+            ledger.mark_dispatch(identity, marker)
+            ledger.record_outcome(identity, {
+                **ci_binding(identity, other.id), "sha": other_sha,
+                "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
+                "attempt": attempt, "covered": [],
+                "runs": [{"workflow": "unit", "run_id": f"other-{attempt}",
+                          "head_sha": other_sha, "url": "https://ci.invalid/other"}],
+                "possibly_duplicate_spend": False})
+        self.assertFalse((ledger.root / ci_requests.SEEK_DIR /
+                          ci_requests.ACTIVE_INDEX_FILE).exists())
+        self.config = dataclasses.replace(self.config, ci_requests=policy,
+                                          vcs={**self.config.vcs, "change_stream_enabled": False})
+        self.store.ci_request_settings = policy
+
+        item = self.block("independent-exact-wait")
+        result, reader = self.poll()
+        self.assertFalse(result["ok"])  # The incomplete active inventory remains visible.
+        self.assertIn("denied", result["errors"])
+        self.assertEqual(result["observed"], 1)
+        self.assertEqual(reader.call_count, 1)
+        self.assertFalse((ledger.root / ci_requests.SEEK_DIR /
+                          ci_requests.ACTIVE_INDEX_FILE).exists())
+        self.assertEqual(ci_waits.pending(self.store, "worker")[0]["work_item"], item["id"])
+
     def test_row_size_preserves_state_with_reduced_previews_then_omitted_ids(self):
         from mizu_development.work_rows import MAX_ROW_BYTES
         from mizu.fs import canonical

@@ -3584,7 +3584,16 @@ adds `terminal: {conclusion, binding}` once to each completed run outcome
 SHA-256 of canonical `[outcome_without_terminal, conclusion]`. Provider fields
 never change. The name remains for retry until the batch is settled and any
 applicable snapshot-author fact is durable. Replay uses the same evidence,
-without dispatch. Unexpected fields are invalid. For exact ID mapping and offline preparation
+without dispatch. Unexpected fields are invalid.
+
+Projects with a missing `seek/active-index.json` marker enroll retained outcomes
+through a bounded strict ledger scan. If `name_processing_limit` or
+`record_limit` makes that inventory incomplete, migration leaves the marker
+absent and reports the uncertainty; it never treats the active set as empty. CI
+polling still checks independently validated exact work-item wait targets and
+reports the migration error alongside any results. Increase the relevant bound
+if the retained inventory must be fully enrolled.
+For exact ID mapping and offline preparation
 see [CI evidence before installation](operations.md#ci-evidence-before-installation).
 
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,

@@ -1576,13 +1576,19 @@ def _replay_author_fact(project, pending, records_lock):
 
 
 def _active_requests(ledger, errors, limit):
-    for publication, owner in ledger.active():
-        try:
-            receipt = Publication.read_receipt(ledger.project_root, publication)
-            yield (receipt["branch"], receipt["published_sha"]), publication, owner
-        except (Denied, LimitExceeded, OSError, ValueError) as exc:
-            if len(errors) < limit:
-                errors.append(_poll_error_code(exc))
+    try:
+        for publication, owner in ledger.active():
+            try:
+                receipt = Publication.read_receipt(ledger.project_root, publication)
+                yield (receipt["branch"], receipt["published_sha"]), publication, owner
+            except (Denied, LimitExceeded, OSError, ValueError) as exc:
+                if len(errors) < limit:
+                    errors.append(_poll_error_code(exc))
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        # Incomplete legacy enrollment cannot certify an empty active set, but
+        # it must not block independently validated exact wait targets below.
+        if len(errors) < limit:
+            errors.append(_poll_error_code(exc))
 
 
 def _observe_request(project, ledger, records_lock, target, publication, owner, status):
