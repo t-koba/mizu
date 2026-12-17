@@ -38,42 +38,68 @@ class RestoreTests(Fixture):
         with self.assertRaises(Denied):
             restore(self.config, 'restored', archive)
 
-    def test_backup_restores_replayable_archived_source_receipt(self):
+    def test_backup_restores_replayable_run_source_receipts(self):
         self.project.set_control(paused=True)
-        run = uuid.uuid4().hex
-        raw = b"retained source"
-        local_sources = self.project.root / "runs" / run / "sources"
-        web = Web(self.config.web, self.config.data / "web-cache", local_sources,
-                  "worker", run=run)
-        receipt = web.retain("fetch", {
-            "url": "https://example.org/source", "final_url": "https://example.org/source",
-            "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
-            "trust": "external-untrusted"}, raw)
-        address = f"{run}:{receipt['receipt_id']}"
-        self.project.work_items.create(idempotency_key="restored-source", title="Retain source",
-                                       actor="worker", source_refs=[address])
-        archived = self.project.root / "source-receipts" / run / "sources"
-        archived.mkdir(parents=True)
-        (local_sources / receipt["receipt_id"]).rename(archived / receipt["receipt_id"])
+        cases = {}
+        for location in ("local", "archived"):
+            run = uuid.uuid4().hex
+            raw = f"retained {location} source".encode()
+            local_sources = self.project.root / "runs" / run / "sources"
+            web = Web(self.config.web, self.config.data / "web-cache", local_sources,
+                      "worker", run=run)
+            receipt = web.retain("fetch", {
+                "url": f"https://example.org/{location}",
+                "final_url": f"https://example.org/{location}",
+                "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
+                "trust": "external-untrusted"}, raw)
+            address = f"{run}:{receipt['receipt_id']}"
+            self.project.work_items.create(idempotency_key=f"restored-source-{location}",
+                                           title="Retain source", actor="worker",
+                                           source_refs=[address])
+            if location == "archived":
+                archived = self.project.root / "source-receipts" / run / "sources"
+                archived.mkdir(parents=True)
+                (local_sources / receipt["receipt_id"]).rename(archived / receipt["receipt_id"])
+            cases[location] = (run, receipt, raw)
 
         archive = self.root / "sources.tar.gz"
         backup(self.project, archive, verify=True)
         with tarfile.open(archive, "r:gz") as saved:
             names = set(saved.getnames())
-        self.assertIn(f"source-receipts/{run}/sources/{receipt['receipt_id']}/receipt.json", names)
+        for location, (run, receipt, _) in cases.items():
+            parent = "runs" if location == "local" else "source-receipts"
+            self.assertIn(f"{parent}/{run}/sources/{receipt['receipt_id']}/receipt.json", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
         reader = Web(self.config.web, self.config.data / "web-cache",
                      restored.root / "runs" / ("c" * 32) / "sources", "searcher",
                      run="c" * 32)
-        replay = reader.replay_foreign(restored.root, run, receipt["receipt_id"], "fetch")
-        self.assertEqual(replay["receipt_id"], receipt["receipt_id"])
-        self.assertEqual(replay["text"], raw.decode())
-        self.assertEqual(replay["producer_run"], run)
+        for location, (run, receipt, raw) in cases.items():
+            with self.subTest(location=location):
+                replay = reader.replay_foreign(restored.root, run, receipt["receipt_id"], "fetch")
+                self.assertEqual(replay["receipt_id"], receipt["receipt_id"])
+                self.assertEqual(replay["text"], raw.decode())
+                self.assertEqual(replay["producer_run"], run)
         result = prune(restored)["run_retention"]
         self.assertTrue(result["complete"], result)
-        self.assertTrue((restored.root / "source-receipts" / run / "sources" /
-                         receipt["receipt_id"] / "receipt.json").is_file())
+        for location, (run, receipt, _) in cases.items():
+            parent = "runs" if location == "local" else "source-receipts"
+            self.assertTrue((restored.root / parent / run / "sources" /
+                            receipt["receipt_id"] / "receipt.json").is_file())
+
+        second_archive = self.root / "restored-sources.tar.gz"
+        backup(restored, second_archive, verify=True)
+        with tarfile.open(second_archive, "r:gz") as saved:
+            self.assertIn("source-scope.json", saved.getnames())
+        restore(self.config, "restored-again", second_archive)
+        restored_again = Project(self.config, "restored-again")
+        second_reader = Web(self.config.web, self.config.data / "web-cache",
+                            restored_again.root / "runs" / ("d" * 32) / "sources", "searcher",
+                            run="d" * 32)
+        run, receipt, raw = cases["local"]
+        replay = second_reader.replay_foreign(restored_again.root, run,
+                                               receipt["receipt_id"], "fetch")
+        self.assertEqual(replay["text"], raw.decode())
 
     def test_role_research_state_roundtrips_without_lock_or_temp_files(self):
         self.project.set_control(paused=True)

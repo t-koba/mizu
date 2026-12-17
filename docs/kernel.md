@@ -109,8 +109,9 @@ body = {type = "string", max = 65536}
   validates bytes before moving a local receipt. A local receipt moves only with
   a producer run selected for retirement, so retained runs keep own-run replay.
   Replay verifies the body again. Prune archives only the cited receipt, not the
-  producer run; archived receipt identity survives backup restore to another root,
-  while `fetch_receipt_sources` still controls replay. Keep the field declaration
+  producer run; a validated restore records a portable-scope marker so run-scoped
+  receipt identity survives relocation, while `fetch_receipt_sources` still
+  controls replay. Keep the field declaration
   while retained rows need protection
   and restrict its writers to trusted producers because citations retain storage.
 - Principals: `role:<name>` (an authenticated unit of that role), `role:*`

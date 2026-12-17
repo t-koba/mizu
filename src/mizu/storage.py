@@ -41,7 +41,7 @@ DEFAULT_RESTORE_MEMBER_COUNT = 100000
 
 #: Project members covered by backup/restore (plus backup.json on restore).
 MEMBERS = (
-    "smoke-ownership.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
+    "smoke-ownership.json", "source-scope.json", "project.toml", "PROJECT.md", "control.json", "current.json", "safe-point.json",
     "snapshots", "objects",
     "histories", "queues",
     "work-notices-intent.json",
@@ -158,6 +158,8 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         # The generic tar filter omits links. Never let that silently erase a
         # protected evidence root or a run named by a settlement record.
         from . import delivery_settlement, storage_runs
+        from .web import portable_source_scope
+        portable_source_scope(project.root)
         protected_roots = ("runs", "source-receipts", "shared-records", "shared-record-receipts",
                            delivery_settlement.DIRECTORY, "maintenance")
         for name in protected_roots:
@@ -195,7 +197,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         if len(parts) >= 3 and parts[0] == "runs" and parts[2] in ("input", "controller"):
                             return None
                         protected = (parts and parts[0] in {
-                            "smoke-ownership.json", "runs", "source-receipts", "shared-records",
+                            "smoke-ownership.json", "source-scope.json", "runs", "source-receipts", "shared-records",
                             "shared-record-receipts", "delivery-settlements", "maintenance"})
                         if protected:
                             source = project.root.joinpath(*parts)
@@ -1787,6 +1789,9 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
                 with contextlib.suppress(OSError, AttributeError, NotImplementedError):
                     target.chmod(0o600)
         acceptance.audit(stage)
+        from .web import SOURCE_SCOPE_MARKER, portable_source_scope
+        portable_source_scope(stage)
+        atomic_write(stage / "source-scope.json", canonical(SOURCE_SCOPE_MARKER), mode=0o600)
         metadata = read_json(stage / "backup.json")
         if not isinstance(metadata, dict):
             raise Denied("Invalid backup metadata")

@@ -870,10 +870,12 @@ Nested children are transitive and components are undirected. Prose, VCS provide
 run names, snapshot run fields and historical audit run fields are **not** pins.
 WorkItem histories and other audit records remain. When its producer run retires,
 a live typed source citation keeps only its exact fetched-source receipt in
-`source-receipts/<run>/sources/`; it does not keep unrelated run output. The
-archive preserves the receipt's content-addressed scope and producer stamp, so
-restore to a different project root does not change its identity. Replay still
-requires the exact run/receipt address and the current per-role grant. The archive
+`source-receipts/<run>/sources/`; it does not keep unrelated run output. Run-scoped
+receipts keep their content-addressed scope and producer stamp across restore,
+whether still under `runs/` or moved to the archive. Restore writes
+`source-scope.json`; this marker lets validation survive the new root while normal
+projects still validate against their local run path. Replay still requires the
+exact run/receipt address and the current per-role grant. The archive
 is removed after its final live queue or nonterminal WorkItem reference ends; interrupted empty archive directories
 are also reclaimed. Preview reports counts and digests for receipts pending
 archival, unreferenced receipts pending removal and empty archive directories.
@@ -1287,8 +1289,11 @@ archived receipt. Before moving a local receipt, prune validates its exact
 record, producer stamp, and payload digest. Archive metadata and shape are checked
 by retention; replay also hashes the body and denies bytes that do not match the
 receipt. Missing, unsafe, or mismatched metadata/shape makes the bounded scan
-incomplete and refuses deletion. Writers of typed references must be trusted
-because citations retain storage.
+incomplete and refuses deletion. A validated restore writes `source-scope.json`
+so these exact run-scoped receipt identities remain valid at the new root; later
+backups preserve that marker. The marker changes scope validation only, not the
+reader's per-role grant. Writers of typed references must be trusted because
+citations retain storage.
 
 The shared `data_dir` smoke-retention scan is linear in the project roots,
 metadata records and report payload bytes it traverses. A bounded synthetic
@@ -2150,10 +2155,12 @@ with `command_evidence_sources = "any"` while leaving
 alone, while another run's exact receipt additionally needs `run` (both full
 digests, no listing). Every retained receipt carries a valid producer stamp
 (role plus the exact run component of its source directory); missing, malformed or
-mismatched stamps are denied for own and cross-run replay alike. For archived
-source receipts, the stored content-addressed scope digest is checked instead of
-deriving a scope from the restore destination's absolute path. Each replay records
-its producing role and run. Run metadata must
+mismatched stamps are denied for own and cross-run replay alike. Ordinary
+projects validate run scope against the local `runs/<run>/sources` path. A
+validated restore records `source-scope.json`; when that marker is present, the
+stored content-addressed digest is checked instead of deriving scope from the new
+absolute root. This preserves relocated identities without granting replay.
+Each replay records its producing role and run. Run metadata must
 name the same source role as the record on every page. A current grant and
 source setting authorize retained records regardless of the original run's
 capability set; the original command is not reauthorized. See

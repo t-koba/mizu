@@ -285,17 +285,18 @@ def _source_receipt_shape(scan, receipt_dir, record, max_body):
             raise Denied("Invalid retained decoded source")
 
 
-def _source_record(project, scan, receipts, identity, record_limit):
+def _source_record(project, scan, receipts, identity, record_limit, *, portable=False):
     from .web import _validation_scope_for, validate_retained_record
 
     receipt_dir = receipts / identity
     record = scan.record(receipt_dir / "receipt.json", limit=record_limit)
-    validate_retained_record(record, receipts, _validation_scope_for(receipts), identity, "fetch")
+    validate_retained_record(record, receipts,
+                             _validation_scope_for(receipts, portable=portable), identity, "fetch")
     _source_receipt_shape(scan, receipt_dir, record, project.config.web["max_bytes"])
     return record
 
 
-def _validate_source_ref(project, scan, run, identity, record_limit):
+def _validate_source_ref(project, scan, run, identity, record_limit, *, portable=False):
     root = project.root
     archive = root / "source-receipts" / run / "sources"
     local = root / "runs" / run / "sources"
@@ -307,7 +308,7 @@ def _validate_source_ref(project, scan, run, identity, record_limit):
         raise Denied("Ambiguous duplicate source receipt locations")
     receipts = archive if archived else local
     if archived or local_present:
-        _source_record(project, scan, receipts, identity, record_limit)
+        _source_record(project, scan, receipts, identity, record_limit, portable=portable)
         return archived
     raise Denied("Missing or invalid retained source receipt")
 
@@ -356,12 +357,15 @@ def plan(project, *, settlement_pins=None, scan=None):
             return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
     try:
         from .source_refs import parse_source_ref
+        from .web import portable_source_scope
+        portable = portable_source_scope(root)
         source_refs = _live_source_refs(project)
         source_record_limit = min(6 * project.config.web["max_bytes"] + 4 * 1024 * 1024, MAX_BYTES)
         local_source_refs = {}
         for source_ref in sorted(source_refs):
             run, identity = parse_source_ref(source_ref)
-            if not _validate_source_ref(project, scan, run, identity, source_record_limit):
+            if not _validate_source_ref(project, scan, run, identity, source_record_limit,
+                                        portable=portable):
                 local_source_refs[source_ref] = (run, identity)
         source_archives = []
         source_victims, source_empty_dirs = _source_archive_inventory(project, scan, source_refs)
@@ -503,7 +507,7 @@ def plan(project, *, settlement_pins=None, scan=None):
         for address in source_archives:
             run, identity = parse_source_ref(address)
             _source_tree(project, scan, root / "runs" / run / "sources", identity,
-                         source_record_limit)
+                         source_record_limit, portable=portable)
         # Check the entire payload, not only the lifecycle/link JSON that made
         # it eligible. A bounded incomplete preflight refuses the whole apply.
         for component in components:
@@ -544,10 +548,10 @@ def preview(plan):
 
 
 
-def _source_tree(project, scan, receipts, identity, record_limit):
+def _source_tree(project, scan, receipts, identity, record_limit, *, portable=False):
     from .web import DECODED_REPRESENTATION
 
-    record = _source_record(project, scan, receipts, identity, record_limit)
+    record = _source_record(project, scan, receipts, identity, record_limit, portable=portable)
     metadata = record["body"]
     raw = scan.raw(receipts / identity / "payload" / "body",
                    min(project.config.web["max_bytes"], MAX_BYTES))
@@ -591,6 +595,8 @@ def archive_sources(project, plan, scan=None):
 
     scan = scan if scan is not None else Scan(project.root)
     limit = min(6 * project.config.web["max_bytes"] + 4 * 1024 * 1024, MAX_BYTES)
+    from .web import portable_source_scope
+    portable = portable_source_scope(project.root)
     for address in plan.get("source_archives", ()):
         run, identity = parse_source_ref(address)
         local = project.root / "runs" / run / "sources"
@@ -600,7 +606,7 @@ def archive_sources(project, plan, scan=None):
             raise Denied("Source receipt moved after retention planning")
         if not _source_receipt_present(project.root, source_dir):
             raise Denied("Source receipt disappeared before archival")
-        _source_record(project, scan, local, identity, limit)
+        _source_record(project, scan, local, identity, limit, portable=portable)
         _ensure_source_parent(project, archive)
         source_dir.rename(archive_dir)
         sync_dir(local)

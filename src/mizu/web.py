@@ -57,6 +57,7 @@ DECODED_REPRESENTATION = "decoded-fetch-text"
 DECODED_REPLACEMENT_EXPANSION = 3
 #: Exact retained run locators for cross-run fetch/probe replay, never prefixes.
 RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
+SOURCE_SCOPE_MARKER = {"version": 1, "portable_run_sources": True}
 #: Credential/framing headers never sent from role input (fixed mechanism).
 PROBE_REFUSED_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "cookie2",
@@ -304,19 +305,47 @@ def _feed_root(source: str):
     return ET.fromstring(source)
 
 
+def _run_source_id(receipts: Path) -> str | None:
+    receipts = Path(receipts)
+    run_dir = receipts.parent
+    if (receipts.name == "sources" and run_dir.parent.name in ("runs", "source-receipts")
+            and RUN_ID.fullmatch(run_dir.name)):
+        return run_dir.name
+    return None
+
+
 def _scope_for(receipts: Path) -> str:
     return digest(str(Path(receipts).resolve()).encode())
 
 
-def _validation_scope_for(receipts: Path) -> str | None:
-    receipts = Path(receipts)
-    run_dir = receipts.parent
-    if (receipts.name == "sources" and run_dir.parent.name == "source-receipts"
-            and RUN_ID.fullmatch(run_dir.name)):
-        # An archive moves the exact receipt, not its immutable scope. Validate
-        # that stored digest with the content address and producer stamp rather
-        # than deriving a new digest from a restored project's absolute path.
-        return None
+def portable_source_scope(root: Path) -> bool:
+    """Whether a validated backup restore made run receipt scopes portable."""
+    marker = Path(root) / "source-scope.json"
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise Denied("Cannot inspect restored source scope marker") from exc
+    raw = safe_read(Path(root), "source-scope.json", 128)
+    try:
+        value = loads_finite(raw)
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise Denied("Invalid restored source scope marker") from exc
+    if value != SOURCE_SCOPE_MARKER:
+        raise Denied("Invalid restored source scope marker")
+    return True
+
+
+def _validation_scope_for(receipts: Path, *, portable: bool = False) -> str | None:
+    run = _run_source_id(receipts)
+    if run is not None:
+        if portable:
+            # The record ID binds its immutable scope; restore explicitly
+            # preserves it while producer validation binds the exact run.
+            return None
+        root = Path(receipts).parent.parent.parent
+        return _scope_for(root / "runs" / run / "sources")
     return _scope_for(receipts)
 
 
@@ -423,6 +452,11 @@ class Web:
         self.settings, self.cache, self.receipts, self.role = settings, cache, receipts, role
         self.decoder = decoder
         self.run = run
+        run_id = _run_source_id(receipts)
+        self.portable_source_scopes = (
+            portable_source_scope(Path(receipts).parent.parent.parent)
+            if run_id is not None else False
+        )
 
     def _scope(self) -> str:
         # Bind content-addressed records to this evidence area, not a shared cache.
@@ -488,7 +522,9 @@ class Web:
         return {**_with_producer(result, record), "id": identity, "receipt_id": identity}
 
     def _load(self, identity: str, kind: str) -> dict:
-        return _load_record(self.receipts, self._scope(), self.settings, identity, kind)
+        return _load_record(self.receipts,
+                            _validation_scope_for(self.receipts, portable=self.portable_source_scopes),
+                            self.settings, identity, kind)
 
     def _body(self, identity: str, record: dict) -> bytes:
         return _read_body_file(self.receipts, self.settings, identity, record)
@@ -559,7 +595,9 @@ class Web:
                     or not stat.S_ISDIR(info.st_mode)):
                 raise Denied("Unsafe archived receipt path")
         receipts = archived_receipt.parent if archived else root / "runs" / run / "sources"
-        record = _load_record(receipts, _validation_scope_for(receipts), self.settings, identity, kind)
+        record = _load_record(receipts,
+                              _validation_scope_for(receipts, portable=portable_source_scope(root)),
+                              self.settings, identity, kind)
         return self._finish(record, receipts, identity, kind)
 
     def check_url(self, url: str, capability: str, hop: int = 0, method: str = "") -> tuple[str, str]:

@@ -306,9 +306,11 @@ without a live component pin expire. Current inbox/evidence, active-role, select
 blocked WorkItem target-decision references pin entire parent/child components.
 Typed source citations instead keep only the exact fetched-source receipt in a
 separate archive once its producer run is selected for expiry; young, pinned or
-expiry-disabled runs keep their local receipt path. The archive preserves receipt
-identity across backup restore to another project root and is removed when its
-final live queue or nonterminal WorkItem reference ends. Permanent
+expiry-disabled runs keep their local receipt path. Run-scoped receipts preserve
+identity across backup restore to another project root, whether local or archived.
+Restore writes `source-scope.json`, which later backups preserve; the marker
+preserves scope validation, not replay authorization. The archive is removed when
+its final live queue or nonterminal WorkItem reference ends. Permanent
 ledgers remain, but uncited historical run IDs and usage may lose full expired
 run output. Preview reports bounded IDs/counts/digests and scan completeness;
 apply refuses an incomplete scan. The full plan and successful completion are
