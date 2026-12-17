@@ -139,16 +139,37 @@ def order(context, args: dict) -> dict:
             "evidence": evidence}
 
 
+def order_migrate(context, args: dict) -> dict:
+    """Upgrade a canonical schema-1 current plan to schema 2 under lock."""
+    if not operation_allowed("work_order_migrate", context.role.capabilities):
+        raise Denied("Work-order migration requires the work_order grant")
+    check_request(context, "work_order_migrate", args, require_history=False)
+    out = work_order.migrate(context.project, run=context.run_dir.name)
+    record = out["record"]
+    result = {"status": out["status"], "rev": out["rev"]}
+    if record is not None:
+        result["generation"] = record["generation"]
+    if out["status"] == "migrated":
+        # Successful migration gets the usual immutable, digest-named receipt.
+        evidence = f"work-order-{digest(canonical(record))}.json"
+        write_json(context.run_dir / evidence, record, exclusive=True)
+        result["evidence"] = evidence
+    return result
+
+
 def is_observational(operation: str, result) -> bool:
-    """Reads and exact creation retries do not advance work."""
+    """Reads, no-op migrations and exact creation retries do not advance work."""
     return (operation in ("ready_work_read", "work_order_read", "work_items_read")
             or (operation == "work_items_create" and isinstance(result, dict)
-                and result.get("created") is False))
+                and result.get("created") is False)
+            or (operation == "work_order_migrate" and isinstance(result, dict)
+                and result.get("status") in ("current", "absent")))
 
 
 HANDLERS = {
     "ready_work_read": ready,
     "work_order_read": order_read,
+    "work_order_migrate": order_migrate,
     "work_items_read": read,
     "work_items_create": create,
     "work_items_transition": transition,

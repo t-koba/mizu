@@ -65,6 +65,9 @@ PURPOSE_PREFIXES = {
     "work_order": (
         "Record your ordered work-item plan without changing any item's priority, status or "
         "scheduling."),
+    "work_order_migrate": (
+        "Upgrade a canonical schema-1 work-order current record to schema 2 at the next revision "
+        "under the records lock, using your runtime run identity."),
     "result_read": "Retrieve the next page of a truncated tool result without rerunning the tool.",
     "input_history_list": ("List your role's private exact-input history records (newest first within the page) "
                             "to recover Mizu-owned inputs after compaction or session rotation."),
@@ -87,7 +90,7 @@ HISTORY_WORDING = re.compile(
 
 class ToolDescriptionTests(unittest.TestCase):
     def test_definition_inventory(self):
-        self.assertEqual(len(DEFINITIONS), 45)
+        self.assertEqual(len(DEFINITIONS), 46)
         for retired in ("work_items_legacy_read", "work_items_reconcile"):
             self.assertNotIn(retired, DEFINITIONS)
         for tool, (description, _) in DEFINITIONS.items():
@@ -115,7 +118,7 @@ class ToolDescriptionTests(unittest.TestCase):
     def test_description_byte_budget(self):
         # The rewritten manual plus the declared queue tools must stay at or
         # below this measured size.
-        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 27_830)
+        self.assertLessEqual(sum(len(d.encode("utf-8")) for d, _ in DEFINITIONS.values()), 28_500)
 
     def test_queue_write_documents_generic_write_gate(self):
         description = DEFINITIONS["queue_write"][0]

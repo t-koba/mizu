@@ -659,6 +659,14 @@ KERNEL_CAPABILITIES = {
     "queue_remove": frozenset({"queues"}),
 }
 
+# Additional explicitly granted work operations are distinct from read tools
+# and from kernel queue operations.
+INDIRECT_CAPABILITIES = {
+    **STATE_READ_CAPABILITIES,
+    **work_protocol.WORK_ORDER_MUTATION_CAPABILITIES,
+    **KERNEL_CAPABILITIES,
+}
+
 
 #: Manuals naming an option or tool with its own grant: grant, gated text,
 #: replacement text for non-holders, and input fields hidden from them.
@@ -698,7 +706,7 @@ def operation_allowed(operation: str, capabilities) -> bool:
         return False
     if operation in UNGATED_READ_OPS:
         return True
-    gates = STATE_READ_CAPABILITIES.get(operation) or KERNEL_CAPABILITIES.get(operation)
+    gates = INDIRECT_CAPABILITIES.get(operation)
     return bool(gates & set(capabilities)) if gates is not None else operation in capabilities
 
 
@@ -707,7 +715,7 @@ def tool_definitions(capabilities: tuple[str, ...], *, role: Role | None = None,
     granted = set(capabilities)
     operations = [name for name in capabilities if name in DEFINITIONS]
     operations += [name for name in UNGATED_READ_OPS if name not in operations and name in DEFINITIONS]
-    indirect = (*STATE_READ_CAPABILITIES, *KERNEL_CAPABILITIES)
+    indirect = tuple(INDIRECT_CAPABILITIES)
     operations += [name for name in indirect
                    if name not in granted and operation_allowed(name, granted)]
     tools = []

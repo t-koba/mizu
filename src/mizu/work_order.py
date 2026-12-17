@@ -17,6 +17,8 @@ ready-work, admission and selection are untouched.
 """
 from __future__ import annotations
 
+import datetime
+import json
 import re
 import stat
 from pathlib import Path
@@ -93,17 +95,14 @@ def _validate_run(value) -> str:
     return value
 
 
-def _read_record(project_root: Path, name: str) -> dict:
-    import datetime
-    import json
-    raw = safe_read(project_root, name, MAX_WORK_ORDER_BYTES)
-    record = json.loads(raw.decode("utf-8"))
-    if not isinstance(record, dict) or canonical(record) != raw:
-        raise Denied("Noncanonical work-order record")
-    fields = {"schema", "rev", "generation", "items", "rationale", "actor", "updated_at"}
-    schema = record.get("schema")
-    if (type(schema) is not int or schema not in (1, _SCHEMA)
-            or set(record) != (fields if schema == 1 else fields | {"run"})
+_SCHEMA_ONE_FIELDS = frozenset({"schema", "rev", "generation", "items", "rationale",
+                                 "actor", "updated_at"})
+_SCHEMA_TWO_FIELDS = _SCHEMA_ONE_FIELDS | {"run"}
+
+
+def _validate_record(record: dict, schema: int) -> dict:
+    if (type(record.get("schema")) is not int or record["schema"] != schema
+            or set(record) != (_SCHEMA_ONE_FIELDS if schema == 1 else _SCHEMA_TWO_FIELDS)
             or type(record["rev"]) is not int or record["rev"] < 1):
         raise Denied("Invalid work-order record")
     if schema == _SCHEMA:
@@ -112,11 +111,37 @@ def _read_record(project_root: Path, name: str) -> dict:
     _validate_items(record["items"])
     _validate_rationale(record["rationale"])
     work_review.validate_generation(record["generation"])
-    if datetime.datetime.fromisoformat(record["updated_at"]).tzinfo is None:
+    updated_at = record["updated_at"]
+    if not isinstance(updated_at, str):
+        raise Denied("Invalid work-order timestamp")
+    try:
+        parsed = datetime.datetime.fromisoformat(updated_at)
+    except ValueError as exc:
+        raise Denied("Invalid work-order timestamp") from exc
+    if parsed.tzinfo is None:
         raise Denied("Invalid work-order timestamp")
     if len(canonical(record)) > MAX_WORK_ORDER_BYTES:
         raise Denied("Work-order record exceeds bound")
     return record
+
+
+def _read_canonical(project_root: Path, name: str) -> dict:
+    raw = safe_read(project_root, name, MAX_WORK_ORDER_BYTES)
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise Denied("Invalid work-order record") from exc
+    try:
+        if not isinstance(record, dict) or canonical(record) != raw:
+            raise Denied("Noncanonical work-order record")
+    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+        raise Denied("Invalid work-order record") from exc
+    return record
+
+
+def _read_record(project_root: Path, name: str) -> dict:
+    """Read one canonical current schema-2 record; schema 1 is unavailable."""
+    return _validate_record(_read_canonical(project_root, name), _SCHEMA)
 
 
 def _read_stored(project_root: Path) -> dict:
@@ -277,3 +302,46 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
         except OSError as exc:
             raise Denied("Work order is unavailable") from exc
         return record
+
+
+def migrate(project, *, run: str) -> dict:
+    """Upgrade one canonical schema-1 current record to schema 2 under lock.
+
+    ``run`` is the runtime-supplied identity of this migration run, never
+    inferred from the schema-1 record. A valid schema-2 record or absent file
+    is a no-op. Malformed or unsupported current data fails closed without
+    changing bytes. Returns ``{"status", "rev", "record"}`` where status is
+    ``"migrated"``, ``"current"`` or ``"absent"``.
+    """
+    _validate_run(run)
+    from .fs import lock as _lock
+    with _lock(project.root / "locks" / "records.lock"):
+        root = _root(project.root)
+        if not _directory(root):
+            return {"status": "absent", "rev": 0, "record": None}
+        path = _current_path(project.root)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {"status": "absent", "rev": 0, "record": None}
+        record = _read_canonical(project.root, "work-order/current.json")
+        schema = record.get("schema")
+        if type(schema) is not int or schema not in (1, _SCHEMA):
+            raise Denied("Invalid work-order record")
+        if schema == _SCHEMA:
+            _validate_record(record, _SCHEMA)
+            return {"status": "current", "rev": record["rev"], "record": record}
+        old = _validate_record(record, 1)
+        migrated = {
+            "schema": _SCHEMA, "rev": old["rev"] + 1,
+            "generation": old["generation"], "items": list(old["items"]),
+            "rationale": old["rationale"], "actor": old["actor"],
+            "updated_at": old["updated_at"], "run": run,
+        }
+        if len(canonical(migrated)) > MAX_WORK_ORDER_BYTES:
+            raise LimitExceeded("Work order exceeds byte bound")
+        try:
+            write_json(path, migrated)
+        except OSError as exc:
+            raise Denied("Work order is unavailable") from exc
+        return {"status": "migrated", "rev": migrated["rev"], "record": migrated}
