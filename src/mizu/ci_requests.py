@@ -58,6 +58,8 @@ SEEK_BYTES = 65536
 #: row scans admit only attempt markers beside the
 #: single seek directory, while no seek reader enumerates the directory.
 SEEK_RETIRE = "retire-pending.json"
+ACTIVE_INDEX_FILE = "active-index.json"
+ACTIVE_INDEX_VERSION = 1
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _HEX_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 #: Bounded display identities for one exact receipt query (Stage-5 reusable).
@@ -207,7 +209,72 @@ class CiRequests:
         owner = record.get("batch_id", identity)
         write_json(directory / f"{record['publication_id']}.{owner}", None, exclusive=True)
 
+    def _migrate_active_index(self):
+        """Enroll retained live outcomes once before relying on active hints."""
+        with lock(self.lock):
+            active_dir = self._active_dir()
+            marker = self.root / SEEK_DIR / ACTIVE_INDEX_FILE
+            missing = object()
+            try:
+                marker.lstat()
+            except FileNotFoundError:
+                record = missing
+            else:
+                try:
+                    record = loads_finite(safe_read(
+                        self.root, f"{SEEK_DIR}/{ACTIVE_INDEX_FILE}", 64))
+                except (ValueError, UnicodeError, RecursionError) as exc:
+                    raise Denied("Invalid CI active-index migration marker") from exc
+            if record is not missing:
+                if (not isinstance(record, dict) or set(record) != {"version"}
+                        or type(record["version"]) is not int
+                        or record["version"] != ACTIVE_INDEX_VERSION):
+                    raise Denied("Invalid CI active-index migration marker")
+                return
+
+            rows, incomplete = self._rows(strict=True)
+            if incomplete:
+                raise Denied("CI request inventory is incomplete for active-index migration")
+            pending = {}
+            for row in rows:
+                identity = row["request_id"]
+                marker_record = self._read(identity, "dispatch")
+                summary = _unresolved_summary(marker_record, identity) if marker_record else None
+                if summary is None:
+                    raise Denied("Invalid CI dispatch during active-index migration")
+                outcome_path = self._path(identity, "request")
+                try:
+                    outcome_path.lstat()
+                except FileNotFoundError:
+                    continue
+                outcome = self._read(identity, "request")
+                resolved = _validated_outcome(outcome, marker_record, summary)
+                if resolved is None:
+                    raise Denied("Invalid retained CI outcome during active-index migration")
+                if (resolved["state"] != "resolved" or not resolved["runs"]
+                        or "terminal" in outcome):
+                    continue
+                owner = outcome.get("batch_id", identity)
+                pending.setdefault((outcome["publication_id"], owner), (identity, outcome))
+
+            if pending:
+                write_json(self.project_root / ACTIVITY, uuid.uuid4().hex)
+                for publication, owner in sorted(pending):
+                    identity, outcome = pending[(publication, owner)]
+                    path = active_dir / f"{publication}.{owner}"
+                    try:
+                        path.lstat()
+                    except FileNotFoundError:
+                        self._enroll(identity, outcome)
+                    else:
+                        existing = loads_finite(safe_read(
+                            self.root, f"{SEEK_DIR}/active/{publication}.{owner}", 64))
+                        if existing is not None:
+                            raise Denied("Invalid CI active request hint")
+            write_json(marker, {"version": ACTIVE_INDEX_VERSION}, exclusive=True)
+
     def active(self):
+        self._migrate_active_index()
         try:
             entries = os.scandir(self._active_dir())
         except FileNotFoundError:

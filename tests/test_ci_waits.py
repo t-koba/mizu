@@ -1478,8 +1478,14 @@ class PublicationCiWaitTests(CiWaitFixture):
             base = {**ci_binding(identity, pub), "sha": sha, "workflows": [workflow],
                     "attempt": 1, "covered": []}
             ledger.mark_dispatch(identity, dict(base, dispatched_at="2026-10-20T00:00:00+00:00"))
-            ledger.record_outcome(identity, dict(base, requested_at="2026-10-20T00:01:00+00:00",
-                runs=[{"workflow": workflow, "run_id": workflow, "head_sha": sha}]))
+            outcome = dict(base, requested_at="2026-10-20T00:01:00+00:00",
+                           runs=[{"workflow": workflow, "run_id": workflow, "head_sha": sha}])
+            if workflow == "a":
+                # The retained request predates active-hint enrollment.
+                with patch.object(ledger, "_enroll"):
+                    ledger.record_outcome(identity, outcome)
+            else:
+                ledger.record_outcome(identity, outcome)
             row = {"run_id": workflow, "sha": sha, "status": "completed", "conclusion": conclusion}
             before = self.author_facts()
             self.poll(reader=Mock(return_value={"checks": [], "runs": [row, {"run_id": workflow}]}))

@@ -13,8 +13,16 @@ receipt, SHA, workflow name and attempt number. Spend protection spans sets:
 changing siblings never authorizes another dispatch of that attempt. The
 ledger records one immutable `*.dispatch.json` marker per workflow before the
 adapter starts and one `*.request.json` for each validated dispatch outcome.
-Provider fields are immutable; the status poll can add a bound terminal
-conclusion once, without another dispatch. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
+Before relying on active-run hints, the poller performs a bounded one-time
+migration of retained live run outcomes into that index. It records completion
+only after validating the complete configured inventory and enrolling every
+missing hint; interrupted migrations retry idempotently, while incomplete or
+invalid inventories fail closed. The hint schedules observation but never
+proves request or run state; exact ledger records remain authoritative. New
+outcomes enroll when written, and terminal or no-dispatch outcomes leave the
+active index. Provider fields are immutable; the status poll can add a bound
+terminal conclusion once, without another dispatch. Runs bind to the exact
+workflow and SHA; typed `not_dispatched` proves
 that no run could have been created and retains its bounded reason. A marker
 without validated terminal evidence is `unresolved`, not no-spend. A partial
 response retains the known outcomes independently of omitted or unknown siblings.
