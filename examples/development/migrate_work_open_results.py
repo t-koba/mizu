@@ -58,11 +58,13 @@ def _plan(store, old, schema, snapshot_lookup):
     if "replaced_by" in old and not retired:
         incoming.add(target)
     with store._locked():
-        # Unlike a principal-filtered refs listing, this checks all inbound links.
-        if (store._referrer_entries(old["id"])
-                or {entry[0] for entry in store._referrer_entries(key)} != incoming
+        # Live requests may carry unrelated citations; removed requests need
+        # complete reference proof before their refusal is retired.
+        request_refs = {entry[0] for entry in store._referrer_entries(key)}
+        request_refs_valid = request_refs == incoming if retired else incoming <= request_refs
+        if (store._referrer_entries(old["id"]) or not request_refs_valid
                 or store._referrer_entries(target)):
-            raise ConversionError("unexpected inbound open result or request references")
+            raise ConversionError("unexpected inbound open result or incomplete request references")
         if "replaced_by" not in old and (store._id_pointer(target) is not None
                                           or store._retire_pending(target) or store._replacement_holds(target)):
             raise ConversionError("occupied v2 result id")

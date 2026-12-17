@@ -351,6 +351,31 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(self.lookup(first["id"]), first)
         self.assertEqual(self.store._head(requests.RESULTS), 2)
 
+    def test_migration_preserves_external_reference_to_live_request(self):
+        request = self.request()
+        source = self.legacy_result(request)
+        citation = self.store.append("questions", {"question": "Review this request"},
+                                     WORKER, refs=[request["id"]])
+
+        self.assertTrue(migration.migrate(self.store))
+        self.assertEqual(self.lookup(citation["id"]), citation)
+        self.assertEqual(self.lookup(citation["id"])["refs"], [request["id"]])
+        migrated = self.lookup(requests.result_id(request["id"]))
+        self.assertEqual(migrated["body"]["request"], request["id"])
+        self.assertEqual(self.lookup(source["id"])["removed"]["by"], "operator")
+
+    def test_migration_requires_complete_refs_for_retired_request(self):
+        request = self.request(rev=3, request_id="c" * 32)
+        source = self.legacy_result(request, bound=True)
+        citation = self.store.append("questions", {"question": "Review this request"},
+                                     WORKER, refs=[request["id"]])
+        self.store.remove(request["id"], "operator")
+
+        with self.assertRaisesRegex(requests.ConversionError, "incomplete request references"):
+            migration.migrate(self.store)
+        self.assertEqual(self.lookup(source["id"]), source)
+        self.assertEqual(self.lookup(citation["id"]), citation)
+
     def test_migration_keeps_externally_referenced_source(self):
         source = self.legacy_result(self.request(1))
         self.store.append("questions", {"question": "Check this refusal"}, WORKER, refs=[source["id"]])
