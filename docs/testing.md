@@ -47,25 +47,6 @@ The work-history suites above cover only live declared work threads. Inventory
 projections, converted archives, chain seals and unversioned delivery projections
 are not runtime formats; rewrite retained instances externally before restart.
 
-## Test-suite maintenance measurements
-
-Counts cover tracked `test_*.py` modules under `tests/` and
-`examples/development/tests/`. Lines are source lines; functions are AST
-definitions named `test*`, not runner-expanded cases. The audit-start tree
-(`87a1f37b`, 2026-12-14) and its current implementation tree
-(`f67954f8`, 2026-12-17) both contain 353 modules: the footprint moved from
-163,952 to 154,065 lines and from 6,771 to 6,525 test-function definitions
-(−9,887 lines; −246 definitions). This net includes added tests for new
-contracts as well as cleanup. The surviving contract map above is the maintained inventory; removed-format
-literals and duplicate behavior tests are not kept as compatibility coverage.
-
-There is no retained full-CI run for the audit-start SHA. Two recorded complete
-16-check runs are `49967864932` on `d2c56213` (29m32s elapsed) and `50008947651`
-on `518315c2` (17m13s elapsed), measured from earliest job start to latest
-completion. They cover different trees and runner windows, so the elapsed
-difference is observational, not attributable to test edits; neither measures
-the `f67954f8` tree.
-
 ## Offline test execution (Linux / macOS / Windows)
 
 `make test` and `make check` both run the complete offline acceptance gate in
