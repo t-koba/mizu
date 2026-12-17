@@ -121,6 +121,24 @@ class LocalLockTests(unittest.TestCase):
             with lock(self.path, blocking=False):
                 pass
 
+    def test_nested_reuse_scopes_accumulate_and_restore(self):
+        other = self.path.with_name("other.lock")
+        with patch("mizu.fs._platform.lock_fd"), patch("mizu.fs._platform.unlock_fd"):
+            with lock(self.path), lock(other):
+                with fs.reuse_owned_locks([self.path]):
+                    with fs.reuse_owned_locks([other]):
+                        with lock(self.path, blocking=False), lock(other, blocking=False):
+                            pass
+                    with lock(self.path, blocking=False):
+                        pass
+                    with self.assertRaises(Busy):
+                        with lock(other, blocking=False):
+                            self.fail("inner reuse escaped its scope")
+                for path in (self.path, other):
+                    with self.subTest(path=path.name), self.assertRaises(Busy):
+                        with lock(path, blocking=False):
+                            self.fail("nested reuse escaped its scope")
+
     def test_thread_readers_overlap_and_last_release_ends_ownership(self):
         entered, release = threading.Event(), threading.Event()
 

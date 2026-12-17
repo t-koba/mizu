@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest import mock
 
@@ -23,6 +24,14 @@ CLOCK = 2_000_000_000
 
 def stamp(epoch):
     return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).isoformat()
+
+
+def _lock_is_busy(path):
+    try:
+        with lock(path, blocking=False):
+            return False
+    except Busy:
+        return True
 
 
 def _hold_reference_locks(paths, ready, release):
@@ -399,8 +408,9 @@ class SnapshotRetentionTests(Fixture):
             result = original(*args, **kwargs)
             with self.assertRaises(Busy), lock(self.project.root / 'locks/publication.lock', blocking=False):
                 pass
-            with self.assertRaises(Busy), lock(self.project.root / 'locks/queues.lock', blocking=False):
-                pass
+            queue_lock = self.project.root / 'locks/queues.lock'
+            with ThreadPoolExecutor(max_workers=1) as peers:
+                self.assertTrue(peers.submit(_lock_is_busy, queue_lock).result())
             with self.assertRaises(Busy), lock(check_slot_exclusion(self.project.root, 0), blocking=False):
                 pass
             return result

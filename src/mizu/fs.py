@@ -551,10 +551,11 @@ def _acquire_local(key: str, *, reader: threading.Thread | None, blocking: bool,
 def reuse_owned_locks(paths) -> Iterator[None]:
     """Let synchronous maintenance reuse specific outer exclusive locks held by this thread.
 
-    The caller keeps the enclosing lock contexts alive. Other paths and callers
-    still acquire normally; losing ownership never grants an exemption.
+    The caller keeps the enclosing lock contexts alive. Nested scopes extend
+    the reusable set until they exit. Other paths and callers still acquire
+    normally; losing ownership never grants an exemption.
     """
-    token = _REUSED_LOCKS.set(frozenset(paths))
+    token = _REUSED_LOCKS.set(_REUSED_LOCKS.get() | frozenset(paths))
     try:
         yield
     finally:
