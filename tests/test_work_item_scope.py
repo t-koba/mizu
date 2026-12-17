@@ -135,19 +135,16 @@ class WorkItemScopeTests(Fixture):
         self.assertEqual(third["scope"], scope)
         self.assertEqual(self.store.get(item_id)["scope"], scope)
 
-    def test_old_delivery_shape_with_scope_digest_is_refused(self):
+    def test_unexpected_delivery_field_is_refused(self):
         from support import corrupt_history_record
-        from mizu.fs import canonical, digest
         scope = "Keep the CI cell timeout at 30 minutes."
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
         doing = self.change(item_id, 1)
         snapshot = self.snapshot()
         bound = self.change(item_id, 2, snapshot_id=snapshot["id"])
-        self.assertNotIn("scope_digest", bound["delivery"])
-        legacy = {**bound, "delivery": {**bound["delivery"],
-                                        "scope_digest": digest(canonical(scope))}}
-        corrupt_history_record(self.project, item_id, 3, record=legacy)
+        unexpected = {**bound, "delivery": {**bound["delivery"], "unexpected": True}}
+        corrupt_history_record(self.project, item_id, 3, record=unexpected)
         for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
                      lambda: self.store.explain(item_id)):
             with self.assertRaises(Denied):

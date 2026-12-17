@@ -163,12 +163,10 @@ class DeliveryRecordTests(unittest.TestCase):
                    "holder": "worker", "reason": None, "delivery_schema": 1}
         with self.assertRaisesRegex(ConversionError, "no binding field"):
             chain_body(missing, ITEM, 2, "transition", SCHEMA)
-        old_shape = {"title": "Example", "status": "doing", "scope": SCOPE,
-                     "holder": "worker", "reason": None, "delivery_schema": 1,
-                     "delivery": {"snapshot_id": SNAP_A, "code_digest": CODE_A,
-                                  "binding_rev": 3}}
+        unexpected_shape = {
+            **record, "delivery": {**delivery_object(3), "unexpected": True}}
         with self.assertRaisesRegex(ConversionError, "unexpected shape"):
-            chain_body(old_shape, ITEM, 3, "transition", SCHEMA)
+            chain_body(unexpected_shape, ITEM, 3, "transition", SCHEMA)
         tampered = dict(delivery_object(3))
         tampered["scope_digest"] = "e" * 64
         tampered_shape = {"title": "Example", "status": "doing", "scope": SCOPE,

@@ -722,7 +722,7 @@ class BlockedChainTests(ReadyQueueCase):
 
     def test_malformed_mid_chain_is_unsupported(self):
         self.waiting(WAITER, object_wait(TARGET_A))
-        self.waiting(TARGET_A, {**object_wait(TARGET_B), "legacy": True})
+        self.waiting(TARGET_A, {**object_wait(TARGET_B), "unexpected": True})
         catalog = self.catalog([self.view_for_catalog(WAITER)])
         self.reads.clear()
         page = self.ready(catalog, object_wait_chain_limit=8)

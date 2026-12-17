@@ -181,7 +181,7 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
             self.assert_reads(*reads)
 
     def test_rejects_malformed_active_object_wait(self):
-        self.waiting(A, {**object_wait(B), "legacy": True})
+        self.waiting(A, {**object_wait(B), "unexpected": True})
         with self.assertRaisesRegex(ConversionError, "malformed active object_resolved"):
             self.check(A)
         self.assert_reads(A)
@@ -382,7 +382,7 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
     def test_refuses_absent_nonblocked_and_nonobject_waiters_before_target_reads(self):
         self.waiting(A, object_wait(B), status="doing")
         self.waiting(C, {"kind": "code_change"})
-        self.waiting(WAITER, {**object_wait(A), "legacy": True})
+        self.waiting(WAITER, {**object_wait(A), "unexpected": True})
         for waiter, error in ((WAITER, "malformed active"), (A, "not blocked"),
                               (C, "exact work-item subject")):
             with self.subTest(waiter=waiter), self.assertRaisesRegex(ConversionError, error):

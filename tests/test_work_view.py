@@ -380,12 +380,12 @@ class WorkView(DevelopmentWorkFixture):
         self.assertLessEqual(len(refused.stderr), 1024)
 
         # The original item view neither observes nor needs the target thread.
-        legacy = self.view("--item", ITEM_A)
-        self.assertEqual(legacy.returncode, 0, legacy.stderr)
-        self.assertEqual(legacy.stderr, "")
+        item_view = self.view("--item", ITEM_A)
+        self.assertEqual(item_view.returncode, 0, item_view.stderr)
+        self.assertEqual(item_view.stderr, "")
         thread = VIEW.project_thread(lambda request: query_queue(
             queue, request["queue"], "operator", query=request["query"], cursor=request.get("cursor")), ITEM_A, SCHEMA)
-        self.assertEqual(legacy.stdout, json.dumps(
+        self.assertEqual(item_view.stdout, json.dumps(
             {"project": "sample", "thread": thread}, ensure_ascii=True, sort_keys=True, allow_nan=False) + "\n")
 
     def test_store_waiter_state_matches_object_wait_liveness(self):
@@ -1020,7 +1020,7 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(thread["item"]["status"], "blocked")
 
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
-        self.make_item("legacy", "Legacy work", "Unrelated authoritative item")
+        self.make_item("unrelated", "Unrelated work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
         queue.queues.update(parse_queues({RESULTS: QUEUES[RESULTS],
                                          "work_wait_result_acks": QUEUES["work_wait_result_acks"]}))
@@ -3729,12 +3729,12 @@ class ReplayRules(unittest.TestCase):
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
         transition = {**row("transition", ITEM_A, 2, 2, status="doing",
                             author="role:worker", holder="role:worker"), "at": event_time(2)}
-        legacy, = VIEW.project([seed, transition], SCHEMA)
-        self.assertNotIn("created_at", legacy)
+        untimed, = VIEW.project([seed, transition], SCHEMA)
+        self.assertNotIn("created_at", untimed)
         stamp = "2035-01-01T09:00:00+09:00"
         timed = {**seed, "at": stamp}
         view, = VIEW.project([timed, transition], SCHEMA)
-        self.assertEqual(view, {**legacy, "created_at": stamp})
+        self.assertEqual(view, {**untimed, "created_at": stamp})
 
         with self.assertRaisesRegex(VIEW.ConversionError, "created_at.*timestamp"):
             VIEW.project([{**seed, "at": "2035-01-01T00:00:00"}], SCHEMA)
