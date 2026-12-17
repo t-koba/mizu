@@ -22,7 +22,7 @@ from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
 from mizu.runtime import (Context, Engine, _role_events_due,
                           poll_project_vcs, refresh_poll_state, should_run)
-from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
+from mizu_development.open_pages import _writer_wait_liveness
 
 SHA = "b" * 40
 
@@ -165,7 +165,7 @@ class CiWaitTests(CiWaitFixture):
             self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
             self.assertEqual(wait_due.call_count, 2)
 
-    def test_terminal_ci_event_wakes_after_ready_probe_overflows(self):
+    def test_terminal_ci_event_wakes_without_ready_cursor_change(self):
         reviewer = dataclasses.replace(
             self.config.roles['reviewer'],
             capabilities=(*self.config.roles['reviewer'].capabilities, 'work_items_transition'))
@@ -173,26 +173,12 @@ class CiWaitTests(CiWaitFixture):
             self.config, roles={**self.config.roles, 'reviewer': reviewer})
         self.project = Project(self.config, 'sample')
         self.store = self.project.work_items
-        target = self.store.create(actor='maintainer', idempotency_key='ci-overflow-target',
-                                   title='External pending item')['record']['work_item']
-        self.store.transition(target['id'], expected_rev=1, status='doing', actor='maintainer')
-        waiter = self.block('ci-overflow-holder', actor='reviewer')
-        for index in range(self.config.limits.work_items_prompt + 1):
-            item = self.store.create(actor='reviewer', idempotency_key=f'ci-overflow-{index}',
-                                     title='Pending external dependency')['record']['work_item']
-            self.store.transition(
-                item['id'], expected_rev=1, status='blocked', actor='reviewer',
-                wait={'kind': 'object_resolved',
-                      'subject': {'type': 'work_item', 'id': target['id']}})
-
+        waiter = self.block('ci-holder', actor='reviewer')
         Engine(self.config, driver=ScriptDriver()).run(self.project, 'reviewer')
         cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
         from mizu_development.consumers import ReadySet
         consumer = next(value for value in self.config.queue_consumers.values()
                         if isinstance(value, ReadySet))
-        self.assertIsNone(open_pages.ready_admission(
-            self.store, role_name='reviewer',
-            max_dynamic=self.config.limits.work_items_prompt))
         self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
                                           reviewer, cursor))
         from mizu.kernel.queues import QueueStore
@@ -3340,7 +3326,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
         self.observe()
         self.assertTrue(should_run(self.project, parked, role_name="worker"))
-        self.assertFalse(_ready_work_observation(self.project, parked, self.config.roles["reviewer"])[0])
+        self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
         signature = open_pages.page_ready(self.store, role_name="worker")["signature"]
         self.observe()
         self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["signature"], signature)

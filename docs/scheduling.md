@@ -130,24 +130,18 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 
-Read-only on-change admission bounds its dynamic wait probe by the configured
-`work_items_prompt` limit. Static and published contributions use the maintained
-index; at most that many other wait rows are decoded. If the probe is complete,
-its exact ready-set signature preserves readiness-change semantics. On overflow,
-the `ready_set` consumer compares a fixed digest of the host-only
-`work_history` queue head and bounded current snapshot ID with the observer's
-opening cursor. The snapshot ID content-addresses the full manifest, including
-its code digest; the cursor reads the fixed-size atomic publication pointer, not
-the manifest. Reading these cursors is constant work with respect to active rows,
-retained history and snapshot file count; no history body is read. This
-fallback is conservative and may wake on an unrelated transition, but only
-when the bounded probe cannot establish the complete set.
-The trigger is not readiness evidence: the observer's bounded prompt page
-establishes which work is actionable. The cursor is captured before that page,
-so arrivals during a run remain pending for the next inspection, including
-after restart. An unreadable history head or snapshot supplies no fallback
-wake. The ready index still maintains its bounded aggregates during work-item
-transactions and audits/rebuilds them from the authoritative ledger.
+For subscribed read-only observers, the `ready_set` consumer compares only the
+opening event cursor: a digest of the host-only `work_history` queue head and
+the current snapshot ID from the bounded atomic publication pointer. Admission
+reads neither the snapshot manifest nor history bodies, work-item rows or ready
+index. An unreadable head or pointer supplies no wake. A readable cursor with
+no prior observer record triggers one initial inspection; malformed or obsolete
+progress evidence supplies no wake.
+
+Either cursor component changing can wake the observer, even on an unrelated
+transition or a publication with unchanged code. This is not readiness evidence:
+the prompt page establishes which work is actionable. The cursor is captured
+before prompt pages, so arrivals during a run remain observable after restart.
 Tool, prompt and finish pages still use the full `open_pages.page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer snapshots (schema 8) and observer completion
@@ -253,7 +247,7 @@ handoff gate. A host-imposed bounded yield may retain ready work.
 
 Ready-work presence alone never authorizes a timed re-admission, for either
 `wait` or no-progress `continue`/`bounded` records. Only [subscribed observers](configuration.md#observer-ready-set-subscription)
-may wake on ready-set changes through `should_run` or dispatch; the
+may wake on ready-work cursor changes through `should_run` or dispatch; the
 installed `ready_set` evaluator supplies the `ready_work` label and no delivery
 is recorded. A standalone
 `--event` skips this probe when `event_wakes` masks `ready_work`; that mask
@@ -333,7 +327,7 @@ allocating a run directory or any model use. The code-change event carries
 admission `change` when no more-specific event wins. For `on_change` roles
 whose code snapshot is already observed, `Engine.run` otherwise skips
 unchanged-code dispatch unless there is a pending role-readable queue message,
-a terminal event, a due wait, an observer ready-set change, or a due CI red.
+a terminal event, a due wait, an observer ready-work cursor change, or a due CI red.
 The snapshot-publishing role additionally bypasses that skip for changed goal,
 operator wake or prior-wait expiry. Operator wakes bypass it for their authorized
 roles; queue-consumer wakes bypass it only for read-only observers. A writer next-step handoff or a read-only role-specific
@@ -551,8 +545,7 @@ no display rows and never falls back to a display scan. Prompts retain at most
 `[limits].work_items_prompt` rows (1–100), with the existing 8192-byte row and
 1 MiB page bounds. The page scan retains O(limit) rows; scan time follows ledger
 size, as for `page_open`. Reads never change item status or resolve waits.
-Unsafe or malformed stores provide no ready-work wake (other explicit wakes
-keep their existing behavior); prompt construction fails closed rather than
+If the work-item store is unsafe or malformed, prompt construction fails closed rather than
 silently omitting the unreadable projection. `Unknown` blocked liveness is reported as a coverage gap, never guessed ready:
 an `unknown` item is skipped while known ready rows are still returned, with
 `unknown_blocked` counting the skipped role-eligible blocked items. Retrying reads yields a new

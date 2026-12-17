@@ -1,7 +1,6 @@
-"""Ready and blocked projections, ready-set probes and parked-writer liveness."""
+"""Ready and blocked projections, observer events and parked-writer liveness."""
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import time
 
@@ -21,8 +20,7 @@ class ReadySelection:
         self.snapshot = waits.current_snapshot_once(store)
         self.unknown_blocked = self.held_pending_waits = self.ready_sum = 0
 
-    def project(self, item, view=None):
-        """Observe eligibility and evidence; only display callers supply a view."""
+    def project(self, item, view):
         if not waits.visible_to_role(item, self.role):
             return None
         blocked = item["status"] == "blocked"
@@ -33,54 +31,22 @@ class ReadySelection:
                 return None
             state = waits.liveness(self.store, wait, self.snapshot, item=item,
                                    writer_roles=self.writer_roles, ci_unreachable=self.ci_unreachable)
-            if not self._eligible(blocked, state["state"], state.get("self_resolvable"), 1):
+            if not self._eligible(blocked, state["state"], state.get("self_resolvable")):
                 return None
 
         self.ready_sum = (self.ready_sum + ready_index.leaf(item, state)) % ready_index.MOD
-        return True if view is None else work_rows.open_row(item, view, wait_liveness=state)
+        return work_rows.open_row(item, view, wait_liveness=state)
 
-    def _eligible(self, blocked, kind, self_resolvable, count):
+    def _eligible(self, blocked, kind, self_resolvable):
         if blocked:
             if kind == "unknown":
-                self.unknown_blocked += count
+                self.unknown_blocked += 1
             return kind in ("due", "impossible", "absent", "terminal") or (
                 kind == "pending" and self_resolvable)
         if kind in ("pending", "unknown", "receipt_bound"):
-            self.held_pending_waits += count
+            self.held_pending_waits += 1
             return False
         return True
-
-    def _aggregates(self, db):
-        yield from ready_index.static(db, self.role)
-        for status, holder, kind, baseline, count, amount in ready_index.published(
-                db, self.role, self.snapshot):
-            state, sole = "unknown", None
-            if kind != "invalid":
-                state, _, sole = waits.published_witness(
-                    self.store, kind, baseline, self.snapshot(), holder, self.writer_roles)
-            if self._eligible(status == "blocked", state, sole, count):
-                yield count, amount
-
-    def admission(self, db, *, max_dynamic=None):
-        dynamic_rows = None
-        if max_dynamic is not None:
-            dynamic_rows = list(ready_index.dynamic(
-                db, self.role, limit=max_dynamic + 1))
-            # Overflow is unknown. Check it before published-wait aggregation
-            # can open the current snapshot manifest; the fallback owns its
-            # separate bounded publication-pointer cursor.
-            if len(dynamic_rows) > max_dynamic:
-                return None
-        total = 0
-        for count, amount in self._aggregates(db):
-            total += count
-            self.ready_sum = (self.ready_sum + amount) % ready_index.MOD
-        rows = (ready_index.dynamic(db, self.role) if dynamic_rows is None else dynamic_rows)
-        for row in rows:
-            item, _ = self.store._decode(*row)
-            if self.project(item):
-                total += 1
-        return self.finish({"total": total})
 
     def finish(self, result):
         signature = digest(canonical(["ready-set-v1", result["total"], f"{self.ready_sum:064x}"]))
@@ -89,8 +55,11 @@ class ReadySelection:
                 "coverage_complete": self.unknown_blocked == 0}
 
 
-@contextlib.contextmanager
-def _ready_selection(store, role_name, writer_roles):
+def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
+    """Filter before paging in open-item order. The signature covers the full
+    eligible set and wait evidence, even when only one row is requested.
+    Unknown blocked waits make coverage incomplete without hiding known rows.
+    """
     if role_name is not None:
         identifier(role_name)
     # Ask the adapter before locking; recheck the hints against current rows.
@@ -98,32 +67,10 @@ def _ready_selection(store, role_name, writer_roles):
     with lock(store.root / "locks" / "records.lock"):
         if writer_roles is None and store.writer_roles_lookup is not None:
             writer_roles = store.writer_roles_lookup()
-        yield ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
-                             ci_unreachable=hints)
-
-
-def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
-    """Filter before paging in open-item order. The signature covers the full
-    eligible set and wait evidence, even when only one row is requested.
-    Unknown blocked waits make coverage incomplete without hiding known rows.
-    """
-    with _ready_selection(store, role_name, writer_roles) as selection:
+        selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
+                                   ci_unreachable=hints)
         return store._page_open_impl(cursor=None, limit=limit, readonly=False,
                                      selection=selection)
-
-
-def ready_admission(store, *, role_name=None, writer_roles=None, max_dynamic=None) -> dict | None:
-    """Observe ready state; a dynamic-row limit returns unknown on overflow."""
-    if max_dynamic is not None:
-        from mizu.work_items import validate_open_limit
-        validate_open_limit(max_dynamic)
-    with _ready_selection(store, role_name, writer_roles) as selection:
-        with store._ledger.read("items", locked=True) as db:
-            return selection.admission(db, max_dynamic=max_dynamic)
-
-
-def _event_signature(queue_name, head, snapshot_id):
-    return digest(canonical(["ready-work-event-cursor-v3", queue_name, head, snapshot_id]))
 
 
 def ready_work_event_signature(store, queue_name: str) -> str | None:
@@ -134,52 +81,26 @@ def ready_work_event_signature(store, queue_name: str) -> str | None:
         snapshot_id = store.snapshots.current_id()
         if type(head) is not int or head < 0:
             return None
-        return _event_signature(queue_name, head, snapshot_id)
+        return digest(canonical(["ready-work-event-cursor-v3", queue_name, head, snapshot_id]))
     except Exception:
         return None
 
 
-def ready_work_event_changed(store, record, role_name: str, queue_name: str, *, max_dynamic: int) -> bool:
-    """Compare the ready set with a bounded dynamic probe, then use its event cursor.
-
-    Static and published contributions come from the maintained index. At most
-    ``max_dynamic`` other wait rows are decoded; overflow is checked before
-    snapshot-dependent aggregation and is unknown, not an incomplete signature.
-    Only then do the immutable history-queue head and current content-addressed
-    published snapshot ID act as conservative event triggers.
-    They may wake on unrelated transitions, but the role's bounded prompt page
-    still establishes actionable work. Receipt-bound CI waits use their separate
-    admission event rather than a duplicate scan here.
-    """
+def ready_work_event_changed(store, record, role_name: str, queue_name: str) -> bool:
+    """Compare opening cursors only; the prompt page establishes readiness."""
+    current = ready_work_event_signature(store, queue_name)
+    if current is None:
+        return False
+    if not isinstance(record, dict):
+        return False
+    progress = record.get("progress")
+    if progress is None:
+        return True
     try:
-        current = ready_admission(store, role_name=role_name, max_dynamic=max_dynamic)
+        previous = validate_progress(progress, writer=False)
     except Exception:
         return False
-    previous = None
-    try:
-        progress = record.get("progress") if isinstance(record, dict) else None
-        if progress is not None:
-            from .progress import validate_progress
-            try:
-                previous = validate_progress(progress, writer=False)
-            except Exception:
-                previous = None
-    except Exception:
-        return False
-    if current is not None:
-        if (previous is None or previous.get("role") != role_name
-                or previous.get("ready_work_signature") is None):
-            return current["total"] > 0
-        return current["signature"] != previous["ready_work_signature"]
-
-    event_signature = ready_work_event_signature(store, queue_name)
-    if event_signature is None:
-        return False
-    baseline = (previous.get("ready_work_event_signature")
-                if previous is not None and previous.get("role") == role_name else None)
-    # Without a trusted opening cursor, an overflow cannot prove that the
-    # ready set is unchanged. Admit once so the next completion records it.
-    return baseline is None or event_signature != baseline
+    return previous["role"] != role_name or previous["ready_work_event_signature"] != current
 
 
 # Saturating display bound, not an admission/aging policy.
@@ -261,52 +182,14 @@ class BlockedSelection:
                 "diagnostic": None if complete else "incomplete"}
 
 
-def _ready_page(project, role, work_items=None, *, admission=False):
-    if role is not None and "work_items_transition" not in role.capabilities:
-        return None
-    store = project.work_items if work_items is None else work_items
-    options = {"role_name": role.name} if role is not None else {}
-    return ready_admission(store, **options) if admission else page_ready(store, limit=1, **options)
-
-
 def _has_ready_work(project, role=None) -> bool:
-    """Presence needs only items, not a ready-set signature."""
     try:
-        page = _ready_page(project, role)
-        return page is not None and bool(page["items"])
+        if role is not None and "work_items_transition" not in role.capabilities:
+            return False
+        options = {"role_name": role.name} if role is not None else {}
+        return bool(page_ready(project.work_items, limit=1, **options)["items"])
     except Exception:
         return False
-
-
-def _ready_work_observation(project, record, role=None, *, work_items=None) -> tuple[bool, bool]:
-    """Return ready-set change and presence.
-
-    Current store/read or malformed progress errors close both facts.
-    The full signature is an observation only. Newly resolved waits wake
-    through their durable native queue notice, never through this probe.
-    An aggregate ready-set change neither authorizes nor renews the wake.
-    """
-    try:
-        previous = record.get("progress")
-        if previous is not None:
-            validate_progress(previous, writer=None if role is None else role.workspace == "write")
-        page = _ready_page(project, role, work_items, admission=True)
-        if page is None:
-            return False, False
-        signature = page.get("signature")
-        total = page.get("total")
-        if (not isinstance(signature, str) or not DIGEST.fullmatch(signature)
-                or type(total) is not int or total < 0):
-            return False, False
-        present = total > 0
-        if (previous is None or previous.get("ready_work_signature") is None
-                or role is not None and previous["role"] != role.name):
-            changed = present
-        else:
-            changed = signature != previous["ready_work_signature"]
-        return changed, present
-    except Exception:
-        return False, False
 
 
 def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:

@@ -12,7 +12,7 @@ from mizu.engine_run import finish_progress
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import now, read_json
 from mizu.runtime import (Engine, _progress_self_admits, prompt_for, should_run)
-from mizu_development.open_pages import (_ready_work_observation, _writer_wait_liveness)
+from mizu_development.open_pages import _writer_wait_liveness
 from mizu_development import open_pages
 from mizu_development.waits import liveness as _live
 
@@ -450,9 +450,6 @@ class WriterParkingTests(Fixture):
         # The real input identity is recorded: the row is still shown, but an
         # unchanged set is not a fresh wake in either admission gate.
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        # Both the daemon gate and engine dispatch consume this same fact.
-        self.assertFalse(_ready_work_observation(
-            self.project, snapshot, self.config.roles["worker"])[0])
         self.assertEqual(engine.run(self.project, "worker", event_trigger=True)["skipped"],
                          "no-event")
         self.assertEqual(len(runs), 1)
@@ -525,8 +522,6 @@ class WriterParkingTests(Fixture):
             self.assertEqual(open_pages.page_ready(self.project.work_items, role_name="worker")["signature"],
                              signature)
             self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-            self.assertFalse(_ready_work_observation(
-                self.project, snapshot, self.config.roles["worker"])[0])
             # The configured fresh-session allowance is reached and retained;
             # it never becomes its own admission.
             self.assertEqual(no_progress_recovery_due(snapshot, self.config, "worker"), expected >= 2)
@@ -598,8 +593,6 @@ class WriterParkingTests(Fixture):
             self.assertIs(progress["ready_work"], False)
             self.assertEqual(progress["ready_work_signature"], before["signature"])
             self.assertEqual(progress["no_progress_count"], count)
-            self.assertEqual(_ready_work_observation(
-                self.project, parked, self.config.roles["worker"]), (False, False))
             self.assertFalse(should_run(self.project, parked, role_name="worker"))
         self.assertTrue(no_progress_recovery_due(parked, self.config, "worker"))
         idle = idle_with_open_work(parked)

@@ -153,9 +153,15 @@ class LedgerTests(Fixture):
         self.assertTrue((self.project.root / ledger_module.NAME).exists())
         with contextlib.closing(sqlite3.connect(self.project.root / ledger_module.NAME)) as db, db:
             db.execute("UPDATE meta SET value=? WHERE key='items.schema'", (ITEMS.schema - 1,))
+            db.execute("CREATE INDEX items_blocked_remaining ON items(holder) WHERE status='blocked'")
+            db.execute("CREATE INDEX items_doing_remaining ON items(holder) WHERE status='doing'")
             db.execute("DELETE FROM items")
         self.assertEqual(self.store.page_open_readonly(), expected)
         self.assertEqual(self.store.page_open(), expected)
+        with contextlib.closing(sqlite3.connect(self.project.root / ledger_module.NAME)) as db:
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertNotIn("items_blocked_remaining", indexes)
+        self.assertNotIn("items_doing_remaining", indexes)
         # An interrupted build resumes from the rows it already committed.
         other = self.item("Other")
         with contextlib.closing(sqlite3.connect(self.project.root / ledger_module.NAME)) as db, db:

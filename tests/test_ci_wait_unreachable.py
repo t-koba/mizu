@@ -447,9 +447,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
             row = self.live()  # unlocked diagnostic keeps the direct query
             self.assertEqual((row["state"], row["reason"]), ("impossible", REASON))
             page = open_pages.page_ready(self.store, role_name="worker")
-            admission = open_pages.ready_admission(self.store, role_name="worker")
-        self.assertEqual(admission["signature"], page["signature"])
-        self.assertGreaterEqual(len(probes), 3)
+        self.assertGreaterEqual(len(probes), 2)
         self.assertEqual(probes, [{"acquired": True}] * len(probes))
         live = page["items"][0]["wait_liveness"]
         self.assertEqual((live["state"], live["reason"]), ("impossible", REASON))

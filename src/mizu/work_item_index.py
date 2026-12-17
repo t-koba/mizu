@@ -124,6 +124,6 @@ class _Items(Domain):
         return items, ready_index.snapshot(db)
 
 
-#: Bump when the derived rows change shape; the next locked use rebuilds them.
-#: Version 14 rebuilds warm projections with persisted completion-rule provenance.
-ITEMS = _Items("items", 14, _TABLES + ready_index.TABLES)
+#: Bump when the derived rows or indexes change shape; the next locked use rebuilds them.
+#: Version 15 removes the admission-only ready-work probe indexes.
+ITEMS = _Items("items", 15, _TABLES + ready_index.TABLES)

@@ -212,14 +212,15 @@ class ReadyWorkTests(Fixture):
         engine = Engine(self.config, driver=ScriptDriver())
         engine.run(self.project, "reviewer")  # consume initial wake/code
         other = self.item("other-role", "doing")
-        self.assertEqual(engine.run(self.project, "reviewer")["skipped"], "unchanged")
+        self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
         opened = self.item("open-to-claim")
         before = self.project.snapshots.get()["id"]
         self.assertEqual(engine.run(self.project, "reviewer")["status"], "completed")
         self.assertEqual(self.project.snapshots.get()["id"], before)
         self.project.work_items.transition(opened["id"], expected_rev=1,
                                            status="doing", actor="reviewer")
-        # Claiming the same ID changes no membership and creates no ready event.
+        # Claiming the same ID advances history without changing membership.
+        self.assertEqual(engine.run(self.project, "reviewer", event_trigger=True)["status"], "completed")
         self.assertEqual(engine.run(self.project, "reviewer", event_trigger=True)["skipped"], "no-event")
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="reviewer"))
         ctx = self.context("reviewer")
@@ -606,32 +607,6 @@ class ReadySetChangeTests(Fixture):
         self.delivered_ready_base()
         self.assertFalse(should_run(self.project, self.project.snapshots.get()))
 
-    def test_current_observation_empty_and_nonempty(self):
-        from mizu_development.progress import ObsoleteProgressRecord, validate_progress
-        role = self.config.roles['worker']
-        base = self.parked('wait')
-        current = base['progress']
-        self.assertEqual(current['schema'], 8)
-        for progress in (None, current):
-            record = {**base, 'progress': progress}
-            self.assertFalse(open_pages._ready_work_observation(self.project, record, role)[0])
-        # Retired schemas fail closed and never admit.
-        retired = dict(current, schema=1)
-        with self.assertRaises(ObsoleteProgressRecord):
-            validate_progress(retired)
-        self.assertFalse(open_pages._ready_work_observation(self.project, {**base, 'progress': retired}, role)[0])
-        self.item('new-to-current')
-        for progress in (None, current):
-            self.assertTrue(open_pages._ready_work_observation(self.project, {**base, 'progress': progress}, role)[0])
-        self.assertFalse(open_pages._ready_work_observation(self.project, {**base, 'progress': retired}, role)[0])
-        self.engine()
-        snapshot = self.delivered_ready_base()
-        self.assertEqual(snapshot['progress']['schema'], 8)
-        self.assertFalse(open_pages._ready_work_observation(self.project, snapshot, role)[0])
-        # Invalid evidence closes, never reinterpreted as permissive legacy.
-        for bad in ({}, {**snapshot['progress'], 'ready_work_signature': 'bad'}):
-            self.assertFalse(open_pages._ready_work_observation(self.project, {'progress': bad}, role)[0])
-
     def test_signature_schema_validation_and_projection(self):
         from mizu_development.progress import ObsoleteProgressRecord, progress_projection, validate_progress
         self.engine().run(self.project, 'worker')
@@ -718,23 +693,17 @@ class ReadySetChangeTests(Fixture):
         self.assertEqual(cursor['progress']['ready_work_event_signature'], before_event)
         snapshot = self.project.snapshots.get()
         probe_project = Project(self.config, 'sample', read_only=True)
-        from mizu_development.consumers import ReadySet
-        _, consumer = next((name, value) for name, value in self.config.queue_consumers.items()
-                                       if isinstance(value, ReadySet))
-        with patch.object(open_pages, 'ready_admission', wraps=open_pages.ready_admission) as admission_probe:
-            self.assertTrue(consumer.changed(self.project, self.config, 'reviewer',
-                                             self.config.roles['reviewer'], cursor))
-            admission_probe.assert_called_once()
-            self.assertEqual(admission_probe.call_args.kwargs['max_dynamic'],
-                             self.config.limits.work_items_prompt)
-        self.assertTrue(should_run(probe_project, snapshot, role_name='reviewer'))
+        store = probe_project.work_items
+        with (patch.object(store._ledger, 'read') as read,
+              patch.object(store, '_decode') as decode):
+            self.assertEqual(probe_project.consumer_wake('reviewer', role, cursor, self.config), 'ready_work')
+            read.assert_not_called()
+            decode.assert_not_called()
         masked = dataclasses.replace(role, event_wakes=())
         with patch.dict(self.config.roles, reviewer=masked):
             self.assertTrue(should_run(probe_project, snapshot, role_name='reviewer'))
-            with patch.object(open_pages, 'ready_admission') as scan:
-                self.assertEqual(engine._dispatch_state(probe_project, 'reviewer', masked, event_trigger=True)
-                                 ['skip']['skipped'], 'no-event')
-                scan.assert_not_called()
+            self.assertEqual(engine._dispatch_state(probe_project, 'reviewer', masked, event_trigger=True)
+                             ['skip']['skipped'], 'no-event')
             self.assertNotIn('skip', engine._dispatch_state(probe_project, 'reviewer', masked, event_trigger=False))
         engine.driver = ScriptDriver()
         self.assertEqual(engine.run(self.project, 'reviewer', event_trigger=True)['status'], 'completed')
@@ -743,90 +712,34 @@ class ReadySetChangeTests(Fixture):
         self.assertEqual(current_cursor['progress']['ready_work_event_signature'],
                          open_pages.ready_work_event_signature(
                              self.project.work_items, work_items_module.HISTORY_QUEUE))
-        with patch.object(open_pages, 'ready_admission', wraps=open_pages.ready_admission) as admission_probe:
-            self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
-                                              self.config.roles['reviewer'], current_cursor))
-            admission_probe.assert_called_once()
-            self.assertEqual(admission_probe.call_args.kwargs['max_dynamic'],
-                             self.config.limits.work_items_prompt)
+        with patch.object(restarted.work_items._ledger, 'read') as read:
+            self.assertEqual(restarted.consumer_wake('reviewer', role, current_cursor, self.config), '')
+            read.assert_not_called()
         self.assertFalse(should_run(restarted, snapshot, role_name='reviewer'))
         self.assertEqual(engine.run(restarted, 'reviewer', event_trigger=True)['skipped'], 'no-event')
 
-    def test_event_cursor_bounds_dynamic_probe_and_survives_restart(self):
-        role = dataclasses.replace(self.config.roles['reviewer'],
-                                   capabilities=('work_items_transition', 'finish'))
-        self.config.roles['reviewer'] = role
-        engine = Engine(self.config, driver=ScriptDriver())
-        engine.run(self.project, 'reviewer')
-        cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
-        for index in range(2):
-            target = self.item(f'event-target-{index}')
-            waiter = self.item(f'event-waiter-{index}')
-            self.project.work_items.transition(
-                waiter['id'], expected_rev=1, status='blocked', actor='reviewer',
-                wait={'kind': 'object_resolved',
-                      'subject': {'type': 'work_item', 'id': target['id']}})
-        from mizu_development.consumers import ReadySet
-        _, consumer = next((name, value) for name, value in self.config.queue_consumers.items()
-                                       if isinstance(value, ReadySet))
-        effective = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
-        with patch.object(self.project.work_items, '_decode',
-                          side_effect=AssertionError('overflow must be detected before decoding rows')):
-            self.assertTrue(consumer.changed(self.project, effective, 'reviewer',
-                                             effective.roles['reviewer'], cursor))
-        bounded_project = Project(effective, 'sample')
-        self.assertEqual(Engine(effective, driver=ScriptDriver()).run(
-            bounded_project, 'reviewer')['status'], 'completed')
-        current = read_json(self.project.root / 'observed' / 'reviewer.json')
-        restarted = Project(effective, 'sample')
-        with patch.object(restarted.work_items, '_decode',
-                          side_effect=AssertionError('unchanged overflow must not decode rows')):
-            self.assertFalse(consumer.changed(restarted, effective, 'reviewer',
-                                              effective.roles['reviewer'], current))
-
-    def test_overflow_cursor_detects_published_snapshot_identity_change(self):
+    def test_event_cursor_detects_published_snapshot_identity_change(self):
         role = dataclasses.replace(self.config.roles['reviewer'],
                                    capabilities=('work_items_transition', 'finish'))
         self.config.roles['reviewer'] = role
         self.project.settings['published_snapshot_identity_change'] = {
             'register': True, 'reopen': True, 'sole_writer_actionable': True}
 
-        target = self.project.work_items.create(
-            idempotency_key='snapshot-target', title='Pending external work',
-            actor='maintainer')['record']['work_item']
-        self.project.work_items.transition(target['id'], expected_rev=1,
-                                           status='doing', actor='maintainer')
         identity = self.project.work_items.create(
             idempotency_key='snapshot-identity-wait', title='Observe a new snapshot',
             actor='reviewer')['record']['work_item']
         self.project.work_items.transition(
             identity['id'], expected_rev=1, status='blocked', actor='reviewer',
             wait={'kind': 'snapshot_identity'})
-        for index in range(2):
-            waiter = self.project.work_items.create(
-                idempotency_key=f'snapshot-dynamic-{index}', title='Wait for external work',
-                actor='reviewer')['record']['work_item']
-            self.project.work_items.transition(
-                waiter['id'], expected_rev=1, status='blocked', actor='reviewer',
-                wait={'kind': 'object_resolved',
-                      'subject': {'type': 'work_item', 'id': target['id']}})
-
         Engine(self.config, driver=ScriptDriver()).run(self.project, 'reviewer')
         cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
         baseline = cursor['progress']['ready_work_event_signature']
         from mizu_development.consumers import ReadySet
         consumer = next(value for value in self.config.queue_consumers.values()
                         if isinstance(value, ReadySet))
-        effective = dataclasses.replace(
-            self.config,
-            limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
-        self.assertIsNone(open_pages.ready_admission(
-            self.project.work_items, role_name='reviewer', max_dynamic=1))
         with patch.object(self.project.snapshots, 'get',
-                          side_effect=AssertionError('overflow must not read snapshot manifest')):
-            self.assertFalse(consumer.changed(self.project, effective, 'reviewer',
+                          side_effect=AssertionError('admission must not read snapshot manifest')):
+            self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
                                               role, cursor))
 
         previous = self.project.snapshots.get()
@@ -845,13 +758,11 @@ class ReadySetChangeTests(Fixture):
                          head_before)
         self.assertNotEqual(open_pages.ready_work_event_signature(
             self.project.work_items, HISTORY_QUEUE), baseline)
-        self.assertIsNone(open_pages.ready_admission(
-            self.project.work_items, role_name='reviewer', max_dynamic=1))
         page = open_pages.page_ready(self.project.work_items, role_name='reviewer')
         self.assertIn(identity['id'], [row['id'] for row in page['items']])
         with patch.object(self.project.snapshots, 'get',
-                          side_effect=AssertionError('overflow must not read snapshot manifest')):
-            self.assertTrue(consumer.changed(self.project, effective, 'reviewer', role, cursor))
+                          side_effect=AssertionError('admission must not read snapshot manifest')):
+            self.assertTrue(consumer.changed(self.project, self.config, 'reviewer', role, cursor))
 
     def test_observer_requires_matching_source_grants_and_assignment(self):
         name = 'reviewer'
