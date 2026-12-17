@@ -20,20 +20,26 @@ from mizu import fs, platform
 
 
 class CheckInputBoundConfigTests(Fixture):
-    def test_shared_absolute_ceiling_and_refusal_above_it(self):
+    def test_shared_minimum_and_absolute_ceiling(self):
         base = self.file.read_text()
         for key, field in (('check_input_files', 'check_input_files'),
                            ('check_input_bytes', 'check_input_bytes')):
             with self.subTest(key=key):
                 pattern = re.compile(rf'(?m)^{key} = .*?$')
+                at_minimum, count = pattern.subn(f'{key} = 1', base)
+                self.assertEqual(count, 1)
+                self.file.write_text(at_minimum)
+                self.assertEqual(getattr(load(self.file).sandbox, field), 1)
                 at_limit, count = pattern.subn(f'{key} = {MAX_CHECK_INPUT_BOUND}', base)
                 self.assertEqual(count, 1)
                 self.file.write_text(at_limit)
                 self.assertEqual(getattr(load(self.file).sandbox, field),
                                  MAX_CHECK_INPUT_BOUND)
-                self.file.write_text(pattern.sub(f'{key} = {MAX_CHECK_INPUT_BOUND + 1}', base))
-                with self.assertRaises(ConfigError):
-                    load(self.file)
+                for invalid in (0, MAX_CHECK_INPUT_BOUND + 1):
+                    with self.subTest(invalid=invalid):
+                        self.file.write_text(pattern.sub(f'{key} = {invalid}', base))
+                        with self.assertRaises(ConfigError):
+                            load(self.file)
 
 
 

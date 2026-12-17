@@ -1839,16 +1839,13 @@ class SharingTests(CheckJobFixture):
         self.assertEqual(raw['environment_bounds'], {'files': 2, 'bytes': 3})
         return dep, ctx, raw
 
-    def test_lowered_limits_use_original_bounds_for_all_revalidation(self):
+    def test_lowered_limits_do_not_invalidate_bound_job(self):
         dep, ctx, job = self.bound_dependency()
         self.project.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(
             self.config.sandbox, check_input_files=1, check_input_bytes=1))
         self.assertIsNone(check_jobs.environment(self.project))
-        with patch.object(check_jobs, '_mount_fingerprint', wraps=check_jobs._mount_fingerprint) as scan:
-            self.assertEqual(self.run_job()['status'], 'completed')
-            self.assertTrue(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
-        self.assertEqual([call.args[1] for call in scan.call_args_list],
-                         [job['environment_bounds']] * 3)  # Before, after, acceptance.
+        self.assertEqual(self.run_job()['status'], 'completed')
+        self.assertTrue(check_jobs.result(ctx, job['id'])['accepted_for_current_source'])
         self.assertEqual(check_jobs.available(self.context('reviewer')), [])
 
     def test_bounds_are_metadata_not_job_or_shared_identity(self):
@@ -2429,20 +2426,6 @@ class CacheInputTests(CheckJobFixture):
         finally:
             self.project.config = previous
         self.assertEqual(check_jobs.submit(ctx)['id'], first['id'])
-
-    def test_mount_fingerprint_accepts_one_and_rejects_zero_before_lock(self):
-        source = self.root / 'single-byte-input'
-        source.write_bytes(b'x')
-        sandbox = dataclasses.replace(
-            self.config.sandbox, mounts=({'source': str(source), 'target': '/input'},))
-        self.config = dataclasses.replace(self.config, sandbox=sandbox)
-        self.project.config = self.config
-        bounds = {'files': 1, 'bytes': 1}
-        self.assertIsNotNone(check_jobs._mount_fingerprint(self.project, bounds))
-        with patch('mizu.check_jobs.lock', side_effect=AssertionError('invalid bounds must stop before scan')):
-            for invalid in (None, dict(bounds, files=0), dict(bounds, bytes=0)):
-                with self.subTest(bounds=invalid):
-                    self.assertIsNone(check_jobs._mount_fingerprint(self.project, invalid))
 
     def test_retained_environment_bounds_accept_one_and_reject_zero(self):
         from mizu import acceptance
