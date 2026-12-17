@@ -927,7 +927,7 @@ def ci_reachable(settings: dict, sha: str) -> dict:
 
 
 def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
-             preserve_status_rows: bool = False) -> dict:
+             preserve_status_rows: bool = False, defer_run_validation: bool = False) -> dict:
     """Invoke a read-only adapter operation from ``READ_OPS``.
 
     Schema: ``params`` must include ``branch`` for addressed reads
@@ -940,7 +940,8 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     Omitting ``check`` retains the existing full-log request and response.
     Host-only ``preserve_status_rows`` keeps
     mismatched rows and supplied branch/SHA/completeness metadata for strict
-    declared-set wait evaluation (not a tool argument).
+    declared-set wait evaluation (not a tool argument). Only the CI poller
+    defers run validation to each exact request sharing the response.
     ``proposals`` enumerates
     with an optional ``branch`` filter. ``acquire`` takes ``id``
     (proposal id), the exact head ``sha``, and the explicit content
@@ -1121,7 +1122,7 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     ended = dt.datetime.now(dt.timezone.utc)
     if op == "status":
         checks = parse_status_checks(data)
-        runs = parse_status_runs(data)
+        runs = _status_runs(data) if defer_run_validation else parse_status_runs(data)
         if sha is not None and not preserve_status_rows:
             # An adapter may return a branch rollup with checks for other
             # commits; never let those rows satisfy an exact-SHA query.
@@ -1187,14 +1188,22 @@ def _ci_timestamp(value, label: str) -> dt.datetime:
     return parsed
 
 
-def parse_status_runs(data: dict) -> list:
-    """Normalize bounded workflow observations; only exact success passes."""
+def _status_runs(data):
     runs = data.get("runs", [])
     if not isinstance(runs, list) or len(runs) > MAX_CHECKS:
         raise Denied("VCS status runs must be an array with at most 1024 entries")
+    return runs
+
+
+def parse_status_runs(data: dict, *, expected=None) -> list:
+    """Validate only the requested identities, including any duplicate rows."""
     seen = set()
     out = []
-    for row in runs:
+    for row in _status_runs(data):
+        if expected is not None and (not isinstance(row, dict)
+                                     or not isinstance(row.get("run_id"), str)
+                                     or row["run_id"] not in expected):
+            continue
         if not isinstance(row, dict) or set(row) != {"run_id", "sha", "status", "conclusion"}:
             raise Denied("Invalid CI run observation")
         run = row["run_id"]

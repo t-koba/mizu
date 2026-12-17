@@ -240,10 +240,10 @@ def _bare_wait_external_denial(context):
         for batch in batches:
             if batch["state"] == "not_dispatched":
                 continue
-            if ci_waits.terminal_request_batch(context.project.work_items, batch, role_name):
+            if ci_waits.terminal_request_batch(batch):
                 continue
             return _bare_wait_refusal(
-                "published CI lacks complete terminal evidence for every covered check and dispatched run")
+                "published CI lacks complete terminal evidence for every dispatched run")
         return None
     except Exception:
         return _bare_wait_refusal(

@@ -599,6 +599,10 @@ actual workflow set and `K` for `[workflow]` at the **same** attempt.
   spend risk and provider run IDs. Write a terminal record only for a proven
   run or positive no-dispatch result for that member. Keep unresolved members
   as markers only. Elapsed time and missing results cannot establish no spend.
+* Preserve verified completed-run conclusions, recomputing each `terminal.binding`
+  as `H([outcome_without_terminal, conclusion])` after rekeying. Rebuild
+  `seek/active/<P>.<B>` (JSON `null`) for every batch with runs still awaiting
+  completion or author delivery. Never infer run success from check rows.
 * Preserve any verified pre-call `seek/<P>.reserve.json` and its written
   prefix together, with the complete marker set bound to the same batch and
   explicit provider IDs equal to `P` and the ledger `request_id` (`K` or
@@ -1276,8 +1280,8 @@ wait to the exact request batch. Ensure the status adapter reports independent
 `runs` observations: even green checks cannot settle the batch until every
 dispatched run is reported completed at the pinned SHA. A failed run overrides
 green checks. Use a timed wait while pending; registering a waiter does not
-permit bare parking under the default policy. Only retained terminal evidence
-for all covered checks and dispatched runs settles that batch.
+permit bare parking under the default policy. The poller settles dispatched runs
+even without coverage. Missing checks after completion fail covered waits.
 Before the receipt exists, use `{kind:"publication_ci", snapshot_id, checks}`
 with a retained published snapshot and a configured nonempty `vcs.ci_branch`.
 The host pins its immutable digest and branch, requires a unique complete

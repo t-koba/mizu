@@ -724,9 +724,9 @@ to that exact deterministic request-batch ID (64 lowercase hex). This binding
 is host-added, not a model-supplied `work_items_transition` field. It ties the
 wait and its retained terminal result to every workflow run and covered check
 in that dispatch batch. An unbound wait observes only its own checks.
-An active waiter enables polling and wake, not bare parking. Under the default
-writer policy, each exact batch with any dispatch needs its own retained
-terminal result, including when other workflows were proven `not_dispatched`.
+An active waiter does not authorize bare parking. Under the default writer
+policy, every dispatched run needs retained terminal evidence, even without
+coverage or when other workflows were proven `not_dispatched`.
 Use a timed wait while results are pending. Finish does not poll the adapter.
 
 Before a publication receipt exists, register the independent snapshot-bound form:
@@ -923,8 +923,8 @@ not prove that a publication occurred.
 On each due VCS polling tick, the host selects at most
 `poll_max_ci_wait_targets` unique receipt-resolved **`(branch, SHA)` pairs**
 (default 16, range 1–64), separately from the actual branch-polling budget
-`poll_max_branches`. Exact and retained descendant candidates share this target
-budget; duplicate items or candidate snapshots on one pair consume only one
+`poll_max_branches`. Active requests, exact waits and retained descendant
+candidates share this budget; all observations on one pair consume only one
 slot. There is no newest/nearest-only selection. With `change_stream_enabled`
 disabled (the default), a rotating lexicographic window uses one durable pair
 cursor in `vcs-poll.json`, exactly a two-string `[branch, SHA]` pair or `null`
@@ -934,7 +934,7 @@ the cursor. Operations upgrading a store with an older item-token cursor set
 Mizu does not convert old cursor data. Failed reads and pending/unknown responses
 advance the window too. When enabled, healthy
 change pages instead select exact-branch invalidations plus new/unobserved
-wait candidates; empty pages do not cause periodic status reads. Unsupported or
+wait candidates. Active requests keep rotating even on empty pages. Unsupported or
 invalid pages fall back to the bounded rotating window for that tick. Page
 fanout, enrollment and retry state are described in the
 [adapter polling contract](configuration.md). Missing or ambiguous
@@ -952,21 +952,27 @@ byte limit and allow up to 1024 checks and 1024 run observations. Polls use `pol
 `poll_status_timeout_seconds`. Every query names the receipt's **recorded branch
 and exact published SHA**; a moved branch never substitutes its new head.
 
-Completion is over the declared set, not over whichever rows happen to be
-returned. Every declared name must occur exactly once at that SHA, in exactly
-`success` or `failure` state. Missing, pending, unknown, duplicate or mismatched
-named rows leave the wait unresolved. Unrelated checks impose no requirement.
-For a request-bound wait, the same complete response must satisfy every
-covered wait and report each dispatched run ID at that SHA as `completed`
-in `runs`. Check rows need not carry `run`; if supplied it must belong to
-that batch. Checks never prove run completion. The host retains the covered
-checks and `request_runs` summaries `{run_id, status:"completed", conclusion}`.
-Only an explicit run conclusion `success` is successful; every other completed
-conclusion makes the result `failure`, even for a green check set. All declared
-checks must also succeed for `success`. Adapter failures or incomplete status
-responses leave the wait unresolved.
+The poller observes dispatched runs even without a work item. It retains each
+exact `run_id` once a complete response reports that SHA, `status: completed`
+and a valid conclusion. Only explicit `success` passes; cancellation and all
+other completed conclusions fail. Missing, malformed, duplicate or mismatched
+expected run evidence cannot prove completion. Unrelated run rows are ignored.
+Separate polls can establish different members of a batch. Neither a failed
+read nor a partial response settles a run or waiter.
 
-Before any wake, the host rechecks the current blocked revision and writes a
+Checks are independent evidence. Each declared name must occur exactly once
+at that SHA in `success` or `failure` state. Unrelated checks impose no
+requirement. For unbound waits an incomplete check set stays pending. For a
+request-bound wait, checks cannot prove completion. Once all dispatched runs
+are terminal, the host records their `request_runs` summaries
+`{run_id, status:"completed", conclusion}` and checks every covered wait.
+Optional check `run` IDs must belong to the batch. A missing, pending,
+duplicate or mismatched check leaves that waiter's set unproved (`checks: []`)
+and makes that waiter's result `failure`, not a synthetic check. Success
+requires successful runs and the waiter's complete passing check set; another
+waiter's missing checks do not change this result.
+
+Before notifying a holder, the host rechecks the blocked revision and writes a
 create-only record under `evidence/ci-waits/<item>.<rev>.result.json` (128 KiB,
 bounded no-follow reads). It binds the item ID, blocked revision, holder,
 publication ID, branch, SHA, normalized wait digest, declared check states and
@@ -1099,14 +1105,16 @@ observed SHA, and explicitly name an intact snapshot with that digest. A legacy
 receipt without a snapshot binding may still serve its holder but cannot wake
 an author. The fact's evidence ID hashes the exact snapshot ID, publication ID,
 branch, SHA, normalized terminal check names, states and run IDs (when present),
-and conclusion. Optional timing/cost telemetry remains in each durable waiter
+and conclusion. For requests the author receives one run-level fact per batch,
+bound to the request ID and terminal run summaries, not one per covered waiter.
+The holder still receives the independent check result. Optional timing/cost telemetry remains in each durable waiter
 result but does not change the author identity. Identical observations share one
 author fact across waiters, while each waiter retains its own result record.
 Neither conclusion creates acceptance;
 `ci_passed` remains reserved for retained passing CI acceptance.
 
-The poll writer records one bounded pending marker before creating the terminal
-result and removes it after routing the fact. Its next due tick can replay that
+For unbound waits the poll writer records one bounded pending marker before
+creating the terminal result and removes it after routing the fact. Its next due tick can replay that
 one marker, checking the exact retained result digest and receipt/snapshot
 binding, even if the holder has moved on. A marker without matching durable
 evidence emits nothing. Replay does not query the adapter or append a duplicate;

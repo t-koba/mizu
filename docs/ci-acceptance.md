@@ -12,8 +12,9 @@ Dispatch evidence distinguishes the exact workflow set as well as publication
 receipt, SHA, workflow name and attempt number. Spend protection spans sets:
 changing siblings never authorizes another dispatch of that attempt. The
 ledger records one immutable `*.dispatch.json` marker per workflow before the
-adapter starts and one create-only `*.request.json` for each validated terminal
-outcome. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
+adapter starts and one `*.request.json` for each validated dispatch outcome.
+Provider fields are immutable; the status poll can add a bound terminal
+conclusion once, without another dispatch. Runs bind to the exact workflow and SHA; typed `not_dispatched` proves
 that no run could have been created and retains its bounded reason. A marker
 without validated terminal evidence is `unresolved`, not no-spend. A partial
 response retains the known outcomes independently of omitted or unknown siblings.
@@ -86,12 +87,13 @@ recorded at dispatch.
 Daily and per-run activity records expose workflow attempts as `unresolved`,
 `not_dispatched` or `resolved`, dated by the original UTC dispatch day. A replay
 or observation is not a new dispatch. Uncertainty never satisfies acceptance
-or registers a covered wait without a validated run; a covered wait still
-requires terminal check evidence for its entire check set.
+or registers a covered wait without a validated run. Once the runs finish,
+each covered wait requires its own complete check set for success; missing
+checks give that wait a terminal failure.
 
 A passing retained acceptance may emit `ci_passed`. The separate
 [`ci_succeeded` / `ci_failed` held facts](kernel.md#held-snapshot-facts) are
-terminal observations of a work item's check set, not acceptance evidence.
+terminal observations of dispatched runs or a work item's checks, not acceptance evidence.
 
 ## Project policy
 

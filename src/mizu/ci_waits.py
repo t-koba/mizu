@@ -24,7 +24,7 @@ from .fs import now as observed_now
 from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token, wait_page_bytes as _page_bytes
 from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from .vcs import _reject_terminal_controls, parse_status_checks, parse_status_runs
+from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from .work_items import _directory, _timestamp
 
@@ -576,13 +576,12 @@ def _evidence(store, item, *, sync=True, receipt_keys=None):
             or any(record[k] != wait[k] for k in binding)
             or not _timestamp(record["observed_at"])):
         raise Denied("CI evidence differs from blocked waiter")
-    rows = terminal(wait, {"checks": record["checks"]})
+    rows = ([] if "request_id" in wait and record["checks"] == [] else
+            terminal(wait, {"checks": record["checks"]}))
     if rows is None or rows != record["checks"]:
         raise Denied("Invalid terminal CI evidence")
-    request_runs, _ = (_validate_request_evidence(store, item, wait, record)
-                       if wait["kind"] == "ci" else ([], None))
-    conclusion = ("failure" if any(row["conclusion"] == "failure" for row in request_runs)
-                  else _conclusion(rows))
+    request_runs, coverage = _validate_request_evidence(store, item, wait, record)
+    conclusion = _result_conclusion(rows, request_runs, coverage)
     if record["conclusion"] != conclusion:
         raise Denied("Invalid terminal CI evidence")
     # Recover a previous post-rename directory-sync failure before delivery.
@@ -1125,35 +1124,32 @@ def _covered_checks(rows):
             for row in rows]
 
 
-def _request_terminal_rows(store, item, wait, status_rows, runs, batches):
-    """Resolve a request-bound waiter only after every covered check and run is terminal."""
-    request_id = wait.get("request_id")
-    if not isinstance(request_id, str) or not isinstance(batches, list):
+def terminal_request_batch(batch):
+    """Only validated run seals from the exact request ledger settle a batch."""
+    if (not batch or batch["state"] not in ("resolved", "partial") or not batch["runs"]
+            or any(run.get("conclusion") not in ("success", "failure") for run in batch["runs"])):
+        return None
+    return [{"run_id": run["run_id"], "status": "completed", "conclusion": run["conclusion"]}
+            for run in sorted(batch["runs"], key=lambda row: row["run_id"])]
+
+
+def _request_terminal_rows(store, item, wait, status_rows, batches):
+    batch = next((row for row in batches or () if row["request_id"] == wait["request_id"]), None)
+    summaries = terminal_request_batch(batch)
+    if not summaries:
         return None, None, None
-    batch = next((row for row in batches if row.get("request_id") == request_id), None)
-    if batch is None or batch.get("state") not in ("resolved", "partial") or not batch.get("runs"):
-        return None, None, None
-    expected = [entry.get("run_id") for entry in batch["runs"]]
-    expected_runs = set(expected)
-    if (len(expected_runs) != len(expected)
-            or any(not isinstance(run, str) or not run for run in expected)):
-        return None, None, None
+    expected_runs = {run["run_id"] for run in summaries}
     coverage = _request_waits(store.root, batch)
     if coverage is None:
         return None, None, None
 
     own_rows = None
     coverage_results = []
-    summaries = []
-    for run_id in sorted(expected_runs):
-        run = runs.get(run_id)
-        if run is None or run["sha"] != wait["sha"] or run["status"] != "completed":
-            return None, None, None
-        summaries.append({key: run[key] for key in ("run_id", "status", "conclusion")})
     for entry, covered_wait in coverage:
         selected = _terminal_rows(covered_wait, status_rows)
         if selected is None or any("run" in row and row["run"] not in expected_runs for row in selected):
-            return None, None, None
+            # No complete check set. Never invent a check or attribute another run.
+            selected = []
         coverage_results.append({"work_item": entry["id"], "rev": entry["rev"] + 1,
                                   "checks": _covered_checks(selected)})
         if (entry["id"] == item["id"] and entry["rev"] + 1 == item["rev"]
@@ -1178,15 +1174,12 @@ def _validate_request_evidence(store, item, wait, record):
     batch = next((row for row in batches or () if row.get("request_id") == request_id), None)
     if batch is None or batch.get("state") not in ("resolved", "partial"):
         raise Denied("CI evidence has no complete request outcome")
-    expected_runs = sorted(row["run_id"] for row in batch["runs"])
-    summaries = record.get("request_runs")
-    if (not isinstance(summaries, list) or len(summaries) != len(expected_runs)
-            or any(not isinstance(row, dict) or set(row) != {"run_id", "status", "conclusion"}
-                   or row["status"] != "completed"
-                   or row.get("conclusion") not in ("success", "failure") for row in summaries)
-            or [row["run_id"] for row in summaries] != expected_runs):
+    summaries = terminal_request_batch(batch)
+    if not summaries or summaries != record.get("request_runs"):
         raise Denied("CI evidence does not cover every request run")
 
+    expected_runs = {run["run_id"] for run in summaries}
+    matched = False
     coverage = _request_waits(store.root, batch)
     results = record.get("request_coverage")
     if coverage is None or not isinstance(results, list) or len(results) != len(coverage):
@@ -1197,7 +1190,7 @@ def _validate_request_evidence(store, item, wait, record):
                 or result.get("rev") != entry["rev"] + 1):
             raise Denied("CI evidence is not bound to its covered work-item revision")
         rows = result.get("checks")
-        if not isinstance(rows, list) or len(rows) != len(covered_wait["checks"]):
+        if not isinstance(rows, list) or len(rows) not in (0, len(covered_wait["checks"])):
             raise Denied("CI evidence does not cover every request check")
         for name, row in zip(covered_wait["checks"], rows):
             if (not isinstance(row, dict) or set(row) - {"check", "sha", "state", "run"}
@@ -1208,45 +1201,23 @@ def _validate_request_evidence(store, item, wait, record):
         if entry["id"] == item["id"]:
             if item["rev"] != entry["rev"] + 1:
                 raise Denied("CI evidence is not bound to its covered work-item revision")
+            matched = True
             own = _covered_checks(record["checks"])
             if rows != own or covered_wait != wait:
                 raise Denied("CI evidence differs from its covered waiter checks")
+    if not matched:
+        raise Denied("CI waiter is not covered by request")
     return summaries, results
 
 
-def terminal_request_batch(store, batch, role):
-    """A complete retained result may settle a full or partly dispatched batch."""
-    if batch.get("state") not in ("resolved", "partial") or not batch.get("runs"):
-        return False
-    expected_runs = sorted(run.get("run_id") for run in batch["runs"])
-    if (any(not isinstance(run, str) or not run for run in expected_runs)
-            or len(set(expected_runs)) != len(expected_runs)):
-        return False
-    coverage = _request_waits(store.root, batch)
-    if coverage is None:
-        return False
-    request_id = batch["request_id"]
-    for entry, wait in coverage:
-        revision = entry["rev"] + 1
-        if not 1 <= revision <= 256:
-            continue
-        stub = {"id": entry["id"], "rev": revision}
-        try:
-            record = _read(store, stub)
-            if (record is None or record.get("holder") != role
-                    or record.get("request_id") != request_id):
-                continue
-            item = {**stub, "holder": record["holder"], "wait": wait}
-            if _evidence(store, item, sync=False) is not None:
-                runs = record.get("request_runs")
-                if ([row.get("run_id") for row in runs if isinstance(row, dict)] == expected_runs
-                        and all(row.get("conclusion") in ("success", "failure")
-                                for row in runs)):
-                    return True
-        except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError,
-                KeyError, AttributeError, OverflowError, RecursionError):
-            continue
-    return False
+def _result_conclusion(rows, runs, coverage):
+    # Each holder's check set is independent. Missing checks for another
+    # covered waiter must not turn this waiter's complete passing set into a
+    # failure; the full coverage record is still validated separately.
+    if runs and (any(run["conclusion"] != "success" for run in runs)
+                 or (coverage and not rows)):
+        return "failure"
+    return _conclusion(rows)
 
 
 def _poll_error_code(exc):
@@ -1604,6 +1575,47 @@ def _replay_author_fact(project, pending, records_lock):
         _clear_author_pending(pending)
 
 
+def _active_requests(ledger, errors, limit):
+    for publication, owner in ledger.active():
+        try:
+            receipt = Publication.read_receipt(ledger.project_root, publication)
+            yield (receipt["branch"], receipt["published_sha"]), publication, owner
+        except (Denied, LimitExceeded, OSError, ValueError) as exc:
+            if len(errors) < limit:
+                errors.append(_poll_error_code(exc))
+
+
+def _observe_request(project, ledger, records_lock, target, publication, owner, status):
+    branch, sha = target
+    batches = ledger.exact_batches(publication, sha)
+    batch = next((row for row in batches or () if row["request_id"] == owner), None)
+    if not batch:
+        raise Denied("Invalid active CI request")
+    if batch["state"] == "not_dispatched":
+        ledger.retire(batch)
+        return
+    if any("conclusion" not in row for row in batch["runs"]):
+        response = status(target)
+        if response is None:
+            return
+        receipt = Publication.read_receipt(project.root, publication)
+        if (receipt["branch"], receipt["published_sha"]) != target:
+            raise Denied("CI request publication changed")
+        ledger.observe(batch, response[1])
+    summaries = terminal_request_batch(batch)
+    if summaries:
+        # The active hint doubles as replay intent until the author fact is durable.
+        record = {"publication_id": publication, "branch": branch, "sha": sha,
+                  "request_id": owner, "request_runs": summaries, "checks": [],
+                  "conclusion": _result_conclusion([], summaries, [])}
+        with lock(records_lock):
+            snapshot = _result_author_snapshot(project.work_items, record)
+            if snapshot is not None:
+                sync_dir(ledger.root)
+                _emit_author_fact(project, records_lock, snapshot, record)
+            ledger.retire(batch)
+
+
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
     from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                                   vcs_poll_max_ci_wait_targets, vcs_poll_status_timeout)
@@ -1629,6 +1641,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
     store = project.work_items
     receipt_cache, distances = {}, {}  # Never retain resolutions across poll ticks.
     request_cache = {}
+    ledger = CiRequests(store.root, getattr(store, "ci_request_settings", None))
     # One lazy key inventory per tick: distinct keys share its single index,
     # stamp and receipt-byte observation; a later poll builds a fresh one.
     receipt_keys = Publication.key_observation(
@@ -1660,7 +1673,9 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                          and not page.get("subjects")
                          and state.get("ci_changes_pending") is None)
                 fingerprint = _invalidation_fingerprint(store, epoch, receipt_keys, quiet, proofs, descendants)
-                if quiet and not errors and fingerprint is not None and fingerprint == state.get("ci_wait_invalidation"):
+                if (quiet and not errors and fingerprint is not None
+                        and fingerprint == state.get("ci_wait_invalidation")
+                        and next(ledger.active(), None) is None):
                     # The change page was already fetched. No waiter can have
                     # changed and no retry is queued, so no scan or status read.
                     return {"event": "ci_wait_poll", "ok": True, "polled": 0,
@@ -1680,6 +1695,14 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         tail = False
         enroll_after, enroll_before = set(), set()
         scan_errors = []
+        left, right = (enroll_after, enroll_before) if page is not None else (after, before)
+
+        def rotate(target):
+            bucket = left if target > cursor else right
+            bucket.add(target)
+            if len(bucket) > limit:
+                bucket.remove(max(bucket))
+
         for item, candidate, wait in _poll_candidates(
                 store, descendants, scan_errors, limit,
                 receipt_cache=receipt_cache, distances=distances, receipt_keys=receipt_keys,
@@ -1687,22 +1710,17 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
             target = (wait["branch"], wait["sha"])
             invalidated = (page is not None and wait["branch"] in page["branches"]
                            and target > page_after)
-            if page is not None:
-                if invalidated:
-                    after.add(target)
-                    if len(after) > limit:
-                        tail = True
-                        after.remove(max(after))
-                elif enrollment.needed(item, candidate, wait):
-                    bucket = enroll_after if target > cursor else enroll_before
-                    bucket.add(target)
-                    if len(bucket) > limit:
-                        bucket.remove(max(bucket))
-            else:
-                bucket = after if target > cursor else before
-                bucket.add(target)
-                if len(bucket) > limit:
-                    bucket.remove(max(bucket))
+            if invalidated:
+                after.add(target)
+                if len(after) > limit:
+                    tail = True
+                    after.remove(max(after))
+            elif page is None or enrollment.needed(item, candidate, wait):
+                rotate(target)
+        # Active batches share the rotating target budget even on quiet pages.
+        for target, _, _ in _active_requests(ledger, errors, limit):
+            if target not in after:
+                rotate(target)
         proofs.prune()
         targets = (sorted(after) + sorted(before))[:limit]
         frontier = page_after
@@ -1737,6 +1755,29 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
         # is unreadable or a poll is interrupted midway through its waiters.
         absences.prune(targets)
         observed = 0
+
+        def status(target):
+            if target not in responses:
+                responses[target] = None
+                params = {"branch": target[0], "sha": target[1]}
+                stamp = time()
+                data = (reader(config.vcs, "status", params) if reader else read_via(
+                    capped_vcs_settings(config.vcs, vcs_poll_status_timeout(config)),
+                    "status", params, preserve_status_rows=True, defer_run_validation=True))
+                if _complete_status(params, data):
+                    rows = parse_status_checks(data)
+                    empty = data.get("runs", []) == [] and _exact_empty(params, data, rows, absences.repository)
+                    responses[target] = (rows, data, stamp if empty else None)
+            return responses[target]
+
+        if targets:
+            for target, publication, owner in _active_requests(ledger, errors, limit):
+                if target in targets:
+                    try:
+                        _observe_request(project, ledger, records_lock, target, publication, owner, status)
+                    except (Denied, LimitExceeded, OSError, ValueError) as exc:
+                        if len(errors) < limit:
+                            errors.append(_poll_error_code(exc))
         # With no selected pairs the response pass would hit `target not in
         # targets` for every candidate: full enumeration and receipt resolution
         # for no effect. Its only other contribution, scan_errors, is already
@@ -1756,27 +1797,15 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     # the adapter or advancing a page, even for old waiters.
                     enrollment.set(item, candidate, wait, False)
                     retry_ready = True
-                if target not in responses:
-                    responses[target] = None
-                    params = {"branch": wait["branch"], "sha": wait["sha"]}
-                    stamp = time()
-                    data = (reader(config.vcs, "status", params) if reader else read_via(
-                        capped_vcs_settings(config.vcs, vcs_poll_status_timeout(config)),
-                        "status", params, preserve_status_rows=True))
-                    if _complete_status(params, data):
-                        status_rows = parse_status_checks(data)
-                        runs = {row["run_id"]: row for row in parse_status_runs(data)}
-                        empty = not runs and _exact_empty(params, data, status_rows, absences.repository)
-                        responses[target] = (status_rows, runs, stamp if empty else None)
-                response = responses[target]
+                response = status(target)
                 if response is None:
                     continue
-                status_rows, runs, empty_at = response
+                status_rows, _, empty_at = response
                 request_runs = request_coverage = None
                 if "request_id" in wait:
                     batches = _request_batches(store, wait["publication_id"], wait["sha"], request_cache)
                     rows, request_runs, request_coverage = _request_terminal_rows(
-                        store, item, wait, status_rows, runs, batches)
+                        store, item, wait, status_rows, batches)
                 else:
                     rows = _terminal_rows(wait, status_rows)
                 exact_empty = empty_at is not None and candidate is None
@@ -1807,7 +1836,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                             absences.remember(item, wait, empty_at)
                             # Recheck this absence within the existing rotating
                             # poll budget even on a quiet change stream.
-                        elif enrollment is not None:
+                        elif enrollment is not None and "request_id" not in wait:
                             enrollment.set(item, candidate, wait, True)
                         continue
                     binding = ("publication_id", "branch", "sha")
@@ -1817,9 +1846,7 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                         binding += ("observed_snapshot", "ancestry_distance")
                     if "ancestry_prefix" in wait:
                         binding += ("ancestry_prefix",)
-                    conclusion = ("failure" if request_runs and any(
-                        row["conclusion"] == "failure" for row in request_runs)
-                        else _conclusion(rows))
+                    conclusion = _result_conclusion(rows, request_runs, request_coverage)
                     record = {"kind": "ci", "trust": "external-untrusted",
                               "work_item": item["id"], "rev": item["rev"],
                               "holder": item["holder"],
@@ -1842,7 +1869,9 @@ def poll(config, project, state, *, now, interval, reader=None, changes_reader=N
                     # uniqueness; direct receipt waits still need to prove it.
                     # An I/O failure is not an unbound result: leave the wait
                     # eligible for the next scheduled poll before writing evidence.
-                    snapshot = _result_author_snapshot(
+                    # A request has one author fact for the batch, independent
+                    # of how many holders receive their own check results.
+                    snapshot = None if request_runs else _result_author_snapshot(
                         store, record, unique=wait["kind"] == "publication_ci")
                     if snapshot is not None:
                         result_digest = digest(record_bytes)

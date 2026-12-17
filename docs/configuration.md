@@ -2134,8 +2134,8 @@ publication and exact CI request batches locally. An approved publication
 awaiting harvest always refuses bare parking: a matching `publication_ci` wait only
 records a non-terminal receipt notice and does not wake the holder. For each exact
 batch with any dispatch, even a partial dispatch, the host requires retained
-terminal results for every covered check and independent completion evidence
-for every dispatched run. An active waiter, run identity or another batch's
+success or failure evidence for every dispatched run, independently of
+work-item coverage. An active waiter, run identity or another batch's
 result cannot substitute. No exact request batch, or only batches proven
 `not_dispatched`, permits parking. Unknown, incomplete or unreadable
 CI request evidence refuses once the published receipt is established; publication evidence
@@ -2792,6 +2792,8 @@ revalidation. Missing/corrupt observation files cause re-enrollment; losing this
 advisory state can add reads but cannot create terminal evidence. Target rotation
 interleaves enrollment/retries with the ordered invalidated page drain, so a
 stable enrollment/retry target cannot be starved by repeated branch hints.
+Active request batches and their pending waits rotate as retries even on
+quiet pages; they share the same per-tick target limit.
 
 These serial calls have a finite per-tick bound, not a guarantee of finishing
 within the 300-second default cadence: at defaults, a slow tick can take about
@@ -3111,8 +3113,8 @@ invocation in `source_commit`, including the installer's CI-evidence source
 check. Cancellation, commit validation and the 4 KiB output cap are unchanged.
 This setting does not affect the external adapter's `[vcs].timeout_seconds`
 (default 20 seconds; range 1–16,777,216), CI timeouts, receipt-reader budgets,
-or publication dispatch behavior. The 8 KiB stored-record cap (including
-CI-request records), 4 KiB caller-supplied lineage JSON cap, and 4 KiB local Git
+or publication dispatch behavior. The 8 KiB stored-record cap (before
+CI outcome diagnostics or terminal seals), 4 KiB caller-supplied lineage JSON cap, and 4 KiB local Git
 HEAD output cap remain separate defensive read limits, not configurable reader
 budgets.
 
@@ -3532,15 +3534,26 @@ repeats the marker fields with `requested_at` instead of `dispatched_at`
 and either one validated run in `runs` with no `outcome` field, or
 `runs: []`, `outcome: not_dispatched`, `reason_code` and optional
 `diagnostic`. Both records require explicit `attempt` and `covered`.
-Unexpected fields are invalid. For exact ID mapping and offline preparation
+
+Before writing a run outcome the host enrolls its batch under
+`seek/active/<publication_id>.<batch_id>` (JSON `null`, singleton ID for a
+standalone request). These names schedule bounded exact status polling, not
+proof of dispatch or completion. Under the request lock, the poller atomically
+adds `terminal: {conclusion, binding}` once to each completed run outcome
+(up to 128 extra bytes). `conclusion` is `success` or `failure`; `binding` is
+SHA-256 of canonical `[outcome_without_terminal, conclusion]`. Provider fields
+never change. The name remains for retry until the batch is settled and any
+applicable snapshot-author fact is durable. Replay uses the same evidence,
+without dispatch. Unexpected fields are invalid. For exact ID mapping and offline preparation
 see [CI evidence before installation](operations.md#ci-evidence-before-installation).
 
 The tool returns `outcomes` (one row per requested workflow), the known `runs`,
 and a deterministic aggregate `request_id` for the submitted set. `covered`
 accepts at most 16 work items with their revisions and check names. Coverage is
 validated before dispatch and is applied only after at least one validated run
-from the request is recorded. The receipt-pinned wait still requires all listed
-checks, including checks from a retried workflow.
+from the request is recorded. Each covered wait requires its own complete
+listed check set for success; missing checks after run completion give that
+wait a terminal failure.
 
 For a receipt-pinned `ci` wait, the existing exact status poll also records a
 `ci_cancelled` notice when the holder has `ci_wake` enabled (default true for

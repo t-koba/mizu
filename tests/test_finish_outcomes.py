@@ -625,31 +625,14 @@ class BareWaitExternalInflightTests(Fixture):
         return store.transition(
             item["id"], expected_rev=item["rev"], status="blocked", actor="worker", wait=wait)
 
-    def _write_terminal_result(self, item, publication_id, request_id, run_id, check,
-                               request_runs=None, request_coverage=None, *, write=True):
+    def _poll_runs(self, sha, runs, checks=()):
         from mizu import ci_waits
-        from mizu.fs import canonical, digest, mkdir, now, write_json
-        wait = item["wait"]
-        rows = ci_waits.terminal(wait, {"checks": [
-            {"check": check, "sha": wait["sha"], "state": "success", "run": run_id}]})
-        self.assertIsNotNone(rows)
-        record = {"kind": "ci", "trust": "external-untrusted", "work_item": item["id"],
-                  "rev": item["rev"], "holder": item["holder"],
-                  "publication_id": publication_id, "branch": wait["branch"], "sha": wait["sha"],
-                  "wait_digest": digest(canonical(wait)), "checks": rows,
-                  "conclusion": "success", "observed_at": now(),
-                  "request_id": request_id,
-                  "request_runs": request_runs or [
-                      {"run_id": run_id, "status": "completed", "conclusion": "success"}],
-                  "request_coverage": request_coverage or [{
-                      "work_item": item["id"], "rev": item["rev"],
-                      "checks": [{key: row[key] for key in ("check", "sha", "state", "run")}
-                                 for row in rows]}]}
-        if write:
-            path = ci_waits._path(self.project.work_items, item)
-            mkdir(path.parent)
-            write_json(path, record, exclusive=True)
-        return record
+        data = {"checks": list(checks), "runs": [
+            {"run_id": run, "sha": sha, "status": "completed", "conclusion": "success"}
+            for run in runs]}
+        result = ci_waits.poll(self.config, self.project, {}, now=100, interval=15,
+                               reader=lambda *_: data)
+        self.assertTrue(result["ok"], result)
 
     def _hold_publication_ci(self, key="held-pubci"):
         store = self.project.work_items
@@ -750,7 +733,6 @@ class BareWaitExternalInflightTests(Fixture):
     def test_one_request_terminal_result_does_not_settle_another_batch(self):
         from mizu import held_fact_events
         from mizu.ci_requests import CiRequests
-        from mizu.ci_waits import terminal_request_batch
 
         self._configure("refuse", True)
         self._select_branch()
@@ -766,17 +748,14 @@ class BareWaitExternalInflightTests(Fixture):
         # The second publication/check waiter is deliberately not bound to its
         # dispatch batch. Its matching check name is not proof of a wake route.
         self._hold_ci(pub, item=item_b, checks=["unit-b"])
-        self._write_terminal_result(waiter_a, pub, request_a, "run-a", "unit-a")
+        self._poll_runs(sha, ["run-a"], [
+            {"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"}])
         self.project.work_items.transition(
             waiter_a["id"], expected_rev=waiter_a["rev"], status="dropped", actor="worker",
             reason="The first request result was already handled")
         batches = CiRequests(self.project.root, self.config.ci_requests).exact_batches(pub, sha)
-        self.assertTrue(terminal_request_batch(
-            self.project.work_items,
-            next(batch for batch in batches if batch["request_id"] == request_a), "worker"))
-        self.assertFalse(terminal_request_batch(
-            self.project.work_items,
-            next(batch for batch in batches if batch["request_id"] == request_b), "worker"))
+        self.assertEqual({batch["request_id"]: batch["runs"][0].get("conclusion") for batch in batches},
+                         {request_a: "success", request_b: None})
         snapshot = self.project.snapshots.get()
         detail = held_fact_events.fact_detail(
             "ci_succeeded", snapshot["id"], "f" * 64, publication_id=pub)
@@ -822,20 +801,24 @@ class BareWaitExternalInflightTests(Fixture):
         self.assertEqual(batch["state"], "partial")
         with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
             self._bare(self.context("worker"))
-        from mizu import ci_waits
-        from mizu.ci_waits import terminal_request_batch
-        rows, summaries, request_coverage = ci_waits._request_terminal_rows(
-            self.project.work_items, waiter, waiter["wait"],
-            [{"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"}],
-            {"run-a": {"run_id": "run-a", "sha": sha, "status": "completed",
-                       "conclusion": "success"}}, [batch])
-        self.assertIsNotNone(rows)
-        self._write_terminal_result(waiter, pub, batch_id, "run-a", "unit-a",
-                                    summaries, request_coverage)
-        self.assertTrue(terminal_request_batch(self.project.work_items, batch, "worker"))
+        self._poll_runs(sha, ["run-a"], [
+            {"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"}])
         self.project.work_items.transition(
             waiter["id"], expected_rev=waiter["rev"], status="dropped", actor="worker",
             reason="The complete request result was handled")
+        self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
+
+    def test_uncovered_batch_parks_only_after_all_exact_runs_finish(self):
+        self._configure("refuse", True)
+        self._select_branch()
+        receipt = self._publish()
+        pub, sha = receipt["publication_id"], receipt["published_sha"]
+        self._dispatch_batch_with_runs(pub, sha, [], {"a": "run-a", "b": "run-b"})
+        self._poll_runs(sha, ["run-a"])
+        self._poll_runs("b" * 40, ["run-b"])
+        with self.assertRaisesRegex(Denied, "published.*CI.*terminal evidence"):
+            self._bare(self.context("worker"))
+        self._poll_runs(sha, ["run-b"])
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_reused_run_identity_cannot_prove_a_published_request_batch(self):
@@ -855,8 +838,6 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_terminal_batch_uses_complete_poll_summary_after_waiter_closure(self):
         from mizu import ci_waits
-        from mizu.ci_requests import CiRequests
-        from mizu.ci_waits import terminal_request_batch
 
         self._configure("refuse", True)
         self._select_branch()
@@ -868,37 +849,31 @@ class BareWaitExternalInflightTests(Fixture):
             pub, sha, [cover_a, cover_b], {"workflow-a": "run-a", "workflow-b": "run-b"})
         waiter_a = self._hold_ci(pub, request_id=request, item=item_a, checks=["unit-a"])
         waiter_b = self._hold_ci(pub, request_id=request, item=item_b, checks=["unit-b"])
-        batches = CiRequests(self.project.root, self.config.ci_requests).exact_batches(pub, sha)
-        batch = next(row for row in batches if row["request_id"] == request)
         status_rows = [
             {"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"},
-            {"check": "unit-b", "sha": sha, "state": "success", "run": "run-b"},
         ]
-        rows, summary, request_coverage = ci_waits._request_terminal_rows(
-            self.project.work_items, waiter_a, waiter_a["wait"], status_rows,
-            {r["run_id"]: dict(r, sha=sha, status="completed", conclusion="success")
-             for r in batch["runs"]}, batches)
-        self.assertEqual([row["check"] for row in rows], ["unit-a"])
-        partial = self._write_terminal_result(
-            waiter_a, pub, request, "run-a", "unit-a", summary,
-            request_coverage=request_coverage[:1], write=False)
+        self._poll_runs(sha, ["run-a", "run-b"], status_rows)
+        record = ci_waits.terminal_evidence(self.project.work_items, waiter_a)[0]["payload"]
+        other = ci_waits.terminal_evidence(self.project.work_items, waiter_b)[0]["payload"]
+        self.assertEqual(record["conclusion"], "success")
+        self.assertEqual(other["conclusion"], "failure")
+        self.assertEqual(record["request_coverage"][0]["checks"], status_rows)
+        self.assertEqual(record["request_coverage"][1]["checks"], [])
+        self.assertEqual(other["request_coverage"], record["request_coverage"])
         with self.assertRaisesRegex(Denied, "every request waiter"):
             ci_waits._validate_request_evidence(
-                self.project.work_items, waiter_a, waiter_a["wait"], partial)
-        inferred = [{"run_id": row["run_id"], "conclusion": "success"} for row in summary]
+                self.project.work_items, waiter_a, waiter_a["wait"],
+                dict(record, request_coverage=record["request_coverage"][:1]))
         with self.assertRaisesRegex(Denied, "every request run"):
             ci_waits._validate_request_evidence(
                 self.project.work_items, waiter_a, waiter_a["wait"],
-                dict(partial, request_runs=inferred, request_coverage=request_coverage))
-        self._write_terminal_result(waiter_a, pub, request, "run-a", "unit-a", summary,
-                                    request_coverage=request_coverage)
+                dict(record, request_runs=record["request_runs"][:1]))
         self.project.work_items.transition(
             waiter_a["id"], expected_rev=waiter_a["rev"], status="dropped", actor="worker",
             reason="The complete request result was handled")
         self.project.work_items.transition(
             waiter_b["id"], expected_rev=waiter_b["rev"], status="dropped", actor="worker",
             reason="The complete request result was handled before this waiter was delivered")
-        self.assertTrue(terminal_request_batch(self.project.work_items, batch, "worker"))
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_published_no_dispatch_and_unknown_state_refuses(self):

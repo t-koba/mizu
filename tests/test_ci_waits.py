@@ -562,99 +562,70 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits.pending(self.store, "worker")[0]["conclusion"], "success")
         self.assertEqual(self.store.get(item["id"])["status"], "blocked")
 
-    def test_request_bound_wait_requires_every_covered_check_and_run(self):
-        request_id = "f" * 64
-        covered = []
-        waiters = []
-        for key, check in (("request-a", "unit-a"), ("request-b", "unit-b")):
-            seed = self.store.create(actor="worker", idempotency_key=key,
-                                     title="Request coverage")["record"]["work_item"]
-            wait = {**self.wait, "checks": [check], "request_id": request_id}
-            waiter = self.store.transition(seed["id"], expected_rev=seed["rev"],
-                                           status="blocked", actor="worker", wait=wait)
-            waiters.append(waiter)
-            covered.append({"id": seed["id"], "rev": seed["rev"], "kind": "ci",
-                            "publication_id": self.receipt["publication_id"],
-                            "branch": "published", "sha": SHA, "checks": [check]})
-        batch = {"request_id": request_id, "publication_id": self.receipt["publication_id"],
-                 "sha": SHA, "state": "resolved",
-                 "runs": [{"run_id": "run-a"}, {"run_id": "run-b"}], "covered": covered}
-        partial = [
-            {"check": "unit-a", "sha": SHA, "state": "success", "run": "run-a"},
-            {"check": "unit-b", "sha": SHA, "state": "in_progress", "run": "run-b"},
-        ]
-        runs = {r["run_id"]: dict(r, sha=SHA, status="completed", conclusion="success")
-                for r in batch["runs"]}
-        complete = [dict(row, state="success") for row in partial]
-        for checks, observed in ((partial, runs), (complete, {"run-a": runs["run-a"]}),
-                                 ([complete[0], dict(complete[1], run="other")], runs)):
-            self.assertEqual(ci_waits._request_terminal_rows(
-                self.store, waiters[0], waiters[0]["wait"], checks, observed, [batch]),
-                (None, None, None))
-        rows, summaries, coverage = ci_waits._request_terminal_rows(
-            self.store, waiters[0], waiters[0]["wait"], complete, runs, [batch])
-        self.assertEqual([row["check"] for row in rows], ["unit-a"])
-        self.assertEqual(summaries, [
-            {"run_id": "run-a", "status": "completed", "conclusion": "success"},
-            {"run_id": "run-b", "status": "completed", "conclusion": "success"},
-        ])
-        self.assertEqual(coverage, [
-            {"work_item": waiters[0]["id"], "rev": waiters[0]["rev"],
-             "checks": [{"check": "unit-a", "sha": SHA,
-                         "state": "success", "run": "run-a"}]},
-            {"work_item": waiters[1]["id"], "rev": waiters[1]["rev"],
-             "checks": [{"check": "unit-b", "sha": SHA,
-                         "state": "success", "run": "run-b"}]},
-        ])
-
     def test_request_bound_poll_retains_all_covered_check_results(self):
+        for conclusion, state, expected in (("cancelled", None, "failure"),
+                                            ("success", "queued", "failure"),
+                                            ("failure", "success", "failure"),
+                                            ("success", "foreign", "failure"),
+                                            ("success", "success", "success")):
+            with self.subTest(conclusion=conclusion, state=state):
+                self.request_bound_result(conclusion, state, expected)
+
+    def request_bound_result(self, conclusion, state, expected):
         pub = self.receipt["publication_id"]
-        seed = self.store.create(actor="worker", idempotency_key="request-covered",
+        workflow = f"unit-{conclusion}-{state}"
+        seed = self.store.create(actor="worker", idempotency_key=workflow,
                                  title="Request covered CI")["record"]["work_item"]
         covered = {"id": seed["id"], "rev": seed["rev"], "kind": "ci",
                    "publication_id": pub, "branch": "published", "sha": SHA,
                    "checks": ["unit"]}
-        identity = ci_requests.request_id(pub, SHA, ["unit"])
-        marker = {**ci_binding(identity, pub), "sha": SHA, "workflows": ["unit"],
+        identity = ci_requests.request_id(pub, SHA, [workflow])
+        marker = {**ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
                   "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1,
                   "covered": [covered]}
         ledger = ci_requests.CiRequests(self.project.root, self.config.ci_requests)
         ledger.mark_dispatch(identity, marker)
         ledger.record_outcome(identity, {
-            **ci_binding(identity, pub), "sha": SHA, "workflows": ["unit"],
+            **ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
             "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1,
             "covered": [covered],
-            "runs": [{"workflow": "unit", "run_id": "run-unit", "head_sha": SHA,
+            "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": SHA,
                       "url": "https://ci.invalid/unit"}],
             "possibly_duplicate_spend": False})
         item = self.store.transition(
             seed["id"], expected_rev=seed["rev"], status="blocked", actor="worker",
             wait={**self.wait, "checks": ["unit"], "request_id": identity})
         check = {"check": "unit", "sha": SHA, "state": "success"}
-        run = {"run_id": "run-unit", "sha": SHA, "status": "completed", "conclusion": "cancelled"}
-        for extra in ({}, {"runs": [dict(run, sha="d" * 40)]},
-                      {"runs": [dict(run, status="in_progress", conclusion=None)]},
-                      {"runs": [{k: v for k, v in run.items() if k != "status"}]},
-                      {"runs": [run, run]}, {"runs": [dict(run, status="queued")]}):
-            with self.subTest(extra=extra):
-                result, _ = self.poll(reader=Mock(return_value={
-                    "checks": [dict(check, run="run-unit")], **extra}))
-                self.assertEqual(result["observed"], 0)
-        with patch("mizu.vcs.invoke", return_value={"checks": [check], "runs": [run]}):
+        run = {"run_id": workflow, "sha": SHA, "status": "completed", "conclusion": conclusion}
+        if state is None:
+            for extra in ({}, {"runs": [dict(run, sha="d" * 40)]},
+                          {"runs": [dict(run, status="in_progress", conclusion=None)]},
+                          {"runs": [{k: v for k, v in run.items() if k != "status"}]},
+                          {"runs": [run, run]}, {"runs": [dict(run, status="queued")]}):
+                with self.subTest(extra=extra):
+                    result, _ = self.poll(reader=Mock(return_value={
+                        "checks": [dict(check, run=workflow)], **extra}))
+                    self.assertEqual(result["observed"], 0)
+        checks = [dict(check, state=state)] if state else []
+        if state == "foreign":
+            checks = [dict(check, run="another-run")]
+        self.clock += 30
+        with patch("mizu.vcs.invoke", return_value={"checks": checks, "runs": [run]}):
             data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
             self.assertNotIn("runs", data)
             result = ci_waits.poll(self.config, self.project, self.state,
-                                   now=self.clock + 30, interval=15)
+                                   now=self.clock, interval=15)
         self.assertEqual(result["observed"], 1)
         evidence, _ = ci_waits.terminal_evidence(self.store, item)
         payload = evidence["payload"]
         self.assertEqual(payload["request_id"], identity)
-        self.assertEqual(payload["conclusion"], "failure")
+        self.assertEqual(payload["conclusion"], expected)
         self.assertEqual(payload["request_runs"], [
-            {"run_id": "run-unit", "status": "completed", "conclusion": "failure"}])
+            {"run_id": workflow, "status": "completed",
+             "conclusion": "success" if conclusion == "success" else "failure"}])
         self.assertEqual(payload["request_coverage"], [{
             "work_item": item["id"], "rev": item["rev"],
-            "checks": [check]}])
+            "checks": checks if state == "success" else []}])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
         item = self.block()
@@ -1492,6 +1463,42 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         self.assertEqual(self.author_facts(), [])
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
+
+    def test_uncovered_request_wakes_author_once_without_checks(self):
+        snapshot = self.park_author()
+        receipt = self.external_snapshot_receipt(snapshot)
+        pub, sha = receipt["publication_id"], receipt["published_sha"]
+        ledger = ci_requests.CiRequests(self.project.root, self.config.ci_requests)
+        successful = None
+        for workflow, conclusion, kind in (("a", "success", "ci_succeeded"),
+                                            ("b", "cancelled", "ci_failed")):
+            identity = ci_requests.request_id(pub, sha, [workflow])
+            if conclusion == "success":
+                successful = identity
+            base = {**ci_binding(identity, pub), "sha": sha, "workflows": [workflow],
+                    "attempt": 1, "covered": []}
+            ledger.mark_dispatch(identity, dict(base, dispatched_at="2026-10-20T00:00:00+00:00"))
+            ledger.record_outcome(identity, dict(base, requested_at="2026-10-20T00:01:00+00:00",
+                runs=[{"workflow": workflow, "run_id": workflow, "head_sha": sha}]))
+            row = {"run_id": workflow, "sha": sha, "status": "completed", "conclusion": conclusion}
+            before = self.author_facts()
+            self.poll(reader=Mock(return_value={"checks": [], "runs": [row, {"run_id": workflow}]}))
+            self.assertEqual(self.author_facts(), before)
+            with patch("mizu.vcs.invoke", return_value={"checks": [], "runs": [{"run_id": "other"}, row]}):
+                self.clock += 30
+                result = ci_waits.poll(self.config, self.project, self.state, now=self.clock, interval=15)
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(should_run(self.project, snapshot, role_name="worker"))
+            self.assertEqual([fact["kind"] for fact in self.author_facts() if fact not in before], [kind])
+            self.poll()[1].assert_not_called()
+        batch = next(row for row in ledger.exact_batches(pub, sha)
+                     if row["request_id"] == successful)
+        ledger.observe(batch, {"runs": [{"run_id": "a", "sha": sha,
+                                         "status": "completed", "conclusion": "failure"}]})
+        sealed = next(row for row in ledger.exact_batches(pub, sha)
+                      if row["request_id"] == successful)
+        self.assertEqual(sealed["runs"][0]["conclusion"], "success")
+        self.assertEqual(list(ledger.active()), [])
 
     def test_terminal_success_wakes_unregistered_author_without_acceptance(self):
         self.assert_author_wakes_on_ci("success", "ci_succeeded")

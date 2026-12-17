@@ -3,12 +3,11 @@
 Dispatch keys bind publication, SHA, workflow, attempt and (for grouped
 requests) batch. One complete per-publication reservation precedes
 per-workflow markers and is removed immediately before the adapter call;
-immutable terminal outcomes follow it. A marker without validated terminal
-evidence is unresolved and cannot authorize a retry. Reconciliation observes
-only. Each marker carries a single workflow; a multi-workflow request is a
-set of singleton markers sharing one aggregate batch id. A dispatch without
-an outcome stays unresolved; a request record holds only the final typed
-outcome (a run omits outcome, a no-dispatch refusal is typed not_dispatched).
+final provider outcomes follow it. The poller may seal each run once.
+Each marker carries a single workflow; multi-workflow requests share one
+aggregate batch id. A marker without an outcome is unresolved and cannot
+authorize a retry. Reconciliation observes only. A run omits outcome;
+a no-dispatch refusal is typed not_dispatched.
 Records live in the project's evidence tree, outside the workspace.
 Every retained receipt owns a writer-built ``seek/<publication_id>.json``
 version 2 proof (empty when it has no requests); reads never create or
@@ -30,12 +29,14 @@ from .errors import Denied, LimitExceeded, MizuError
 from .fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from .process import ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
-                  MAX_CI_WORKFLOWS, check_branch, validate_ci_request, validate_ci_runs)
+                  MAX_CI_WORKFLOWS, check_branch, parse_status_runs, validate_ci_request, validate_ci_runs)
 
 #: Bounded serialized covered-work-item set carried by a request marker.
 MAX_COVERED_BYTES = 2048
 #: Ordinary CI evidence-record read bound; markers and outcomes keep this cap.
 RECORD_BYTES = 8192
+# A normalized conclusion and digest binding it to the immutable outcome.
+SEALED_BYTES = RECORD_BYTES + 128
 #: 64 KiB covers the 8 KiB envelope with sixfold JSON escaping for diagnostics.
 CI_DIAGNOSTIC_RECORD_BYTES = 65536
 #: The diagnostic tail plus its fixed external-untrusted label.
@@ -126,7 +127,8 @@ class CiRequests:
             raise Denied(f"Invalid CI request record: {identity}") from exc
         if not isinstance(record, dict):
             raise Denied(f"Invalid CI {kind} record: {identity}")
-        if len(raw) > RECORD_BYTES and not self._has_diagnostic_outcome(record, kind):
+        if (len(raw) > RECORD_BYTES and not self._has_diagnostic_outcome(record, kind)
+                and not (kind == "request" and "terminal" in record and len(raw) <= SEALED_BYTES)):
             raise LimitExceeded(f"CI {kind} record exceeds {RECORD_BYTES} bytes")
         return record
 
@@ -185,9 +187,67 @@ class CiRequests:
         if self._read(identity, "request") is not None:
             raise Denied("CI request is already resolved")
         row = _unresolved_summary(marker, identity) if marker else None
-        if row is None or _validated_outcome(record, marker, row) is None:
+        if row is None or _validated_outcome(record, marker, row) is None or "terminal" in record:
             raise Denied("Invalid CI request resolution outcome")
-        self._write(identity, "request", record)
+        self._write(identity, "request", record, before=self._enroll if record["runs"] else None)
+
+    def _active_dir(self):
+        from .work_items import _directory
+        directory = self.root / SEEK_DIR / "active"
+        _directory(directory.parent)
+        _directory(directory)
+        return directory
+
+    def _enroll(self, identity, record):
+        # Write ahead under the outcome lock. Names are retry hints only;
+        # neither a hint nor its absence proves any request state.
+        directory = self._active_dir()
+        mkdir(directory)
+        sync_dir(directory.parent)
+        owner = record.get("batch_id", identity)
+        write_json(directory / f"{record['publication_id']}.{owner}", None, exclusive=True)
+
+    def active(self):
+        try:
+            entries = os.scandir(self._active_dir())
+        except FileNotFoundError:
+            return
+        with entries:
+            for entry in entries:
+                publication, _, owner = entry.name.partition(".")
+                if _HEX64.fullmatch(publication) and _HEX64.fullmatch(owner):
+                    yield publication, owner
+
+    def retire(self, batch):
+        path = self._active_dir() / f"{batch['publication_id']}.{batch['request_id']}"
+        path.unlink(missing_ok=True)
+        sync_dir(path.parent)
+
+    def observe(self, batch, data):
+        """Seal exact completed members independently, never replacing a conclusion."""
+        expected = {row["run_id"] for row in batch["runs"] if "conclusion" not in row}
+        runs = {row["run_id"]: row for row in parse_status_runs(data, expected=expected)
+                if row["sha"] == batch["sha"] and row["status"] == "completed"}
+        if not runs:
+            return
+        with lock(self.lock):
+            for member in batch["runs"]:
+                run = runs.get(member["run_id"])
+                if not run:
+                    continue
+                identity = member["member_id"]
+                _, record = self.attempt_records(identity)
+                if (not record or record["publication_id"] != batch["publication_id"]
+                        or record.get("batch_id", identity) != batch["request_id"]
+                        or record["sha"] != run["sha"] or not record["runs"]
+                        or record["runs"][0]["run_id"] != run["run_id"]):
+                    raise Denied("CI run differs from dispatched request")
+                if "terminal" not in record:
+                    conclusion = run["conclusion"]
+                    record["terminal"] = {"conclusion": conclusion,
+                                          "binding": digest(canonical([record, conclusion]))}
+                    write_json(self._path(identity, "request"), record)
+                member["conclusion"] = record["terminal"]["conclusion"]
 
     def dispatched(self, identity: str) -> dict | None:
         """The marker written before the adapter call, if an attempt began."""
@@ -992,14 +1052,15 @@ class CiRequests:
                         outcome, marker, _unresolved_summary(marker, row["request_id"]))
                     if validated is None or not validated["runs"]:
                         return None
-                    runs.extend({"run_id": run["run_id"]} for run in validated["runs"])
+                    member = {"run_id": validated["runs"][0]["run_id"], "member_id": row["request_id"]}
+                    if "terminal" in outcome:
+                        member["conclusion"] = outcome["terminal"]["conclusion"]
+                    runs.append(member)
             run_ids = [run.get("run_id") for run in runs if isinstance(run, dict)]
             if (not states <= {"unresolved", "resolved", "not_dispatched"}
                     or len(run_ids) != len(runs) or len(set(run_ids)) != len(run_ids)):
                 return None
-            # A mixed no-dispatch group is not an active wait route. A retained
-            # complete result can still settle its covered checks; until then
-            # the missing workflow may require operator or role action.
+            # A partial batch still requires every dispatched run to settle.
             state = ("unresolved" if "unresolved" in states else
                      "partial" if "resolved" in states and "not_dispatched" in states else
                      "resolved" if "resolved" in states else "not_dispatched")
@@ -1158,6 +1219,15 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
     common = {"request_id", "publication_id", "sha", "workflows", "requested_at"}
     not_dispatched = record.get("outcome") == "not_dispatched"
     fields = common | {"attempt", "covered", "possibly_duplicate_spend", "runs"} | _CORRELATION
+    if "terminal" in record:
+        fields.add("terminal")
+        terminal = record["terminal"]
+        original = {k: v for k, v in record.items() if k != "terminal"}
+        if (not_dispatched or not isinstance(terminal, dict) or set(terminal) != {"conclusion", "binding"}
+                or terminal["conclusion"] not in ("success", "failure")
+                or len(canonical(original)) > RECORD_BYTES
+                or terminal["binding"] != digest(canonical([original, terminal["conclusion"]]))):
+            return None
     if not_dispatched:
         fields |= {"outcome", "reason_code", "diagnostic"}
         if (not isinstance(record.get("reason_code"), str)
