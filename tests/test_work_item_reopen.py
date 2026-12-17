@@ -3,7 +3,8 @@ import dataclasses
 
 from mizu_development import lifecycle, open_pages
 from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
-from support import Fixture, corrupt_history_record, forget_ledger, history_message_path, history_record
+from support import Fixture, corrupt_history_record, fill_history, forget_ledger
+from support import history_message_path, history_record
 from mizu import object_waits, storage
 from mizu.config import completion_evidence_policy, CAPABILITIES
 from mizu.errors import ConfigError, Denied
@@ -168,21 +169,18 @@ class CompletionReopenTests(Fixture):
             self.assertEqual(self.store.current(item['id']), item)
 
     def test_real_revision_boundaries_preserve_existing_ceiling(self):
-        for source_rev in (252, 253, 254, 255, 256):
+        # 252 is the last completion with room for reopen, bind and finish;
+        # 253 is the first refusal, so later revisions repeat the same guard.
+        snapshot = self.snapshot('Reopen boundary')
+        for source_rev in (252, 253):
             seed = self.seed()
-            snapshot = self.snapshot(f'Boundary {source_rev}')
             template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
-            previous = template
-            # Bulk-write valid ordinary history; the boundary closures,
-            # reopening, binding and refusal still exercise real CAS/index writes.
-            for rev in range(4, source_rev):
-                status = 'open' if rev % 2 == 0 else 'doing'
-                previous = {**template, 'rev': rev, 'status': status,
-                            'holder': 'worker' if status == 'doing' else None,
-                            'transition': {'from': previous['status'], 'to': status}}
-                self.store._append_history(seed['id'], rev, previous)
+            # Seed ordinary middle revisions without per-record fsync; the
+            # boundary closures, reopening and refusal still use real CAS writes.
+            fill_history(self.store, template, source_rev)
+            previous = history_record(self.project, seed['id'], source_rev - 1)
             done = self.change(previous, 'done', snapshot_id=snapshot['id'])
-            if source_rev > 252:
+            if source_rev == 253:
                 before = [history_record(self.project, seed['id'], rev)
                           for rev in range(1, done['rev'] + 1)]
                 with self.assertRaisesRegex(Denied, 'headroom'):
