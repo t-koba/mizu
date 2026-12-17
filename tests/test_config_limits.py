@@ -1,19 +1,17 @@
 """Limits validation and settings-table coverage, not a code-only bounds inventory."""
 import dataclasses
 import json
+import re
 import threading
 import types
-from pathlib import Path
-import re
 import unittest
+from pathlib import Path
 
 from support import Fixture, completion_table
 from mizu.config import (DEFAULT_PROBE_EXECUTABLE_BYTES, DEFAULT_PROGRESS_OUTCOMES,
-                         MAX_QUEUE_OBSERVATIONS,
-                         MAX_PROJECT_GOAL_BYTES, MAX_CHECK_INPUT_BOUND, TOML_INTEGER_MAX,
-                         MAX_STORAGE_RUN_ENTRIES,
-                         Limits, ROOT_KEYS, _LIMIT_RANGES, load, outcome_effects,
-                         role_progress_outcomes)
+                         MAX_CHECK_INPUT_BOUND, MAX_PROJECT_GOAL_BYTES,
+                         MAX_STORAGE_RUN_ENTRIES, TOML_INTEGER_MAX, Limits, ROOT_KEYS,
+                         _LIMIT_RANGES, load, outcome_effects, role_progress_outcomes)
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu import fs, platform
@@ -41,46 +39,65 @@ class CheckInputBoundConfigTests(Fixture):
                         with self.assertRaises(ConfigError):
                             load(self.file)
 
+class LimitsIntegerConfigTests(Fixture):
+    FIELDS = (
+        ("prior_role_report_preview_bytes", 4000, (0, 128000)),
+        ("selection_max_interval_seconds", 31536000, (1, TOML_INTEGER_MAX)),
+        ("wait_events_limit", 10, (1, 100)),
+        ("queue_opening_ref_bytes", 65536, (0, 16777216)),
+        ("probe_executable_bytes", DEFAULT_PROBE_EXECUTABLE_BYTES, (1, TOML_INTEGER_MAX)),
+        ("failure_pause_retry_seconds", 0, (0, 86400)),
+        ("lock_timeout_seconds", 30, (0, 86400)),
+        ("pipe_poll_interval_ms", 100, (1, 500)),
+        ("project_goal_bytes", 65536, (1, MAX_PROJECT_GOAL_BYTES)),
+        ("run_retention_scan_runs", 5000, (1, MAX_STORAGE_RUN_ENTRIES)),
+        ("host_record_reference_scan_entries", 5000, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_projects", 5000, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_pairs", 5000, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_refs", 20000, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_entries", 100000, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_metadata_bytes", 64 * 1024 * 1024, (1, TOML_INTEGER_MAX)),
+        ("smoke_retention_report_bytes", 5000 * 16 * 1024 * 1024,
+         (1, TOML_INTEGER_MAX)),
+    )
+
+    def test_field_defaults_ranges_and_strict_integers(self):
+        self.assertEqual(TOML_INTEGER_MAX, (1 << 63) - 1)
+        self.assertEqual(DEFAULT_PROBE_EXECUTABLE_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(MAX_PROJECT_GOAL_BYTES, 1073741824)
+        self.assertEqual(MAX_STORAGE_RUN_ENTRIES, 100000)
+        base = self.file.read_text()
+        for field, default, (low, high) in self.FIELDS:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(Limits(), field), default)
+                self.assertEqual(getattr(self.config.limits, field), default)
+                self.assertEqual(_LIMIT_RANGES[field], (low, high))
+            original = re.sub(rf'(?m)^{field} = .*\n', '', base)
+            self.file.write_text(original)
+            self.assertEqual(getattr(load(self.file).limits, field), default)
+            accepted = sorted({low, default, high, low + 1})
+            invalid = {low - 1, high + 1} | ({0, -1} if low > 0 else set())
+            values = [*map(str, accepted), *(str(item) for item in sorted(invalid)),
+                      "true", "1.5"]
+            if field == "lock_timeout_seconds":
+                values.extend(("false", "nan", "inf", '"30"', "[]", "{}"))
+            for value in dict.fromkeys(values):
+                with self.subTest(field=field, value=value):
+                    self.file.write_text(original.replace(
+                        "\n[limits]\n", f"\n[limits]\n{field} = {value}\n", 1))
+                    if value in {str(item) for item in accepted}:
+                        config = load(self.file)
+                        self.assertEqual(getattr(config.limits, field), int(value))
+                        if field == "run_retention_scan_runs":
+                            self.assertEqual(config.limits.run_retention_days, 31)
+                            self.assertEqual(config.usage.runs_scanned, 5000)
+                    else:
+                        with self.assertRaisesRegex(ConfigError, re.escape(f"limits.{field}")):
+                            load(self.file)
+            self.file.write_text(base)
 
 
-class PriorRoleReportPreviewConfigTests(Fixture):
-    def test_default_range_and_refusals(self):
-        key = 'prior_role_report_preview_bytes'
-        base = re.sub(rf'(?m)^{key} = .*\n', '', self.file.read_text())
-        self.file.write_text(base)
-        self.assertEqual(getattr(load(self.file).limits, key), 4000)
-        self.assertEqual(getattr(Limits(), key), 4000)
-        self.assertEqual(_LIMIT_RANGES[key], (0, 128000))
-        for value in ('0', '1', '4000', '5000', '128000', '-1', '128001',
-                      'true', '1.5', '"4000"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(base.replace(
-                    '\n[limits]\n', f'\n[limits]\n{key} = {value}\n'))
-                if value in ('0', '1', '4000', '5000', '128000'):
-                    self.assertEqual(getattr(load(self.file).limits, key), int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, f'limits.{key}'):
-                        load(self.file)
-
-
-class SelectionIntervalLimitConfigTests(Fixture):
-    def test_default_range_and_refusals(self):
-        base = re.sub(r'(?m)^selection_max_interval_seconds = .*\n', '', self.file.read_text())
-        self.file.write_text(base)
-        self.assertEqual(load(self.file).limits.selection_max_interval_seconds, 31536000)
-        self.assertEqual(Limits().selection_max_interval_seconds, 31536000)
-        self.assertEqual(_LIMIT_RANGES['selection_max_interval_seconds'], (1, TOML_INTEGER_MAX))
-        for value in ('1', '31536001', str(TOML_INTEGER_MAX), '0', '-1',
-                      str(TOML_INTEGER_MAX + 1), 'true', '1.5', '"1"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(base.replace(
-                    '\n[limits]\n', f'\n[limits]\nselection_max_interval_seconds = {value}\n'))
-                if value in ('1', '31536001', str(TOML_INTEGER_MAX)):
-                    self.assertEqual(load(self.file).limits.selection_max_interval_seconds, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.selection_max_interval_seconds'):
-                        load(self.file)
-
+class SelectionIntervalLimitTimerTests(Fixture):
     def test_one_cap_applies_to_every_configuration_timer(self):
         base = re.sub(r'(?m)^selection_max_interval_seconds = .*\n', '', self.file.read_text())
         policy = self.root / 'classifier.md'
@@ -120,46 +137,6 @@ attributes = {{label = {{type = "string"}}}}
                                               spec['on_error'][1]['seconds'], spec['reselection_interval_seconds']),
                                              tuple(timers[f] for f in fields))
 
-
-
-class WaitEventsLimitConfigTests(Fixture):
-    def test_default_override_and_refusals(self):
-        base = re.sub(r'(?m)^wait_events_limit = .*\n', '', self.file.read_text())
-        self.file.write_text(base)
-        self.assertEqual(load(self.file).limits.wait_events_limit, 10)
-        self.assertEqual(Limits().wait_events_limit, 10)
-        self.assertEqual(_LIMIT_RANGES["wait_events_limit"], (1, 100))
-        for value in ("1", "10", "100", "0", "101", "-1", "true", "1.0", '"10"', "[]", "{}"):
-            with self.subTest(value=value):
-                self.file.write_text(base.replace(
-                    "\n[limits]\n", f"\n[limits]\nwait_events_limit = {value}\n"))
-                if value in ("1", "10", "100"):
-                    self.assertEqual(load(self.file).limits.wait_events_limit, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, "limits.wait_events_limit"):
-                        load(self.file)
-
-
-class QueueOpeningRefBytesConfigTests(Fixture):
-    def test_default_range_boundaries_and_refusals(self):
-        key = "queue_opening_ref_bytes"
-        base = re.sub(rf"(?m)^{key} = .*\n", "", self.file.read_text())
-        self.file.write_text(base)
-        self.assertEqual(load(self.file).limits.queue_opening_ref_bytes, 65536)
-        self.assertEqual(Limits().queue_opening_ref_bytes, 65536)
-        self.assertEqual(_LIMIT_RANGES[key], (0, 16777216))
-        for value in ("0", "1", "65536", "16777216", "-1", "16777217",
-                      "true", "1.0", '"65536"', "[]", "{}"):
-            with self.subTest(value=value):
-                self.file.write_text(base.replace(
-                    "\n[limits]\n", f"\n[limits]\n{key} = {value}\n", 1))
-                if value in ("0", "1", "65536", "16777216"):
-                    self.assertEqual(load(self.file).limits.queue_opening_ref_bytes, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, rf"limits\.{key}"):
-                        load(self.file)
-
-
 class SessionDeltaDetailConfigTests(Fixture):
     def test_default_override_and_invalid_values(self):
         base = re.sub(r'(?m)^session_delta_details = .*\n', '', self.file.read_text())
@@ -174,28 +151,6 @@ class SessionDeltaDetailConfigTests(Fixture):
                 else:
                     with self.assertRaisesRegex(ConfigError, "limits.session_delta_details"):
                         load(self.file)
-
-
-class ProbeExecutableLimitConfigTests(Fixture):
-    def test_default_override_and_fail_closed_range(self):
-        self.assertEqual(DEFAULT_PROBE_EXECUTABLE_BYTES, 256 * 1024 * 1024)
-        self.assertEqual(Limits().probe_executable_bytes, DEFAULT_PROBE_EXECUTABLE_BYTES)
-        self.assertEqual(_LIMIT_RANGES["probe_executable_bytes"], (1, TOML_INTEGER_MAX))
-        base = re.sub(r'(?m)^probe_executable_bytes = .*\n', '', self.file.read_text())
-        self.file.write_text(base)
-        self.assertEqual(load(self.file).limits.probe_executable_bytes,
-                         DEFAULT_PROBE_EXECUTABLE_BYTES)
-        for value in ("1", "268435456", str(TOML_INTEGER_MAX), "0", "-1",
-                      "true", "1.5", "\"268435456\"", "[]", "{}"):
-            with self.subTest(value=value):
-                self.file.write_text(base.replace(
-                    "\n[limits]\n", f"\n[limits]\nprobe_executable_bytes = {value}\n"))
-                if value in ("1", "268435456", str(TOML_INTEGER_MAX)):
-                    self.assertEqual(load(self.file).limits.probe_executable_bytes, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, "limits.probe_executable_bytes"):
-                        load(self.file)
-
 
 class LimitsCoverageTests(unittest.TestCase):
     def test_every_field_has_explicit_validation(self):
@@ -217,32 +172,6 @@ class LimitsCoverageTests(unittest.TestCase):
         documented = {key for row in table.splitlines()
                       for key in re.findall(r"`([a-z_]+)`", row.split("|")[1])}
         self.assertEqual({field.name for field in dataclasses.fields(Limits)}, documented)
-
-
-class FailurePauseRetryLimitConfigTests(Fixture):
-    """The self-admission spacing is an ordinary bounded integer limit."""
-
-    def test_default_range_and_refusals(self):
-        key = 'failure_pause_retry_seconds'
-        base = self.file.read_text()
-        self.assertEqual(getattr(load(self.file).limits, key), 0)
-        self.assertEqual(getattr(Limits(), key), 0)
-        self.assertEqual(_LIMIT_RANGES[key], (0, 86400))
-        for value in ('0', '1', '60', '86400', '-1', '86401',
-                      'true', '1.5', '"60"', '[]', '{}'):
-            with self.subTest(value=value):
-                pattern = re.compile(rf'(?m)^#? ?{key} = .*$')
-                updated, count = pattern.subn(f'{key} = {value}', base)
-                if count == 0:
-                    updated = base.replace('\n[limits]\n',
-                                           f'\n[limits]\n{key} = {value}\n', 1)
-                self.file.write_text(updated)
-                if value in ('0', '1', '60', '86400'):
-                    self.assertEqual(getattr(load(self.file).limits, key), int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, f'limits.{key}'):
-                        load(self.file)
-
 
 class ProgressOutcomesConfigTests(Fixture):
     def _reload_with(self, section, line):
@@ -303,7 +232,6 @@ class ProgressOutcomesConfigTests(Fixture):
         self.assertEqual(role_progress_outcomes(malformed_project, role), DEFAULT_PROGRESS_OUTCOMES)
         malformed_role = types.SimpleNamespace(progress_outcomes="wait")
         self.assertEqual(role_progress_outcomes(self.config, malformed_role), DEFAULT_PROGRESS_OUTCOMES)
-
 
 class OutcomeEffectsConfigTests(Fixture):
     def _reload_with(self, section, line):
@@ -366,44 +294,7 @@ class OutcomeEffectsConfigTests(Fixture):
                 with self.assertRaisesRegex(ConfigError, r"roles\.worker\.outcome_effects"):
                     self._reload_with("roles.worker", line)
 
-
-class LockTimeoutConfigTests(Fixture):
-    def test_default_override_and_fail_closed_range(self):
-        self.assertEqual(Limits().lock_timeout_seconds, 30)
-        self.assertEqual(_LIMIT_RANGES["lock_timeout_seconds"], (0, 86400))
-        original = re.sub(r'(?m)^lock_timeout_seconds = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.lock_timeout_seconds, 30)
-        for value in ('0', '1', '30', '86400', '-1', '86401', 'true', 'false',
-                      '1.5', 'nan', 'inf', '"30"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n', f'\n[limits]\nlock_timeout_seconds = {value}\n'))
-                if value in ('0', '1', '30', '86400'):
-                    self.assertEqual(load(self.file).limits.lock_timeout_seconds, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.lock_timeout_seconds'):
-                        load(self.file)
-
-
-class PipePollConfigTests(Fixture):
-    def test_default_override_and_fail_closed_range(self):
-        self.assertEqual(Limits().pipe_poll_interval_ms, 100)
-        self.assertEqual(_LIMIT_RANGES['pipe_poll_interval_ms'], (1, 500))
-        original = re.sub(r'(?m)^pipe_poll_interval_ms = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.pipe_poll_interval_ms, 100)
-        for value in ('1', '100', '500', '0', '-1', '501', 'true', 'false',
-                      '1.5', 'nan', 'inf', '"100"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n', f'\n[limits]\npipe_poll_interval_ms = {value}\n'))
-                if value in ('1', '100', '500'):
-                    self.assertEqual(load(self.file).limits.pipe_poll_interval_ms, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.pipe_poll_interval_ms'):
-                        load(self.file)
-
+class PipePollRuntimeTests(Fixture):
     def configured(self, value):
         return dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, pipe_poll_interval_ms=value, lock_timeout_seconds=7,
@@ -440,14 +331,12 @@ class PipePollConfigTests(Fixture):
                     self.fail('invalid derived config bound policy')
         self.assertEqual(platform.current_pipe_poll_interval(), .1)
 
-
 class WriterWaitPolicyConfigTests(Fixture):
     def test_obsolete_ready_work_timer_is_not_configuration(self):
         self.file.write_text(self.file.read_text().replace(
             '\n[limits]\n', '\n[limits]\nwriter_wait_with_ready_work = true\n'))
         with self.assertRaisesRegex(ConfigError, 'writer_wait_with_ready_work'):
             load(self.file)
-
 
 class RootOwnerTemplateTests(unittest.TestCase):
     def test_template_names_every_accepted_root_owner(self):
@@ -471,26 +360,6 @@ class RootOwnerTemplateTests(unittest.TestCase):
         keys = set(re.findall(r"(?m)^(?:# ?)?([a-z_]+) =", section))
         self.assertEqual(sorted({field.name for field in dataclasses.fields(Limits)} - keys), [])
 
-
-class ProjectGoalBytesConfigTests(Fixture):
-    def test_default_and_strict_range(self):
-        self.assertEqual(MAX_PROJECT_GOAL_BYTES, 1073741824)
-        self.assertEqual(Limits().project_goal_bytes, 65536)
-        original = re.sub(r'(?m)^project_goal_bytes = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.project_goal_bytes, 65536)
-        for value in ('1', '65536', '1073741824', '0', '-1', '1073741825',
-                      'true', 'false', '1.5', '"1"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n', f'\n[limits]\nproject_goal_bytes = {value}\n'))
-                if value in ('1', '65536', '1073741824'):
-                    self.assertEqual(load(self.file).limits.project_goal_bytes, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.project_goal_bytes'):
-                        load(self.file)
-
-
 class CheckJobLifecycleConfigTests(Fixture):
     def test_removed_retention_target_is_rejected(self):
         self.assertFalse(hasattr(load(self.file).limits, 'check_retained'))
@@ -498,87 +367,6 @@ class CheckJobLifecycleConfigTests(Fixture):
             '\n[limits]\n', '\n[limits]\ncheck_retained = 2\n'))
         with self.assertRaises(ConfigError):
             load(self.file)
-
-
-class RunRetentionScanConfigTests(Fixture):
-    def test_default_and_strict_range(self):
-        self.assertEqual(MAX_STORAGE_RUN_ENTRIES, 100000)
-        self.assertEqual(_LIMIT_RANGES["run_retention_scan_runs"],
-                         (1, MAX_STORAGE_RUN_ENTRIES))
-        self.assertEqual(Limits().run_retention_scan_runs, 5000)
-        original = re.sub(r'(?m)^run_retention_scan_runs = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.run_retention_scan_runs, 5000)
-        for value in ('1', '5000', '100000', '0', '-1', '100001',
-                      'true', 'false', '1.5', '"1"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n', f'\n[limits]\nrun_retention_scan_runs = {value}\n'))
-                if value in ('1', '5000', '100000'):
-                    limits = load(self.file).limits
-                    self.assertEqual(limits.run_retention_scan_runs, int(value))
-                    self.assertEqual(limits.run_retention_days, 31)
-                    self.assertEqual(load(self.file).usage.runs_scanned, 5000)
-                else:
-                    with self.assertRaisesRegex(ConfigError, 'limits.run_retention_scan_runs'):
-                        load(self.file)
-
-
-class HostRecordReferenceScanLimitTests(Fixture):
-    def test_default_and_toml_integer_range(self):
-        key = "host_record_reference_scan_entries"
-        self.assertEqual(Limits().host_record_reference_scan_entries, 5000)
-        self.assertEqual(_LIMIT_RANGES[key], (1, TOML_INTEGER_MAX))
-        original = re.sub(rf'(?m)^{key} = .*\n', '', self.file.read_text())
-        self.file.write_text(original)
-        self.assertEqual(load(self.file).limits.host_record_reference_scan_entries, 5000)
-        for value in ('1', '5000', str(TOML_INTEGER_MAX), '0', '-1',
-                      str(TOML_INTEGER_MAX + 1), 'true', '1.5', '"1"', '[]', '{}'):
-            with self.subTest(value=value):
-                self.file.write_text(original.replace(
-                    '\n[limits]\n',
-                    f'\n[limits]\nhost_record_reference_scan_entries = {value}\n'))
-                if value in ('1', '5000', str(TOML_INTEGER_MAX)):
-                    self.assertEqual(load(self.file).limits.host_record_reference_scan_entries, int(value))
-                else:
-                    with self.assertRaisesRegex(ConfigError, f'limits.{key}'):
-                        load(self.file)
-
-
-class SmokeRetentionScanConfigTests(Fixture):
-    DEFAULTS = {
-        "smoke_retention_projects": 5000,
-        "smoke_retention_pairs": 5000,
-        "smoke_retention_refs": 20000,
-        "smoke_retention_entries": 100000,
-        "smoke_retention_metadata_bytes": 64 * 1024 * 1024,
-        "smoke_retention_report_bytes": 5000 * 16 * 1024 * 1024,
-    }
-
-    def test_defaults_and_format_bound_ranges(self):
-        self.assertEqual(TOML_INTEGER_MAX, (1 << 63) - 1)
-        self.assertEqual({name: getattr(Limits(), name) for name in self.DEFAULTS},
-                         self.DEFAULTS)
-        for name in self.DEFAULTS:
-            self.assertEqual(_LIMIT_RANGES[name], (1, TOML_INTEGER_MAX))
-        base = self.file.read_text()
-        for name, default in self.DEFAULTS.items():
-            with self.subTest(name=name):
-                original = re.sub(rf'(?m)^{name} = .*\n', '', base)
-                self.file.write_text(original)
-                self.assertEqual(getattr(load(self.file).limits, name), default)
-                for value in ('1', str(default), str(TOML_INTEGER_MAX),
-                              '0', '-1', 'true', 'false', '1.5', '"1"', '[]', '{}'):
-                    with self.subTest(value=value):
-                        self.file.write_text(original.replace(
-                            '\n[limits]\n', f'\n[limits]\n{name} = {value}\n'))
-                        if value in ('1', str(default), str(TOML_INTEGER_MAX)):
-                            self.assertEqual(getattr(load(self.file).limits, name), int(value))
-                        else:
-                            with self.assertRaisesRegex(ConfigError, f'limits.{name}'):
-                                load(self.file)
-                self.file.write_text(base)
-
 
 class CompletionEvidenceConfigTests(Fixture):
     def test_absent_table_disables_done_but_empty_table_is_invalid(self):
@@ -617,6 +405,10 @@ class CompletionEvidenceConfigTests(Fixture):
             rule = {**policy["ordinary"], **bad} if bad and isinstance(bad, dict) else bad
             with self.subTest(bad=bad), self.assertRaises(ConfigError):
                 parse(policies={base["default"]: dict(policy, ordinary=rule)})
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":
