@@ -862,7 +862,7 @@ class BareWaitExternalInflightTests(Fixture):
         waiter_a = self._hold_ci(pub, request_id=request, item=item_a, checks=["unit-a"])
         waiter_b = self._hold_ci(pub, request_id=request, item=item_b, checks=["unit-b"])
         status_rows = [
-            {"check": "unit-a", "sha": sha, "state": "success", "run": "run-a"},
+            {"check": "unit-a", "sha": sha, "state": "success"},
         ]
         self._poll_runs(sha, ["run-a", "run-b"], status_rows)
         record = ci_waits.terminal_evidence(self.project.work_items, waiter_a)[0]["payload"]

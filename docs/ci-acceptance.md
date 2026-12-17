@@ -99,7 +99,10 @@ Daily and per-run activity records expose workflow attempts as `unresolved`,
 or observation is not a new dispatch. Uncertainty never satisfies acceptance
 or registers a covered wait without a validated run. Once the runs finish,
 each covered wait requires its own complete check set for success; missing
-checks give that wait a terminal failure.
+checks give that wait a terminal failure. Per-check run identity is optional:
+request-bound matching uses exact check name and SHA, and validates any supplied
+identity against the request. Every dispatched run still needs its own exact-SHA
+terminal observation.
 
 A passing retained acceptance may emit `ci_passed`. The separate
 [`ci_succeeded` / `ci_failed` held facts](kernel.md#held-snapshot-facts) are
