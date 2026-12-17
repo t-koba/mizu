@@ -153,7 +153,8 @@ Work creation, successors and completion evidence (transferred):
 - `mizu_development.creation` derives actor-scoped IDs, builds direct seeds
   and validates direct and imported creation records. Exact retries use the
   original timestamp and return the stored record after host history replay.
-  Stored object origins and imported blocked seeds remain readable. The host
+  Seed origins are opaque strings or null; stored JSON-object origins are
+  refused until converted offline. Imported blocked seeds remain readable. The host
   checks smoke pins for new writes under the record lock.
 
 - `mizu_development.lifecycle` owns the status vocabulary, manual holder

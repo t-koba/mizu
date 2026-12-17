@@ -20,26 +20,15 @@ SEED_FIELDS = {"id", "title", "origin", "status", "rev", "holder", "created_at",
 MAX_ORIGIN_CHARS = 512
 
 
-def validate_origin(origin, *, stored: bool = False) -> None:
-    """An origin is an opaque reference: a message id or free text, or None.
-
-    New items take a nonblank string of at most ``MAX_ORIGIN_CHARS``
-    characters. Stored items keep their origin as written, which may be a
-    small JSON object; it is shown as is and never interpreted.
-    """
+def validate_origin(origin) -> None:
+    """An origin is an opaque reference: a nonblank string or None."""
     if origin is None:
         return
-    if isinstance(origin, str):
-        if not 1 <= len(origin) <= MAX_ORIGIN_CHARS or not origin.strip() or "\x00" in origin:
-            raise Denied(f"A work-item origin must be 1-{MAX_ORIGIN_CHARS} nonblank characters")
-        return
-    if stored and isinstance(origin, dict):
-        try:
-            if len(canonical(origin)) <= MAX_ORIGIN_CHARS:
-                return
-        except (TypeError, ValueError, RecursionError):
-            pass
-    raise Denied("Invalid work-item origin")
+    if (not isinstance(origin, str) or not 1 <= len(origin) <= MAX_ORIGIN_CHARS
+            or not origin.strip() or "\x00" in origin):
+        raise Denied(
+            f"A work-item origin must be null or 1-{MAX_ORIGIN_CHARS} nonblank characters; "
+            "convert legacy JSON-object origins to strings externally")
 
 
 def validate_text(value, label: str) -> None:
@@ -77,7 +66,7 @@ def validate_seed(seed, *, imported=False) -> dict:
         validate_text(seed["description"], "Work-item description")
     if "scope" in seed:
         validate_scope(seed["scope"])
-    validate_origin(seed["origin"], stored=True)
+    validate_origin(seed["origin"])
     try:
         stamp = dt.datetime.fromisoformat(seed["created_at"])
     except (TypeError, ValueError):

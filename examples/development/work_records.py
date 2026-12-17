@@ -231,17 +231,10 @@ def scope_field(value: object) -> None:
 def origin_field(value: object) -> None:
     if value is None:
         return
-    if isinstance(value, str):
-        if not 1 <= len(value) <= MAX_ORIGIN_CHARS or not value.strip() or "\x00" in value:
-            raise ConversionError("work-item origin is malformed")
-        return
-    if isinstance(value, dict):
-        try:
-            if len(canonical(value)) <= MAX_ORIGIN_CHARS:
-                return
-        except (ValueError, TypeError, RecursionError):
-            pass
-    raise ConversionError("work-item origin is malformed")
+    if (not isinstance(value, str) or not 1 <= len(value) <= MAX_ORIGIN_CHARS
+            or not value.strip() or "\x00" in value):
+        raise ConversionError(
+            "work-item origin is malformed; convert legacy JSON objects to strings externally")
 
 
 def smoke_refs_field(value: object, where: str = "work-item smoke_refs") -> None:

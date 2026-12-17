@@ -762,8 +762,11 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    idempotency_key, work_item}` or `{kind: "imported", work_item}`. Preserve
    seed `smoke_refs`, not obsolete `requested_smoke_refs` metadata. Seed
    `description` and `scope` are optional; description presence and text
-   are immutable. Every subsequent revision includes `scope` (null if unset),
-   `blocked_since` (first block since the last open, otherwise null),
+   are immutable. Seed `origin` is null or a nonblank string of at most 512
+   characters; an old JSON object is refused. Translate it to its canonical
+   JSON text (sorted keys, compact UTF-8, literal non-ASCII) as a string, or
+   omit it when the provenance is not needed. Every subsequent revision includes
+   `scope` (null if unset), `blocked_since` (first block since the last open, otherwise null),
    `delivery_schema: 1`, `delivery`, `snapshot_id`, `verification`,
    `verification_scope` and `delivered_tree`, even when values are null.
    Pre-schema events and bindings with `delivery.scope_digest` are invalid.
@@ -1090,9 +1093,10 @@ The seed carries `id`, `title`, `origin`, `status`, `rev`, `holder`,
 `scope`, `smoke_refs`, `source_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
 plus 32 lowercase hex characters and must equal the queue body’s `item`; `rev` is
 `1`; `holder` is null; `created_at` and `updated_at` are the same
-timezone-aware ISO-8601 timestamp; `origin` is null, a nonblank opaque string
-of at most 512 characters or an opaque JSON object of at most 512 canonical
-bytes. A seed with a `wait` has `status: "blocked"`; without one it has
+timezone-aware ISO-8601 timestamp; `origin` is null or a nonblank opaque string
+of at most 512 characters. An older JSON-object origin is refused: replace it
+with its canonical JSON text as a string, or omit it when provenance is not
+needed. A seed with a `wait` has `status: "blocked"`; without one it has
 `status: "open"`.
 
 Full example — ordinal-1 `record` body for `item: wi_0123456789abcdef0123456789abcdef, ordinal: 1`
@@ -1104,7 +1108,7 @@ for a converted decision-seeded item whose wait kind was retired:
   "work_item": {
     "id": "wi_0123456789abcdef0123456789abcdef",
     "title": "Finish the retained work",
-    "origin": {"insight_id": "7f3a91c2d4e6", "rev": 2},
+    "origin": "decision:7f3a91c2d4e6@2",
     "status": "blocked",
     "wait": {"kind": "insight_decided", "target": "7f3a91c2d4e6"},
     "rev": 1,

@@ -666,9 +666,10 @@ failing closed to empty strings on malformed stored state.
 
 Required arguments are `idempotency_key` (1–128 characters) and `title` (1–200).
 Optional `origin` is an opaque nonblank string of at most 512 characters, or
-null. Stored seeds may carry an older small JSON object, which is replayed as
-written and never interpreted. A local I/O error propagates; the origin is
-provenance only and grants no routing, lifecycle or dependency semantics.
+null. Stored seeds with an older JSON-object origin are refused until converted
+externally to a string ([migration](operations.md#work-history-queue-current-only)).
+A local I/O error propagates; the origin is provenance only and grants no
+routing, lifecycle or dependency semantics.
 
 The actor-scoped ID is `wi_` plus the first 32 hex characters of SHA-256 over
 canonical JSON `["direct-work-item", actor, idempotency_key]`. The immutable ordinal-1 queue body

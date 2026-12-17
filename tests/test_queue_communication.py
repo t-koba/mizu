@@ -1030,12 +1030,12 @@ class ImportedWorkTests(Fixture):
                          ("open", 4, None))
         self.assertTrue(store.audit()["consistent"])
 
-    def test_imported_seed_with_legacy_origin_and_inert_wait_opens_by_operator(self):
+    def test_imported_seed_with_inert_wait_opens_by_operator(self):
         store = self.project.work_items
         created = store.create(idempotency_key="converted-work", title="Converted work",
                                actor="worker")["record"]["work_item"]
         item_id = created["id"]
-        seed = make_seed(item_id, "Converted work", {"insight_id": "abc", "rev": 2},
+        seed = make_seed(item_id, "Converted work", "insight:abc@2",
                          "2026-01-01T00:00:00+00:00")
         seed.update(status="blocked", wait={"kind": "retired_kind", "target": "abc"})
         corrupt_history_record(self.project, item_id, 1,
@@ -1043,7 +1043,7 @@ class ImportedWorkTests(Fixture):
         self.assertEqual(history_ordinals(self.project, item_id), [1])
         self.assertTrue(history_message_path(self.project, item_id, 1).exists())
         item = store.current(item_id)
-        self.assertEqual((item["status"], item["origin"]), ("blocked", {"insight_id": "abc", "rev": 2}))
+        self.assertEqual((item["status"], item["origin"]), ("blocked", "insight:abc@2"))
         from mizu_development.waits import liveness
         self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
         args = cli.parser().parse_args(["--config", str(self.file), "work-items", "open", "sample",
@@ -1065,7 +1065,7 @@ class ImportedWorkTests(Fixture):
             "work_item": {
                 "id": item_id,
                 "title": "Finish the retained work",
-                "origin": {"insight_id": "7f3a91c2d4e6", "rev": 2},
+                "origin": "decision:7f3a91c2d4e6@2",
                 "status": "blocked",
                 "wait": {"kind": "insight_decided", "target": "7f3a91c2d4e6"},
                 "rev": 1,
@@ -1079,7 +1079,7 @@ class ImportedWorkTests(Fixture):
         self.assertTrue(history_message_path(self.project, item_id, 1).exists())
         item = store.current(item_id)
         self.assertEqual(item["status"], "blocked")
-        self.assertEqual(item["origin"], {"insight_id": "7f3a91c2d4e6", "rev": 2})
+        self.assertEqual(item["origin"], "decision:7f3a91c2d4e6@2")
         from mizu_development.waits import liveness
         self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
         # The removed wait is inert; the operator conversion reopens the item.
@@ -1102,7 +1102,7 @@ class ImportedWorkTests(Fixture):
                                    title="Retired object wait",
                                    actor="worker")["record"]["work_item"]
             item_id = created["id"]
-            seed = make_seed(item_id, "Retired object wait", {"insight_id": "7f3a91c2d4e6", "rev": 2},
+            seed = make_seed(item_id, "Retired object wait", "decision:7f3a91c2d4e6@2",
                              "2026-01-01T00:00:00+00:00")
             seed.update(status="blocked",
                         wait={"kind": "object_resolved", "subject": {"type": subject_type, "id": "legacy"}})

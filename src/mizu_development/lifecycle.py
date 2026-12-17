@@ -185,7 +185,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
                 or any(record.get(key) is not None for key in
                        ("holder", "wait", "delivery", "blocked_since", *completion.PROOF_FIELDS))):
             raise Denied("Invalid audited completion reopen marker or state")
-    validate_origin(record["origin"], stored=True)
+    validate_origin(record["origin"])
     status = record["status"]
     previous_scope = previous.get("scope")
     record_scope = record["scope"]
