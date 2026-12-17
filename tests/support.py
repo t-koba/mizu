@@ -78,8 +78,8 @@ def capture_main(main, argv, *, stdin=None):
             # the rest of the test runner.
             with contextlib.suppress(OSError, AttributeError, NotImplementedError):
                 cleanup.callback(os.umask, os.umask(0o077))
-            with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stdout,
-                  io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) as stderr,
+            with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n", write_through=True) as stdout,
+                  io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n", write_through=True) as stderr,
                   contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
                 code = main(argv)
                 return subprocess.CompletedProcess(
