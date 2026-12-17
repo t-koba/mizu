@@ -1339,10 +1339,10 @@ require_retained = false
     def test_reconcile_bounded_code_change(self):
         item, request = self.blocked_code_change()
         snapshots = self.project.snapshots
-        other = self.call(**dict(CREATE, idempotency_key="deadline-kind"))["item"]
-        self.call(action="doing", item=other, expected_rev=1)
-        self.call(action="blocked", item=other, expected_rev=2,
-                  deadline="2040-01-01T00:00:00Z")
+        other = self.apply(**dict(CREATE, idempotency_key="deadline-kind"))["item"]
+        self.apply(action="doing", item=other, expected_rev=1)
+        self.apply(action="blocked", item=other, expected_rev=2,
+                   deadline="2040-01-01T00:00:00Z")
         self.assertFalse(self.catalog()["coverage_incomplete"])
         before = self.messages()
         self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
