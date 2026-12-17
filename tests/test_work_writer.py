@@ -33,6 +33,13 @@ def queue_binding(record):
     return {**record["delivery"], "scope_digest": digest}
 
 
+def replay_previous(view):
+    """Adapt a queue replay view to the store-shaped predecessor chain_body checks."""
+    if view.get("kind") == "item":
+        return view
+    return {**view, "delivery": work_view.delivery_value(view)}
+
+
 class WorkWriterTests(DevelopmentWorkFixture):
     def complete(self, **kwargs):
         return work_writer.append_completion(self.project.kernel_queues, SCHEMA,
@@ -202,7 +209,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         expected_body = work_records.chain_body(
             {**stored_binding, "delivery": queue_binding(stored_binding)},
             stored_seed["id"], 3, "transition", SCHEMA,
-            previous=stored_doing, status="doing")
+            previous=replay_previous(previous), status="doing")
         self.assertEqual(binding["message"]["body"], expected_body)
         self.assertEqual(binding["message"]["author"], "role:worker")
         self.assertEqual(binding["message"]["refs"], [doing["message"]["id"]])
@@ -1813,10 +1820,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
         expected_transition = work_records.chain_body(
             stored_done, stored_seed["id"], 3, "transition", SCHEMA,
-            previous=stored_doing, status="done")
+            previous=replay_previous(previous), status="done")
         expected_completion = work_records.chain_body(
             stored_done, stored_seed["id"], 3, "completion", SCHEMA,
-            previous=stored_doing, status="done")
+            previous=replay_previous(previous), status="done")
         expected_body = {**expected_transition,
                          "proof": expected_completion["proof"],
                          "proof_bundle": expected_completion["proof_bundle"]}
@@ -1941,14 +1948,13 @@ class WorkWriterTests(DevelopmentWorkFixture):
             snapshot_lookup=self.snapshot_lookup, **common)
 
         delivery = queue_binding(stored_binding)
-        bound = {**stored_binding, "delivery": delivery}
         completed = {**stored_done, "delivery": delivery}
         expected_transition = work_records.chain_body(
             completed, stored_seed["id"], 4, "transition", SCHEMA,
-            previous=bound, status="done", reason="Finished")
+            previous=replay_previous(previous), status="done", reason="Finished")
         expected_completion = work_records.chain_body(
             completed, stored_seed["id"], 4, "completion", SCHEMA,
-            previous=bound, status="done", reason="Finished")
+            previous=replay_previous(previous), status="done", reason="Finished")
         expected_body = {**expected_transition,
                          "proof": expected_completion["proof"],
                          "proof_bundle": expected_completion["proof_bundle"]}
@@ -2483,7 +2489,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
 
                 expected_body = work_records.chain_body(
                     stored_drop, stored_seed["id"], stored_drop["rev"],
-                    "transition", SCHEMA, previous=stored_previous,
+                    "transition", SCHEMA, previous=replay_previous(previous),
                     status="dropped", reason=reason)
                 self.assertEqual(dropped["message"]["body"], expected_body)
                 self.assertEqual(dropped["message"]["author"], "role:worker")
@@ -2584,7 +2590,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )
         expected_body = work_records.chain_body(
             stored_current, stored_seed["id"], 2, "transition", SCHEMA,
-            previous=stored_seed, status="doing", reason="start work",
+            previous=replay_previous(previous), status="doing", reason="start work",
         )
         self.assertEqual(written["message"]["body"], expected_body)
         self.assertEqual(written["message"]["author"], "role:worker")
@@ -2646,7 +2652,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         )
         expected_body = work_records.chain_body(
             stored_open, stored_seed["id"], 3, "transition", SCHEMA,
-            previous=stored_doing, status="open", reason=None,
+            previous=replay_previous(current), status="open", reason=None,
         )
         self.assertEqual(written["message"]["body"], expected_body)
         opened = work_view.project(self.messages(), SCHEMA)[0]
