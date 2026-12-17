@@ -539,17 +539,12 @@ def _cursor_key(cursor, role):
         raise ConversionError("invalid ready-work cursor")
     parts = cursor.split("|")
     role_digest = hashlib.sha256(role.encode("utf-8")).hexdigest()
-    if (len(parts) != 5 or parts[0] != "wr3"
+    if (len(parts) != 5 or parts[0] != "wr4"
             or not _is_digest(parts[1]) or parts[1] != role_digest
-            or parts[2] not in STATUS_ORDER or not ITEM_ID.fullmatch(parts[4])):
+            or parts[2] not in STATUS_ORDER or not ITEM_ID.fullmatch(parts[4])
+            or not _CURSOR_TIME.fullmatch(parts[3])):
         raise ConversionError("invalid ready-work cursor or role binding")
-    if parts[3] == "-":
-        instant_rank, instant = 1, 0
-    elif _CURSOR_TIME.fullmatch(parts[3]):
-        instant_rank, instant = 0, int(parts[3])
-    else:
-        raise ConversionError("invalid ready-work cursor")
-    return STATUS_ORDER[parts[2]], instant_rank, instant, int(parts[4][3:], 16)
+    return STATUS_ORDER[parts[2]], int(parts[3]), int(parts[4][3:], 16)
 
 
 def _role_principal(value):
@@ -602,23 +597,22 @@ def _row(entry):
         raise ConversionError("invalid ready-work wait")
     if view["status"] == "blocked" and not isinstance(wait, dict):
         raise ConversionError("blocked work has no validated wait")
-    created_order = (_timestamp_order(view["created_at"]) if "created_at" in view else None)
+    if "created_at" not in view:
+        raise ConversionError("missing ready-work created_at")
+    created_order = _timestamp_order(view["created_at"])
     row = {"id": entry["item"], "title": view["title"], "origin": view.get("origin"),
            "status": view["status"], "rev": view["rev"], "holder": view.get("holder"),
-           "ordering_fallback": created_order is None}
-    if created_order is not None:
-        row["created_at"] = view["created_at"]
+           "created_at": view["created_at"]}
     if "wait_resolution" in view:
         row["wait_resolution"] = view["wait_resolution"]
-    key = (STATUS_ORDER[view["status"]], 1 if created_order is None else 0,
-           0 if created_order is None else created_order, int(entry["item"][3:], 16))
+    key = (STATUS_ORDER[view["status"]], created_order, int(entry["item"][3:], 16))
     return view, row, key
 
 
 def _cursor_token(row, role):
-    instant = "-" if "created_at" not in row else str(_timestamp_order(row["created_at"]))
+    instant = str(_timestamp_order(row["created_at"]))
     role_digest = hashlib.sha256(role.encode("utf-8")).hexdigest()
-    return f"wr3|{role_digest}|{row['status']}|{instant}|{row['id']}"
+    return f"wr4|{role_digest}|{row['status']}|{instant}|{row['id']}"
 
 
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
@@ -969,7 +963,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                                 if publication_ci_budget is not None else 0)
     remaining_proposal_merged = (proposal_merged_budget
                                   if proposal_merged_budget is not None else 0)
-    unsupported = total = eligible = ordering_fallback_count = 0
+    unsupported = total = eligible = 0
     wait_outcomes = {"due": 0, "pending": 0}
     doing_waiters = 0
     doing_wait_outcomes = {"due": 0, "pending": 0}
@@ -989,12 +983,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     snapshot_code_digest = None
 
     def select(row, key):
-        nonlocal total, eligible, ordering_fallback_count
+        nonlocal total, eligible
         if row["status"] == "open" and doing_in_use >= capacity_limit:
             return
         total += 1
-        if row["ordering_fallback"]:
-            ordering_fallback_count += 1
         if after is not None and key <= after:
             return
         eligible += 1
@@ -1333,7 +1325,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     overflow = max(0, eligible - len(rows))
     truncated = overflow > 0
     next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
-    fallback = ordering_fallback_count > 0
     local = {}
     if local_report:
         local = dict(unknown=unknown, deadline_window=[t and t.isoformat() for t in (latest_due, earliest_pending)])
@@ -1353,8 +1344,4 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                                 - doing_wait_outcomes["pending"])},
             "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
             "capacity_scope": "role_held_doing_items_in_supplied_active_catalog",
-            "capacity_limit": capacity_limit,
-            "ordering_basis": ("status_created_at_item_id_legacy_id_fallback_v1"
-                               if fallback else "status_created_at_item_id_v1"),
-            "ordering_fallback_count": ordering_fallback_count,
-            "ordering_complete": not fallback, "runtime_parity": False}
+            "capacity_limit": capacity_limit, "runtime_parity": False}

@@ -572,20 +572,14 @@ nothing here specially.
   re-evaluates them without extra budget.
   The catalog, exact queue replays and injected snapshot/publication/status
   observations are not one atomic snapshot; concurrent changes can stale the
-  projection, so rerun before any separate action. When
-  available, `created_at` orders candidates by status, normalized UTC
-  microseconds, then item ID, matching store ordering for the timestamped
-  cohort. Legacy candidates without a timestamp remain after known timestamps
-  of the same status, ordered by item ID; `ordering_fallback_count`,
-  `ordering_complete`, and each row's `ordering_fallback` expose that fallback.
-  The catalog exposes `created_at` through its replayed `view` when known. A worker seed uses
-  authenticated kernel `at` metadata, not a worker body claim. Replay requires
-  timezone-aware ISO timestamps and never takes a new timestamp from a
-  transition. The projection reports
-  `ordering_basis="status_created_at_item_id_v1"` when complete and
-  `status_created_at_item_id_legacy_id_fallback_v1` when fallback is needed;
-  `runtime_parity=false` remains because this projection does not
-  replace full runtime readiness and performs no `reopen`/`manual` transition.
+  projection, so rerun before any separate action. Candidates are ordered by
+  status, normalized UTC microseconds in `created_at`, then item ID, matching
+  store ordering. Every candidate's replayed `view` must expose a valid
+  timezone-aware ISO `created_at`; missing or malformed timestamps fail closed.
+  A worker seed uses authenticated kernel `at` metadata, not a worker body
+  claim, and replay never takes a new timestamp from a transition.
+  `runtime_parity=false` remains because this projection does not replace full
+  runtime readiness and performs no `reopen`/`manual` transition.
   Pending non-due waits stay out of the ready `items`. `wait_outcomes` separately
   counts `due`, `pending`, and `unsupported` waits among role-visible,
   wait-bearing candidates across the supplied catalog (not just the returned

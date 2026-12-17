@@ -83,11 +83,10 @@ class WorkReadyProjectionTests(Fixture):
     def entry(self, item, candidate, seed):
         view = {"item": item["id"], "title": item["title"],
                 "status": item["status"], "rev": item["rev"],
-                "holder": ("role:" + item["holder"] if item.get("holder") is not None else None)}
+                "holder": ("role:" + item["holder"] if item.get("holder") is not None else None),
+                "created_at": item["created_at"]}
         if item.get("origin") is not None:
             view["origin"] = item["origin"]
-        if item.get("created_at") is not None:
-            view["created_at"] = item["created_at"]
         if item.get("wait") is not None:
             view["wait"] = item["wait"]
         return {"id": candidate * 32, "item": item["id"], "seed_event": seed * 32,
@@ -122,9 +121,6 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(queue_all["unsupported_count"], 0)
         self.assertEqual([row["id"] for row in queue_all["items"]],
                          [row["id"] for row in store_page["items"]])
-        self.assertEqual(queue_all["ordering_basis"], "status_created_at_item_id_v1")
-        self.assertEqual(queue_all["ordering_fallback_count"], 0)
-        self.assertTrue(queue_all["ordering_complete"])
         self.assertFalse(queue_all["runtime_parity"])
 
         first = work_ready.project_ready(
@@ -148,18 +144,19 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual(gated["capacity_in_use"], 1)
         self.assertEqual(gated["total"], 1)
 
-    def test_timestamp_order_normalizes_offsets_and_legacy_rows_remain_paginated(self):
+    def test_timestamp_order_normalizes_offsets_and_paginates(self):
         items = [self.item(f"timestamp-{index}") for index in range(4)]
         catalog = self.catalog(*items)
         entries = {entry["item"]: entry for entry in catalog["active"]}
         entries[items[0]["id"]]["view"]["created_at"] = "2026-02-03T01:04:05+01:00"
         entries[items[1]["id"]]["view"]["created_at"] = "2026-02-03T00:04:05Z"
-        for item in items[2:]:
-            entries[item["id"]]["view"].pop("created_at")
+        entries[items[2]["id"]]["view"]["created_at"] = "2026-02-03T00:04:06Z"
+        entries[items[3]["id"]]["view"]["created_at"] = "2026-02-02T23:04:05Z"
         catalog["active"].reverse()
 
-        known = sorted(items[:2], key=lambda item: int(item["id"][3:], 16))
-        legacy = sorted(items[2:], key=lambda item: int(item["id"][3:], 16))
+        expected = sorted(items, key=lambda item: (
+            work_ready._timestamp_order(entries[item["id"]]["view"]["created_at"]),
+            int(item["id"][3:], 16)))
         first = work_ready.project_ready(
             catalog, role="role:worker", capacity_limit=4, limit=2)
         second = work_ready.project_ready(
@@ -174,20 +171,13 @@ class WorkReadyProjectionTests(Fixture):
         self.assertEqual((third["overflow_count"], third["truncated"]), (0, False))
         self.assertIsNone(third["next_cursor"])
         self.assertEqual([row["id"] for row in first["items"]],
-                         [item["id"] for item in known])
-        self.assertEqual([row["id"] for row in second["items"]], [legacy[0]["id"]])
-        self.assertEqual([row["id"] for row in third["items"]], [legacy[1]["id"]])
+                         [item["id"] for item in expected[:2]])
+        self.assertEqual([row["id"] for row in second["items"]], [expected[2]["id"]])
+        self.assertEqual([row["id"] for row in third["items"]], [expected[3]["id"]])
         self.assertEqual(second["next_cursor"], work_ready._cursor_token(second["items"][0], "role:worker"))
-        self.assertFalse(first["items"][0]["ordering_fallback"])
-        self.assertTrue(second["items"][0]["ordering_fallback"])
-        self.assertNotIn("created_at", second["items"][0])
         for page in (first, second, third):
             self.assertEqual(page["total"], 4)
             self.assertTrue(page["coverage_complete"])
-            self.assertEqual(page["ordering_basis"],
-                             "status_created_at_item_id_legacy_id_fallback_v1")
-            self.assertEqual(page["ordering_fallback_count"], 2)
-            self.assertFalse(page["ordering_complete"])
             self.assertFalse(page["runtime_parity"])
 
     def test_signed_utc_cursor_round_trips_and_paginates(self):
@@ -214,7 +204,7 @@ class WorkReadyProjectionTests(Fixture):
         self.assertIsNone(second["next_cursor"])
 
         role_digest = hashlib.sha256(b"role:worker").hexdigest()
-        longest = f"wr3|{role_digest}|blocked|-999999999999999999|{items[0]['id']}"
+        longest = f"wr4|{role_digest}|blocked|-999999999999999999|{items[0]['id']}"
         self.assertEqual(len(longest), work_ready.MAX_CURSOR_CHARS)
         self.assertIsNotNone(work_ready._cursor_key(longest, "role:worker"))
 
@@ -225,6 +215,10 @@ class WorkReadyProjectionTests(Fixture):
             catalog["active"][0]["view"]["created_at"] = value
             with self.subTest(value=value), self.assertRaises(work_ready.ConversionError):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
+        catalog = self.catalog(item)
+        del catalog["active"][0]["view"]["created_at"]
+        with self.assertRaisesRegex(work_ready.ConversionError, "missing ready-work created_at"):
+            work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
 
     def test_origin_bounds_match_store_string_and_legacy_dict_rules(self):
         item = self.item("origin-contract-boundaries")
@@ -322,9 +316,6 @@ class WorkReadyProjectionTests(Fixture):
         page = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1)
         self.assertEqual([entry["id"] for entry in page["items"]], [ITEM_A])
         self.assertTrue(page["coverage_complete"])
-        self.assertEqual(page["ordering_fallback_count"], 0)
-        self.assertTrue(page["ordering_complete"])
-        self.assertEqual(page["ordering_basis"], "status_created_at_item_id_v1")
 
     def test_waiting_and_blocked_work_are_never_promoted(self):
         items = [
@@ -530,9 +521,11 @@ class WorkReadyProjectionTests(Fixture):
         with self.assertRaisesRegex(work_ready.ConversionError, "invalid ready-work item view"):
             work_ready.project_ready(malformed, role="role:worker", capacity_limit=1)
         role_digest = hashlib.sha256(b"role:worker").hexdigest()
-        for cursor in ("not-a-cursor", "wr2|open|-|" + item["id"],
-                       f"wr3|{role_digest}|open|x|{item['id']}",
-                       f"wr3|{'0' * 64}|open|-|{item['id']}"):
+        for cursor in ("not-a-cursor", f"wr2|{role_digest}|open|0|{item['id']}",
+                       f"wr3|{role_digest}|open|0|{item['id']}",
+                       f"wr4|{role_digest}|open|-|{item['id']}",
+                       f"wr4|{role_digest}|open|x|{item['id']}",
+                       f"wr4|{'0' * 64}|open|0|{item['id']}"):
             with self.subTest(cursor=cursor), self.assertRaisesRegex(
                     work_ready.ConversionError, "cursor"):
                 work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,

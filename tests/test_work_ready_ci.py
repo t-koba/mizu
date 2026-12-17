@@ -3,7 +3,7 @@ import hashlib
 import unittest
 
 from mizu.fs import canonical
-from test_work_ready_object import ReadyQueueCase, WORKER, work_ready
+from test_work_ready_object import ReadyQueueCase, VIEW_TIMESTAMP, WORKER, work_ready
 
 BRANCH = "main"
 SNAPSHOT = "9" * 64
@@ -69,7 +69,8 @@ class PublicationCiDescendantBoundsTests(ReadyQueueCase):
 
         return self.ready(
             self.catalog([{"item": WAITER, "title": "Example", "status": "blocked",
-                          "rev": 2, "holder": WORKER, "wait": wait}]),
+                          "rev": 2, "holder": WORKER, "wait": wait,
+                          "created_at": VIEW_TIMESTAMP}]),
             publication_ci_status_lookup=lookup, publication_ci_branch=BRANCH,
             publication_ci_budget=1, ci_wait_descendants=True, **kwargs)
 

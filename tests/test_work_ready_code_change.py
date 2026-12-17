@@ -2,7 +2,7 @@
 import unittest
 
 from test_work_ready_object import (
-    ReadyQueueCase, SEARCHER, TARGET_A, WORKER, work_ready,
+    ReadyQueueCase, SEARCHER, TARGET_A, VIEW_TIMESTAMP, WORKER, work_ready,
 )
 
 BASELINE = "a" * 64
@@ -19,12 +19,14 @@ def code_wait(digest):
 
 def blocked_view(item_id, wait, *, holder=WORKER):
     return {"item": item_id, "title": "Example", "status": "blocked",
-            "rev": 2, "holder": holder, "wait": wait}
+            "rev": 2, "holder": holder, "wait": wait,
+            "created_at": VIEW_TIMESTAMP}
 
 
 def doing_view(item_id, wait, *, holder=WORKER):
     return {"item": item_id, "title": "Example", "status": "doing",
-            "rev": 2, "holder": holder, "wait": wait}
+            "rev": 2, "holder": holder, "wait": wait,
+            "created_at": VIEW_TIMESTAMP}
 
 
 class CodeChangeSliceTests(ReadyQueueCase):
@@ -212,10 +214,12 @@ class CodeChangeSliceTests(ReadyQueueCase):
         self.assertEqual(page["unsupported_count"], 0)
 
         deadline = {"item": WAITER_A, "title": "Example", "status": "blocked",
+                    "created_at": VIEW_TIMESTAMP,
                     "rev": 2, "holder": WORKER,
                     "wait": {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}}
         page = work_ready.project_ready(
             self.catalog([{"item": WAITER_B, "title": "Example", "status": "open",
+                           "created_at": VIEW_TIMESTAMP,
                            "rev": 1, "holder": None}, deadline]),
             role=WORKER, capacity_limit=10, snapshot_lookup=lookup,
             current_snapshot_id=SNAPSHOT_ID)
@@ -232,10 +236,12 @@ class CodeChangeSliceTests(ReadyQueueCase):
             return {"id": key, "code_digest": CHANGED}
 
         deadline = {"item": TARGET_A, "title": "Example", "status": "blocked",
+                    "created_at": VIEW_TIMESTAMP,
                     "rev": 2, "holder": WORKER,
                     "wait": {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}}
         views = [blocked_view(WAITER_A, code_wait(BASELINE)),
                  {"item": WAITER_B, "title": "Example", "status": "open",
+                  "created_at": VIEW_TIMESTAMP,
                   "rev": 1, "holder": None}, deadline]
         page = work_ready.project_ready(
             self.catalog(views), role=WORKER, capacity_limit=10,

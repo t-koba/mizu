@@ -49,8 +49,10 @@ def status_for(wait, states, **flags):
     return evidence
 
 
-def entry_for(item, *, status="blocked", holder=WORKER, wait=None, seed="a", ident="b", title="Example"):
-    view = {"item": item, "status": status, "rev": 2, "title": title, "holder": holder}
+def entry_for(item, *, status="blocked", holder=WORKER, wait=None, seed="a", ident="b", title="Example",
+              created_at="2026-01-01T00:00:00+00:00"):
+    view = {"item": item, "status": status, "rev": 2, "title": title, "holder": holder,
+            "created_at": created_at}
     if wait is not None:
         view["wait"] = wait
     seed_event = hashlib.sha256((seed + item).encode()).hexdigest()[:32]

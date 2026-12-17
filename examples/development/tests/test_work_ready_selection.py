@@ -20,12 +20,11 @@ DOING_MINE = "wi_" + "d" * 32
 DOING_OTHER = "wi_" + "e" * 32
 
 
-def entry_for(item, *, status="open", holder=None, created_at=None,
+def entry_for(item, *, status="open", holder=None,
+              created_at="2026-01-01T00:00:00+00:00",
               seed="s", ident="i", title="Example"):
     view = {"item": item, "status": status, "rev": 2, "title": title,
-            "holder": holder}
-    if created_at is not None:
-        view["created_at"] = created_at
+            "holder": holder, "created_at": created_at}
     seed_event = hashlib.sha256((seed + item).encode()).hexdigest()[:32]
     ident_value = hashlib.sha256((ident + item).encode()).hexdigest()[:32]
     return {"view": view, "item": item, "seed_event": seed_event,

@@ -34,6 +34,7 @@ work_view = _load("work_view")
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
 UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}
 
+VIEW_TIMESTAMP = "2026-01-01T00:00:00+00:00"
 WAITER = "wi_" + "0" * 32
 TARGET_A = "wi_" + "a" * 32
 TARGET_B = "wi_" + "b" * 32
@@ -124,11 +125,10 @@ class ReadyQueueCase(unittest.TestCase):
         assert thread is not None, f"thread absent for {item_id}"
         item = thread["item"]
         view = {"item": item["item"], "title": item["title"], "status": item["status"],
-                "rev": item["rev"], "holder": item.get("holder")}
+                "rev": item["rev"], "holder": item.get("holder"),
+                "created_at": item["created_at"]}
         if item.get("origin") is not None:
             view["origin"] = item["origin"]
-        if item.get("created_at") is not None:
-            view["created_at"] = item["created_at"]
         if item.get("wait") is not None:
             view["wait"] = item["wait"]
         if item.get("wait_resolution") is not None:
@@ -243,7 +243,8 @@ class DuePendingAbsentTests(ReadyQueueCase):
                      {**object_wait(TARGET_A), "unexpected": True}):
             with self.subTest(wait=wait):
                 view = {"item": WAITER, "title": "Example", "status": "blocked",
-                        "rev": 2, "holder": WORKER, "wait": wait}
+                        "rev": 2, "holder": WORKER, "wait": wait,
+                        "created_at": VIEW_TIMESTAMP}
                 page = work_ready.project_ready(
                     self.catalog([view]), role=WORKER, capacity_limit=10)
                 self.assertEqual(page["items"], [])

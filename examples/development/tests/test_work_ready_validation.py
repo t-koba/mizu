@@ -20,7 +20,8 @@ BASELINE = "b" * 64
 def candidate():
     wait = {"kind": "code_change", "digest": BASELINE}
     view = {"item": ITEM, "status": "blocked", "rev": 2,
-            "title": "Example", "holder": WORKER, "wait": wait}
+            "title": "Example", "holder": WORKER, "wait": wait,
+            "created_at": "2026-01-01T00:00:00+00:00"}
     return {"view": view, "item": ITEM, "seed_event": "a" * 32,
             "id": "d" * 32}
 

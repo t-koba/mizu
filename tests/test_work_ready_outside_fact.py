@@ -4,7 +4,7 @@ import hashlib
 import unittest
 
 from mizu.kernel import parse_queues
-from test_work_ready_object import QUEUES, ReadyQueueCase, WORKER, work_ready
+from test_work_ready_object import QUEUES, ReadyQueueCase, VIEW_TIMESTAMP, WORKER, work_ready
 
 DECLARATIONS = parse_queues(QUEUES)
 WAITER = "wi_" + "f" * 32
@@ -22,12 +22,13 @@ def outside_digest(observation):
 
 def blocked_view(item_id, wait, *, holder=WORKER):
     return {"item": item_id, "title": "Example", "status": "blocked",
-            "rev": 2, "holder": holder, "wait": wait}
+            "rev": 2, "holder": holder, "wait": wait,
+            "created_at": VIEW_TIMESTAMP}
 
 
 def open_view(item_id):
     return {"item": item_id, "title": "Example", "status": "open",
-            "rev": 2, "holder": WORKER}
+            "rev": 2, "holder": WORKER, "created_at": VIEW_TIMESTAMP}
 
 
 class OutsideFactCoreTests(ReadyQueueCase):
