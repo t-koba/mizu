@@ -8,7 +8,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
-from mizu.runtime import poll_ci
+from mizu.ci_polling import poll_ci
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -289,7 +289,8 @@ class CiStickyRedTests(Fixture):
 
     def test_superseding_sha_replaces_cached_failure(self):
         import dataclasses
-        from mizu.runtime import current_ci_failures, poll_ci
+        from mizu.ci_polling import poll_ci
+        from mizu.ci_observation import current_ci_failures
         from mizu.fs import write_json
         red_a = {"checks": [{"check": "unit", "state": "failure", "sha": SHA_A}]}
         config = dataclasses.replace(
@@ -1335,7 +1336,7 @@ class CiNondeterminismTests(Fixture):
                                     now=current, interval=interval)
 
     def test_poll_cache_caps_preserve_configured_wake_branch_evidence(self):
-        from mizu.runtime import poll_ci
+        from mizu.ci_polling import poll_ci
         base_config = self._adapter_config({})
         config = dataclasses.replace(
             base_config, vcs={**base_config.vcs, "ci_branch": "selected"})

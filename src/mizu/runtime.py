@@ -98,17 +98,16 @@ from .web_worker import sandbox_decoder
 # the established re-export seam for existing callers and tests.
 from .context_protocol import INFRA_WAIT, is_deferred, is_infra_wait
 from .role_state_ops import _reject_constant  # preserve the established runtime seam
-from .vcs_poll_policy import (MAX_CI_BRANCHES, POLL_CALL_TIMEOUT_CAP,
+from .vcs_poll_policy import (POLL_CALL_TIMEOUT_CAP,
                               POLL_FETCH_TIMEOUT_CAP, _vcs_poll_number,
-                              capped_vcs_settings, upstream_fetch_due,
                               vcs_poll_enabled, vcs_poll_fetch_timeout,
                               vcs_poll_interval, vcs_poll_max_branches,
                               vcs_poll_proposals_enabled, vcs_poll_status_timeout)
 from .ci_polling import (_merge_ci_success_maps, _merge_ci_success_rows,
-                         _prune_ci_branch_map, _live_ci_branches, poll_ci)
+                         _prune_ci_branch_map, _live_ci_branches)
 from .vcs_proposal_poll import _valid_proposal_cursor, poll_proposals
 from .vcs_poll_state import _refresh_ci_cache, refresh_poll_state
-from .vcs_upstream_poll import poll_upstream, refresh_upstream
+from .vcs_upstream_poll import refresh_upstream
 # Keep the existing runtime imports available to callers.
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)
 from .unit_finish import ContextFinishMixin, _writer_next_task
@@ -138,14 +137,6 @@ MAX_ENGINE_TOOL_ID = 256
 MAX_READ_IDENTITIES = workspace_reads.MAX_READ_IDENTITIES
 
 
-#: Default wrap-up allowance granted when a per-run spend bound is reached:
-#: extra model requests and extra wrap-up tool calls the unit may still spend
-#: to seal a clean `bounded` end instead of failing. Policy defaults kept here
-#: for compatibility; the effective values come from `[limits] wrap_up_requests`
-#: / `wrap_up_tools` with optional per-role overrides. The daily budget still
-#: applies to every admitted request.
-WRAP_UP_REQUESTS = 3
-WRAP_UP_TOOLS = 5
 #: Reads of existing state are useful observation, not harness-observable progress.
 OBSERVATIONAL_OPS = frozenset({
     "files", "read", "diff", "research_read", "input_history_list",

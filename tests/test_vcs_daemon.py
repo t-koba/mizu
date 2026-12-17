@@ -6,7 +6,8 @@ import unittest
 from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
-from mizu.runtime import poll_upstream, upstream_fetch_due
+from mizu.vcs_poll_policy import upstream_fetch_due
+from mizu.vcs_upstream_poll import poll_upstream
 
 SHA_A = "a" * 40
 

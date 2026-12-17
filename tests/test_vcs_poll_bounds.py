@@ -9,8 +9,9 @@ from mizu.errors import Busy, ConfigError, Denied
 from mizu.vcs_poll_policy import (vcs_poll_max_ci_wait_targets,
                                   vcs_poll_proposals_enabled)
 from mizu.fs import lock
-from mizu.runtime import (MAX_CI_BRANCHES, capped_vcs_settings, poll_ci,
-                          vcs_poll_enabled, vcs_poll_interval)
+from mizu.ci_polling import poll_ci
+from mizu.vcs_poll_policy import (MAX_CI_BRANCHES, capped_vcs_settings,
+                                  vcs_poll_enabled, vcs_poll_interval)
 
 
 class PollBoundsTests(Fixture):

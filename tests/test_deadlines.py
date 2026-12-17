@@ -22,7 +22,7 @@ from mizu.mcp_proxy import forward
 from mizu.pi_durable import PiDurableDriver, interpret_result
 from mizu.process import environment, run, send_bounded
 from mizu.protocol import tool_definitions
-from mizu.runtime import Engine, WRAP_UP_REQUESTS, WRAP_UP_TOOLS
+from mizu.runtime import Engine
 from mizu.scoped_pause import end_pause, is_paused, read_pauses
 
 FINISH = {"outcome": "wait", "summary": "Saved result", "state": "Next: review.", "wait_seconds": 60}
@@ -333,14 +333,13 @@ class DeadlineTests(Fixture):
             ctx.wrap_up_attempted = True
             with self.assertRaises(Denied):
                 ctx.handle("read", {"path": "app.py"})
-            for sequence in range(2, 2 + WRAP_UP_REQUESTS):
+            for sequence in range(2, 2 + ctx.config.limits.wrap_up_requests):
                 ctx.handle("_budget", {"sequence": sequence})
             with self.assertRaises(LimitExceeded):
                 ctx.handle("_budget", {"sequence": 20})
             self.assertEqual(ctx.wrap_up_requests, 3)
             ctx.handle("finish", FINISH)
             self.assertEqual(ctx.wrap_up_tools, 1)
-            self.assertEqual(WRAP_UP_TOOLS, 5)
             self.assertEqual(ctx.finished["outcome"], "bounded")
             self.assertEqual(read_json(ctx.run_dir / "finish-intent.json")["bound"], "deadline")
 
@@ -405,7 +404,7 @@ class DeadlineTests(Fixture):
                     if ending == "wall_return":
                         ctx.deadline = time.monotonic() - 1
                     elif ending in ("requests", "durable_requests"):
-                        for sequence in range(2, WRAP_UP_REQUESTS + 1):
+                        for sequence in range(2, ctx.config.limits.wrap_up_requests + 1):
                             ctx.handle("_budget", {"sequence": sequence})
                         if ending == "requests":
                             ctx.handle("_budget", {"sequence": 20})
@@ -418,7 +417,7 @@ class DeadlineTests(Fixture):
                                              ctx, {}, None)
                     elif ending == "tools":
                         with patch.object(ctx, "dispatch", return_value={}):
-                            for _ in range(WRAP_UP_TOOLS + 1):
+                            for _ in range(ctx.config.limits.wrap_up_tools + 1):
                                 ctx.handle("research", {"expected_generation": 0, "state": "{}"})
                 driver = UnsealedDriver(work)
                 with patch.object(type(self.project.snapshots), "create") as create:
@@ -448,10 +447,10 @@ class DeadlineTests(Fixture):
                 with self.assertRaises(DeadlineWrapUp):
                     ctx.check_deadlines(wrap_up=True)
                 ctx.wrap_up_attempted = True
-                for attempt in range(WRAP_UP_REQUESTS):
+                for attempt in range(ctx.config.limits.wrap_up_requests):
                     ctx.execution_attempt = attempt
                     admit_invocation(ctx, unit=unit)
-                self.assertEqual(ctx.wrap_up_requests, WRAP_UP_REQUESTS)
+                self.assertEqual(ctx.wrap_up_requests, ctx.config.limits.wrap_up_requests)
                 ctx.execution_attempt += 1
                 with self.assertRaises(RunDeadlineExceeded):
                     admit_invocation(ctx, unit=unit)

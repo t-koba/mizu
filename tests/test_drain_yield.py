@@ -20,7 +20,7 @@ from mizu.pi import PiDriver
 from mizu.pi_durable import PiDurableDriver, interpret_result
 from mizu.pi_durable_store import load_run, open_store
 from mizu.protocol import tool_definitions
-from mizu.runtime import Engine, WRAP_UP_REQUESTS, WRAP_UP_TOOLS
+from mizu.runtime import Engine
 
 FINISH = {"outcome": "continue", "summary": "Saved work for drain", "next_step": 'resume.', "state": "Next: resume."}
 
@@ -193,7 +193,7 @@ class DrainYieldTests(Fixture):
         ctx = self.context()
         ctx.bound_hit = "drain"
         ctx.wrap_up_attempted = True
-        ctx.wrap_up_requests = WRAP_UP_REQUESTS
+        ctx.wrap_up_requests = ctx.config.limits.wrap_up_requests
         with self.assertRaises(DrainYieldExceeded):
             admit_invocation(ctx, unit="query")
 
@@ -396,7 +396,7 @@ class DrainYieldTests(Fixture):
                         self.start_drain(ctx)
                     self.assertTrue(ctx.wrap_up_attempted)
                     if ending in ("requests", "durable_requests"):
-                        for sequence in range(2, WRAP_UP_REQUESTS + 1):
+                        for sequence in range(2, ctx.config.limits.wrap_up_requests + 1):
                             ctx.handle("_budget", {"sequence": sequence})
                         if ending == "durable_requests":
                             with self.assertRaises(LimitExceeded):
@@ -410,7 +410,7 @@ class DrainYieldTests(Fixture):
                         ctx.deadline = 0
                     if ending == "tools":
                         with patch.object(ctx, "dispatch", return_value={}):
-                            for _ in range(WRAP_UP_TOOLS + 1):
+                            for _ in range(ctx.config.limits.wrap_up_tools + 1):
                                 ctx.handle("finish", FINISH)
                 driver = UnsealedDriver(work)
                 result = Engine(self.config, driver=driver).run(self.project, "worker")
