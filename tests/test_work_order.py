@@ -642,6 +642,29 @@ class WorkOrderTests(Fixture):
             self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(set(hist.iterdir()), {hist / "1.json", hist / "999.json"})
 
+    def test_schema_one_plan_reads_and_upgrades_on_write(self):
+        item = self.project.work_items.create(
+            idempotency_key="schema-one", title="A", actor="worker")["record"]["work_item"]
+        ctx = self.context("worker")
+        generation = work_review.frozen_generation(ctx)
+        old = {"schema": 1, "rev": 257, "generation": generation,
+               "items": [item["id"]], "rationale": "legacy plan", "actor": "worker",
+               "updated_at": "2026-01-01T00:00:00+00:00"}
+        path = self.project.root / "work-order" / "current.json"
+        write_json(path, old)
+        original = path.read_bytes()
+        self.assertEqual(plan._read_stored(self.project.root)["record"], old)
+        self.assertEqual(plan.projection_for(ctx)["status"], "current")
+        self.assertEqual(self.project.work_order_status()["status"], "current")
+        self.assertEqual(path.read_bytes(), original)
+        out = ctx.handle("work_order", self._order_args(
+            ctx, [item["id"]], rev=257, rationale="legacy plan"))
+        self.assertEqual(out["rev"], 258)
+        record = plan._read_stored(self.project.root)["record"]
+        self.assertEqual((record["schema"], record["rev"], record["items"], record["rationale"]),
+                         (2, 258, [item["id"]], "legacy plan"))
+        self.assertEqual(record["run"], ctx.run_dir.name)
+
     def test_full_run_receipt_preserves_order_actor_time_and_runtime_identity(self):
         from unittest.mock import patch
         a = self.project.work_items.create(idempotency_key="receipt-a", title="A", actor="worker")["record"]["work_item"]
