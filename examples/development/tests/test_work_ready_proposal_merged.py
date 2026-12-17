@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from ready_support import catalog_for, entry_for as shared_entry_for
+
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_records import ConversionError, canonical
@@ -28,20 +30,10 @@ def proposal_wait(**extra):
     return wait
 
 
-def entry_for(item=WAIT_ID, *, status="blocked", holder=WORKER, wait=None,
-              rev=2, created_at="2026-12-07T10:00:00+00:00"):
-    view = {"item": item, "status": status, "rev": rev, "title": "Proposal wait",
-            "holder": holder, "created_at": created_at}
-    if wait is not None:
-        view["wait"] = wait
-    return {"view": view, "item": item,
-            "seed_event": hashlib.sha256(("seed" + item).encode()).hexdigest()[:32],
-            "id": hashlib.sha256(("entry" + item).encode()).hexdigest()[:32]}
-
-
-def catalog_for(entries):
-    return {"item_filter": None, "coverage_incomplete": False, "incomplete": [],
-            "active": entries, "stale": []}
+def entry_for(item=WAIT_ID, *, rev=2, **kwargs):
+    return shared_entry_for(item, rev=rev, title=kwargs.pop("title", "Proposal wait"),
+                            seed=kwargs.pop("seed", "seed"),
+                            ident=kwargs.pop("ident", "entry"), **kwargs)
 
 
 def merge_record(wait, row):

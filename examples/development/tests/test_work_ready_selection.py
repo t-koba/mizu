@@ -1,9 +1,10 @@
 """Direct selection contract for work_ready.project_ready: visibility, capacity, order/page."""
-import hashlib
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from ready_support import catalog_for, entry_for as shared_entry_for
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
@@ -20,20 +21,9 @@ DOING_MINE = "wi_" + "d" * 32
 DOING_OTHER = "wi_" + "e" * 32
 
 
-def entry_for(item, *, status="open", holder=None,
-              created_at="2026-01-01T00:00:00+00:00",
-              seed="s", ident="i", title="Example"):
-    view = {"item": item, "status": status, "rev": 2, "title": title,
-            "holder": holder, "created_at": created_at}
-    seed_event = hashlib.sha256((seed + item).encode()).hexdigest()[:32]
-    ident_value = hashlib.sha256((ident + item).encode()).hexdigest()[:32]
-    return {"view": view, "item": item, "seed_event": seed_event,
-            "id": ident_value}
-
-
-def catalog_for(entries):
-    return {"item_filter": None, "coverage_incomplete": False,
-            "incomplete": [], "active": entries, "stale": []}
+def entry_for(item, *, status="open", holder=None, seed="s", ident="i", **kwargs):
+    return shared_entry_for(item, status=status, holder=holder, seed=seed, ident=ident,
+                            **kwargs)
 
 
 def ready(entries, **kwargs):
