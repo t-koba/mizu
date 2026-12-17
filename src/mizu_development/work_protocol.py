@@ -9,9 +9,12 @@ from mizu.work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVIS
 
 from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
+from mizu.source_refs import MAX_SOURCE_REFS, SOURCE_REF_PATTERN
 
 SMOKE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 32, "maxLength": 32,
                                       "pattern": "^[0-9a-f]{32}$"}, 64), uniqueItems=True)
+SOURCE_REFS_SCHEMA = dict(array({"type": "string", "minLength": 97, "maxLength": 97,
+                                      "pattern": SOURCE_REF_PATTERN}, MAX_SOURCE_REFS), uniqueItems=True)
 
 #: Optional description and scope notes must be nonblank when present.
 NOTE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 4000,
@@ -109,7 +112,9 @@ ITEM_TOOLS = {
                           "Use a by-ID read for full descriptions; compact rows carry previews. "
                           "origin is an opaque reference to what the work came from, such as a "
                           "message id or a parent work-item id; it is stored as given. Optional "
-                          "smoke_refs pins evidence while the item is nonterminal. "
+                          "smoke_refs pins smoke evidence while the item is nonterminal. "
+                          "source_refs are exact run:receipt addresses; while live they retain only the "
+                          "cited fetch receipt, not unrelated producer-run evidence, and grant no read access. "
                           "A first write returns created:true; an exact retry returns the original "
                           "seed with created:false even if the item has since transitioned. "
                           "Conflicting retries are refused. The host supplies the actor.",
@@ -117,6 +122,7 @@ ITEM_TOOLS = {
                                "title": {"type": "string", "minLength": 1, "maxLength": 200},
                                "description": NOTE_SCHEMA,
                                "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
+                               "source_refs": SOURCE_REFS_SCHEMA,
                                "origin": {"type": "string", "minLength": 1, "maxLength": MAX_ORIGIN_CHARS,
                                           "pattern": "[\\s\\S]*\\S[\\s\\S]*"}},
                               ("idempotency_key", "title"))),
@@ -133,17 +139,17 @@ ITEM_TOOLS = {
                                      "expected_rev": {"type": "integer", "minimum": 1},
                                      "reason": {"type": "string", "minLength": 1, "maxLength": 4000}},
                                     ("id", "expected_rev", "reason"))),
-    "work_items_transition": ("Move a work item to a new state or update scope, smoke pins or "
+    "work_items_transition": ("Move a work item to a new state or update scope, smoke pins, source references or "
                               "delivery in place. Transitions are audited under your role; terminal "
                               "changes may wake subscribers but do not assign or schedule work.\n\n"
                               "Supply expected_rev from a current read; re-read when stale. "
                               "Only the holder can transition an automatically reopened item; "
                               "a manual move to open releases the holder. A drop needs a nonempty reason. At revision 256, only "
                               "retirement as dropped is allowed: give a reason and omit scope, "
-                              "evidence, wait, snapshot_id and smoke_refs. It records a separate "
+                              "evidence, wait, snapshot_id, smoke_refs and source_refs. It records a separate "
                               "retirement, not a completion or revision; same-actor "
                               "retries replay it, conflicts fail.\n\n"
-                              "Omit scope/smoke_refs to inherit them; pass [] to release pins; "
+                              "Omit scope/smoke_refs/source_refs to inherit them; pass [] to release their pins; "
                               "replacing pins can be a same-status revision. "
                               "Register a doing wait on doing-to-doing without losing delivery.\n\n"
                               "Done follows your role's ordinary rule, or dropped rule when "
@@ -204,6 +210,7 @@ ITEM_TOOLS = {
                                     "reason": {"type": "string", "minLength": 1, "maxLength": 4000},
                                     "wait": WORK_ITEM_WAIT_SCHEMA,
                                     "scope": NOTE_SCHEMA, "smoke_refs": SMOKE_REFS_SCHEMA,
+                                    "source_refs": SOURCE_REFS_SCHEMA,
                                     "evidence": {"type": "object", "additionalProperties": True},
                                     "snapshot_id": {"type": "string", "minLength": 64, "maxLength": 64,
                                                     "pattern": "^[0-9a-f]{64}$"}},

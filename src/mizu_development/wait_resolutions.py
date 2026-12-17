@@ -76,7 +76,7 @@ def validate_resolution(store, previous, record, *, allow_missing_proof=False):
             or value['wait_digest'] != digest(canonical(wait))
             or value['resolved_at'] != record['updated_at']
             or any(record.get(key) != previous.get(key) for key in
-                   ('scope', 'delivery', 'smoke_refs'))):
+                   ('scope', 'delivery', 'smoke_refs', 'source_refs'))):
         raise Denied('Invalid work-item wait resolution binding')
     stamp = value['resolved_at']
     try:

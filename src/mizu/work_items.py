@@ -426,7 +426,8 @@ class WorkItems:
                 raise Denied("Conflicting work-item seed replay")
 
     def create(self, *, idempotency_key, title, actor, origin=None,
-               description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET, smoke_refs=None) -> dict:
+               description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET,
+               smoke_refs=None, source_refs=None) -> dict:
         item_id = creation.create_id(actor, idempotency_key)
         creation.validate_origin(origin)
         with lock_diagnostics.operation("write"), record_lock(self.root):
@@ -434,7 +435,7 @@ class WorkItems:
             existing = self._creation_record(item_id)
             record = creation.direct(item_id, existing, actor=actor, idempotency_key=idempotency_key,
                                      title=title, origin=origin, description=description,
-                                     scope=scope, smoke_refs=smoke_refs)
+                                     scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
             if existing is not None:
                 self._validate_seed_replay(record["work_item"])
                 return {"record": record, "created": False}
@@ -708,6 +709,30 @@ class WorkItems:
 
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)
+
+    def validated_history_heads(self, *, limit):
+        """Yield current heads from complete, validated history under queue lock."""
+        path = self.root / "locks" / "queues.lock"
+        if not can_reuse_lock(path):
+            raise Denied("Work-item history scan requires the owned queue lock")
+        if type(limit) is not int or limit < 1:
+            raise Denied("Work-item history scan limit must be positive")
+        inventory = history_inventory(self.root, self.queues, name_limit=limit)
+        if sum(len(revisions) for revisions in inventory.values()) > limit:
+            raise LimitExceeded("Work-item history revision scan exceeded its bound")
+        with self._ledger.read("items", locked=False) as db:
+            indexed = {row[0] for row in _rows(db, "SELECT id FROM items")}
+        if indexed != set(inventory):
+            raise Denied("Work-item history inventory does not match its index")
+        for item_id in sorted(inventory):
+            revisions = self._history_revisions_locked(item_id)
+            current = None
+            for record in self._iter_chain(item_id, history_revisions=revisions,
+                                           verify_snapshots=False):
+                current = record
+            if current is None:
+                raise Denied("Work-item history has no current head")
+            yield current
 
     def audit(self, *, repair: bool = False) -> dict:
         """Replay every chain strictly and compare it with the index.
@@ -1288,7 +1313,8 @@ class WorkItems:
             return record
 
     def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
-                   wait=None, snapshot_id=None, scope=None, smoke_refs=None, evidence=None) -> dict:
+                   wait=None, snapshot_id=None, scope=None, smoke_refs=None,
+                   source_refs=None, evidence=None) -> dict:
         """Append one immutable CAS event; terminal metadata wakes subscribers.
 
         The event states the optional descriptive scope for the item at that revision: a
@@ -1310,7 +1336,8 @@ class WorkItems:
         """
         build, publication, retirement = lifecycle.manual(
             self, item_id, status=status, actor=actor, reason=reason, wait=wait,
-            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs, evidence=evidence)
+            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs,
+            source_refs=source_refs, evidence=evidence)
 
         return self._transition_cas(
             item_id, expected_rev, build, publication=publication,

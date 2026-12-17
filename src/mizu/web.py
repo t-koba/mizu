@@ -11,6 +11,7 @@ import json
 import re
 import socket
 import ssl
+import stat
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -304,7 +305,20 @@ def _feed_root(source: str):
 
 
 def _scope_for(receipts: Path) -> str:
-    return digest(str(receipts.resolve()).encode())
+    return digest(str(Path(receipts).resolve()).encode())
+
+
+def _validation_scope_for(receipts: Path) -> str | None:
+    receipts = Path(receipts)
+    run_dir = receipts.parent
+    if (receipts.name == "sources" and run_dir.parent.name == "source-receipts"
+            and RUN_ID.fullmatch(run_dir.name)):
+        # An archive moves the exact receipt, not its immutable scope. Validate
+        # that stored digest with the content address and producer stamp rather
+        # than deriving a new digest from a restored project's absolute path.
+        return None
+    return _scope_for(receipts)
+
 
 
 def _producer_of(record: dict) -> dict:
@@ -319,8 +333,8 @@ def _require_producer(record: dict, receipts: Path) -> None:
     """Require the single current receipt form: a valid producer stamp.
 
     Every fetch/probe/search record carries ``producer`` with a non-empty
-    role and a run matching the run component of its scope directory
-    (``runs/<run>/sources``). Missing, malformed or mismatched stamps are
+    role and a run matching the source directory (``runs/<run>/sources``).
+    Missing, malformed or mismatched stamps are
     denied for own and cross-run replay alike.
     """
     producer = record.get("producer")
@@ -338,7 +352,25 @@ def _with_producer(result: dict, record: dict) -> dict:
     return result
 
 
-def _load_record(receipts: Path, scope: str, settings: dict, identity: str, kind: str) -> dict:
+def validate_retained_record(record: dict, receipts: Path, scope: str | None,
+                              identity: str, kind: str) -> dict:
+    """Validate a bounded record, including portable archived receipt scope."""
+    try:
+        stored_scope = record.get("scope") if isinstance(record, dict) else None
+        scope_matches = (stored_scope == scope if scope is not None else
+                         isinstance(stored_scope, str) and DIGEST.fullmatch(stored_scope))
+        if (not isinstance(identity, str) or not DIGEST.fullmatch(identity)
+                or not isinstance(record, dict) or digest(canonical(record)) != identity
+                or record.get("kind") != kind or not scope_matches
+                or not isinstance(record.get("result"), dict)):
+            raise ValueError("identity, scope or kind mismatch")
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise Denied("Invalid or corrupt continuation record") from exc
+    _require_producer(record, receipts)
+    return record
+
+
+def _load_record(receipts: Path, scope: str | None, settings: dict, identity: str, kind: str) -> dict:
     if not isinstance(identity, str) or not DIGEST.fullmatch(identity):
         raise Denied("Invalid continuation ID")
     name = f"search-{identity}.json" if kind == "search" else f"{identity}/receipt.json"
@@ -347,14 +379,9 @@ def _load_record(receipts: Path, scope: str, settings: dict, identity: str, kind
                6 * settings["max_bytes"] + 4 * 1024 * 1024)
     try:
         record = json.loads(safe_read(receipts, name, maximum))
-        if (not isinstance(record, dict) or digest(canonical(record)) != identity
-                or record.get("kind") != kind or record.get("scope") != scope
-                or not isinstance(record.get("result"), dict)):
-            raise ValueError("identity, scope or kind mismatch")
     except (OSError, ValueError, TypeError) as exc:
         raise Denied("Invalid or corrupt continuation record") from exc
-    _require_producer(record, receipts)
-    return record
+    return validate_retained_record(record, receipts, scope, identity, kind)
 
 
 def _read_body_file(receipts: Path, settings: dict, identity: str, record: dict) -> bytes:
@@ -504,17 +531,35 @@ class Web:
         """Replay one exact receipt from another run of this project.
 
         Only an exact ``run``/``identity`` address resolves, rooted at this
-        project's retained run sources; there is no listing, search or
+        project's run sources or cited-source archive; there is no listing, search or
         traversal. Every record must carry a valid producer stamp matching
         its scope directory; anything else is denied for own and cross-run
-        replay alike.
+        replay alike. Archived source records retain their content-addressed
+        scope digest so backups remain replayable at a different project root.
         """
         if kind not in ("fetch", "probe"):
             raise Denied("Only fetch and probe receipts replay across runs")
-        if not isinstance(run, str) or not RUN_ID.fullmatch(run):
+        if (not isinstance(run, str) or not RUN_ID.fullmatch(run)
+                or not isinstance(identity, str) or not DIGEST.fullmatch(identity)):
             raise Denied("Invalid cross-run receipt address")
-        receipts = Path(project_root) / "runs" / run / "sources"
-        record = _load_record(receipts, _scope_for(receipts), self.settings, identity, kind)
+        root = Path(project_root)
+        archived_receipt = root / "source-receipts" / run / "sources" / identity
+        cursor = root
+        archived = True
+        for part in ("source-receipts", run, "sources", identity):
+            cursor = cursor / part
+            try:
+                info = cursor.lstat()
+            except FileNotFoundError:
+                archived = False
+                break
+            except OSError as exc:
+                raise Denied("Cannot inspect archived receipt") from exc
+            if (getattr(info, "st_file_attributes", 0) & 0x400
+                    or not stat.S_ISDIR(info.st_mode)):
+                raise Denied("Unsafe archived receipt path")
+        receipts = archived_receipt.parent if archived else root / "runs" / run / "sources"
+        record = _load_record(receipts, _validation_scope_for(receipts), self.settings, identity, kind)
         return self._finish(record, receipts, identity, kind)
 
     def check_url(self, url: str, capability: str, hop: int = 0, method: str = "") -> tuple[str, str]:

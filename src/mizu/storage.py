@@ -28,7 +28,7 @@ from mizu_development.completion import snapshot_completion
 from .errors import Busy, Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
                  canonical, digest, identifier, lock, mkdir, now, read_json,
-                 safe_read, sync_dir, write_json, relative_parts)
+                 reuse_owned_locks, safe_read, sync_dir, write_json, relative_parts)
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
                       _discard_project_stage, _project_parents, check_project_settings, read_goal)
@@ -45,7 +45,7 @@ MEMBERS = (
     "snapshots", "objects",
     "histories", "queues",
     "work-notices-intent.json",
-    "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "sessions",
+    "shared-records", "shared-record-receipts", "delivery-settlements", "runs", "source-receipts", "sessions",
     "evidence", "artifacts", "health", "role-state", "observed", "maintenance", "spool", "selection",
 )
 
@@ -94,7 +94,7 @@ def _role_state_backup_manifest(project_root: Path):
 
 @contextlib.contextmanager
 def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool = False,
-              snapshot_refs: bool = False):
+              snapshot_refs: bool = False, source_refs: bool = False):
     if require_pause and not project.control().get("paused"):
         raise Denied("Pause the project before storage maintenance")
     with contextlib.ExitStack() as stack:
@@ -112,8 +112,12 @@ def quiescent(project: Project, *, require_pause: bool = True, snapshot_gc: bool
             # Delivery binding takes publication before the record lock.
             stack.enter_context(lock(project.root / "locks" / "publication.lock", blocking=False))
         stack.enter_context(lock(project.root / "locks" / "records.lock", blocking=False))
-        if (snapshot_gc or snapshot_refs) and any(q.snapshot_refs for q in project.config.queues.values()):
-            stack.enter_context(lock(project.root / "locks" / "queues.lock", blocking=False))
+        if ((snapshot_gc or snapshot_refs) and any(q.snapshot_refs for q in project.config.queues.values())
+                or source_refs):
+            # Queue bodies and WorkItem history are read under the same lock as their writers.
+            queue_lock = project.root / "locks" / "queues.lock"
+            stack.enter_context(lock(queue_lock, blocking=False))
+            stack.enter_context(reuse_owned_locks((queue_lock,)))
         yield
 
 
@@ -141,7 +145,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         raise Denied("Free disk space is below the configured reserve")
     # Deliberately exclude project .git/hooks, active sockets/locks, caches and the
     # mutable worktree. A separate sealed snapshot captures uncommitted work.
-    with quiescent(project):
+    with quiescent(project, source_refs=True):
         # Never silently omit pre-conversion records from a queue-only archive.
         check_receipt_paths(project.root)
         project.work_items.check_source()
@@ -154,7 +158,7 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
         # The generic tar filter omits links. Never let that silently erase a
         # protected evidence root or a run named by a settlement record.
         from . import delivery_settlement, storage_runs
-        protected_roots = ("runs", "shared-records", "shared-record-receipts",
+        protected_roots = ("runs", "source-receipts", "shared-records", "shared-record-receipts",
                            delivery_settlement.DIRECTORY, "maintenance")
         for name in protected_roots:
             path = project.root / name
@@ -191,8 +195,8 @@ def backup(project: Project, destination: Path, *, verify: bool = False) -> dict
                         if len(parts) >= 3 and parts[0] == "runs" and parts[2] in ("input", "controller"):
                             return None
                         protected = (parts and parts[0] in {
-                            "smoke-ownership.json", "runs", "shared-records", "shared-record-receipts",
-                            "delivery-settlements", "maintenance"})
+                            "smoke-ownership.json", "runs", "source-receipts", "shared-records",
+                            "shared-record-receipts", "delivery-settlements", "maintenance"})
                         if protected:
                             source = project.root.joinpath(*parts)
                             try:
@@ -559,7 +563,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
     to_drop: list[Path] = []
     cache_seconds = _web_cache_seconds(project)
     from . import storage_runs
-    with quiescent(project, require_pause=False):
+    with quiescent(project, require_pause=False, source_refs=True):
         from . import delivery_settlement
         run_scan = storage_runs.Scan(project.root)
         settlement_pins, settled_deliveries, settlement_temps = delivery_settlement.inventory(
@@ -633,7 +637,9 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
             intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
             write_json(intent, run_plan)
             run_preview["intent"] = intent.relative_to(project.root).as_posix()
+            storage_runs.archive_sources(project, run_plan, storage_runs.Scan(project.root))
             storage_runs.retire(project, run_plan, leftovers)
+            storage_runs.remove_source_victims(project, run_plan, storage_runs.Scan(project.root))
             for candidate in candidates:
                 if candidate.is_symlink():
                     raise Denied("Refusing a symlink during prune")

@@ -66,6 +66,7 @@ from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier,
                   loads_finite, lock, mkdir, now as clock, rename_exclusive, safe_read,
                   safe_read_info, safe_read_stream, sync_dir)
+from ..source_refs import parse_source_ref
 
 #: Mechanism bounds: one MiB body (docs/kernel.md), pages of 64 capped at 512,
 #: bounded reference indexes and retention work per append/read.
@@ -115,7 +116,7 @@ _RETIRE_BUCKETS = ("retire-next.d", "retire.d")
 _RETIRE_KEYS = frozenset({"id", "queue", "seq", "id_generated", "refs", "pruned", "replaces"})
 _RETENTION_KEYS = frozenset({"seq", "scanned", "sweep", "revision", "compact_from"})
 _DELIVERY_UNIT_MAX = 128
-_TYPES = ("string", "integer", "boolean", "instant", "digest", "id", "principal", "list")
+_TYPES = ("string", "integer", "boolean", "instant", "digest", "id", "principal", "source_ref", "list")
 _FIELD_KEYS = frozenset({"type", "required", "max", "min", "values", "item", "max_items"})
 
 
@@ -247,6 +248,8 @@ class QueueField:
         elif self.type == "principal":
             if not isinstance(value, str) or not PRINCIPAL.fullmatch(value):
                 raise Denied(f"{where} must be a principal")
+        elif self.type == "source_ref":
+            parse_source_ref(value)
         elif self.type == "list":
             if not isinstance(value, list) or len(value) > self.max_items:
                 raise Denied(f"{where} must be a list of at most {self.max_items} items")
@@ -313,6 +316,18 @@ class Queue:
                 if not isinstance(value, str) or not _DIGEST.fullmatch(value):
                     raise Denied(f"Invalid digest for reference {ref}")
             yield value
+
+    def source_references(self, body: Mapping) -> Iterator[str]:
+        """Yield source addresses only from fields explicitly typed as such."""
+        for name, field in self.fields.items():
+            if field.type == "source_ref":
+                value = field.validate(body.get(name))
+                if value is not None:
+                    yield value
+            elif field.type == "list" and field.item is not None and field.item.type == "source_ref":
+                value = field.validate(body.get(name))
+                if value is not None:
+                    yield from value
 
 
 def _references(spec, fields, where, option):
@@ -1797,6 +1812,14 @@ class QueueStore:
         if history is not None:
             for row in self._retained_rows(declaration.name, *history):
                 yield row["body"]
+
+    def current_bodies(self, declaration: Queue, *, names=None) -> Iterator[Mapping]:
+        """Yield retained, non-replaced message bodies for live references."""
+        history = self._history(declaration.name)
+        if history is not None:
+            for row in self._retained_rows(declaration.name, *history, names=names):
+                if self._replaced_by(declaration.name, row["seq"]) is None:
+                    yield row["body"]
 
     def _retained_row(self, queue, seq):
         error = "Incomplete retained queue history"

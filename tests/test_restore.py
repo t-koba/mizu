@@ -4,14 +4,16 @@ from contextlib import contextmanager
 from pathlib import Path
 import tarfile
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 from support import Fixture, bind_delivery
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.project import Project
-from mizu.storage import backup, restore
+from mizu.storage import backup, prune, restore
 from mizu import storage, smoke_retention as retention, snapshot as snapshot_module
-from mizu.fs import canonical, held
+from mizu.fs import canonical, digest, held
+from mizu.web import Web
 
 
 class RestoreTests(Fixture):
@@ -35,6 +37,43 @@ class RestoreTests(Fixture):
         self.assertTrue((restored.root / 'spool/editor/.mizu-outbox').is_file())
         with self.assertRaises(Denied):
             restore(self.config, 'restored', archive)
+
+    def test_backup_restores_replayable_archived_source_receipt(self):
+        self.project.set_control(paused=True)
+        run = uuid.uuid4().hex
+        raw = b"retained source"
+        local_sources = self.project.root / "runs" / run / "sources"
+        web = Web(self.config.web, self.config.data / "web-cache", local_sources,
+                  "worker", run=run)
+        receipt = web.retain("fetch", {
+            "url": "https://example.org/source", "final_url": "https://example.org/source",
+            "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
+            "trust": "external-untrusted"}, raw)
+        address = f"{run}:{receipt['receipt_id']}"
+        self.project.work_items.create(idempotency_key="restored-source", title="Retain source",
+                                       actor="worker", source_refs=[address])
+        archived = self.project.root / "source-receipts" / run / "sources"
+        archived.mkdir(parents=True)
+        (local_sources / receipt["receipt_id"]).rename(archived / receipt["receipt_id"])
+
+        archive = self.root / "sources.tar.gz"
+        backup(self.project, archive, verify=True)
+        with tarfile.open(archive, "r:gz") as saved:
+            names = set(saved.getnames())
+        self.assertIn(f"source-receipts/{run}/sources/{receipt['receipt_id']}/receipt.json", names)
+        restore(self.config, "restored", archive)
+        restored = Project(self.config, "restored")
+        reader = Web(self.config.web, self.config.data / "web-cache",
+                     restored.root / "runs" / ("c" * 32) / "sources", "searcher",
+                     run="c" * 32)
+        replay = reader.replay_foreign(restored.root, run, receipt["receipt_id"], "fetch")
+        self.assertEqual(replay["receipt_id"], receipt["receipt_id"])
+        self.assertEqual(replay["text"], raw.decode())
+        self.assertEqual(replay["producer_run"], run)
+        result = prune(restored)["run_retention"]
+        self.assertTrue(result["complete"], result)
+        self.assertTrue((restored.root / "source-receipts" / run / "sources" /
+                         receipt["receipt_id"] / "receipt.json").is_file())
 
     def test_role_research_state_roundtrips_without_lock_or_temp_files(self):
         self.project.set_control(paused=True)

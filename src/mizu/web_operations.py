@@ -10,7 +10,7 @@ def _replay(context, kind: str, args: dict) -> dict:
     """Replay one retained receipt: own run by address, or an exact other run.
 
     Cross-run replay resolves one exact ``run``/``receipt_id`` address under
-    this project's retained run sources only. It requires the caller's
+    this project's retained run sources or cited-source archive. It requires the caller's
     ``fetch_receipt_sources`` policy to be ``any`` and a producer role that
     is a configured project role; everything else fails as today.
     """

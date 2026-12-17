@@ -375,7 +375,7 @@ there is no model-supplied actor or implicit assignment.
 
 Supply a stable `idempotency_key` (1–128 characters) and `title` (1–200), optionally
 `description` (1–4000 characters with at least one non-whitespace character),
-`scope`, `smoke_refs` and/or an opaque `origin` (a nonblank string of at most 512
+`scope`, `smoke_refs`, `source_refs` and/or an opaque `origin` (a nonblank string of at most 512
 characters, or null). Description text is immutable and preserved exactly,
 including whitespace; explicit null is invalid. Omitting description preserves
 the v1 seed shape; supplying it uses the v2 field set. Both remain readable and
@@ -832,8 +832,11 @@ locks, editor-ingest, then project records. A busy lock refuses immediately. Pau
 pause. This changes no scheduling, admission, delivery or shared smoke policy.
 
 `[limits].run_retention_days = 31` expires only complete run components. `0`
-disables new run expiry and its live-reference scan; existing quarantine is still
-validated and recovered/deleted. Accepted integer range is 0–3,650. A local run ID
+disables new run expiry. Archive cleanup still runs, but a cited receipt stays
+under its run until that producer run is selected for expiry; then only the cited
+receipt moves, preserving own-run replay while the run remains. Unreferenced
+archives are removed, and existing quarantine is still validated and recovered/deleted.
+Accepted integer range is 0–3,650. A local run ID
 is 32 lowercase hexadecimal characters. The scanner validates the known lifecycle
 envelope: matching run/role, a started snapshot digest and timezone-aware
 `started_at`, plus at least one known terminal result/error/consultation/delegation
@@ -850,25 +853,45 @@ envelopes remain.
 incomplete member or any live pin preserves the whole component. A missing linked
 member or live pin target makes the entire scan incomplete, not just that component.
 
-Live pins are only current inbox `run` and `evidence[].run`, active role `run`,
+Run-component pins are current inbox `run` and `evidence[].run`, active role `run`,
 and valid selector `*-wait.json` pointers whose waiting audit result and
 selection record are intact. Blocked WorkItem dependency waits pin their target's exact terminal revision
-when it names a local Mizu run. WorkItem chains are read with
+when it names a local Mizu run. Separately, typed source references from current
+queue messages and nonterminal WorkItems retain only an exact fetched-source
+receipt. Prune moves a local cited receipt to `source-receipts/` only when its
+producer run is in a component selected for expiry; young, incomplete, pinned,
+and expiry-disabled runs keep local replay intact. This does not pin the
+producer's connected run component. Archives are deleted when no live typed
+reference remains. WorkItem chains are read with
 the existing schema validator without recovery or scheduling. Connections are
 only `parent_run` in lifecycle envelopes,
 `consultations/*.json` `answers[].run`, and `delegations/*.json` `run`.
 Nested children are transitive and components are undirected. Prose, VCS provider
 run names, snapshot run fields and historical audit run fields are **not** pins.
-WorkItems, receipts and other audit records remain: an expired historical run ID may no longer resolve to full
-output, and usage reports can only aggregate surviving run output.
+WorkItem histories and other audit records remain. When its producer run retires,
+a live typed source citation keeps only its exact fetched-source receipt in
+`source-receipts/<run>/sources/`; it does not keep unrelated run output. The
+archive preserves the receipt's content-addressed scope and producer stamp, so
+restore to a different project root does not change its identity. Replay still
+requires the exact run/receipt address and the current per-role grant. The archive
+is removed after its final live queue or nonterminal WorkItem reference ends; interrupted empty archive directories
+are also reclaimed. Preview reports counts and digests for receipts pending
+archival, unreferenced receipts pending removal and empty archive directories.
+Uncited historical run IDs may no longer resolve to full output, and usage reports
+can only aggregate surviving run output.
 
 The reference scan uses `[limits].run_retention_scan_runs` (default 5,000 physical
 runs; integer 1–100,000), independent of `[usage]` report overrides and the
 `run_retention_days` expiry window. Its upper range shares the fixed 100,000
 storage-run entry safety ceiling; the aggregate directory-entry and distinct-pin
-bounds still apply separately. Individual JSON is capped at
-1 MiB; combined envelope-read and metadata-subtree-preflight bytes are capped at
-64 MiB. Preflight checks every file/directory in a candidate run's payload and
+bounds still apply separately. Typed source discovery reads current queue messages
+and validated WorkItem histories; it cross-checks the WorkItem history inventory
+against the ledger IDs and refuses retention on disagreement. It caps retained
+queue-history slots, WorkItem owners, total WorkItem history revisions, and source
+addresses at 100,000 each. The shared scan also caps filesystem entries at 100,000
+and metadata reads at 64 MiB; payload bytes are hashed only when a local receipt
+is moved into the archive. Individual ordinary run JSON is capped at 1 MiB;
+combined envelope-read and metadata-subtree-preflight bytes are capped at 64 MiB. Preflight checks every file/directory in a candidate run's payload and
 any remaining quarantine payload with lstat only and no link following. Opaque
 payload sizes consume neither the JSON byte budget nor a per-file cap; their
 traversal is bounded by entries and depth. Subtree depth
@@ -1251,6 +1274,21 @@ A changed WorkItem ref list may be recorded as a same-status CAS revision.
 A direct creation that inherits extra refs stores `requested_smoke_refs` (the
 original optional request, null for omission) beside its seed. This provenance
 field is not a pin; it preserves exact retry identity after the origin changes.
+
+`source_refs` is an optional array of at most 64 unique exact
+`<run>:<fetch_receipt_id>` addresses. It is retention metadata, not an access
+capability: a reader still needs `fetch_receipt_sources = "any"` for another
+run, and the producer role must remain configured. Only nonterminal WorkItems
+and current retained queue bodies with declared `source_ref` fields keep a
+receipt live. During prune, Mizu moves only the cited receipt directory to the
+source archive, preserving its address and fetched bytes without pinning other
+run contents. After the last live citation ends, the next prune removes that
+archived receipt. Before moving a local receipt, prune validates its exact
+record, producer stamp, and payload digest. Archive metadata and shape are checked
+by retention; replay also hashes the body and denies bytes that do not match the
+receipt. Missing, unsafe, or mismatched metadata/shape makes the bounded scan
+incomplete and refuses deletion. Writers of typed references must be trusted
+because citations retain storage.
 
 The shared `data_dir` smoke-retention scan is linear in the project roots,
 metadata records and report payload bytes it traverses. A bounded synthetic
@@ -2111,9 +2149,11 @@ with `command_evidence_sources = "any"` while leaving
 `fetch`/`probe` replay only: the caller's own receipts replay by `receipt_id`
 alone, while another run's exact receipt additionally needs `run` (both full
 digests, no listing). Every retained receipt carries a valid producer stamp
-(role plus the run component of its scope directory); missing, malformed or
-mismatched stamps are denied for own and cross-run replay alike. Each replay
-records its producing role and run. Run metadata must
+(role plus the exact run component of its source directory); missing, malformed or
+mismatched stamps are denied for own and cross-run replay alike. For archived
+source receipts, the stored content-addressed scope digest is checked instead of
+deriving a scope from the restore destination's absolute path. Each replay records
+its producing role and run. Run metadata must
 name the same source role as the record on every page. A current grant and
 source setting authorize retained records regardless of the original run's
 capability set; the original command is not reauthorized. See

@@ -265,6 +265,24 @@ class QueueStoreTests(unittest.TestCase):
         self.queues = parse_queues(DECLARATIONS)
         self.store = QueueStore(self.root, self.queues)
 
+    def test_typed_source_refs_follow_only_current_messages(self):
+        declarations = parse_queues({"sources": {
+            "write": ["host"], "read": ["host"], "replace": ["host"], "remove": ["host"],
+            "schema": {"source": {"type": "source_ref"},
+                       "sources": {"type": "list", "item": {"type": "source_ref"},
+                                   "max_items": 64}}}})
+        store = QueueStore(self.root / "source-refs", declarations)
+        address = "a" * 32 + ":" + "b" * 64
+        first = store.append("sources", {"source": address, "sources": [address]}, "host")
+        self.assertEqual(list(declarations["sources"].source_references(first["body"])),
+                         [address, address])
+        with self.assertRaises(Denied):
+            store.append("sources", {"source": "bad"}, "host")
+        latest = store.append("sources", {}, "host", replaces=first["id"])
+        self.assertEqual(list(store.current_bodies(declarations["sources"])), [{}])
+        store.remove(latest["id"], "host")
+        self.assertEqual(list(store.current_bodies(declarations["sources"])), [])
+
     @staticmethod
     def deliver(store, queue, message, readers=("role:alpha", "operator"), *, now=NOW):
         """Give each concrete reader a delivery fact for one due message."""

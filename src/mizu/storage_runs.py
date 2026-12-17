@@ -62,19 +62,19 @@ class Scan:
                 result.append(Path(entry.path))
         return sorted(result)
 
-    def raw(self, path):
+    def raw(self, path, limit=RECORD_BYTES):
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or getattr(info, "st_file_attributes", 0) & 0x400):
             raise Denied("Unsafe run-reference record")
-        raw = safe_read(self.root, path.relative_to(self.root).as_posix(), RECORD_BYTES)
+        raw = safe_read(self.root, path.relative_to(self.root).as_posix(), limit)
         self.bytes += len(raw)
         if self.bytes > MAX_BYTES:
             raise LimitExceeded("Run-reference byte bound exceeded")
         return raw
 
-    def record(self, path):
-        value = loads_finite(self.raw(path))
+    def record(self, path, limit=RECORD_BYTES):
+        value = loads_finite(self.raw(path, limit))
         if not isinstance(value, dict):
             raise Denied("Malformed run-reference record")
         return value
@@ -185,6 +185,161 @@ def _terminal(run, started, records, clock):
         return False
 
 
+
+def _live_source_refs(project):
+    from .fs import lock, reuse_owned_locks
+
+    path = project.root / "locks" / "queues.lock"
+    with reuse_owned_locks((path,)), lock(path, blocking=False):
+        return _live_source_refs_locked(project)
+
+
+def _live_source_refs_locked(project):
+    refs = set()
+    scanned = addresses = 0
+    queue_entry_budget = iter(range(MAX_ENTRIES))
+
+    def add(values):
+        nonlocal addresses
+        for value in values:
+            addresses += 1
+            if addresses > MAX_ENTRIES:
+                raise LimitExceeded("Source reference address bound exceeded")
+            refs.add(value)
+
+    for declaration in project.config.queues.values():
+        if not any(field.type == "source_ref" or
+                   field.type == "list" and field.item is not None and field.item.type == "source_ref"
+                   for field in declaration.fields.values()):
+            continue
+        for body in project.kernel_queues.current_bodies(declaration, names=queue_entry_budget):
+            scanned += 1
+            if scanned > MAX_ENTRIES:
+                raise LimitExceeded("Source reference owner scan bound exceeded")
+            add(declaration.source_references(body))
+    for head in project.work_items.validated_history_heads(limit=MAX_ENTRIES):
+        if head["status"] in ("open", "doing", "blocked"):
+            scanned += 1
+            if scanned > MAX_ENTRIES:
+                raise LimitExceeded("Source reference owner scan bound exceeded")
+            add(head.get("source_refs", ()))
+    return refs
+
+
+def _source_receipt_present(root, path):
+    try:
+        relative = path.relative_to(root)
+    except ValueError as exc:
+        raise Denied("Source-receipt path escaped project") from exc
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        try:
+            info = cursor.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise Denied("Cannot inspect source-receipt path") from exc
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise Denied("Unsafe source-receipt directory")
+    return True
+
+
+def _source_receipt_shape(scan, receipt_dir, record, max_body):
+    result, body = record.get("result"), record.get("body")
+    if (not isinstance(result, dict) or not isinstance(body, dict)
+            or result.get("raw_available") is not True
+            or body.get("representation") != "raw-response-body"
+            or type(body.get("byte_length")) is not int
+            or not 0 <= body["byte_length"] <= max_body
+            or not isinstance(body.get("sha256"), str) or not DIGEST.fullmatch(body["sha256"])
+            or result.get("sha256") != body["sha256"]):
+        raise Denied("Source reference does not name a retained fetch body")
+    expected = {"receipt.json", "payload"} | ({"decoded"} if "decoded" in record else set())
+    if {path.name for path in scan.children(receipt_dir)} != expected:
+        raise Denied("Unexpected source receipt contents")
+    payload = receipt_dir / "payload"
+    if [path.name for path in scan.children(payload)] != ["body"]:
+        raise Denied("Invalid retained source payload")
+    body_info = (payload / "body").lstat()
+    if (not stat.S_ISREG(body_info.st_mode) or body_info.st_nlink != 1
+            or getattr(body_info, "st_file_attributes", 0) & 0x400
+            or body_info.st_size != body["byte_length"]):
+        raise Denied("Invalid retained source payload")
+    if "decoded" in record:
+        from .web import DECODED_REPRESENTATION
+        metadata = record["decoded"]
+        try:
+            info = (receipt_dir / "decoded").lstat()
+        except OSError as exc:
+            raise Denied("Missing retained decoded source") from exc
+        if (not isinstance(metadata, dict)
+                or metadata.get("representation") != DECODED_REPRESENTATION
+                or type(metadata.get("byte_length")) is not int
+                or not 0 <= metadata["byte_length"] <= MAX_BYTES
+                or not isinstance(metadata.get("sha256"), str)
+                or not DIGEST.fullmatch(metadata["sha256"])
+                or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 0x400
+                or info.st_size != metadata["byte_length"]):
+            raise Denied("Invalid retained decoded source")
+
+
+def _source_record(project, scan, receipts, identity, record_limit):
+    from .web import _validation_scope_for, validate_retained_record
+
+    receipt_dir = receipts / identity
+    record = scan.record(receipt_dir / "receipt.json", limit=record_limit)
+    validate_retained_record(record, receipts, _validation_scope_for(receipts), identity, "fetch")
+    _source_receipt_shape(scan, receipt_dir, record, project.config.web["max_bytes"])
+    return record
+
+
+def _validate_source_ref(project, scan, run, identity, record_limit):
+    root = project.root
+    archive = root / "source-receipts" / run / "sources"
+    local = root / "runs" / run / "sources"
+    archive_dir = archive / identity
+    local_dir = local / identity
+    archived = _source_receipt_present(root, archive_dir)
+    local_present = _source_receipt_present(root, local_dir)
+    if archived and local_present:
+        raise Denied("Ambiguous duplicate source receipt locations")
+    receipts = archive if archived else local
+    if archived or local_present:
+        _source_record(project, scan, receipts, identity, record_limit)
+        return archived
+    raise Denied("Missing or invalid retained source receipt")
+
+
+def _source_archive_inventory(project, scan, live_refs):
+    root = project.root / "source-receipts"
+    victims, empty_runs = [], []
+    for run_dir in scan.children(root):
+        if not RUN_ID.fullmatch(run_dir.name) or not _directory(run_dir):
+            raise Denied("Unexpected source-receipt archive entry")
+        members = scan.children(run_dir)
+        if any(path.name != "sources" for path in members):
+            raise Denied("Unexpected source-receipt archive member")
+        if not members:
+            empty_runs.append(run_dir.name)
+            continue
+        receipts = scan.children(run_dir / "sources")
+        if not receipts:
+            empty_runs.append(run_dir.name)
+            continue
+        for receipt_dir in receipts:
+            if not DIGEST.fullmatch(receipt_dir.name) or not _directory(receipt_dir):
+                raise Denied("Unexpected archived source receipt")
+            address = f"{run_dir.name}:{receipt_dir.name}"
+            if address not in live_refs:
+                scan.preflight(receipt_dir, file_limit=None)
+                victims.append(address)
+                if len(victims) > MAX_ENTRIES:
+                    raise LimitExceeded("Source archive scan bound exceeded")
+    return sorted(victims), sorted(empty_runs)
+
+
 def plan(project, *, settlement_pins=None, scan=None):
     """Recomputed under locks on every preview/apply. Bounds close globally."""
     root = project.root
@@ -199,11 +354,30 @@ def plan(project, *, settlement_pins=None, scan=None):
             settlement_pins, _, _ = delivery_settlement.inventory(root, scan)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError) as exc:
             return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
-    if not days:
-        # No new expiry needs live references. The caller still independently
-        # validates and recovers committed/uncommitted quarantine under locks.
-        return {"complete": True, "days": days, "scanned_at": clock,
-                "components": [], "pinned_runs": 0, "runs_seen": 0}
+    try:
+        from .source_refs import parse_source_ref
+        source_refs = _live_source_refs(project)
+        source_record_limit = min(6 * project.config.web["max_bytes"] + 4 * 1024 * 1024, MAX_BYTES)
+        local_source_refs = {}
+        for source_ref in sorted(source_refs):
+            run, identity = parse_source_ref(source_ref)
+            if not _validate_source_ref(project, scan, run, identity, source_record_limit):
+                local_source_refs[source_ref] = (run, identity)
+        source_archives = []
+        source_victims, source_empty_dirs = _source_archive_inventory(project, scan, source_refs)
+        if not days:
+            facts = {"components": [], "source_archives": source_archives,
+                     "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
+            if len(canonical(facts)) > MAX_BYTES:
+                raise LimitExceeded("Run-retention plan exceeds byte bound")
+            return {"complete": True, "days": days, "scanned_at": clock,
+                    "components": [], "pinned_runs": 0, "runs_seen": 0,
+                    "source_archives": facts["source_archives"], "source_victims": source_victims,
+                    "source_empty_dirs": source_empty_dirs,
+                    "plan_sha256": digest(canonical(facts))}
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
+            OverflowError, RecursionError) as exc:
+        return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
     graph, eligible, pins = {}, set(), set()
 
     def existing(value):
@@ -302,6 +476,8 @@ def plan(project, *, settlement_pins=None, scan=None):
                 else:
                     raise Denied("Malformed selection wait")
 
+
+
         components = []
         unseen = set(graph)
         for first in sorted(graph):
@@ -318,6 +494,16 @@ def plan(project, *, settlement_pins=None, scan=None):
             if component <= eligible and not component & pins:
                 components.append(sorted(component))
         components.sort()
+        retiring = {run for component in components for run in component}
+        source_archives = sorted(address for address, (run, identity) in local_source_refs.items()
+                                 if run in retiring)
+        # Validate raw bodies only when their run is actually leaving the
+        # retained-run tree. Young, pinned and disabled-retention runs keep
+        # the local receipt and need no relocation work.
+        for address in source_archives:
+            run, identity = parse_source_ref(address)
+            _source_tree(project, scan, root / "runs" / run / "sources", identity,
+                         source_record_limit)
         # Check the entire payload, not only the lifecycle/link JSON that made
         # it eligible. A bounded incomplete preflight refuses the whole apply.
         for component in components:
@@ -325,8 +511,15 @@ def plan(project, *, settlement_pins=None, scan=None):
                 scan.preflight(root / "runs" / run, file_limit=None)
         if any(len(canonical(component)) + 1024 > RECORD_BYTES for component in components):
             raise LimitExceeded("Run component exceeds quarantine manifest bound")
+        facts = {"components": components, "source_archives": sorted(source_archives),
+                 "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
+        if len(canonical(facts)) > MAX_BYTES:
+            raise LimitExceeded("Run-retention plan exceeds byte bound")
         return {"complete": True, "days": days, "scanned_at": clock,
-                "components": components, "pinned_runs": len(pins), "runs_seen": len(graph)}
+                "components": components, "pinned_runs": len(pins), "runs_seen": len(graph),
+                "source_archives": facts["source_archives"], "source_victims": source_victims,
+                "source_empty_dirs": source_empty_dirs,
+                "plan_sha256": digest(canonical(facts))}
     except (Denied, LimitExceeded, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
         return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
 
@@ -334,10 +527,126 @@ def plan(project, *, settlement_pins=None, scan=None):
 def preview(plan):
     components = plan["components"]
     runs = [run for component in components for run in component]
-    return {**{k: v for k, v in plan.items() if k != "components"},
-            "component_count": len(components), "run_count": len(runs),
+    archives = plan.get("source_archives", [])
+    victims = plan.get("source_victims", [])
+    empty_dirs = plan.get("source_empty_dirs", [])
+    visible = {k: v for k, v in plan.items()
+               if k not in {"components", "source_archives", "source_victims", "source_empty_dirs"}}
+    return {**visible, "component_count": len(components), "run_count": len(runs),
             "runs": runs[:PREVIEW_ROWS], "truncated": len(runs) > PREVIEW_ROWS,
-            "plan_sha256": digest(canonical(components))}
+            "source_archive_count": len(archives),
+            "source_archive_sha256": digest(canonical(archives)),
+            "source_victim_count": len(victims),
+            "source_victim_sha256": digest(canonical(victims)),
+            "source_empty_count": len(empty_dirs),
+            "source_empty_sha256": digest(canonical(empty_dirs)),
+            "plan_sha256": plan.get("plan_sha256", digest(canonical(components)))}
+
+
+
+def _source_tree(project, scan, receipts, identity, record_limit):
+    from .web import DECODED_REPRESENTATION
+
+    record = _source_record(project, scan, receipts, identity, record_limit)
+    metadata = record["body"]
+    raw = scan.raw(receipts / identity / "payload" / "body",
+                   min(project.config.web["max_bytes"], MAX_BYTES))
+    if (len(raw) != metadata["byte_length"] or digest(raw) != metadata["sha256"]):
+        raise Denied("Retained source body does not match its receipt")
+    if "decoded" in record:
+        decoded_meta = record["decoded"]
+        decoded = scan.raw(receipts / identity / "decoded", MAX_BYTES)
+        if (decoded_meta["representation"] != DECODED_REPRESENTATION
+                or len(decoded) != decoded_meta["byte_length"]
+                or digest(decoded) != decoded_meta["sha256"]):
+            raise Denied("Retained decoded source does not match its receipt")
+    return record
+
+
+def _remove_source_tree(project, path, scan):
+    if not _source_receipt_present(project.root, path):
+        return
+    scan.preflight(path, file_limit=None)
+    shutil.rmtree(path)
+    sync_dir(path.parent)
+
+
+def _ensure_source_parent(project, path):
+    root = project.root
+    current = root
+    relative = path.relative_to(root)
+    for part in relative.parts:
+        current = current / part
+        try:
+            current.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        if not _directory(current):
+            raise Denied("Unsafe source archive directory")
+
+
+def archive_sources(project, plan, scan=None):
+    """Move only live cited receipts out of runs that are being retired."""
+    from .source_refs import parse_source_ref
+
+    scan = scan if scan is not None else Scan(project.root)
+    limit = min(6 * project.config.web["max_bytes"] + 4 * 1024 * 1024, MAX_BYTES)
+    for address in plan.get("source_archives", ()):
+        run, identity = parse_source_ref(address)
+        local = project.root / "runs" / run / "sources"
+        archive = project.root / "source-receipts" / run / "sources"
+        source_dir, archive_dir = local / identity, archive / identity
+        if _source_receipt_present(project.root, archive_dir):
+            raise Denied("Source receipt moved after retention planning")
+        if not _source_receipt_present(project.root, source_dir):
+            raise Denied("Source receipt disappeared before archival")
+        _source_record(project, scan, local, identity, limit)
+        _ensure_source_parent(project, archive)
+        source_dir.rename(archive_dir)
+        sync_dir(local)
+        sync_dir(archive)
+
+
+def remove_source_victims(project, plan, scan=None):
+    """Delete archived receipts after their final typed live reference ends."""
+    from .source_refs import parse_source_ref
+
+    scan = scan if scan is not None else Scan(project.root)
+    for address in plan.get("source_victims", ()):
+        run, identity = parse_source_ref(address)
+        path = project.root / "source-receipts" / run / "sources" / identity
+        _remove_source_tree(project, path, scan)
+        sources, run_dir = path.parent, path.parent.parent
+        for directory in (sources, run_dir, run_dir.parent):
+            try:
+                directory.rmdir()
+            except OSError:
+                break
+            sync_dir(directory.parent)
+    root = project.root / "source-receipts"
+    for run in plan.get("source_empty_dirs", ()):
+        run_dir = root / run
+        if not _source_receipt_present(project.root, run_dir):
+            continue
+        sources = run_dir / "sources"
+        if _source_receipt_present(project.root, sources):
+            if scan.children(sources):
+                continue
+            sources.rmdir()
+            sync_dir(run_dir)
+        try:
+            run_dir.rmdir()
+        except OSError:
+            raise Denied("Source archive directory changed during cleanup") from None
+        sync_dir(root)
+    try:
+        root.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    else:
+        sync_dir(root.parent)
 
 
 def quarantines(project):

@@ -98,13 +98,28 @@ body = {type = "string", max = 65536}
   append checks syntax, not existence. Hold `publication.lock` from selecting
   a receipt through append. Every retained body counts, even after delivery or
   supersession. See [receipt retirement](operations.md) for scan limits.
+- `source_ref` is an exact `<32-lowercase-hex-run>:<64-lowercase-hex-fetch-receipt>`
+  address. It may be a scalar schema field or a `list` item type. Only current,
+  retained message bodies with a declared `source_ref` field contribute live
+  references; replaced, removed, pruned or expired bodies do not. This is
+  retention metadata, never read authorization. Queue schema validation checks
+  address syntax; prune discovers current queue-message references and
+  nonterminal WorkItem heads from validated history (an index/history mismatch
+  refuses retention), binds each address to a retained fetch record and
+  validates bytes before moving a local receipt. A local receipt moves only with
+  a producer run selected for retirement, so retained runs keep own-run replay.
+  Replay verifies the body again. Prune archives only the cited receipt, not the
+  producer run; archived receipt identity survives backup restore to another root,
+  while `fetch_receipt_sources` still controls replay. Keep the field declaration
+  while retained rows need protection
+  and restrict its writers to trusted producers because citations retain storage.
 - Principals: `role:<name>` (an authenticated unit of that role), `role:*`
   (any role), `host` (host components acting through the host: the check
   runner, drivers, operator tooling), `operator` (an operator-authenticated CLI
   call). The kernel binds the author; a message never names its own author.
 - Schema field types: `string` (`max`, optional `values`), `integer`
   (`min`/`max`), `boolean`, `instant` (aware ISO time), `digest` (64 lowercase
-  hex), `id` (a message id), `principal`, and `list` of one of these
+  hex), `id` (a message id), `principal`, `source_ref`, and `list` of one of these
   (`max_items`). `required` fields must be present. Unknown keys, unknown
   types and options that do not apply to a type refuse the configuration.
 - The model-facing generic `queue_write` path additionally requires an

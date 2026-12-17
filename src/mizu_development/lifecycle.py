@@ -2,6 +2,7 @@
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
 from mizu.fs import PREVIEW_BYTES, canonical, digest, identifier, now
 from mizu_development.creation import SEED_FIELDS, validate_origin, validate_scope
+from mizu.source_refs import validate_source_refs
 from . import completion, waits
 
 OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
@@ -26,7 +27,7 @@ def expand_request(message, item_id, ordinal):
         return message
     request = message["wait_request"]
     if (set(message) != {"wait_request"} or not isinstance(request, dict)
-            or request.keys() - {"description", "smoke_refs"} != _REQUEST_FIELDS
+            or request.keys() - {"description", "smoke_refs", "source_refs"} != _REQUEST_FIELDS
             or request["id"] != item_id or type(request["rev"]) is not int
             or request["rev"] != ordinal or ordinal < 2 or request["from"] not in ("open", "doing", "blocked")
             or not isinstance(request["wait"], dict) or not isinstance(request["wait"].get("kind"), str)):
@@ -57,7 +58,7 @@ def _check_open_holder(previous, actor):
         raise Denied("Held-open work belongs to its holder")
 
 
-def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, evidence):
+def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, source_refs, evidence):
     """Plan the publication guard before locking; build only against locked history."""
     config = store.completion_evidence
     policy = config.for_actor(actor)
@@ -85,6 +86,8 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
             record["scope"] = scope
         if smoke_refs is not None:
             record["smoke_refs"] = smoke_refs
+        if source_refs is not None:
+            record["source_refs"] = source_refs
         if status == "blocked" and registered is not None:
             request = {key: value for key, value in record.items()
                        if key not in _RESET and key not in ("status", "transition")}
@@ -93,7 +96,7 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
 
     def request_retirement(expected_rev):
         req = retirement_request(item_id, expected_rev, status, actor, reason)
-        if any(value is not None for value in (wait, snapshot_id, scope, smoke_refs)):
+        if any(value is not None for value in (wait, snapshot_id, scope, smoke_refs, source_refs)):
             raise Denied("Retirement cannot change scope, evidence, references or waits")
         return req
 
@@ -152,12 +155,16 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     from mizu.work_items import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
-    fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "description", "wait_resolution", "reopen"}
+    fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "source_refs", "description", "wait_resolution", "reopen"}
     if fields != DELIVERY_EVENT_FIELDS or ("description" in record) != ("description" in previous):
         raise Denied("Invalid work-item transition fields")
     completion.validate_fields(record, previous_status=previous["status"])
     if "smoke_refs" in previous and "smoke_refs" not in record:
         raise Denied("A transition cannot remove its smoke reference field")
+    if "source_refs" in previous and "source_refs" not in record:
+        raise Denied("A transition cannot remove its source reference field")
+    if "source_refs" in record:
+        validate_source_refs(record["source_refs"])
     if record["blocked_since"] != waits.blocked_start(previous, record):
         raise Denied("Blocked start does not match work-item history")
     actor = identifier(record["actor"])
@@ -188,6 +195,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     wait_changed = (status == previous["status"] == "doing"
                     and (record.get("wait") or None) != (previous.get("wait") or None))
     refs_changed = (record.get("smoke_refs", []) != previous.get("smoke_refs", [])
+                    or record.get("source_refs", []) != previous.get("source_refs", [])
                     or (record.get("wait") or {}).get("smoke_refs", []) !=
                        (previous.get("wait") or {}).get("smoke_refs", []))
     binding = completion.validate_delivery(

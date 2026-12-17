@@ -206,6 +206,22 @@ class DirectWorkItemTests(Fixture):
             with self.assertRaises(ConfigError):
                 check(name, role)
 
+    def test_source_refs_are_bounded_seed_data_and_releasable(self):
+        address = "a" * 32 + ":" + "b" * 64
+        created = self.store.create(idempotency_key="source-ref", title="Source work",
+                                    actor="worker", source_refs=[address])
+        seed = created["record"]["work_item"]
+        self.assertEqual(seed["source_refs"], [address])
+        self.assertFalse(self.store.create(idempotency_key="source-ref", title="Source work",
+                                           actor="worker", source_refs=[address])["created"])
+        with self.assertRaises(Denied):
+            self.store.create(idempotency_key="bad-source-ref", title="Source work",
+                              actor="worker", source_refs=["bad"])
+        released = self.store.transition(seed["id"], expected_rev=1, status="open",
+                                         actor="worker", source_refs=[])
+        self.assertEqual(released["source_refs"], [])
+        self.assertEqual(self.store.explain(seed["id"])["history"][-1]["source_refs"], [])
+
     def test_origin_schema_rejects_malformed_at_protocol(self):
         schema = DEFINITIONS["work_items_create"][1]
         base = {"idempotency_key": "origin-key", "title": "Origin work"}

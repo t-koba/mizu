@@ -178,6 +178,7 @@ mizu cleanup demo
   共有記録、実行時の配送決済、選択状態 ★ (retired `work-item-receipts/` and
   `work-item-receipts.backup/` require [external handling](#notice-receipt-retirement))
 - `runs/`, `sessions/`: タスク実行記録とセッションログ ★
+- `source-receipts/`: typed source citations が保持する fetch receipt のみを保管し、参照がなくなると `mizu prune` が削除します ★
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
 - `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
 - `check-jobs/`: 非同期チェックの上限付き live cache とコマンド証跡（backup対象外：job、raw log、wait 記録は eviction や restore 後に失われることがあります）
@@ -300,10 +301,15 @@ state. The latest bounded result is `maintenance/automatic-prune.json`; shared
 smoke bundles use their independent cadence. Snapshot GC shares this per-project
 due check but has a separate retention policy (below).
 `[limits].run_retention_days` defaults to 31 (integer 0–3650;
-0 keeps indefinitely). Only terminal, valid, old and unreferenced connected
-run components expire. Current inbox/evidence, active-role, selector-wait and
+0 keeps indefinitely). Only terminal, valid, old connected run components
+without a live component pin expire. Current inbox/evidence, active-role, selector-wait and
 blocked WorkItem target-decision references pin entire parent/child components.
-Permanent ledgers remain, but historical run IDs and usage may lose full expired
+Typed source citations instead keep only the exact fetched-source receipt in a
+separate archive once its producer run is selected for expiry; young, pinned or
+expiry-disabled runs keep their local receipt path. The archive preserves receipt
+identity across backup restore to another project root and is removed when its
+final live queue or nonterminal WorkItem reference ends. Permanent
+ledgers remain, but uncited historical run IDs and usage may lose full expired
 run output. Preview reports bounded IDs/counts/digests and scan completeness;
 apply refuses an incomplete scan. The full plan and successful completion are
 recorded under `maintenance/`. Interrupted quarantine staging is restored before
@@ -1041,7 +1047,7 @@ The stage-2 deletion removed decisions, but thousands of deployed work items
 were originally seeded from them. Live seeds are ordinal-1 records in
 `queues/work_history`, never hand-written `work-items/` files: a `direct` seed
 is created through `work_items_create` (`title`, `idempotency_key`, optional
-opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`),
+opaque `origin` of at most 512 characters, `description`/`scope`/`smoke_refs`/`source_refs`),
 and an `imported` seed (`kind: "imported"`) is host-written queue history
 installed with the translated queue. Product
 readers then validate and replay the seed exactly like any other; the origin
@@ -1051,7 +1057,7 @@ An imported ordinal-1 `record` contains exactly two keys:
 `kind` (the literal string `imported`) and `work_item` (the revision-1 seed).
 The seed carries `id`, `title`, `origin`, `status`, `rev`, `holder`,
 `created_at`, and `updated_at`, and may additionally carry `description`,
-`scope`, `smoke_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
+`scope`, `smoke_refs`, `source_refs`, and (when it starts `blocked`) `wait`. `id` is `wi_`
 plus 32 lowercase hex characters and must equal the queue body’s `item`; `rev` is
 `1`; `holder` is null; `created_at` and `updated_at` are the same
 timezone-aware ISO-8601 timestamp; `origin` is null, a nonblank opaque string
@@ -1561,7 +1567,7 @@ mizu status demo-restored
 - 復元先には新しいプロジェクト名を指定します（常に unarmed かつ paused で初期化）。
 - `mizu backup --verify` はアーカイブのメンバー数 (`members`) と既定の復元メンバー上限 (`default_restore_member_limit`) を報告します。メンバー数が既定の 100,000 件を超える場合は、内容を確認したうえで `mizu restore NAME --archive FILE --max-members N` を明示してください。
 - 展開バイト数は独立した 1 GiB 既定値で制限され、大容量時は `--max-bytes` を別途指定します。パストラバーサルや危険なリンクは上限を変更しても拒否されます。
-- バックアップ対象は `storage.py` の `MEMBERS`（目標、設定、スナップショット、提案、成果物、役割ごとの現行研究状態等）です。`role-state/<role>.json` は raw record として保存し、role lock と `.new-*` 一時ファイルは含めません。Git の完全な履歴、運用者共通設定（`config.toml`）、認証情報、共有日次予算は含まれません。復元内容をレビュー後、`mizu arm` で承認します。
+- バックアップ対象は `storage.py` の `MEMBERS`（目標、設定、スナップショット、提案、成果物、役割ごとの現行研究状態、typed source citations が保持する fetch receipts 等）です。`role-state/<role>.json` は raw record として保存し、role lock と `.new-*` 一時ファイルは含めません。Git の完全な履歴、運用者共通設定（`config.toml`）、認証情報、共有日次予算は含まれません。復元内容をレビュー後、`mizu arm` で承認します。
 
 ## バージョン更新とロールバック
 
@@ -1854,8 +1860,8 @@ The ordinary immutable chain is capped at **256 revisions including its seed**.
 The final ordinary CAS (255 to 256) still works. A nonterminal item at 256 may
 only leave the ledger through an explicit `work_items_transition` to `dropped`,
 with `expected_rev: 256` and a required nonblank reason (1–4000 characters).
-Omit `scope`, `snapshot_id`, `wait` and `smoke_refs`: retirement cannot set scope, delivery/verification evidence, wait or the stored item-level reference list. As with an ordinary drop, terminal status releases those
-smoke references from live retention pins while preserving their history. This
+Omit `scope`, `snapshot_id`, `wait`, `smoke_refs` and `source_refs`: retirement cannot set scope, delivery/verification evidence, waits or item-level reference lists. As with an ordinary drop, terminal status releases those
+smoke and source references from live retention while preserving their history. This
 is **not completion**, cannot create revision 257, and permits no later
 reopening/correction. Already terminal
 ordinary chains cannot be retired again. Unfinished scope still needs an explicit owner/replanning decision; retirement never infers delivery.

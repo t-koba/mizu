@@ -1,15 +1,20 @@
 """Synthetic completed-run retention: no engines, network or installed state."""
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
+import shutil
+import sqlite3
 import uuid
 from unittest import mock
 
 from support import Fixture
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied
-from mizu.fs import lock
+from mizu.fs import digest, lock
+from mizu.kernel import parse_queues
+from mizu.web import Web
 from support import history_write_json as write_json
 from mizu.storage import backup, prune, reclaim
 from mizu import storage_runs as runs
@@ -67,6 +72,149 @@ class CompletedRunRetentionTests(Fixture):
     def policy(self, days):
         self.project.config = dataclasses.replace(self.project.config,
                             limits=dataclasses.replace(self.config.limits, run_retention_days=days))
+
+    def test_live_receipt_stays_local_until_its_run_is_selected_for_retirement(self):
+        cases = ((0, 10, False), (31, 10, False), (31, 40, True))
+        for index, (days, age, pinned) in enumerate(cases):
+            with self.subTest(days=days, age=age, pinned=pinned):
+                run = self.run_record(age=age)
+                raw = b"still local"
+                web = Web(self.config.web, self.config.data / "web-cache",
+                          self.project.root / "runs" / run / "sources", "worker", run=run)
+                receipt = web.retain("fetch", {
+                    "url": "https://example.org/local", "final_url": "https://example.org/local",
+                    "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
+                    "trust": "external-untrusted"}, raw)
+                address = f"{run}:{receipt['receipt_id']}"
+                self.project.work_items.create(idempotency_key=f"local-source-{index}",
+                                               title="Retain local source", actor="worker",
+                                               source_refs=[address])
+                self.policy(days)
+                if pinned:
+                    write_json(self.project.root / "active" / f"{run}.json", {"run": run})
+
+                preview = self.preview()
+                self.assertEqual(preview["source_archive_count"], 0)
+                self.assertNotIn(run, preview["runs"])
+                prune(self.project, apply=True)
+                local = self.project.root / "runs" / run / "sources" / receipt["receipt_id"]
+                archived = self.project.root / "source-receipts" / run / "sources" / receipt["receipt_id"]
+                self.assertTrue((local / "receipt.json").is_file())
+                self.assertFalse(archived.exists())
+                self.assertEqual(web.replay(receipt["receipt_id"], "fetch")["text"], raw.decode())
+
+    def test_source_refs_archive_only_cited_receipt_and_release_after_last_owner(self):
+        run = self.run_record(age=40)
+        raw = b"cited source body"
+        web = Web(self.config.web, self.config.data / "web-cache",
+                  self.project.root / "runs" / run / "sources", "worker", run=run)
+        receipt = web.retain("fetch", {
+            "url": "https://example.org/source", "final_url": "https://example.org/source",
+            "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
+            "trust": "external-untrusted"}, raw)
+        address = f"{run}:{receipt['receipt_id']}"
+        item = self.project.work_items.create(idempotency_key="retain-source", title="Retain source",
+                                               actor="worker", source_refs=[address])["record"]["work_item"]
+
+        # An index omission must not make the typed history reference invisible.
+        with contextlib.closing(sqlite3.connect(self.project.root / "ledger.sqlite3")) as db, db:
+            db.execute("DELETE FROM items WHERE id=?", (item["id"],))
+        preview = prune(self.project)["run_retention"]
+        self.assertFalse(preview["complete"])
+        self.project.work_items.audit(repair=True)
+
+        declarations = parse_queues({"source_refs": {
+            "write": ["host"], "read": ["host"], "remove": ["host"], "retain_days": 0,
+            "schema": {"source": {"type": "source_ref", "required": True}}}})
+        self.project.config = dataclasses.replace(
+            self.project.config, queues={**self.project.config.queues, **declarations})
+        self.project._kernel_queues = None
+        message = self.project.kernel_queues.append("source_refs", {"source": address}, "host")
+
+        preview = self.preview()
+        self.assertEqual(preview["source_archive_count"], 1)
+        self.assertIn(run, preview["runs"])
+        prune(self.project, apply=True)
+        archive = self.project.root / "source-receipts" / run / "sources" / receipt["receipt_id"]
+        self.assertFalse((self.project.root / "runs" / run).exists())
+        self.assertTrue((archive / "receipt.json").is_file())
+
+        reader = self.context("searcher")
+        with self.assertRaises(Denied):
+            reader._op_fetch({"receipt_id": receipt["receipt_id"], "run": run})
+        reader.role = dataclasses.replace(reader.role, fetch_receipt_sources="any")
+        replay = reader._op_fetch({"receipt_id": receipt["receipt_id"], "run": run})
+        self.assertEqual(replay["text"], raw.decode())
+        self.assertEqual(replay["producer_run"], run)
+
+        archived_body = archive / "payload" / "body"
+        saved_body = archived_body.read_bytes()
+        os.chmod(archived_body, 0o600)
+        archived_body.write_bytes(b"x" * len(saved_body))
+        with self.assertRaises(Denied):
+            reader._op_fetch({"receipt_id": receipt["receipt_id"], "run": run})
+        archived_body.write_bytes(saved_body)
+        os.chmod(archived_body, 0o400)
+
+        # An incomplete archive must not fall back to an otherwise valid local copy.
+        saved_record = (archive / "receipt.json").read_bytes()
+        local = self.project.root / "runs" / run / "sources" / receipt["receipt_id"]
+        (local / "payload").mkdir(parents=True)
+        (local / "receipt.json").write_bytes(saved_record)
+        (local / "payload" / "body").write_bytes((archive / "payload" / "body").read_bytes())
+        (archive / "receipt.json").unlink()
+        with self.assertRaises(Denied):
+            reader._op_fetch({"receipt_id": receipt["receipt_id"], "run": run})
+        (archive / "receipt.json").write_bytes(saved_record)
+        shutil.rmtree(local)
+
+        self.project.kernel_queues.remove(message["id"], "host")
+        prune(self.project, apply=True)
+        self.assertTrue(archive.exists())  # the unfinished item still cites it
+        self.project.work_items.transition(item["id"], expected_rev=1, status="dropped",
+                                           actor="worker", reason="No longer needed")
+        prune(self.project, apply=True)
+        self.assertFalse(archive.exists())
+
+    def test_missing_live_source_receipt_refuses_run_retention(self):
+        run = self.run_record(age=40)
+        address = f"{run}:{'b' * 64}"
+        self.project.work_items.create(idempotency_key="missing-source", title="Missing source",
+                                       actor="worker", source_refs=[address])
+        preview = prune(self.project)["run_retention"]
+        self.assertFalse(preview["complete"])
+        with self.assertRaises(Denied):
+            prune(self.project, apply=True)
+        self.assertTrue((self.project.root / "runs" / run).is_dir())
+
+    def test_corrupt_live_source_payload_refuses_run_retention(self):
+        run = self.run_record(age=40)
+        raw = b"source bytes"
+        web = Web(self.config.web, self.config.data / "web-cache",
+                  self.project.root / "runs" / run / "sources", "worker", run=run)
+        receipt = web.retain("fetch", {
+            "url": "https://example.org/source", "final_url": "https://example.org/source",
+            "content_type": "text/plain", "text": raw.decode(), "sha256": digest(raw),
+            "trust": "external-untrusted"}, raw)
+        self.project.work_items.create(idempotency_key="corrupt-source", title="Corrupt source",
+                                       actor="worker", source_refs=[f"{run}:{receipt['receipt_id']}"])
+        body = (self.project.root / "runs" / run / "sources" / receipt["receipt_id"] /
+                "payload" / "body")
+        os.chmod(body, 0o600)
+        body.write_bytes(b"corrupt")
+        preview = prune(self.project)["run_retention"]
+        self.assertFalse(preview["complete"])
+        with self.assertRaises(Denied):
+            prune(self.project, apply=True)
+        self.assertTrue((self.project.root / "runs" / run).is_dir())
+
+    def test_empty_archive_directories_are_reclaimed(self):
+        orphan = self.project.root / "source-receipts" / ("c" * 32) / "sources"
+        orphan.mkdir(parents=True)
+        preview = prune(self.project)["run_retention"]
+        self.assertEqual(preview["source_empty_count"], 1)
+        prune(self.project, apply=True)
+        self.assertFalse((self.project.root / "source-receipts").exists())
 
     def test_policy_defaults_zero_and_config_boundaries(self):
         self.assertEqual(load(self.file).limits.run_retention_days, 31)
