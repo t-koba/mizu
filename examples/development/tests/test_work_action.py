@@ -845,11 +845,15 @@ class WorkAction(DevelopmentWorkFixture):
         attestation = config.replace('# reporter = "holder_attestation_v1"', 'worker = "holder_attestation_v1"')
         self.file.write_text(attestation.replace(
             'maximum_evidence_bytes = 8192', f'maximum_evidence_bytes = {len(canonical(evidence))}'))
+        self.config = load(self.file)
+        self.project = Project(self.config, self.project.name)
         before = self.messages()
-        for bad in (dict(snapshot_id=sid), dict(evidence={"statement": " "}),
+        with self.assertRaises(Denied):
+            self.call(**dict(done, snapshot_id=sid))
+        for bad in (dict(evidence={"statement": " "}),
                     dict(evidence=dict(evidence, statement="checked!"))):
-            with self.subTest(bad=bad), self.assertRaises(Denied):
-                self.call(**dict(done, **bad))
+            with self.subTest(bad=bad), self.assertRaises(work_records.ConversionError):
+                self.apply(**dict(done, **bad))
         self.assertEqual(self.messages(), before)
         receipt = self.call(**done)
         body = self.messages()[-1]["body"]
