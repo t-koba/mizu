@@ -18,6 +18,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import work_action
     import work_catalog
     import work_open_requests
+    import migrate_work_open_results as migration
     from work_publication_pulse import publication_pulse
     import work_ready
     import work_view
@@ -2472,6 +2473,9 @@ print((root / 'response').read_text())
         store.append(work_open_requests.REQUESTS,
                      work_open_requests.request_body(item, 3, "please reopen"),
                      "operator", id=request_id)
+        with self.assertRaises(Denied):
+            self.call(action="open_request", request_id=request_id)
+        self.assertTrue(migration.migrate(store))
         direct = self.apply(action="open_request", request_id=request_id)
         self.assertEqual(direct["outcome"], "opened")
         self.assertEqual((direct["item"], direct["rev"], direct["status"]), (item, 4, "open"))
@@ -2511,6 +2515,7 @@ print((root / 'response').read_text())
     def test_open_request_negative_and_recovery(self):
         self.install_open_requests()
         store = self.project.kernel_queues
+        self.assertTrue(migration.migrate(store))
         seed = self.apply(**CREATE)
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)

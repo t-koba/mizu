@@ -112,18 +112,21 @@ expected_rev = {type = "integer", min = 1, max = 255, required = true}
 reason = {type = "string", max = 4000, required = true} # helper requires nonblank text
 
 [queues.work_open_results] # outcome receipt, not work state
-write = ["role:worker"]
-generic_write = true
-read = ["operator", "host", "role:worker"] # worker reads the exact result for retry
+write = ["role:worker", "operator"]
+generic_write = false
+read = ["operator", "host", "role:worker"]
 retain_days = 0
-operation_retain_days = 30 # explicit removals remain retryable for a bounded period
-replace = []
-remove = ["operator"] # refusals only; keep success receipts for replay
+operation_retain_days = 30
+replace = ["operator"] # migration only
+remove = ["operator"] # migrated sources and handled refusals only
 [queues.work_open_results.schema]
-# New writes require this binding; replay supports immutable earlier result bodies without rewriting them.
+version = {type = "integer", min = 2, max = 2, required = true}
+binding_state = {type = "string", values = ["bound", "unavailable"], required = true}
+source_id = {type = "id"}
+source_digest = {type = "digest"}
 request = {type = "id", required = true}
-item = {type = "string", max = 35, required = true}
-expected_rev = {type = "integer", min = 1, max = 255, required = true}
+item = {type = "string", max = 35}
+expected_rev = {type = "integer", min = 1, max = 255}
 outcome = {type = "string", values = ["opened", "missing", "stale", "nonblocked", "exhausted"], required = true}
 observed_rev = {type = "integer", min = 1, max = 256}
 transition = {type = "id"}

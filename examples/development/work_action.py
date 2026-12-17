@@ -19,7 +19,7 @@ if __name__ == "__main__":
 from mizu import acceptance, ci_waits, proposal_waits, vcs
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import atomic_write, digest, identifier, lock, now, read_json
+from mizu.fs import atomic_write, digest, identifier, lock, now, read_json, safe_read
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
@@ -926,6 +926,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         if actor != "worker" or set(request) != {"action", "request_id"}:
             raise ValueError
         key = work_open_requests.check_request_id(request["request_id"])
+        if safe_read(store.root, work_open_requests.MIGRATION, 1024) != work_open_requests.COMPLETE:
+            raise work_records.ConversionError("open result migration incomplete")
         operator = catalog_lookup(store)(key)
         if not isinstance(operator, dict) or operator.get("id") != key:
             raise ValueError
@@ -1256,10 +1258,7 @@ def main(envelope):
     validate_request(driver, envelope["request"])
     action = envelope["request"]["action"]
     if action == "open_request":
-        for name in (work_open_requests.REQUESTS, work_open_requests.RESULTS):
-            actual = config.queues[name]
-            if actual.retain_last is not None or actual.retain_days != 0 or actual.fields != declared[name].fields:
-                raise ValueError
+        work_open_requests.check_queues(config.queues, declared)
     elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped", "reconcile"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]

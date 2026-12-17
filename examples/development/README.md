@@ -1671,6 +1671,11 @@ nothing here specially.
   reselects policy. Explicit cursors include rows already
   delivered to the host: reads record delivery facts but do not change
   work-item authority. A final page still reporting `more` is refused.
+- Before using open requests, including on a fresh project, stop writers, back
+  up the project and install the current queues and action. Run
+  `python3 examples/development/migrate_work_open_results.py PROJECT` until
+  `complete`. The action requires the durable v2 marker. Follow the
+  [offline migration and recovery procedure](policies/messages.md#work_open_results).
 - `submit_work_open_request.py` is a separate operator-run, userland-only way to
   submit one blocked-to-open request without touching the dedicated work-item
   store:

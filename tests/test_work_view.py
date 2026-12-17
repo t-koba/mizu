@@ -2704,7 +2704,7 @@ outside_fact_digest = {type = "digest"}
 
         invalid_result = queue.append(
             requests.RESULTS,
-            {"request": "e" * 32, "item": pending_item, "expected_rev": 3,
+            {"version": 2, "binding_state": "bound", "request": "e" * 32, "item": pending_item, "expected_rev": 3,
              "outcome": "missing"},
             "role:worker", id=requests.result_id(pending_id), refs=[pending_id])
         malformed = self.view("--open-request-result", pending_id)

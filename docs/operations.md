@@ -1553,6 +1553,11 @@ mizu status demo-restored
 
 ## バージョン更新とロールバック
 
+開発用の `work_open_requests` を使う場合は、新規導入時も更新時も、書き込みを停止し、
+[結果キューの移行手順](../examples/development/policies/messages.md#work_open_results) に従って
+`python3 examples/development/migrate_work_open_results.py PROJECT` を `complete` まで繰り返します。
+中断後も同じコマンドで再開できます。復元時は進捗ファイルとキューを一緒に戻してください。
+
 新しいソースコードツリーの内容をレビューした後、`./scripts/setup.sh --stage-only` を実行します。コマンドの出力に表示された候補版の絶対パスを記録してください（初回セットアップ時を除き、通常の既定動作もこのステージング処理となります）。
 
 更新を適用（昇格）する前に、稼働中の全プロジェクトを一時停止（pause）し、すべてのサービスおよびタイマーを停止します。各役割の実行時刻や周期を変更した場合は、`mizu service` コマンドでサービス定義を再生成し、`daemon-reload` を実行してください。

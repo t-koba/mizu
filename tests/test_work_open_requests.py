@@ -18,6 +18,7 @@ EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     import work_open_requests as requests
     import work_view
+    import migrate_work_open_results as migration
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -99,7 +100,8 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(transition["body"], {**CONTENT, "kind": "transition", "rev": 3,
                                              "status": "open", **UNBOUND_DELIVERY,
                                              "reason": REASON})
-        self.assertEqual(result["body"], {"request": request["id"], "item": ITEM,
+        self.assertEqual(result["body"], {"version": 2, "binding_state": "bound",
+                                         "request": request["id"], "item": ITEM,
                                          "expected_rev": 2, "outcome": "opened",
                                          "observed_rev": 2, "transition": transition["id"]})
         self.assertEqual(result["refs"], [request["id"], transition["id"]])
@@ -159,7 +161,7 @@ class OpenRequestsTest(unittest.TestCase):
             with self.subTest(event=bad), self.assertRaises(requests.ConversionError):
                 work_view.project([*self.rows, bad], SCHEMA, message_lookup=self.lookup)
 
-    def test_author_rules_are_unchanged(self):
+    def test_only_trusted_worker_path_writes_results(self):
         request = self.request()
         blocked = self.thread()
         with self.assertRaises(Denied):
@@ -168,7 +170,7 @@ class OpenRequestsTest(unittest.TestCase):
             requests.plan_open_request({**request, "author": WORKER}, blocked, result=None)
         transition, result = requests.plan_open_request(request, blocked, result=None)
         with self.assertRaises(Denied):
-            self.store.append(requests.RESULTS, actor="operator", **result)
+            self.store.append_generic(requests.RESULTS, actor=WORKER, **result)
         self.store.append("work", actor="operator", **{**transition, "refs": transition["refs"][:1]})
         with self.assertRaisesRegex(requests.ConversionError, "live writer"):
             self.thread()
@@ -190,7 +192,8 @@ class OpenRequestsTest(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 transition, result = requests.plan_open_request(request, thread, result=None)
                 self.assertIsNone(transition)
-                self.assertEqual(result["body"], {"request": request["id"], "item": ITEM,
+                self.assertEqual(result["body"], {"version": 2, "binding_state": "bound",
+                                                  "request": request["id"], "item": ITEM,
                                                   "expected_rev": 1, "outcome": outcome,
                                                   **({} if rev is None else {"observed_rev": rev})})
                 self.assertEqual(result["refs"], [request["id"]])
@@ -273,64 +276,87 @@ class OpenRequestsTest(unittest.TestCase):
         with self.assertRaisesRegex(requests.ConversionError, "does not prove the exact result"):
             requests.plan_request_retirement(stale, stale_receipt, thread, [], refs_complete=True)
 
-    def test_immutable_legacy_results_replay_and_resume_refusal_cleanup(self):
-        legacy_queues = deepcopy(QUEUES)
-        legacy_queues[requests.RESULTS]["schema"].pop("item")
-        legacy_queues[requests.RESULTS]["schema"].pop("expected_rev")
-
-        with TemporaryDirectory() as root:
-            old = QueueStore(Path(root), parse_queues(legacy_queues))
-            for row in self.rows:
-                old.append("work", row["body"], WORKER, refs=row["refs"], id=row["id"])
-            old_lookup = partial(old.message, actor=WORKER)
-
-            success_request = old.append(
-                requests.REQUESTS, {"item": ITEM, "expected_rev": 2, "reason": REASON},
-                "operator", id="b" * 32)
-            transition, success = requests.plan_open_request(
-                old_lookup(success_request["id"]), self.thread(old), result=None)
+    def legacy_result(self, request, *, bound=False, **changes):
+        queues = deepcopy(QUEUES)
+        for key in ("version", "binding_state", "source_id", "source_digest"):
+            del queues[requests.RESULTS]["schema"][key]
+        old = QueueStore(self.store.root, parse_queues(queues))
+        transition, result = requests.plan_open_request(request, self.thread(), result=None)
+        if transition:
             old.append("work", actor=WORKER, **transition)
-            success_body = {key: value for key, value in success["body"].items()
-                            if key not in {"item", "expected_rev"}}
-            old_success = old.append(requests.RESULTS, success_body, WORKER,
-                                     refs=success["refs"], id=success["id"])
+        body = result["body"]
+        del body["version"], body["binding_state"]
+        if not bound:
+            del body["item"], body["expected_rev"]
+        return old.append(requests.RESULTS, dict(body, **changes), WORKER,
+                          refs=result["refs"], id=migration.v1_id(request["id"]))
 
-            refusal_request = old.append(
-                requests.REQUESTS, {"item": ITEM, "expected_rev": 3, "reason": REASON},
-                "operator", id="c" * 32)
-            _, refusal = requests.plan_open_request(
-                old_lookup(refusal_request["id"]), self.thread(old), result=None)
-            self.assertEqual(refusal["body"]["outcome"], "nonblocked")
-            refusal_body = {key: value for key, value in refusal["body"].items()
-                            if key not in {"item", "expected_rev"}}
-            old_refusal = old.append(requests.RESULTS, refusal_body, WORKER,
-                                     refs=refusal["refs"], id=refusal["id"])
+    def test_migrate_and_resume_request_retirement(self):
+        success = self.request()
+        first = self.legacy_result(success)
+        refusal = self.request(3, "c" * 32)
+        second = self.legacy_result(refusal, bound=True)
+        retired = self.request(2, "d" * 32)
+        third = self.legacy_result(retired)
+        retired_bound = self.request(3, "e" * 32)
+        fourth = self.legacy_result(retired_bound, bound=True)
+        self.store.remove(retired["id"], "operator")
+        self.store.remove(retired_bound["id"], "operator")
+        thread = self.thread()
+        for request, source in ((success, first), (refusal, second)):
+            with self.assertRaises(requests.ConversionError):
+                requests.plan_open_request(request, thread, result=dict(source, id=requests.result_id(request["id"])))
+        self.assertFalse(migration.migrate(self.store, limit=1))
+        for operation in ("append", "remove"):
+            original = getattr(self.store, operation)
 
-            # Opening the same immutable log with today's queue definition must
-            # replay old success and resume cleanup after request tombstoning.
-            store = QueueStore(Path(root), parse_queues(QUEUES))
-            lookup = partial(store.message, actor=WORKER)
-            thread = self.thread(store)
-            self.assertEqual(requests.plan_open_request(
-                lookup(success_request["id"]), thread, result=lookup(old_success["id"])),
-                (None, None))
-            refs = self.referrers(refusal_request["id"], store)
+            def interrupt(*args, **kwargs):
+                original(*args, **kwargs)
+                raise OSError("interrupted")
+
+            with patch.object(self.store, operation, interrupt), self.assertRaisesRegex(OSError, "interrupted"):
+                migration.migrate(self.store)
+        self.assertTrue(migration.migrate(self.store))
+        self.assertTrue(migration.migrate(self.store))
+        migrated = {}
+        for request, source in ((success, first), (refusal, second),
+                                (retired, third), (retired_bound, fourth)):
+            receipt = self.lookup(requests.result_id(request["id"]))
+            migrated[request["id"]] = receipt
+            self.assertEqual(receipt["replaces"], source["id"])
+            self.assertEqual(self.lookup(source["id"])["removed"]["by"], "operator")
+            if request not in (retired, retired_bound):
+                self.assertEqual(requests.plan_open_request(request, thread, result=receipt), (None, None))
+        unavailable = migrated[retired["id"]]
+        self.assertEqual(unavailable["body"]["binding_state"], "unavailable")
+        self.assertFalse({"item", "expected_rev"} & unavailable["body"].keys())
+        self.assertEqual(unavailable["refs"], [])
+        bound = migrated[retired_bound["id"]]
+        self.assertEqual(bound["body"]["binding_state"], "bound")
+        self.assertEqual((bound["body"]["item"], bound["body"]["expected_rev"]), (ITEM, 3))
+        self.assertEqual(bound["refs"], [])
+        for request, receipt in ((retired, unavailable), (retired_bound, bound)):
             self.assertEqual(requests.plan_request_retirement(
-                lookup(refusal_request["id"]), lookup(old_refusal["id"]), thread,
-                refs, refs_complete=True), (refusal_request["id"], old_refusal["id"]))
-            store.remove(refusal_request["id"], "operator")
-            tombstone = lookup(refusal_request["id"])
-            refs = self.referrers(refusal_request["id"], store)
-            receipt = lookup(old_refusal["id"])
-            bad_receipt = {**receipt, "body": {**receipt["body"], "outcome": "missing"}}
-            bad_ref = {**refs[0], "body": bad_receipt["body"]}
-            with self.assertRaisesRegex(requests.ConversionError, "not an exact refusal"):
-                requests.plan_request_retirement(
-                    tombstone, bad_receipt, None, [bad_ref], refs_complete=True)
-            self.assertEqual(requests.plan_request_retirement(
-                tombstone, receipt, None, refs, refs_complete=True), (old_refusal["id"],))
-            store.remove(old_refusal["id"], "operator")
-            self.assertEqual(self.thread(store), thread)
+                self.lookup(request["id"]), receipt, thread, self.referrers(request["id"]),
+                refs_complete=True), (receipt["id"],))
+            self.store.remove(receipt["id"], "operator")
+        self.assertEqual(self.thread(), thread)
+
+    def test_migration_preflight_before_any_result_write(self):
+        first = self.legacy_result(self.request())
+        self.legacy_result(self.request(1, "c" * 32), observed_rev=4)
+        self.assertFalse(migration.migrate(self.store, limit=1))
+        with self.assertRaises(requests.ConversionError):
+            migration.migrate(self.store)
+        self.assertEqual(self.lookup(first["id"]), first)
+        self.assertEqual(self.store._head(requests.RESULTS), 2)
+
+    def test_migration_keeps_externally_referenced_source(self):
+        source = self.legacy_result(self.request(1))
+        self.store.append("questions", {"question": "Check this refusal"}, WORKER, refs=[source["id"]])
+        with self.assertRaises(requests.ConversionError):
+            migration.migrate(self.store)
+        self.assertEqual(self.lookup(source["id"]), source)
 
     def test_a_recorded_refusal_cannot_be_retried_as_success(self):
         request = self.request(rev=3)

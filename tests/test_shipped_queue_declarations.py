@@ -150,12 +150,13 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(open_requests.query_indexes, ("item",))
         open_results = example["work_open_results"]
         self.assertEqual((open_results.write, open_results.read, open_results.wake),
-                         (("role:worker",), ("operator", "host", "role:worker"), ()))
+                         (("role:worker", "operator"), ("operator", "host", "role:worker"), ()))
         self.assertEqual((open_results.retain_days, open_results.replace, open_results.remove),
-                         (0, (), ("operator",)))
+                         (0, ("operator",), ("operator",)))
         self.assertEqual(open_results.operation_retain_days, 30)
         self.assertEqual(set(open_results.fields),
-                         {"request", "item", "expected_rev", "outcome", "observed_rev", "transition"})
+                         {"version", "binding_state", "source_id", "source_digest",
+                          "request", "item", "expected_rev", "outcome", "observed_rev", "transition"})
         for label, queues in (("template", shipped), ("example", example)):
             with self.subTest(source=label):
                 self.assertEqual(queues["work"].retain_days, 0)
@@ -172,7 +173,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertTrue(example["work_catalog_activation_aborts"].generic_write)
         self.assertTrue(example["work_catalog_retirements"].generic_write)
         self.assertTrue(example["work_lineage"].generic_write)
-        self.assertTrue(example["work_open_results"].generic_write)
+        self.assertFalse(example["work_open_results"].generic_write)
         self.assertFalse(example["work_wait_results"].generic_write)
         self.assertFalse(example["work_open_requests"].generic_write)
         for label, queues in (("template", shipped), ("example", example)):
@@ -265,11 +266,11 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertIn("remove the request first and its result second", open_requests)
         self.assertIn("never remove the result first", open_requests)
         self.assertIn("successful requests stay live", open_requests)
-        self.assertIn("older immutable results lack those fields", open_requests)
+        self.assertIn("unavailable", open_requests)
         self.assertIn("complete incoming-reference scan", open_requests)
         open_results = " ".join(policy.split("## work_open_results", 1)[1].split()).lower()
-        self.assertIn("existing immutable results written before `item` and `expected_rev` were added", open_results)
-        self.assertIn("does not rewrite receipts", open_results)
+        self.assertIn("migrate_work_open_results.py", open_results)
+        self.assertIn("work-open-result-v2", open_results)
         self.assertIn("include the seed message's id in `refs`", work)
         self.assertIn("this delivers that direct message, not its descendant", work)
         self.assertIn("the `work_view.py` cli is an operator-run proof reader", work)
