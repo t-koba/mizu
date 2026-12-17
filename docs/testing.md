@@ -40,10 +40,31 @@ historical data, not runtime formats. The focused contract suites are:
 | Role-visible ready-work projection, due-wait visibility, coverage and capacity | `tests/test_work_ready.py`, `tests/test_work_ready_ci.py`, `tests/test_work_ready_object.py`, `tests/test_work_ready_code_change.py`, `tests/test_work_ready_outside_fact.py` |
 | Wait registration, object/code/outside-fact resolution and result/ack replay | `examples/development/tests/test_work_object_waits.py`, `examples/development/tests/test_work_code_change_resolutions.py`, `examples/development/tests/test_work_outside_fact_liveness.py`, `examples/development/tests/test_work_outside_fact_resolutions.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
 | Retained catalog coverage, retirement and no-consumption guarantees | `tests/test_work_catalog.py`, `tests/test_work_retained.py`, `examples/development/tests/test_work_wait_result_views.py`, `examples/development/tests/test_stage3_wait_result_integration.py` |
+| Offline check-job input bounds, batches, result lifecycle and notification steering | `docs/check-jobs.md`; `tests/test_check_jobs.py`, `tests/test_check_batches.py`, `tests/test_check_job_index.py`, `tests/test_check_named_batches.py`, `tests/test_check_job_steer.py` |
+| CI request/run/SHA identity, terminal conclusions and per-waiter check coverage | `docs/ci-acceptance.md`; `tests/test_ci_requests.py`, `tests/test_ci_waits.py`, `tests/test_ci_wait_shared.py`, `tests/test_ci_wait_unreachable.py`, `tests/test_ci_acceptance.py` |
 
-These suites cover only live declared work threads. Inventory projections,
-converted archives, chain seals and unversioned delivery projections are not
-runtime formats; rewrite retained instances externally before restart.
+The work-history suites above cover only live declared work threads. Inventory
+projections, converted archives, chain seals and unversioned delivery projections
+are not runtime formats; rewrite retained instances externally before restart.
+
+## Test-suite maintenance measurements
+
+Counts cover tracked `test_*.py` modules under `tests/` and
+`examples/development/tests/`. Lines are source lines; functions are AST
+definitions named `test*`, not runner-expanded cases. The audit-start tree
+(`87a1f37b`, 2026-12-14) and its current implementation tree
+(`f67954f8`, 2026-12-17) both contain 353 modules: the footprint moved from
+163,952 to 154,065 lines and from 6,771 to 6,525 test-function definitions
+(−9,887 lines; −246 definitions). This net includes added tests for new
+contracts as well as cleanup. The surviving contract map above is the maintained inventory; removed-format
+literals and duplicate behavior tests are not kept as compatibility coverage.
+
+There is no retained full-CI run for the audit-start SHA. Two recorded complete
+16-check runs are `49967864932` on `d2c56213` (29m32s elapsed) and `50008947651`
+on `518315c2` (17m13s elapsed), measured from earliest job start to latest
+completion. They cover different trees and runner windows, so the elapsed
+difference is observational, not attributable to test edits; neither measures
+the `f67954f8` tree.
 
 ## Offline test execution (Linux / macOS / Windows)
 
