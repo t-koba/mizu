@@ -61,12 +61,17 @@ class ReadySelection:
             if self._eligible(status == "blocked", state, sole, count):
                 yield count, amount
 
-    def admission(self, db):
+    def admission(self, db, *, max_dynamic=None):
         total = 0
         for count, amount in self._aggregates(db):
             total += count
             self.ready_sum = (self.ready_sum + amount) % ready_index.MOD
-        for row in ready_index.dynamic(db, self.role):
+        observed = 0
+        limit = None if max_dynamic is None else max_dynamic + 1
+        for row in ready_index.dynamic(db, self.role, limit=limit):
+            if max_dynamic is not None and observed == max_dynamic:
+                return None
+            observed += 1
             item, _ = self.store._decode(*row)
             if self.project(item):
                 total += 1
@@ -102,11 +107,70 @@ def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
                                      selection=selection)
 
 
-def ready_admission(store, *, role_name=None, writer_roles=None) -> dict:
-    """Observe the same ready set via the index without building display rows."""
+def ready_admission(store, *, role_name=None, writer_roles=None, max_dynamic=None) -> dict | None:
+    """Observe ready state; a dynamic-row limit returns unknown on overflow."""
+    if max_dynamic is not None:
+        from mizu.work_items import validate_open_limit
+        validate_open_limit(max_dynamic)
     with _ready_selection(store, role_name, writer_roles) as selection:
         with store._ledger.read("items", locked=True) as db:
-            return selection.admission(db)
+            return selection.admission(db, max_dynamic=max_dynamic)
+
+
+def _event_signature(queue_name, head):
+    return digest(canonical(["work-history-event-cursor-v1", queue_name, head]))
+
+
+def ready_work_event_signature(store, queue_name: str) -> str | None:
+    """Fingerprint one immutable history-queue head without reading its rows."""
+    try:
+        from mizu.kernel.queues import QueueStore
+        head = QueueStore(store.root, store.queues)._head(queue_name)
+        if type(head) is not int or head < 0:
+            return None
+        return _event_signature(queue_name, head)
+    except Exception:
+        return None
+
+
+def ready_work_event_changed(store, record, role_name: str, queue_name: str, *, max_dynamic: int) -> bool:
+    """Compare the ready set with a bounded dynamic probe, then use its event cursor.
+
+    Static and published contributions come from the maintained index. At most
+    ``max_dynamic`` other wait rows are decoded; overflow is unknown, not an
+    incomplete signature. Only then does the immutable history-queue head act
+    as a conservative event trigger. It may wake on an unrelated transition,
+    but the role's bounded prompt page still establishes actionable work.
+    """
+    try:
+        current = ready_admission(store, role_name=role_name, max_dynamic=max_dynamic)
+    except Exception:
+        return False
+    previous = None
+    try:
+        progress = record.get("progress") if isinstance(record, dict) else None
+        if progress is not None:
+            from .progress import validate_progress
+            try:
+                previous = validate_progress(progress, writer=False)
+            except Exception:
+                previous = None
+    except Exception:
+        return False
+    if current is not None:
+        if (previous is None or previous.get("role") != role_name
+                or previous.get("ready_work_signature") is None):
+            return current["total"] > 0
+        return current["signature"] != previous["ready_work_signature"]
+
+    event_signature = ready_work_event_signature(store, queue_name)
+    if event_signature is None:
+        return False
+    baseline = (previous.get("ready_work_event_signature")
+                if previous is not None and previous.get("role") == role_name else None)
+    if baseline is None:
+        baseline = _event_signature(queue_name, 0)
+    return event_signature != baseline
 
 
 # Saturating display bound, not an admission/aging policy.

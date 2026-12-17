@@ -436,7 +436,7 @@ Readiness reads current work-item state from the ledger index (below), so
 a poll costs one indexed query for the blocked items plus the route-owned CI
 and proposal evidence reads; it replays no history and reopens no manifest.
 Snapshots may omit progress. When present, the snapshot digest binds a writer
-seal (schema 8); read-only completion cursors instead carry schema 3. Neither
+seal (schema 8); read-only completion cursors instead carry schema 10. Neither
 can stand in for the other. Invalid progress makes a snapshot unavailable.
 `mizu status` and `mizu explain` project the validated snapshot progress
 except `obligations_digest` and report a progress disposition,

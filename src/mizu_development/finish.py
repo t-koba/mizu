@@ -1,9 +1,9 @@
 """Writer finish observations, progress facts and idle diagnostic.
 
 Owns every work-specific finish observation with the progress codec:
-the ready-work existence fact, the ready-set event signature, the bounded
+the ready-work existence fact, the ready-set and event-cursor signatures, the bounded
 finish inventory and the parked held-fact count. Only the current schemas
-are written and read: schema 3 observer cursors and schema 8 writer seals,
+are written and read: schema 10 observer cursors and schema 8 writer seals,
 with distinct opening and finish observations.
 """
 from __future__ import annotations
@@ -31,6 +31,7 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
                     ready_work: bool | None,
                     ready_work_signature: str | None,
                     ready_inventory: dict | None,
+                    ready_work_event_signature: str | None = None,
                     parked_with_undelivered_facts: int | None = None) -> dict:
     """Build compact unit evidence and its bounded consecutive no-progress count.
 
@@ -38,8 +39,8 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     advances the streak; progress or a genuine input change restarts it. The
     outcome never decides whether input changed.
 
-    Observers carry only the opening baseline; writers supply an inventory
-    (possibly unknown) and a pending count (null when unreadable).
+    Observers carry opening ready-page and event-cursor baselines; writers
+    supply an inventory (possibly unknown) and a pending count (null when unreadable).
     """
     writer = ready_inventory is not None
     signals = {name: bool(signals.get(name, False)) for name in PROGRESS_SIGNALS}
@@ -57,7 +58,7 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     # 101 is one above the largest allowed continuation policy and is
     # sufficient to preserve the parked disposition without unbounded growth.
     count = 0 if has_progress else min(101, previous_count + 1)
-    record = {"schema": 8 if writer else 3,
+    record = {"schema": 8 if writer else 10,
               "signals": signals,
               "selected": list(selected), "role": role_name,
               "has_progress": has_progress, "no_progress_count": count,
@@ -68,6 +69,8 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     if writer:
         record.update(ready_inventory=ready_inventory,
                       parked_with_undelivered_facts=parked_with_undelivered_facts)
+    else:
+        record["ready_work_event_signature"] = ready_work_event_signature
     return validate_progress(record)
 
 
@@ -75,7 +78,8 @@ def finish_facts(context) -> dict:
     """Observers retain the opening baseline; writers prefer even an unknown seal."""
     signature = getattr(context, "ready_work_signature", None)
     if context.role.workspace != "write":
-        return dict(ready_work=None, ready_work_signature=signature, ready_inventory=None)
+        return dict(ready_work=None, ready_work_signature=signature, ready_inventory=None,
+                    ready_work_event_signature=getattr(context, "ready_work_event_signature", None))
     ready = getattr(context, "finish_ready_work", None)
     if not getattr(context, "_finish_ready_recorded", False):
         # Only a writer without a full seal observation needs the fallback probe.

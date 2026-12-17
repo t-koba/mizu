@@ -124,7 +124,7 @@ def published(db, role, snapshot):
             yield status, holder or None, kind, None, n, amount
 
 
-def dynamic(db, role, kinds=()):
+def dynamic(db, role, kinds=(), *, limit=None):
     """Remaining waits only: published kinds fold in ready_static, never scanned here."""
     query = "SELECT item, doing_since, blocked_since FROM items INDEXED BY "
     if kinds:
@@ -134,10 +134,15 @@ def dynamic(db, role, kinds=()):
         blocked = query + "items_blocked_remaining WHERE " + _BLOCKED
         doing = query + "items_doing_remaining WHERE " + _DOING
     if role is None:
-        return db.execute(blocked, kinds)
-    return db.execute(blocked + " AND holder IS NULL UNION ALL " + blocked +
-                      " AND holder=? UNION ALL " + doing + " AND holder=?",
-                      (*kinds, *kinds, role, *kinds, role))
+        sql, params = blocked, tuple(kinds)
+    else:
+        sql = (blocked + " AND holder IS NULL UNION ALL " + blocked +
+               " AND holder=? UNION ALL " + doing + " AND holder=?")
+        params = (*kinds, *kinds, role, *kinds, role)
+    if limit is not None:
+        sql += " LIMIT ?"
+        params += (limit,)
+    return db.execute(sql, params)
 
 
 def ci_candidates(db, role, decode, kinds):

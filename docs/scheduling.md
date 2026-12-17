@@ -130,34 +130,40 @@ scan order, other metadata changes, prompt size and equal totals cannot substitu
 for membership or exact terminal evidence. This probabilistic fingerprint is change evidence, not an
 authorization or collision-free set proof, and retains constant extra memory.
 
-On a current index, `open_pages.ready_admission(store, role_name=...)` seeks counts and modular
-sums for unheld open and held open/doing work without waits. For published
-waits it splits visible totals by status, holder and kind with one matching
-baseline lookup per group, sampling the head only for valid groups. As on
-`open_pages.page_ready`, a matching field suffices for pending; due requires both fields.
-Malformed waits (including invalid smoke pins) are unknown. The unnamed view
-includes all no-wait buckets and only blocked waits. Partial indexes leave
-only other waits for per-row evaluation. Items schema 11 maintains aggregates
-with each row, removing empty buckets; audit checks replay and repair rebuilds
-them. CI reachability separately stages visible CI wait identities
-and requests outside the record lock, retaining hints for the locked read.
-
+Read-only on-change admission bounds its dynamic wait probe by the configured
+`work_items_prompt` limit. Static and published contributions use the maintained
+index; at most that many other wait rows are decoded. If the probe is complete,
+its exact ready-set signature preserves readiness-change semantics. On overflow,
+the `ready_set` consumer compares a fixed digest of the host-only
+`work_history` queue head with the observer's opening cursor. Reading the head
+is constant work with respect to active rows and retained history; no history
+body is read. This fallback is conservative and may wake on an unrelated
+transition, but only when the bounded probe cannot establish the complete set.
+The trigger is not readiness evidence: the observer's bounded prompt page
+establishes which work is actionable. The cursor is captured before that page,
+so arrivals during a run remain pending for the next inspection, including
+after restart. An unreadable queue head supplies no fallback wake. The ready
+index still maintains its bounded aggregates during work-item transactions and
+audits/rebuilds them from the authoritative ledger.
 Tool, prompt and finish pages still use the full `open_pages.page_ready` scan.
 Full and resumed/delta inputs capture that scan's signature when the ready
 projection is built. Writer snapshots (schema 8) and observer completion
-cursors (schema 3) store `ready_work_signature` (64 lowercase hex,
-or null for no delivered input). Every writer finish reads the bounded role-scoped
-ready page and stores its complete raw rows, total, signature and coverage in
-progress, or an explicit unknown inventory when evidence is incomplete. Ready
-work never refuses a finish. When the page is complete and empty, its signature
-anchors the next ready-set probe; when rows remain, the prompt-bound signature
-stays intact. The raw finish-time
-inventory is independent of that comparison. Finish-time `ready_work` is True
-or False from the complete inventory and null when evidence is unknown. The
-signature is diagnostic for writers; it cannot admit from generic readiness.
-Wait-resolution proofs are delivered only as `until_ack` queue messages on the holder's resolution queue; a pending unacknowledged message wakes its holder until `finish.ack_events` acknowledges it.
-Read-only observers may use readiness changes as their configured
-admission signal.
+cursors (schema 10) store `ready_work_signature` (64 lowercase hex,
+or null when unavailable). Observer cursors also store
+`ready_work_event_signature`, a digest of the declared history queue and its
+head sequence (or null when unavailable). Every writer finish reads the bounded
+role-scoped ready page and stores its complete raw rows, total, signature and
+coverage in progress, or an explicit unknown inventory when evidence is
+incomplete. Ready work never refuses a finish. When the writer page is complete
+and empty, its signature may reset the no-progress input baseline; otherwise
+the opening signature stays intact. Finish-time `ready_work` is true or false
+from the complete inventory and null when evidence is unknown. Writer
+readiness cannot admit a writer. Read-only observers may use work-history
+appends as their configured admission signal; page readiness, not the event
+cursor, establishes what is actionable. Wait-resolution proofs are delivered
+only as `until_ack` queue messages on the holder's resolution queue; a pending
+unacknowledged message wakes its holder until `finish.ack_events` acknowledges
+it.
 
 Clock reminders use ordinary delayed queue messages, not `ready_work` tokens
 or ledger waits. On a configured `<holder>_reminders` queue, independent
@@ -170,23 +176,20 @@ Retired progress records require [offline migration](operations.md#progress-hist
 Busy
 admission and failed opening delivery leave unseen causes discoverable.
 
-An unchanged set remains scheduling evidence after finish: the configured
-read-only no-progress policy and fresh-session recovery observe the same
-inputs; writer handoffs are explicit next-step wake conditions, not progress
-verdicts. Neither fact refuses a finish. Every writer finish records the
-complete bounded role-scoped ready rows, total, signature and coverage when
-readable; an incomplete or unreadable page is recorded as unknown. It also
-records the count of pending held facts for its author, or unknown when that
-bounded state cannot be read. These facts are exposed in snapshot progress and
-project status. Additions, removals (including the last item), replacements
-with equal totals, and blocked-wait satisfaction change membership and wake
-once after delivery. Claiming the same ID or rewriting its other metadata does
-not. A new terminal evidence binding for the same ID is new input; acknowledging
-its notification is not. Missing progress or a null signature admits nonempty
-current sets for reassessment, but empty sets create no event. Retired or
-malformed progress or unreadable current ledgers fail closed for this signal;
-control/goal/operator short-circuit behavior and other wake sources are
-unchanged. No mutable index, ordering policy or new configuration is added.
+An unchanged ready set remains input to the configured read-only no-progress
+policy and fresh-session recovery; writer handoffs are explicit next-step wake
+conditions, not progress verdicts. Neither fact refuses a finish. Every writer
+finish records the complete bounded role-scoped ready rows, total, signature
+and coverage when readable; an incomplete or unreadable page is recorded as
+unknown. It also records the count of pending held facts for its author, or
+unknown when that bounded state cannot be read. These facts are exposed in
+snapshot progress and project status. When dynamic candidates exceed the configured probe bound, a new history
+record conservatively wakes the subscribed read-only observer once, even when
+readiness is unchanged; the opening queue-head cursor ensures arrivals during a
+run remain visible across restart. Missing or retired cursors restart from
+sequence zero. An unreadable current queue head supplies no fallback wake. The event never wakes a
+writer, proves readiness or overrides control/goal/operator gates. No mutable
+index, ordering policy or new configuration is added.
 Next, an eligible owned check-result wake or unacknowledged receipt-pinned CI
 wait evidence admits the role (daemon reason `ci_wait`), including after `done`.
 The CI wait routes only to its current blocked holder. Without an internal
@@ -463,8 +466,9 @@ acknowledge it. An operator wake therefore admits each observer once, even
 via `--event`, without requiring publication or spinning on a stale global
 snapshot generation.
 
-The progress field uses schema 3 (`ready_work` is null) and the
-`role_progress_signals` / `progress_disposition` policy. Supported tool,
+The progress field uses schema 10 (`ready_work` is null), storing both the
+ready-page baseline and the `ready_work_event_signature` queue-head cursor, with
+the `role_progress_signals` / `progress_disposition` policy. Supported tool,
 state, message, input and delivered role-input signals are recorded; code
 progress is always false. State comparison uses a digest of the role's last
 completion state, not another role's state. The consecutive no-progress count

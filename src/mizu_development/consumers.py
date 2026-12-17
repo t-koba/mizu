@@ -17,15 +17,18 @@ class ReadySet:
     wake_label = "ready_work"
 
     def changed(self, project, effective, name, role, record) -> bool:
-        # The index is host-owned. No queue grant or history payload is involved.
+        # The index and queue head are host-owned; no history payload is read.
         if (name not in project.roles or role.name != name or role.workspace == 'write'
+                or "work_items_transition" not in role.capabilities
                 or project.work_items.queues.get(self.history.name) != self.history):
             return False
         for config in (project.config, effective):
             if (config.roles.get(name) != role or config.queue_consumers.get(self.name) != self
                     or config.queues.get(self.history.name) != self.history):
                 return False
-        return open_pages._ready_work_observation(project, record, role)[0]
+        return open_pages.ready_work_event_changed(
+            project.work_items, record, name, self.history.name,
+            max_dynamic=effective.limits.work_items_prompt)
 
 
 def parse(raw, queues, roles):

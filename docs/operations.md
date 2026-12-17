@@ -836,12 +836,14 @@ added resolution tokens and high water, and 6 and 7 recorded `wait_conversion`.
 Schema 8 added finish facts to a schema 2–5 base; 9 added `deadline_wait_delivery`.
 Only the following `progress` shapes remain valid:
 
-- `observed/<role>.json` (read-only completion): schema 3, with exactly
+- `observed/<role>.json` (read-only completion): schema 10, with exactly
   `schema`, `role`, `signals`, `selected`, `has_progress`, `no_progress_count`,
-  `obligations_digest`, `recorded_at`, `ready_work` (null) and
-  `ready_work_signature` (opening baseline or null).
-- `snapshots/<id>.json` (writer): schema 8 with the same fields plus
-  `ready_inventory` and `parked_with_undelivered_facts`. `ready_work` is a
+  `obligations_digest`, `recorded_at`, `ready_work` (null),
+  `ready_work_signature` (opening ready-page baseline or null) and
+  `ready_work_event_signature` (opening history-queue head digest or null).
+- `snapshots/<id>.json` (writer): schema 8 with the common progress fields
+  plus `ready_inventory` and `parked_with_undelivered_facts` (no event cursor).
+  `ready_work` is a
   boolean observation or null. Preserve the opening signature unless a complete empty
   finish page reset it. Never substitute today’s ledger. A complete inventory has
   `status: observed`, `total`, `items`, `signature`, `coverage_complete: true`

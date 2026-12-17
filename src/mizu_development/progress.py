@@ -5,7 +5,7 @@ ready-set signature and finish facts. The host keeps only generic snapshot integ
 (content identity, files, parent); it validates progress/next-step through
 this codec. Pure: imports only host primitives, never ``mizu.snapshot``.
 
-Only observer cursors (3) and sealed writer progress (8) are current.
+Only observer cursors (10) and sealed writer progress (8) are current.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ MAX_READY_INVENTORY_BYTES = 1024 * 1024
 _CURSOR_FIELDS = {"schema", "signals", "selected", "role", "has_progress",
                   "no_progress_count", "obligations_digest", "recorded_at",
                   "ready_work", "ready_work_signature"}
+_OBSERVER_FIELDS = _CURSOR_FIELDS | {"ready_work_event_signature"}
 _SEAL_FIELDS = _CURSOR_FIELDS | {"ready_inventory", "parked_with_undelivered_facts"}
 
 
@@ -80,11 +81,11 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
     if not isinstance(value, dict) or type(value.get("schema")) is not int:
         raise Denied("Invalid snapshot progress record")
     schema = value["schema"]
-    if schema not in (3, 8):
+    if schema not in (10, 8):
         raise ObsoleteProgressRecord(f"Unsupported progress schema {schema}; rewrite externally")
     if writer is not None and writer != (schema == 8):
         raise Denied("Progress does not match writer snapshot or observer cursor")
-    expected = _SEAL_FIELDS if schema == 8 else _CURSOR_FIELDS
+    expected = _SEAL_FIELDS if schema == 8 else _OBSERVER_FIELDS
     if value.keys() != expected:
         retired = value.keys() & {"wait_resolution_tokens", "wait_resolution_high_water",
                                   "wait_conversion", "deadline_wait_delivery"}
@@ -94,11 +95,19 @@ def validate_progress(value: dict, *, writer: bool | None = None) -> dict:
             raise ObsoleteProgressRecord(f"Retired progress fields {sorted(retired)}; rewrite externally")
         raise Denied("Invalid snapshot progress fields")
     ready = value["ready_work"]
-    if ready is not None and (schema == 3 or type(ready) is not bool):
+    if schema == 10:
+        if ready is not None:
+            raise Denied("Invalid snapshot ready-work observation")
+    elif ready is not None and type(ready) is not bool:
         raise Denied("Invalid snapshot ready-work observation")
     signature = value["ready_work_signature"]
     if signature is not None and (not isinstance(signature, str) or not DIGEST.fullmatch(signature)):
         raise Denied("Invalid snapshot ready-work signature")
+    if schema == 10:
+        event_signature = value["ready_work_event_signature"]
+        if (event_signature is not None
+                and (not isinstance(event_signature, str) or not DIGEST.fullmatch(event_signature))):
+            raise Denied("Invalid snapshot ready-work event signature")
     if schema == 8:
         inventory = validate_ready_inventory(value["ready_inventory"])
         if inventory["status"] == "observed" and ready is not bool(inventory["total"]):

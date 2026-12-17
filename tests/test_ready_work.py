@@ -709,26 +709,84 @@ class ReadySetChangeTests(Fixture):
         role = dataclasses.replace(original, capabilities=('work_items_transition', 'finish'))
         self.config.roles['reviewer'] = role
         before = self.signature('reviewer')
+        before_event = open_pages.ready_work_event_signature(
+            self.project.work_items, work_items_module.HISTORY_QUEUE)
         engine = Engine(self.config, driver=ScriptDriver(lambda *_: self.item('observer-new')))
         engine.run(self.project, 'reviewer')
         cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
         self.assertEqual(cursor['progress']['ready_work_signature'], before)
+        self.assertEqual(cursor['progress']['ready_work_event_signature'], before_event)
         snapshot = self.project.snapshots.get()
-        probe = Project(self.config, 'sample', read_only=True)
-        self.assertTrue(should_run(probe, snapshot, role_name='reviewer'))
+        probe_project = Project(self.config, 'sample', read_only=True)
+        from mizu_development.consumers import ReadySet
+        _, consumer = next((name, value) for name, value in self.config.queue_consumers.items()
+                                       if isinstance(value, ReadySet))
+        with patch.object(open_pages, 'ready_admission', wraps=open_pages.ready_admission) as admission_probe:
+            self.assertTrue(consumer.changed(self.project, self.config, 'reviewer',
+                                             self.config.roles['reviewer'], cursor))
+            admission_probe.assert_called_once()
+            self.assertEqual(admission_probe.call_args.kwargs['max_dynamic'],
+                             self.config.limits.work_items_prompt)
+        self.assertTrue(should_run(probe_project, snapshot, role_name='reviewer'))
         masked = dataclasses.replace(role, event_wakes=())
         with patch.dict(self.config.roles, reviewer=masked):
-            self.assertTrue(should_run(probe, snapshot, role_name='reviewer'))
+            self.assertTrue(should_run(probe_project, snapshot, role_name='reviewer'))
             with patch.object(open_pages, 'ready_admission') as scan:
-                self.assertEqual(engine._dispatch_state(probe, 'reviewer', masked, event_trigger=True)
+                self.assertEqual(engine._dispatch_state(probe_project, 'reviewer', masked, event_trigger=True)
                                  ['skip']['skipped'], 'no-event')
                 scan.assert_not_called()
-            self.assertNotIn('skip', engine._dispatch_state(probe, 'reviewer', masked, event_trigger=False))
+            self.assertNotIn('skip', engine._dispatch_state(probe_project, 'reviewer', masked, event_trigger=False))
         engine.driver = ScriptDriver()
         self.assertEqual(engine.run(self.project, 'reviewer', event_trigger=True)['status'], 'completed')
         restarted = Project(self.config, 'sample')
+        current_cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
+        self.assertEqual(current_cursor['progress']['ready_work_event_signature'],
+                         open_pages.ready_work_event_signature(
+                             self.project.work_items, work_items_module.HISTORY_QUEUE))
+        with patch.object(open_pages, 'ready_admission', wraps=open_pages.ready_admission) as admission_probe:
+            self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
+                                              self.config.roles['reviewer'], current_cursor))
+            admission_probe.assert_called_once()
+            self.assertEqual(admission_probe.call_args.kwargs['max_dynamic'],
+                             self.config.limits.work_items_prompt)
         self.assertFalse(should_run(restarted, snapshot, role_name='reviewer'))
         self.assertEqual(engine.run(restarted, 'reviewer', event_trigger=True)['skipped'], 'no-event')
+
+    def test_event_cursor_bounds_dynamic_probe_and_survives_restart(self):
+        role = dataclasses.replace(self.config.roles['reviewer'],
+                                   capabilities=('work_items_transition', 'finish'))
+        self.config.roles['reviewer'] = role
+        engine = Engine(self.config, driver=ScriptDriver())
+        engine.run(self.project, 'reviewer')
+        cursor = read_json(self.project.root / 'observed' / 'reviewer.json')
+        for index in range(2):
+            target = self.item(f'event-target-{index}')
+            waiter = self.item(f'event-waiter-{index}')
+            self.project.work_items.transition(
+                waiter['id'], expected_rev=1, status='blocked', actor='reviewer',
+                wait={'kind': 'object_resolved',
+                      'subject': {'type': 'work_item', 'id': target['id']}})
+        from mizu_development.consumers import ReadySet
+        _, consumer = next((name, value) for name, value in self.config.queue_consumers.items()
+                                       if isinstance(value, ReadySet))
+        effective = dataclasses.replace(
+            self.config,
+            limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
+        with patch.object(self.project.work_items, '_decode',
+                          wraps=self.project.work_items._decode) as decode:
+            self.assertTrue(consumer.changed(self.project, effective, 'reviewer',
+                                             effective.roles['reviewer'], cursor))
+            self.assertEqual(decode.call_count, 1)
+        bounded_project = Project(effective, 'sample')
+        self.assertEqual(Engine(effective, driver=ScriptDriver()).run(
+            bounded_project, 'reviewer')['status'], 'completed')
+        current = read_json(self.project.root / 'observed' / 'reviewer.json')
+        restarted = Project(effective, 'sample')
+        with patch.object(restarted.work_items, '_decode',
+                          wraps=restarted.work_items._decode) as decode:
+            self.assertFalse(consumer.changed(restarted, effective, 'reviewer',
+                                              effective.roles['reviewer'], current))
+            self.assertEqual(decode.call_count, 1)
 
     def test_observer_requires_matching_source_grants_and_assignment(self):
         name = 'reviewer'

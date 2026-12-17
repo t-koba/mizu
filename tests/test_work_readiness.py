@@ -60,6 +60,19 @@ class WorkReadinessProbeTests(unittest.TestCase):
         self.admission.assert_not_called()
         self.page.assert_not_called()
 
+    def test_event_cursor_uses_queue_head_without_ready_set_admission(self):
+        progress = progress_record({}, 'worker', (), {}, 'wait', ready_work=None,
+                                   ready_work_signature='a' * 64, ready_inventory=None,
+                                   ready_work_event_signature='b' * 64)
+        with (patch.object(policy, 'ready_work_event_signature', return_value='c' * 64) as event,
+              patch.object(policy, 'ready_admission', return_value=None) as bounded,
+              patch.object(policy, 'page_ready', side_effect=AssertionError)):
+            self.assertTrue(policy.ready_work_event_changed(
+                self.project.work_items, {'progress': progress}, 'worker', 'work_history',
+                max_dynamic=1))
+        bounded.assert_called_once_with(self.project.work_items, role_name='worker', max_dynamic=1)
+        event.assert_called_once_with(self.project.work_items, 'work_history')
+
     def test_observation_scopes_prior_receipts_to_the_current_role(self):
         progress = progress_record({}, 'reporter', (), {}, 'wait', ready_work=None,
                                    ready_work_signature='1' * 64, ready_inventory=None)
