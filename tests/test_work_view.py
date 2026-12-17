@@ -2122,87 +2122,113 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(conflict.stdout, "")
         self.assertIn("cannot be combined", conflict.stderr)
 
-    def test_global_deliveries_scale_linearly_beyond_4096_rows_without_consuming(self):
-        # Real QueueStore + real query_queue regression beyond 4096 rows: one
-        # short one-event item per seq keeps metadata responses below the byte
-        # cap; the page bound is set by examined rows.
-        queue = self.project.kernel_queues
-        total = 4097
-        # The query test needs immutable real queue rows, not 4,097 individually
-        # durable appends; seed the exact message/index shape in one fixture step.
-        seed_messages(
-            self.project.root, "work", 1, total, author="role:worker",
-            body=lambda seq: {"kind": "item", "item": f"wi_{seq - 1:032x}",
-                              "rev": 1, "title": "T", "status": "open"})
-        delivery_root = self.project.root / "queues" / "work" / "delivery"
-        before_heads = {name: queue._stored_head(name) for name in ("work",)}
-        # Credit one endpoint so both relation partitions contain real evidence.
-        credited = queue.read("work", "operator", cursor=total - 1,
-                              limit=1, unit="fixture")
-        self.assertEqual([row["seq"] for row in credited["messages"]], [total])
-        before_files = ({path: path.read_bytes() for path in delivery_root.rglob("*.json")}
-                        if delivery_root.exists() else {})
-        before_operator = [queue.delivered("work", seq, "operator") for seq in (1, total)]
-        self.assertEqual(before_operator, [False, True])
+    def test_global_deliveries_scan_bounded_pages_beyond_4096_rows(self):
+        # Keep this algorithmic bound test in memory. Real QueueStore delivery
+        # joins and non-consumption are covered by the CLI integration test;
+        # thousands of filesystem reads do not strengthen this page-budget check.
+        total = VIEW.MAX_IN_VALUES * VIEW.MAX_PAGES + 1
+        stamp = "2026-01-01T00:00:00+00:00"
+        history_rows = []
+        by_seq = {}
+        for seq in range(1, total + 1):
+            item = f"wi_{seq - 1:032x}"
+            event = {**row("item", item, 1, seq, author="role:worker"),
+                     "at": stamp, "removed": False}
+            history_rows.append({
+                "seq": seq, "id": event["id"], "queue": "work",
+                "author": event["author"], "at": stamp, "removed": False,
+                "message": {"body": event["body"], "refs": event["refs"]},
+            })
+            by_seq[seq] = (item, event)
+        history_rows.reverse()
+        history_calls = []
 
-        def plain_query(args):
-            return query_queue(queue, args["queue"], "operator",
-                               query=args["query"], cursor=args.get("cursor"))
+        def history_query(args):
+            self.assertEqual(args["queue"], "work")
+            query = args["query"]
+            self.assertEqual(set(query), {"select", "limit"})
+            self.assertEqual(query["select"], [
+                "seq", "queue", "id", "author", "at", "removed", "message"])
+            self.assertEqual(query["limit"], VIEW.MAX_ROWS)
+            cursor = args.get("cursor")
+            history_calls.append(cursor)
+            offset = int(cursor) if cursor is not None else 0
+            page_rows = history_rows[offset:offset + VIEW.MAX_ROWS]
+            next_offset = offset + len(page_rows)
+            next_cursor = str(next_offset) if next_offset < len(history_rows) else None
+            return {"rows": page_rows, "view_at": stamp, "next": next_cursor,
+                    "pending": next_cursor is not None,
+                    "more": None if next_cursor is not None else False}
 
-        messages = VIEW.read_global_messages(plain_query, 64)
+        messages = VIEW.read_global_messages(history_query, VIEW.MAX_PAGES)
         self.assertEqual(len(messages), total)
-        views, _state_events, selected_events = VIEW._replay(
-            messages, SCHEMA, snapshot_lookup=lambda key: (_ for _ in ()).throw(
-                AssertionError("no snapshot expected")), message_lookup=lambda key: (_ for _ in ()).throw(
+        self.assertEqual(len(history_calls), (total + VIEW.MAX_ROWS - 1) // VIEW.MAX_ROWS)
+        views, _state_events, selected = VIEW._replay(
+            messages, SCHEMA,
+            snapshot_lookup=lambda key: (_ for _ in ()).throw(
+                AssertionError("no snapshot expected")),
+            message_lookup=lambda key: (_ for _ in ()).throw(
                 AssertionError("no message expected")))
         self.assertEqual(len(views), total)
-        history = VIEW._checked_history_map(messages)
-        replay = VIEW._checked_global_event_map(selected_events)
-        self.assertEqual(len(history), total)
-        self.assertEqual(len(replay), total)
-        page_bound = (2 * total + VIEW.MAX_ROWS - 1) // VIEW.MAX_ROWS
-        # Old chunked code batched 64 seqs with a seq-IN filter and no scope,
-        # forcing one full history scan per 64-seq chunk (65 chunks here) under
-        # the default 64-page bound, which fails beyond 4096 rows. The fixed
-        # code runs one complete scan per partition and principal.
-        self.assertGreater(total, VIEW.MAX_PAGES * VIEW.MAX_ROWS)
+        self.assertEqual(len(selected), total)
 
+        actor = "operator"
+        delivered = set()
+        partitions = {}
+        select = ["seq", "id", "queue", "author", "removed", "body.item"]
+        for op in ("exists", "not_exists"):
+            partitions[(op, actor)] = [
+                {"seq": seq, "id": by_seq[seq][1]["id"], "queue": "work",
+                 "author": "role:worker", "removed": False,
+                 "body.item": by_seq[seq][0]}
+                for seq in sorted(by_seq, reverse=True)
+                if (seq in delivered) == (op == "exists")
+            ]
         calls: list[tuple[str, str]] = []
 
-        def counting_query(args):
+        def query(args):
             query = args["query"]
+            self.assertEqual(args["queue"], "work")
             self.assertNotIn("scope", query)
-            # No per-chunk seq predicate: the global scan has no IN filter.
-            self.assertNotIn("values", str(query.get("where", {})))
+            self.assertEqual(query["select"], select)
+            self.assertEqual(query["limit"], VIEW.MAX_ROWS)
             where = query["where"]
-            self.assertIn(where.get("op"), ("exists", "not_exists"))
-            self.assertEqual(where.get("relation"), "deliveries")
-            calls.append((where["op"], where["where"]["value"]))
-            return plain_query(args)
+            self.assertEqual(set(where), {"op", "relation", "on", "where"})
+            self.assertIn(where["op"], ("exists", "not_exists"))
+            self.assertEqual(where["relation"], "deliveries")
+            self.assertEqual(where["on"], {"id": "msg_id"})
+            principal = where["where"]["value"]
+            self.assertEqual(where["where"], {
+                "op": "eq", "field": "principal", "value": actor})
+            key = (where["op"], principal)
+            calls.append(key)
+
+            rows = partitions[key]
+            cursor = args.get("cursor")
+            offset = int(cursor) if cursor is not None else 0
+            page_rows = rows[offset:offset + VIEW.MAX_ROWS]
+            next_offset = offset + len(page_rows)
+            next_cursor = str(next_offset) if next_offset < len(rows) else None
+            return {"rows": page_rows, "view_at": stamp, "next": next_cursor,
+                    "pending": next_cursor is not None,
+                    "more": None if next_cursor is not None else False}
 
         report = VIEW._global_deliveries(
-            counting_query, messages, selected_events, actor="operator",
-            own_delivery=lambda seq: queue.delivered("work", seq, "operator"))
+            query, messages, selected, actor=actor,
+            own_delivery=lambda seq: seq in delivered)
         self.assertEqual(report["replay_event_count"], total)
-        self.assertEqual([event["delivered"] for event in report["events"]],
-                         [seq == total for seq in range(1, total + 1)])
+        self.assertEqual(report["events"], [
+            {"item": by_seq[seq][0], "id": by_seq[seq][1]["id"], "delivered": False}
+            for seq in range(1, total + 1)])
         self.assertEqual(report["targets"], [])
-        # Linear: one scan per partition for this principal, each bounded by
-        # ceil(2*N/64). No full scan per 64-seq chunk.
-        self.assertEqual(len(set(calls)), 2)
-        for op in ("exists", "not_exists"):
-            self.assertIn((op, "operator"), calls)
-            # Both query partitions advance over more than the old 64-page cap.
-            self.assertGreater(calls.count((op, "operator")), VIEW.MAX_PAGES)
+        page_bound = (2 * total + VIEW.MAX_ROWS - 1) // VIEW.MAX_ROWS
+        self.assertGreater(total, VIEW.MAX_PAGES * VIEW.MAX_ROWS)
+        self.assertEqual(set(calls), {("exists", actor), ("not_exists", actor)})
+        self.assertEqual(calls.count(("exists", actor)), 1)
+        self.assertEqual(calls.count(("not_exists", actor)),
+                         (total + VIEW.MAX_ROWS - 1) // VIEW.MAX_ROWS)
+        self.assertGreater(calls.count(("not_exists", actor)), VIEW.MAX_PAGES)
         self.assertLessEqual(len(calls), 2 * page_bound)
-        # No delivery facts or queue state changed: reads are non-consuming.
-        after_files = ({path: path.read_bytes() for path in delivery_root.rglob("*.json")}
-                       if delivery_root.exists() else {})
-        self.assertEqual(after_files, before_files)
-        self.assertEqual({name: queue._stored_head(name) for name in ("work",)},
-                         before_heads)
-        self.assertEqual([queue.delivered("work", seq, "operator") for seq in (1, total)],
-                         before_operator)
 
     def test_thread_audit_is_metadata_only_and_does_not_record_delivery(self):
         item = self.make_item("thread-audit", "Audited item", "Private event description")
@@ -5741,18 +5767,26 @@ class PageRules(unittest.TestCase):
             store = QueueStore(Path(root), parse_queues(QUEUES))
             payload = "d" * 8000
 
-            def append_items(first, last):
-                for number in range(first, last + 1):
-                    item = f"wi_{number:032x}"
-                    store.append("work", {
-                        "kind": "item", "item": item, "rev": 1,
+            stamp = "2026-01-01T00:00:00+00:00"
+
+            def seed_items(first, count):
+                seed_messages(
+                    Path(root), "work", first, count, author="role:worker",
+                    body=lambda number: {
+                        "kind": "item", "item": f"wi_{number:032x}", "rev": 1,
                         "title": "t" * 200, "status": "open", "body": payload,
-                    }, "role:worker", id=f"{number:032x}", refs=[])
+                    })
+
+            def read_global(pages):
+                with (patch("mizu.kernel.queues.clock", return_value=stamp),
+                      patch("mizu.kernel.queue_query.now", return_value=stamp)):
+                    return VIEW.read_global_messages(query, pages)
 
             sample = {"kind": "item", "item": f"wi_{1:032x}", "rev": 1,
                       "title": "t" * 200, "status": "open", "body": payload}
             self.assertGreaterEqual(len(canonical(sample)), 8000)
-            append_items(1, 300)
+            # Bulk seed current rows; append durability is covered elsewhere.
+            seed_items(1, 300)
             initial_head = store._stored_head("work")
             query_sizes = []
 
@@ -5762,7 +5796,7 @@ class PageRules(unittest.TestCase):
                 query_sizes.append(len(page["rows"]))
                 return page
 
-            rows = VIEW.read_global_messages(query, 1)
+            rows = read_global(1)
             self.assertEqual(len(rows), 300)
             self.assertEqual((rows[0]["seq"], rows[-1]["seq"]), (1, 300))
             self.assertEqual(len(VIEW.project(rows, SCHEMA)), 300)
@@ -5772,11 +5806,11 @@ class PageRules(unittest.TestCase):
             self.assertFalse(store.delivered("work", 1, "operator"))
             self.assertFalse(store.delivered("work", 300, "operator"))
 
-            append_items(301, VIEW.PAGE_LIMIT + 1)
+            seed_items(301, VIEW.PAGE_LIMIT + 1 - 300)
             overflow_head = store._stored_head("work")
             query_sizes.clear()
             with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
-                VIEW.read_global_messages(query, 1)
+                read_global(1)
             self.assertGreater(len(query_sizes), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
             self.assertEqual(store._stored_head("work"), overflow_head)
             self.assertFalse(store.delivered("work", 1, "operator"))
