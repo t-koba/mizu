@@ -1,8 +1,8 @@
 """Stage-3 proof: declared work messages rebuild a current item view.
 
-Fixture tests exercise queue replay through the public CLI,
-and non-consuming role query replay through a worker Context. Unit tests cover
-replay refusals and page boundaries.
+Fixture tests exercise the public CLI entry point and non-consuming role-query
+replay through a worker Context; one process test covers actual script startup.
+Unit tests cover replay refusals and page boundaries.
 """
 import contextlib
 import datetime as dt
@@ -179,6 +179,10 @@ class WorkView(DevelopmentWorkFixture):
                               text=True, encoding="utf-8", env=self.env(), check=False)
 
     def view(self, *args):
+        with patch.dict(os.environ, MIZU_CONFIG=str(self.file)):
+            return capture_main(VIEW.main, ["sample", *args])
+
+    def view_process(self, *args):
         return self.run_script(VIEW_SCRIPT, "sample", *args)
 
     def configure_open_request_queues(self):
@@ -248,12 +252,12 @@ class WorkView(DevelopmentWorkFixture):
                               reason="Wait for code change")
         self.queue_item(item)
         modes = (("--item", item), ())
-        before = [self.view(*args) for args in modes]
+        before = [self.view_process(*args) for args in modes]
         self.assertEqual([result.returncode for result in before], [0, 0],
                          "".join(result.stderr for result in before))
 
         with retired_store(self.project):
-            after = [self.view(*args) for args in modes]
+            after = [self.view_process(*args) for args in modes]
 
         for previous, current in zip(before, after):
             self.assertEqual(current.returncode, 0, current.stderr)
