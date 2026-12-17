@@ -488,6 +488,26 @@ proven against the same source and blocked revision. Never promote `*.ack.json`
 auto-acks to receipts; archive those files outside the store. Without an exact
 receipt a current notice can replay. Startup does not certify preparation.
 
+### Work-order plan (schema 2)
+
+Stop writers and back up the project before upgrading. `work-order/current.json`
+is a display-only ordered plan; the work-item ledger remains authoritative.
+Schema 1 had exactly `schema`, `rev`, `generation`, `items`, `rationale`,
+`actor`, and `updated_at`, without `run`. Current schema 2 has those fields
+plus the runtime-supplied 32-hex `run` identity. Schema-1 files now read as
+`unavailable` and refuse writes; Mizu does not infer a missing run ID or
+upgrade them in place.
+
+If a schema-1 plan is still useful, copy its ordered item IDs and rationale
+from the verified backup, then move `work-order/current.json` outside the
+active project before installing the current release. Start the writer with
+no current plan and re-enter only still-actionable items through the current
+`work_order` tool at revision 0; it records the current generation, actor,
+time, run identity, and schema 2 at revision 1. The old plan can remain in an
+offline backup, but must not stay as active project data. If it is no longer
+useful, leave the plan absent. Do not promote `history/` or `checkpoint.json`;
+they are inert and are not a source for recovery.
+
 ### Retained acceptance before installation
 
 Stop writers, back up the project and inspect retained job scopes and **all**

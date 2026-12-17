@@ -100,14 +100,11 @@ def _read_record(project_root: Path, name: str) -> dict:
     record = json.loads(raw.decode("utf-8"))
     if not isinstance(record, dict) or canonical(record) != raw:
         raise Denied("Noncanonical work-order record")
-    fields = {"schema", "rev", "generation", "items", "rationale", "actor", "updated_at"}
-    schema = record.get("schema")
-    if (type(schema) is not int or schema not in (1, _SCHEMA)
-            or set(record) != (fields if schema == 1 else fields | {"run"})
-            or type(record["rev"]) is not int or record["rev"] < 1):
+    fields = {"schema", "rev", "generation", "items", "rationale", "actor", "updated_at", "run"}
+    if (type(record.get("schema")) is not int or record["schema"] != _SCHEMA
+            or set(record) != fields or type(record["rev"]) is not int or record["rev"] < 1):
         raise Denied("Invalid work-order record")
-    if schema == _SCHEMA:
-        _validate_run(record["run"])
+    _validate_run(record["run"])
     identifier(record["actor"])
     _validate_items(record["items"])
     _validate_rationale(record["rationale"])
