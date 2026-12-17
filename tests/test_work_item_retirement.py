@@ -30,15 +30,18 @@ class RetirementTests(Fixture):
     def retirement(self):
         return history_record(self.project, self.item_id, 257)
 
-    def change(self, status="dropped", expected_rev=MAX_REVISIONS, **kwargs):
+    def change(self, status="dropped", expected_rev=None, **kwargs):
+        if expected_rev is None:
+            expected_rev = MAX_REVISIONS
         return self.store.transition(self.item_id, expected_rev=expected_rev, status=status,
                                      actor=kwargs.pop("actor", "worker"),
                                      reason=kwargs.pop("reason", "Retire exhausted tracking; not completion"),
                                      **kwargs)
 
-    def exhaust(self, *, blocked=False, smoke_refs=None):
-        # Bulk-write only valid ordinary fixture history, as the revision-bound
-        # test does. Exercise the real last CAS from 255 to 256, not 256 CASes.
+    def exhaust(self, *, blocked=False, smoke_refs=None, revisions=None):
+        if revisions is None:
+            revisions = MAX_REVISIONS
+        # Bulk-write valid ordinary history, then exercise the selected final CAS.
         first = self.change("doing", expected_rev=1, smoke_refs=smoke_refs)
         if smoke_refs:
             self.assertEqual(first["smoke_refs"], smoke_refs)
@@ -46,14 +49,14 @@ class RetirementTests(Fixture):
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
         if smoke_refs:
             self.assertEqual(template["smoke_refs"], smoke_refs)
-        fill_history(self.store, template, MAX_REVISIONS)
+        fill_history(self.store, template, revisions)
         if blocked:
-            self.last = self.change("blocked", expected_rev=MAX_REVISIONS - 1,
+            self.last = self.change("blocked", expected_rev=revisions - 1,
                                     wait={"kind": "code_change"})
         else:
-            self.last = self.change("doing", expected_rev=MAX_REVISIONS - 1,
+            self.last = self.change("doing", expected_rev=revisions - 1,
                                     snapshot_id=snapshot["id"])
-        self.assertEqual(self.last["rev"], 256)
+        self.assertEqual(self.last["rev"], revisions)
         self.assertEqual(self.store.get(self.item_id), self.last)
         self.assertIsNone(self.retirement())
         return self.last
@@ -199,6 +202,8 @@ class RetirementTests(Fixture):
             self.change()
         self.assertEqual(self.tree(), frozen)
 
+    @patch("mizu.work_items.MAX_REVISIONS", 4)
+    @patch(f"{__name__}.MAX_REVISIONS", 4)
     def test_malformed_retirements_and_wrong_or_gapped_chains_fail_closed(self):
         self.exhaust()
         self.change()
