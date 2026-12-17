@@ -354,6 +354,10 @@ def ci_binding(identity, publication):
 
 
 class Fixture(unittest.TestCase):
+    def extend_config(self, text):
+        """Add test-specific policy before the project is initialized."""
+        return text
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="mizu-test-")
         self.addCleanup(self.temporary.cleanup)
@@ -364,7 +368,7 @@ class Fixture(unittest.TestCase):
         text = text.replace('provider = ""', 'provider = "test-provider"').replace('model = ""', 'model = "test-model"')
         text = text.replace('\ndaily_requests = 0', '\ndaily_requests = 100').replace('free_disk_mb = 1024', 'free_disk_mb = 0')
         text = text.replace('image = ""', 'image = "sha256:' + 'a' * 64 + '"')
-        self.file.write_text(text)
+        self.file.write_text(self.extend_config(text))
         self.config = load(self.file)
         source = self.root / "source"
         source.mkdir()
@@ -478,21 +482,16 @@ class Fixture(unittest.TestCase):
 
 
 class DevelopmentWorkFixture(Fixture):
-    """Use the exact Stage-3 example declaration for development work tests."""
+    """Use the exact Stage-3 example declaration before project initialization."""
 
-    def setUp(self):
-        super().setUp()
-        from mizu.project import Project
+    def extend_config(self, text):
         policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
         work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
         results = policy[policy.index("[queues.work_wait_results]"):
                          policy.index("[queues.work_catalog]")]
-        config = self.file.read_text(encoding="utf-8")
-        start = config.index("[queues.work]")
-        end = config.index("[queues.notices]", start)
-        self.file.write_text(config[:start] + work + results + config[end:], encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
+        start = text.index("[queues.work]")
+        end = text.index("[queues.notices]", start)
+        return super().extend_config(text[:start] + work + results + text[end:])
 
     def queue_target(self, item, snapshot=None):
         """A current open or snapshot-completed dependency, independent of native work."""

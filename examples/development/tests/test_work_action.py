@@ -38,13 +38,11 @@ CREATE = dict(action="create", title="Test", idempotency_key="one")
 
 
 class WorkAction(DevelopmentWorkFixture):
-    def setUp(self):
-        super().setUp()
+    def extend_config(self, text):
+        text = super().extend_config(text)
         policy = (DEV / "queues.toml").read_text()
-        self.file.write_text(self.file.read_text() + policy[policy.index("[queues.work_catalog]"):
-                                                           policy.index("[queues.work_lineage]")])
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
+        return text + policy[policy.index("[queues.work_catalog]"):
+                             policy.index("[queues.work_lineage]")]
 
     def catalog(self):
         return work_catalog.project_catalog(
