@@ -567,11 +567,31 @@ def _source_tree(project, scan, receipts, identity, record_limit, *, portable=Fa
     return record
 
 
+def _remove_readonly_file(function, name, exc_info):
+    error = exc_info[1]
+    path = Path(name)
+    if (os.name != "nt" or not isinstance(error, PermissionError)
+            or function not in (os.unlink, os.remove)):
+        raise error
+    try:
+        info = path.lstat()
+    except OSError:
+        raise error
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x400):
+        raise error
+    # Retained response bodies are deliberately read-only; Windows requires
+    # clearing that attribute before unlinking. The caller preflights the full
+    # receipt tree, and this callback changes only a regular, contained leaf.
+    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    function(name)
+
+
 def _remove_source_tree(project, path, scan):
     if not _source_receipt_present(project.root, path):
         return
     scan.preflight(path, file_limit=None)
-    shutil.rmtree(path)
+    shutil.rmtree(path, onerror=_remove_readonly_file)
     sync_dir(path.parent)
 
 
