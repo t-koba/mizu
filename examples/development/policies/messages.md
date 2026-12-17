@@ -649,12 +649,14 @@ refusal and `[request_id, transition_id]` for success. IDs for the work event
 and result are the first 32 hex digits of SHA-256 of the canonical JSON array
 `[domain, request_id]`, with domains `work-open-transition-v1` and
 `work-open-result-v1` respectively. Retry with the same IDs, bodies and refs.
-Existing immutable results written before `item` and `expected_rev` were added
-remain replayable: the helper checks their legacy body against the live exact
-request and reconstructed transition or refusal. It does not rewrite receipts.
-After an interruption between writes, replay validates the already committed
-transition and the worker emits only the exact missing result. A live exact
-result seals the outcome, even if the item's revision or status later changes.
+The current result queue schema requires `item` and `expected_rev` on new
+writes. Previously stored immutable results that predate those fields remain
+replayable only when the helper checks their legacy body against the live exact
+request and reconstructed transition or refusal; it does not rewrite them or
+accept an older queue declaration. After an interruption between writes,
+replay validates the already committed transition and the worker emits only the
+exact missing result. A live exact result seals the outcome, even if the
+item's revision or status later changes.
 Delivery, handling, acknowledgement and removal never change work state.
 
 The operator and host read results; the worker may read the exact receipt for

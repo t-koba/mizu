@@ -136,6 +136,8 @@ def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
     """Match immutable results to the request and any supplied replayed thread."""
     _check_result_envelope(result)
     body = result["body"]
+    # Queue rows are immutable: old bodies may omit this pair. Current writes
+    # require it; legacy replay is safe only against the live request/thread.
     fields_present = ("item" in body, "expected_rev" in body)
     if fields_present not in {(False, False), (True, True)}:
         raise ConversionError("open result has a partial request binding")
