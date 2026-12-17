@@ -564,13 +564,16 @@ class WorkAction(DevelopmentWorkFixture):
         other = self.apply(**dict(CREATE, idempotency_key="two"))
         rows = self.messages()
         store = self.project.kernel_queues
-        delivery = store._delivery("work", rows[0]["seq"], "role:worker")
+        seq = rows[0]["seq"]
+        delivered = store.delivered("work", seq, "role:worker")
         self.assertEqual(self.call(**request), dict(seed, title="Test", at=rows[0]["at"]))
-        self.assertEqual(store._delivery("work", rows[0]["seq"], "role:worker"), delivery)
-        for bad in (dict(request, event=other["event"]), dict(request, event="0" * 32),
-                    dict(request, expected_rev=1), dict(request, item="wi_" + "0" * 32)):
-            with self.assertRaises(Denied):
-                self.call(**bad)
+        self.assertEqual(store.delivered("work", seq, "role:worker"), delivered)
+        with self.assertRaises(Denied):
+            self.call(**dict(request, event=other["event"]))
+        for bad in (dict(request, event="0" * 32), dict(request, expected_rev=1),
+                    dict(request, item="wi_" + "0" * 32)):
+            with self.assertRaises(ValueError):
+                self.apply(**bad)
         text = self.file.read_text()
         start = text.index("[queues.work]")
         policy = text[start:].replace('operator = ["role:worker"]', '', 1).replace(
