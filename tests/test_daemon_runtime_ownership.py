@@ -10,10 +10,37 @@ from unittest.mock import Mock, patch
 from support import Fixture
 from mizu import daemon_runtime, runtime
 from mizu.errors import Busy
-from mizu.config import outcome_effects
+from mizu.config import load as load_config, outcome_effects
+from mizu.project import Project
 
 
 class DaemonRuntimeOwnershipTests(Fixture):
+    def _settled_daemon_project(self, *, idle_seconds=None, backlog=0, paused=False, wake_at=None):
+        if idle_seconds is not None:
+            text = self.file.read_text()
+            setting = "idle_seconds = 15"
+            if setting not in text:
+                raise AssertionError("fixture default idle_seconds setting changed")
+            self.file.write_text(text.replace(setting, f"idle_seconds = {idle_seconds}", 1))
+        config = load_config(self.file)
+        project = Project(config, "sample")
+        project.set_control(armed=True, paused=paused, wake_generation="w")
+        for _ in range(backlog):
+            project.kernel_queues.append(
+                "questions", {"question": "s", "default": "x", "context": "c"}, "role:worker")
+        project = Project(config, "sample")
+        snap = project.snapshots.get()
+        captured = {"files": snap["files"], "code_digest": snap["code_digest"],
+                    "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
+        snapshot_fields = {"goal": snap["goal"], "state": "wait", "run": None,
+                           "outcome": "wait", "summary": "idle",
+                           "wake_generation": "w", "parent": snap["id"]}
+        if wake_at is not None:
+            snapshot_fields["wake_at"] = wake_at
+        settled = project.snapshots.create(captured, **snapshot_fields)
+        project.snapshots.publish(settled)
+        return config
+
     def test_reexports_same_objects(self):
         self.assertIs(runtime.POLL_LOCK_NAME, daemon_runtime.POLL_LOCK_NAME)
         self.assertIs(runtime.now_iso, daemon_runtime.now_iso)
@@ -125,8 +152,6 @@ class DaemonRuntimeOwnershipTests(Fixture):
     def test_daemon_wake_boundary_covers_loaded_config_inputs(self):
         # A settled daemon must arm and wait on the loaded config's bounded
         # input set (root + transitive include), not on the root path alone.
-        from mizu.config import load as load_config
-
         fragment = self.file.parent / "shared.toml"
         fragment.write_text("[limits]\nidle_seconds = 15\n")
         text = "".join(ln for ln in self.file.read_text().splitlines(keepends=True)
@@ -205,274 +230,111 @@ class DaemonRuntimeOwnershipTests(Fixture):
             daemon_runtime.daemon(self.config, "sample", "worker")
         self.assertEqual(engine.call_count, 1)
 
-    def test_settled_daemon_actually_sleeps(self):
-        # A settled daemon has no idle deadline, so it must sleep rather than
-        # re-render on every pass. Ledger journal churn must not look like a
-        # wake: watching the project root here used to spin at 100% CPU.
-        import json
-        import tempfile
-        import time as real_time
-        from pathlib import Path as TPath
+    def test_settled_daemon_sleeps_without_rescanning_backlog(self):
+        # With no fixed idle tick, ledger churn must not spin the daemon, and
+        # retained backlog must not be rescanned on each idle deadline.
+        config = self._settled_daemon_project(idle_seconds=1, backlog=200)
+        loads = [0]
+        admissions = [0]
+        real_load = daemon_runtime.load
+        real_admission = daemon_runtime.should_run
 
-        from mizu.cli import configure
-        from mizu.config import load as load_config
-        from mizu.project import Project, initialize as initialize_project
+        def counted_load(*args, **kwargs):
+            loads[0] += 1
+            return real_load(*args, **kwargs)
 
-        with tempfile.TemporaryDirectory(prefix="daemon-sleeps-") as td:
-            root = TPath(td)
-            cfg = root / "config/config.toml"
-            configure(cfg, None)
-            text = cfg.read_text()
-            text = text.replace('data_dir = "~/.local/state/mizu"',
-                                'data_dir = ' + json.dumps(str(root / "projects")))
-            text = text.replace("free_disk_mb = 1024", "free_disk_mb = 0")
-            text = text.replace("idle_seconds = 15", "idle_seconds = 1")
-            cfg.write_text(text)
-            config = load_config(cfg)
-            source = root / "src"
-            source.mkdir()
-            (source / "a.py").write_text("x = 1\n")
-            goal = root / "goal.md"
-            goal.write_text("g\n")
-            initialize_project(config, "p0", source, goal, ["worker"], ["python3 -m unittest"])
-            project = Project(config, "p0")
-            project.set_control(armed=True, paused=False, wake_generation="w")
-            for _ in range(20):
-                project.kernel_queues.append(
-                    "questions", {"question": "s", "default": "x", "context": "c"}, "role:worker")
-            project = Project(config, "p0")
-            snap = project.snapshots.get()
-            captured = {"files": snap["files"], "code_digest": snap["code_digest"],
-                        "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
-            settled = project.snapshots.create(
-                captured, goal=snap["goal"], state="wait", run=None, outcome="wait",
-                summary="idle", wake_generation="w", parent=snap["id"])
-            project.snapshots.publish(settled)
+        def counted_admission(*args, **kwargs):
+            admissions[0] += 1
+            return real_admission(*args, **kwargs)
 
-            passes = [0]
-            original_load = daemon_runtime.load
-            def counting_load(*args, **kwargs):
-                passes[0] += 1
-                return original_load(*args, **kwargs)
-            stop_handlers = []
-            def capture_signal(sig, handler):
-                if callable(handler):
-                    stop_handlers.append(handler)
-                return None
-            with (patch.object(daemon_runtime, "load", side_effect=counting_load),
-                  
-                  patch.object(daemon_runtime.signal, "signal", side_effect=capture_signal),
-                  patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-                  patch("builtins.print")):
-                stopper = threading.Timer(1.2, lambda: stop_handlers[0](None, None))
-                stopper.start()
-                daemon_runtime.daemon(config, "p0", "worker")
-                stopper.join()
-            self.assertLessEqual(passes[0], 5, passes[0])
+        stop_handlers = []
 
-    def test_settled_daemon_does_not_rescan_backlog_each_deadline(self):
-        # With no fixed idle tick, a settled daemon has no reason to re-check
-        # admission: the backlog is scanned once until a real wake arrives, so
-        # idle cost stays independent of retained messages.
-        import json
-        import tempfile
-        import time as real_time
-        from pathlib import Path as TPath
+        def capture_signal(sig, handler):
+            if callable(handler):
+                stop_handlers.append(handler)
+            return None
 
-        from mizu.cli import configure
-        from mizu.config import load as load_config
-        from mizu.project import Project, initialize as initialize_project
-
-        with tempfile.TemporaryDirectory(prefix="daemon-memo-") as td:
-            root = TPath(td)
-            cfg = root / "config/config.toml"
-            configure(cfg, None)
-            text = cfg.read_text()
-            text = text.replace('data_dir = "~/.local/state/mizu"',
-                                'data_dir = ' + json.dumps(str(root / "projects")))
-            text = text.replace("free_disk_mb = 1024", "free_disk_mb = 0")
-            text = text.replace("idle_seconds = 15", "idle_seconds = 1")
-            cfg.write_text(text)
-            config = load_config(cfg)
-            source = root / "src"
-            source.mkdir()
-            (source / "a.py").write_text("x = 1\n")
-            goal = root / "goal.md"
-            goal.write_text("g\n")
-            initialize_project(config, "p0", source, goal, ["worker"], ["python3 -m unittest"])
-            project = Project(config, "p0")
-            project.set_control(armed=True, paused=False, wake_generation="w")
-            for _ in range(200):
-                project.kernel_queues.append(
-                    "questions", {"question": "s", "default": "x", "context": "c"}, "role:worker")
-            project = Project(config, "p0")
-            snap = project.snapshots.get()
-            captured = {"files": snap["files"], "code_digest": snap["code_digest"],
-                        "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
-            settled = project.snapshots.create(
-                captured, goal=snap["goal"], state="wait", run=None, outcome="wait",
-                summary="idle", wake_generation="w", parent=snap["id"])
-            project.snapshots.publish(settled)
-
-            admissions = [0]
-            real_admission = daemon_runtime.should_run
-            counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
-                                       real_admission(*a, **k))[1]
-            stop_handlers = []
-            def capture_signal(sig, handler):
-                if callable(handler):
-                    stop_handlers.append(handler)
-                return None
-            with (patch.object(daemon_runtime, "should_run", side_effect=counted),
-                  
-                  patch.object(daemon_runtime.signal, "signal", side_effect=capture_signal),
-                  patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-                  patch("builtins.print")):
-                stopper = threading.Timer(3.2, lambda: stop_handlers[0](None, None))
-                stopper.start()
-                daemon_runtime.daemon(config, "p0", "worker")
-                stopper.join()
-            self.assertLessEqual(admissions[0], 2, admissions[0])
+        with (patch.object(daemon_runtime, "load", side_effect=counted_load),
+              patch.object(daemon_runtime, "should_run", side_effect=counted_admission),
+              patch.object(daemon_runtime.signal, "signal", side_effect=capture_signal),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch("builtins.print")):
+            stopper = threading.Timer(3.2, lambda: stop_handlers[0](None, None))
+            stopper.start()
+            daemon_runtime.daemon(config, "sample", "worker")
+            stopper.join()
+        self.assertLessEqual(loads[0], 5, loads[0])
+        self.assertLessEqual(admissions[0], 2, admissions[0])
 
     def test_goal_edit_wakes_a_settled_daemon(self):
         # An out-of-band PROJECT.md edit changes admission. It must change the
         # fingerprint, clearing the memoized negative result and waking the
         # daemon even though no writer published a hint and no deadline lapsed.
-        import json
-        import tempfile
-        import time as real_time
-        from pathlib import Path as TPath
-
-        from mizu.cli import configure
-        from mizu.config import load as load_config
-        from mizu.project import Project, initialize as initialize_project
-
-        with tempfile.TemporaryDirectory(prefix="daemon-goal-") as td:
-            root = TPath(td)
-            cfg = root / "config/config.toml"
-            configure(cfg, None)
-            text = cfg.read_text()
-            text = text.replace('data_dir = "~/.local/state/mizu"',
-                                'data_dir = ' + json.dumps(str(root / "projects")))
-            text = text.replace("free_disk_mb = 1024", "free_disk_mb = 0")
-            text = text.replace("idle_seconds = 15", "idle_seconds = 60")
-            cfg.write_text(text)
-            config = load_config(cfg)
-            source = root / "src"
-            source.mkdir()
-            (source / "a.py").write_text("x = 1\n")
-            goal = root / "goal.md"
-            goal.write_text("g\n")
-            initialize_project(config, "p0", source, goal, ["worker"], ["python3 -m unittest"])
-            project = Project(config, "p0")
-            project.set_control(armed=True, paused=False, wake_generation="w")
-            project = Project(config, "p0")
-            snap = project.snapshots.get()
-            captured = {"files": snap["files"], "code_digest": snap["code_digest"],
-                        "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
-            settled = project.snapshots.create(
-                captured, goal=snap["goal"], state="wait", run=None, outcome="wait",
-                summary="idle", wake_generation="w", parent=snap["id"])
-            project.snapshots.publish(settled)
-
-            admissions = [0]
-            real_admission = daemon_runtime.should_run
-            counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
-                                       real_admission(*a, **k))[1]
-            waits = [0]
-            real_wait = daemon_runtime.daemon_wake.wait
-            # Terminate the daemon by setting its real stop event, so the
-            # native notification wait is released the same way a SIGTERM
-            # would release it in production.
-            stop_seen = []
-            def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                            config_file=None, config_files=(), fallback_poll=None):
-                if not stop_seen:
-                    stop_seen.append(stop)
-                    threading.Timer(2.2, stop.set).start()
-                waits[0] += 1
-                if waits[0] == 2:
-                    (watched_root / "PROJECT.md").write_text("a different goal\n")
-                return real_wait(stop, watched_root, baseline, deadline, poll,
-                                 config_file=config_file, config_files=config_files,
-                                 fallback_poll=fallback_poll)
-            with (patch.object(daemon_runtime, "should_run", side_effect=counted),
-                  patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
-                  patch.object(daemon_runtime.signal, "signal"),
-                  patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-                  patch("builtins.print")):
-                daemon_runtime.daemon(config, "p0", "worker")
-            self.assertGreaterEqual(admissions[0], 3, admissions[0])
+        config = self._settled_daemon_project(idle_seconds=60)
+        admissions = [0]
+        real_admission = daemon_runtime.should_run
+        counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
+                                   real_admission(*a, **k))[1]
+        waits = [0]
+        real_wait = daemon_runtime.daemon_wake.wait
+        # Terminate the daemon by setting its real stop event, so the
+        # native notification wait is released the same way a SIGTERM
+        # would release it in production.
+        stop_seen = []
+        def edited_wait(stop, watched_root, baseline, deadline, poll=None,
+                        config_file=None, config_files=(), fallback_poll=None):
+            if not stop_seen:
+                stop_seen.append(stop)
+                threading.Timer(2.2, stop.set).start()
+            waits[0] += 1
+            if waits[0] == 2:
+                (watched_root / "PROJECT.md").write_text("a different goal\n")
+            return real_wait(stop, watched_root, baseline, deadline, poll,
+                             config_file=config_file, config_files=config_files,
+                             fallback_poll=fallback_poll)
+        with (patch.object(daemon_runtime, "should_run", side_effect=counted),
+              patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
+              patch.object(daemon_runtime.signal, "signal"),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch("builtins.print")):
+            daemon_runtime.daemon(config, "sample", "worker")
+        self.assertGreaterEqual(admissions[0], 3, admissions[0])
 
     def test_config_edit_wakes_a_settled_daemon(self):
         # The authoritative deployment config lives outside the project root.
-        # An out-of-band config edit changes policy (e.g. daemon policy, limits)
-        # and must wake a settled daemon with no deadline and no writer hint.
-        import json
-        import tempfile
-        import time as real_time
-        from pathlib import Path as TPath
-
-        from mizu.cli import configure
-        from mizu.config import load as load_config
-        from mizu.project import Project, initialize as initialize_project
-
-        with tempfile.TemporaryDirectory(prefix="daemon-config-edit-") as td:
-            root = TPath(td)
-            cfg = root / "config/config.toml"
-            configure(cfg, None)
-            text = cfg.read_text()
-            text = text.replace('data_dir = "~/.local/state/mizu"',
-                                'data_dir = ' + json.dumps(str(root / "projects")))
-            text = text.replace("free_disk_mb = 1024", "free_disk_mb = 0")
-            text = text.replace("idle_seconds = 15", "idle_seconds = 60")
-            cfg.write_text(text)
-            config = load_config(cfg)
-            source = root / "src"
-            source.mkdir()
-            (source / "a.py").write_text("x = 1\n")
-            goal = root / "goal.md"
-            goal.write_text("g\n")
-            initialize_project(config, "p0", source, goal, ["worker"], ["python3 -m unittest"])
-            project = Project(config, "p0")
-            project.set_control(armed=True, paused=False, wake_generation="w")
-            snap = project.snapshots.get()
-            captured = {"files": snap["files"], "code_digest": snap["code_digest"],
-                        "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
-            settled = project.snapshots.create(
-                captured, goal=snap["goal"], state="wait", run=None, outcome="wait",
-                summary="idle", wake_generation="w", parent=snap["id"])
-            project.snapshots.publish(settled)
-
-            admissions = [0]
-            real_admission = daemon_runtime.should_run
-            counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
-                                       real_admission(*a, **k))[1]
-            waits = [0]
-            real_wait = daemon_runtime.daemon_wake.wait
-            # Terminate the daemon by setting its real stop event, so the
-            # native notification wait is released the same way a SIGTERM
-            # would release it in production.
-            stop_seen = []
-            def edited_wait(stop, watched_root, baseline, deadline, poll=None,
-                            config_file=None, config_files=(), fallback_poll=None):
-                if not stop_seen:
-                    stop_seen.append(stop)
-                    threading.Timer(2.2, stop.set).start()
-                waits[0] += 1
-                if waits[0] == 2:
-                    cfg.write_text(cfg.read_text().replace("idle_seconds = 60",
-                                                           "idle_seconds = 6100"))
-                return real_wait(stop, watched_root, baseline, deadline, poll,
-                                 config_file=config_file, config_files=config_files,
-                                 fallback_poll=fallback_poll)
-            with (patch.object(daemon_runtime, "should_run", side_effect=counted),
-                  patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
-                  patch.object(daemon_runtime.signal, "signal"),
-                  patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-                  patch("builtins.print")):
-                daemon_runtime.daemon(config, "p0", "worker")
-            self.assertGreaterEqual(admissions[0], 3, admissions[0])
+        # An out-of-band config edit changes policy and must wake a settled
+        # daemon with no deadline and no writer hint.
+        config = self._settled_daemon_project(idle_seconds=60)
+        cfg = self.file
+        admissions = [0]
+        real_admission = daemon_runtime.should_run
+        counted = lambda *a, **k: (admissions.__setitem__(0, admissions[0] + 1),
+                                   real_admission(*a, **k))[1]
+        waits = [0]
+        real_wait = daemon_runtime.daemon_wake.wait
+        # Terminate the daemon by setting its real stop event, so the
+        # native notification wait is released the same way a SIGTERM
+        # would release it in production.
+        stop_seen = []
+        def edited_wait(stop, watched_root, baseline, deadline, poll=None,
+                        config_file=None, config_files=(), fallback_poll=None):
+            if not stop_seen:
+                stop_seen.append(stop)
+                threading.Timer(2.2, stop.set).start()
+            waits[0] += 1
+            if waits[0] == 2:
+                cfg.write_text(cfg.read_text().replace("idle_seconds = 60",
+                                                       "idle_seconds = 6100"))
+            return real_wait(stop, watched_root, baseline, deadline, poll,
+                             config_file=config_file, config_files=config_files,
+                             fallback_poll=fallback_poll)
+        with (patch.object(daemon_runtime, "should_run", side_effect=counted),
+              patch.object(daemon_runtime.daemon_wake, "wait", side_effect=edited_wait),
+              patch.object(daemon_runtime.signal, "signal"),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch("builtins.print")):
+            daemon_runtime.daemon(config, "sample", "worker")
+        self.assertGreaterEqual(admissions[0], 3, admissions[0])
 
     def test_expired_or_unactionable_wait_contributes_no_deadline(self):
         # A persisted wake_at is an edge to observe once, not permission for a
@@ -755,62 +617,28 @@ class DaemonRuntimeOwnershipTests(Fixture):
     def test_paused_elapsed_wait_does_not_reload_in_a_busy_loop(self):
         # A paused deployment with a due wait used to reload config and re-arm a
         # 0.1s deadline ~10x/s with zero admissions. It must settle instead.
-        import json
-        import tempfile
-        import time as real_time
-        from pathlib import Path as TPath
+        config = self._settled_daemon_project(
+            paused=True, wake_at=time.time() - 30.0)
+        loads = [0]
+        real_load = daemon_runtime.load
+        def counted_load(*a, **k):
+            loads[0] += 1
+            return real_load(*a, **k)
+        stop_handlers = []
+        def capture_signal(sig, handler):
+            if callable(handler):
+                stop_handlers.append(handler)
+            return None
+        with (patch.object(daemon_runtime, "load", side_effect=counted_load),
 
-        from mizu.cli import configure
-        from mizu.config import load as load_config
-        from mizu.project import Project, initialize as initialize_project
-
-        with tempfile.TemporaryDirectory(prefix="daemon-paused-wait-") as td:
-            root = TPath(td)
-            cfg = root / "config/config.toml"
-            configure(cfg, None)
-            text = cfg.read_text()
-            text = text.replace('data_dir = "~/.local/state/mizu"',
-                                'data_dir = ' + json.dumps(str(root / "projects")))
-            text = text.replace("free_disk_mb = 1024", "free_disk_mb = 0")
-            cfg.write_text(text)
-            config = load_config(cfg)
-            source = root / "src"
-            source.mkdir()
-            (source / "a.py").write_text("x = 1\n")
-            goal = root / "goal.md"
-            goal.write_text("g\n")
-            initialize_project(config, "p0", source, goal, ["worker"], ["python3 -m unittest"])
-            project = Project(config, "p0")
-            project.set_control(armed=True, paused=True, wake_generation="w")
-            snap = project.snapshots.get()
-            captured = {"files": snap["files"], "code_digest": snap["code_digest"],
-                        "goal_digest": snap["goal_digest"], "goal": snap["goal"]}
-            settled = project.snapshots.create(
-                captured, goal=snap["goal"], state="wait", run=None, outcome="wait",
-                summary="idle", wake_at=time.time() - 30.0, wake_generation="w",
-                parent=snap["id"])
-            project.snapshots.publish(settled)
-
-            loads = [0]
-            real_load = daemon_runtime.load
-            def counted_load(*a, **k):
-                loads[0] += 1
-                return real_load(*a, **k)
-            stop_handlers = []
-            def capture_signal(sig, handler):
-                if callable(handler):
-                    stop_handlers.append(handler)
-                return None
-            with (patch.object(daemon_runtime, "load", side_effect=counted_load),
-                  
-                  patch.object(daemon_runtime.signal, "signal", side_effect=capture_signal),
-                  patch.object(daemon_runtime, "lock", return_value=nullcontext()),
-                  patch("builtins.print")):
-                stopper = threading.Timer(2.2, lambda: stop_handlers[0](None, None))
-                stopper.start()
-                daemon_runtime.daemon(config, "p0", "worker")
-                stopper.join()
-            self.assertLessEqual(loads[0], 2, loads[0])
+              patch.object(daemon_runtime.signal, "signal", side_effect=capture_signal),
+              patch.object(daemon_runtime, "lock", return_value=nullcontext()),
+              patch("builtins.print")):
+            stopper = threading.Timer(2.2, lambda: stop_handlers[0](None, None))
+            stopper.start()
+            daemon_runtime.daemon(config, "sample", "worker")
+            stopper.join()
+        self.assertLessEqual(loads[0], 2, loads[0])
 
     def test_only_real_facts_bound_the_wait_without_an_idle_tick(self):
         config = dataclasses.replace(
