@@ -717,7 +717,7 @@ class ProjectStagingTests(Fixture):
             self.assertFalse((self.config.data / 'projects/staged').exists())
 
     def test_publication_rejects_replaced_directories_without_cleanup(self):
-        self._check_publication_replacement('directory')
+        self._check_publication_replacement('directory', lambda: self.initialize('replaced'))
 
     def test_publication_rejects_replaced_symlinks_without_cleanup(self):
         probe = self.root / 'link-probe'
@@ -726,73 +726,7 @@ class ProjectStagingTests(Fixture):
         except (OSError, NotImplementedError):
             self.skipTest('Directory symlinks unavailable on this platform')
         probe.unlink()
-        self._check_publication_replacement('symlink')
-
-    def _check_publication_replacement(self, kind):
-        data = self.config.data
-        staging = data / 'staging/projects'
-        original = snapshot_module.Snapshots.publish
-        # Pause after the final stage write, before the publication check.
-        # Include both staging ancestors and the destination parent; a fresh
-        # real directory must be rejected just as strictly as a link.
-        for subject in ('stage', 'staging', 'staging-ancestor', 'destination'):
-            for fail in (False, True):
-                with self.subTest(subject=subject, kind=kind, fail=fail):
-                    paused, release = threading.Event(), threading.Event()
-                    stages = []
-
-                    def publish(store, snapshot):
-                        original(store, snapshot)
-                        stages.append(store.root)
-                        paused.set()
-                        if not release.wait(10):
-                            raise AssertionError('Publication was not released')
-                        if fail:
-                            raise Denied('Injected failure after stage replacement')
-
-                    with patch.object(snapshot_module.Snapshots, 'publish', publish), \
-                         ThreadPoolExecutor(max_workers=1) as pool:
-                        future = pool.submit(self.initialize, 'replaced')
-                        target = saved = stage = None
-                        try:
-                            self.assertTrue(paused.wait(5), 'Publication did not pause')
-                            stage = stages[0]
-                            target = {'stage': stage, 'staging': staging,
-                                      'staging-ancestor': staging.parent,
-                                      'destination': data / 'projects'}[subject]
-                            saved = self.root / 'original-directory'
-                            target.replace(saved)
-                            if kind == 'symlink':
-                                target.symlink_to(saved, target_is_directory=True)
-                            else:
-                                # A complete, plausible replacement must not publish.
-                                shutil.copytree(saved, target)
-                            (target / 'replacement-marker').write_text('untouched')
-                            with patch.object(lifecycle.os, 'rename') as rename, \
-                                 patch.object(lifecycle.shutil, 'rmtree', wraps=shutil.rmtree) as remove:
-                                release.set()
-                                with self.assertRaises(Denied):
-                                    future.result(timeout=5)
-                                rename.assert_not_called()
-                                remove.assert_not_called()
-                            self.assertFalse((data / 'projects/replaced').exists())
-                            self.assertEqual((target / 'replacement-marker').read_text(), 'untouched')
-                            self.assertTrue(saved.is_dir())
-                        finally:
-                            release.set()
-                            # Join before restoring fixture identities on assertion failure.
-                            try:
-                                future.result(timeout=5)
-                            except Denied:
-                                pass
-                            if saved is not None and saved.exists():
-                                if target.is_symlink():
-                                    target.unlink()
-                                else:
-                                    shutil.rmtree(target)
-                                saved.replace(target)
-                            if stage is not None and stage.exists():
-                                shutil.rmtree(stage)
+        self._check_publication_replacement('symlink', lambda: self.initialize('replaced'))
 
     def test_directory_identity_fails_closed_without_file_identity(self):
         path = self.config.data

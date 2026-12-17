@@ -377,6 +377,77 @@ class Fixture(unittest.TestCase):
                                   ["worker", "searcher", "reviewer", "reporter", "consult"], ["python3 -m unittest"])
         self.project.set_control(armed=True, paused=False, wake_generation="test-wake")
 
+    def _check_publication_replacement(self, kind, operation):
+        """Exercise the shared staging guard through a fixture's publication path."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from mizu import snapshot as snapshot_module
+
+        data = self.config.data
+        staging = data / 'staging/projects'
+        original = snapshot_module.Snapshots.publish
+        # Attack the stage, both staging ancestors, and the destination after
+        # writes finish; test both normal rejection and a later publication error.
+        for subject in ('stage', 'staging', 'staging-ancestor', 'destination'):
+            for fail in (False, True):
+                with self.subTest(subject=subject, kind=kind, fail=fail):
+                    paused, release = threading.Event(), threading.Event()
+                    stages = []
+
+                    def publish(store, snapshot):
+                        original(store, snapshot)
+                        stages.append(store.root)
+                        paused.set()
+                        if not release.wait(10):
+                            raise AssertionError('Publication was not released')
+                        if fail:
+                            raise Denied('Injected failure after stage replacement')
+
+                    with patch.object(snapshot_module.Snapshots, 'publish', publish), \
+                         ThreadPoolExecutor(max_workers=1) as pool:
+                        future = pool.submit(operation)
+                        target = saved = stage = None
+                        try:
+                            self.assertTrue(paused.wait(5), 'Publication did not pause')
+                            stage = stages[0]
+                            target = {'stage': stage, 'staging': staging,
+                                      'staging-ancestor': staging.parent,
+                                      'destination': data / 'projects'}[subject]
+                            saved = self.root / 'original-directory'
+                            target.replace(saved)
+                            if kind == 'symlink':
+                                target.symlink_to(saved, target_is_directory=True)
+                            else:
+                                # A complete, plausible replacement must not publish.
+                                shutil.copytree(saved, target)
+                            (target / 'replacement-marker').write_text('untouched')
+                            with patch.object(os, 'rename') as rename, \
+                                 patch.object(shutil, 'rmtree', wraps=shutil.rmtree) as remove:
+                                release.set()
+                                with self.assertRaises(Denied):
+                                    future.result(timeout=5)
+                                rename.assert_not_called()
+                                remove.assert_not_called()
+                            self.assertFalse((data / 'projects/replaced').exists())
+                            self.assertEqual((target / 'replacement-marker').read_text(), 'untouched')
+                            self.assertTrue(saved.is_dir())
+                        finally:
+                            release.set()
+                            # Join before restoring fixture identities on assertion failure.
+                            try:
+                                future.result(timeout=5)
+                            except Denied:
+                                pass
+                            if saved is not None and saved.exists():
+                                if target.is_symlink():
+                                    target.unlink()
+                                else:
+                                    shutil.rmtree(target)
+                                saved.replace(target)
+                            if stage is not None and stage.exists():
+                                shutil.rmtree(stage)
+
     def context(self, name="worker", *, reservation_view=None):
         import uuid
         run = self.project.root / "runs" / uuid.uuid4().hex
