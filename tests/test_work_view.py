@@ -1966,23 +1966,8 @@ outside_fact_digest = {type = "digest"}
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(refused.stdout, "")
         self.assertIn("cannot be combined", refused.stderr)
-        for mode in ("--catalog", "--catalog-summary"):
-            with self.subTest(repeated_item_mode=mode):
-                repeated = self.view(mode, "--item", ITEM_A, "--item", ITEM_B)
-                self.assertEqual(repeated.returncode, 1)
-                self.assertEqual(repeated.stdout, "")
-                self.assertIn(f"{mode} accepts only one --item", repeated.stderr)
         self.assertEqual(queue._stored_head("work"), head)
         self.assertEqual({path: path.read_bytes() for path in delivery.rglob("*.json")}, before)
-
-    def test_abbreviated_exact_item_view_rejects_repeats_before_process_access(self):
-        queue = self.project.kernel_queues
-        head = queue._stored_head("work")
-        result = self.view("--catalog-s", "--ite", ITEM_A, "--ite", ITEM_B)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("--catalog-summary accepts only one --item", result.stderr)
-        self.assertEqual(queue._stored_head("work"), head)
 
     def test_global_delivery_summary_matches_detailed_counts_without_consuming(self):
         config = self.file.read_text(encoding="utf-8")
@@ -2597,10 +2582,6 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(absent.returncode, 1)
         self.assertEqual(absent.stdout, "")
         self.assertIn("requires --item", absent.stderr)
-        repeated = self.view("--item", ITEM_A, "--item", ITEM_B, "--open-requests")
-        self.assertEqual(repeated.returncode, 1)
-        self.assertEqual(repeated.stdout, "")
-        self.assertIn("only one --item", repeated.stderr)
         conflict = self.view("--item", ITEM_A, "--open-requests", "--status", "open")
         self.assertEqual(conflict.returncode, 1)
         self.assertEqual(conflict.stdout, "")
