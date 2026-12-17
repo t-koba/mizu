@@ -353,12 +353,10 @@ def chain_body(record: dict, item: str, rev: int, kind: str, schema: dict,
         previous_delivery = None
         if previous is not None:
             previous_kind = previous.get("kind")
-            source_seed = "kind" not in previous and previous.get("rev") == 1
-            source_transition = "kind" not in previous and type(previous.get("rev")) is int and previous["rev"] > 1
-            if previous_kind == "item" or source_seed:
+            if previous_kind == "item":
                 if "delivery_schema" in previous or "delivery" in previous:
                     raise ConversionError("work item seed carries a delivery schema")
-            elif (previous_kind in ("transition", "completion") or source_transition):
+            elif previous_kind in ("transition", "completion"):
                 if "delivery_schema" not in previous or "delivery" not in previous:
                     raise ConversionError("stored predecessor is missing its delivery schema")
                 previous_schema = previous["delivery_schema"]
