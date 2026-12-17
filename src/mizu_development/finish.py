@@ -3,7 +3,7 @@
 Owns every work-specific finish observation with the progress codec:
 the ready-work existence fact, the ready-set and event-cursor signatures, the bounded
 finish inventory and the parked held-fact count. Only the current schemas
-are written and read: schema 11 observer cursors and schema 8 writer seals,
+are written and read: schema 12 observer cursors and schema 8 writer seals,
 with distinct opening and finish observations.
 """
 from __future__ import annotations
@@ -58,7 +58,7 @@ def progress_record(snapshot: dict, role_name: str, selected: tuple[str, ...],
     # 101 is one above the largest allowed continuation policy and is
     # sufficient to preserve the parked disposition without unbounded growth.
     count = 0 if has_progress else min(101, previous_count + 1)
-    record = {"schema": 8 if writer else 11,
+    record = {"schema": 8 if writer else 12,
               "signals": signals,
               "selected": list(selected), "role": role_name,
               "has_progress": has_progress, "no_progress_count": count,

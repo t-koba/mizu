@@ -773,20 +773,18 @@ class ReadySetChangeTests(Fixture):
             self.config,
             limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
         with patch.object(self.project.work_items, '_decode',
-                          wraps=self.project.work_items._decode) as decode:
+                          side_effect=AssertionError('overflow must be detected before decoding rows')):
             self.assertTrue(consumer.changed(self.project, effective, 'reviewer',
                                              effective.roles['reviewer'], cursor))
-            self.assertEqual(decode.call_count, 1)
         bounded_project = Project(effective, 'sample')
         self.assertEqual(Engine(effective, driver=ScriptDriver()).run(
             bounded_project, 'reviewer')['status'], 'completed')
         current = read_json(self.project.root / 'observed' / 'reviewer.json')
         restarted = Project(effective, 'sample')
         with patch.object(restarted.work_items, '_decode',
-                          wraps=restarted.work_items._decode) as decode:
+                          side_effect=AssertionError('unchanged overflow must not decode rows')):
             self.assertFalse(consumer.changed(restarted, effective, 'reviewer',
                                               effective.roles['reviewer'], current))
-            self.assertEqual(decode.call_count, 1)
 
     def test_overflow_cursor_detects_published_snapshot_identity_change(self):
         role = dataclasses.replace(self.config.roles['reviewer'],
@@ -826,8 +824,10 @@ class ReadySetChangeTests(Fixture):
             limits=dataclasses.replace(self.config.limits, work_items_prompt=1))
         self.assertIsNone(open_pages.ready_admission(
             self.project.work_items, role_name='reviewer', max_dynamic=1))
-        self.assertFalse(consumer.changed(self.project, effective, 'reviewer',
-                                          role, cursor))
+        with patch.object(self.project.snapshots, 'get',
+                          side_effect=AssertionError('overflow must not read snapshot manifest')):
+            self.assertFalse(consumer.changed(self.project, effective, 'reviewer',
+                                              role, cursor))
 
         previous = self.project.snapshots.get()
         from mizu.kernel.queues import QueueStore
@@ -849,7 +849,9 @@ class ReadySetChangeTests(Fixture):
             self.project.work_items, role_name='reviewer', max_dynamic=1))
         page = open_pages.page_ready(self.project.work_items, role_name='reviewer')
         self.assertIn(identity['id'], [row['id'] for row in page['items']])
-        self.assertTrue(consumer.changed(self.project, effective, 'reviewer', role, cursor))
+        with patch.object(self.project.snapshots, 'get',
+                          side_effect=AssertionError('overflow must not read snapshot manifest')):
+            self.assertTrue(consumer.changed(self.project, effective, 'reviewer', role, cursor))
 
     def test_observer_requires_matching_source_grants_and_assignment(self):
         name = 'reviewer'

@@ -45,7 +45,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `daemon_runtime.py` | Per-project VCS poll coordination (`poll_project_vcs`) and the resident daemon loop; re-exported via `runtime.py` | Which algorithm is best |
 | `unit_finish.py` | Generic unit finish validation, acknowledgement selection and writer handoff; work facts compose through the installed policy | Which work is ready, which events were delivered, or which finish outcome is desirable |
 | `mizu_development/finish.py` | Work-specific finish observations and idle diagnostic built on the progress codec: ready existence, ready-set signature, bounded finish inventory, parked held-fact count | Generic snapshot integrity or progress validation |
-| `mizu_development/progress.py` | Work progress codec: schemas 8 and 11 validation, ready-inventory fact, projection, next-step handoff and no-progress admission/recovery | Generic snapshot integrity, live readiness, or finish observation |
+| `mizu_development/progress.py` | Work progress codec: schemas 8 and 12 validation, ready-inventory fact, projection, next-step handoff and no-progress admission/recovery | Generic snapshot integrity, live readiness, or finish observation |
 | `engine_admission.py` | Fresh Engine authority, budget and disk guards plus FIFO dispatch lock admission | Which role should run, request priority, or configured limit values |
 | `engine_delegation.py` | Caller-authoritative child-role and delegation-request resolution and reservation, plus the capability gate, mixed back into `Engine`; runtime re-exports the gate names | Which role to delegate to, request authority details, or retry/scheduling policy |
 | `engine_collaboration.py` | Consultation and one-shot delegation child execution: caller-fenced snapshots, ephemeral child runs and result records, mixed back into `Engine` | Which roles answer, which task is delegated, or retry/scheduling policy |
@@ -436,7 +436,7 @@ Readiness reads current work-item state from the ledger index (below), so
 a poll costs one indexed query for the blocked items plus the route-owned CI
 and proposal evidence reads; it replays no history and reopens no manifest.
 Snapshots may omit progress. When present, the snapshot digest binds a writer
-seal (schema 8); read-only completion cursors instead carry schema 11. Neither
+seal (schema 8); read-only completion cursors instead carry schema 12. Neither
 can stand in for the other. Invalid progress makes a snapshot unavailable.
 `mizu status` and `mizu explain` project the validated snapshot progress
 except `obligations_digest` and report a progress disposition,

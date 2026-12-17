@@ -834,18 +834,19 @@ cannot be established, keep the project stopped.
 Previously, schemas 1 and 2 lacked a ready signature; 3 added it, 4 and 5
 added resolution tokens and high water, and 6 and 7 recorded `wait_conversion`.
 Schema 8 added finish facts to a schema 2–5 base; 9 added `deadline_wait_delivery`.
-Schema 10 added an observer history-queue cursor; schema 11 binds that cursor to
-the current published snapshot identity and code digest as well. Schema 10 cursors
-are obsolete and must be rebuilt offline from trusted evidence; never reuse their
-history-only cursor as a schema 11 baseline. Only the following `progress` shapes
-remain valid:
+Schema 10 added an observer history-queue cursor; schema 11 bound it to the
+current snapshot identity and code digest. Schema 12 uses the content-addressed
+snapshot ID from the bounded publication pointer instead of loading the manifest
+per probe. Schemas 10 and 11 cursors are obsolete and must be rebuilt offline
+from trusted evidence; never reuse their event digests as a schema 12 baseline.
+Only the following `progress` shapes remain valid:
 
-- `observed/<role>.json` (read-only completion): schema 11, with exactly
+- `observed/<role>.json` (read-only completion): schema 12, with exactly
   `schema`, `role`, `signals`, `selected`, `has_progress`, `no_progress_count`,
   `obligations_digest`, `recorded_at`, `ready_work` (null),
   `ready_work_signature` (opening ready-page baseline or null) and
   `ready_work_event_signature` (opening digest of the history-queue head and
-  current published snapshot identity/code digest, or null).
+  current content-addressed snapshot ID, or null).
 - `snapshots/<id>.json` (writer): schema 8 with the common progress fields
   plus `ready_inventory` and `parked_with_undelivered_facts` (no event cursor).
   `ready_work` is a

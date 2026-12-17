@@ -62,16 +62,21 @@ class ReadySelection:
                 yield count, amount
 
     def admission(self, db, *, max_dynamic=None):
+        dynamic_rows = None
+        if max_dynamic is not None:
+            dynamic_rows = list(ready_index.dynamic(
+                db, self.role, limit=max_dynamic + 1))
+            # Overflow is unknown. Check it before published-wait aggregation
+            # can open the current snapshot manifest; the fallback owns its
+            # separate bounded publication-pointer cursor.
+            if len(dynamic_rows) > max_dynamic:
+                return None
         total = 0
         for count, amount in self._aggregates(db):
             total += count
             self.ready_sum = (self.ready_sum + amount) % ready_index.MOD
-        observed = 0
-        limit = None if max_dynamic is None else max_dynamic + 1
-        for row in ready_index.dynamic(db, self.role, limit=limit):
-            if max_dynamic is not None and observed == max_dynamic:
-                return None
-            observed += 1
+        rows = (ready_index.dynamic(db, self.role) if dynamic_rows is None else dynamic_rows)
+        for row in rows:
             item, _ = self.store._decode(*row)
             if self.project(item):
                 total += 1
@@ -117,25 +122,19 @@ def ready_admission(store, *, role_name=None, writer_roles=None, max_dynamic=Non
             return selection.admission(db, max_dynamic=max_dynamic)
 
 
-def _event_signature(queue_name, head, snapshot):
-    return digest(canonical(["ready-work-event-cursor-v2", queue_name, head,
-                             snapshot["id"], snapshot["code_digest"]]))
+def _event_signature(queue_name, head, snapshot_id):
+    return digest(canonical(["ready-work-event-cursor-v3", queue_name, head, snapshot_id]))
 
 
 def ready_work_event_signature(store, queue_name: str) -> str | None:
-    """Fingerprint bounded work and published-state cursors without reading history."""
+    """Fingerprint the host history head and bounded content-addressed snapshot ID."""
     try:
         from mizu.kernel.queues import QueueStore
         head = QueueStore(store.root, store.queues)._head(queue_name)
-        snapshot = store.snapshots.get()
-        if (type(head) is not int or head < 0
-                or not isinstance(snapshot, dict)
-                or not isinstance(snapshot.get("id"), str)
-                or DIGEST.fullmatch(snapshot["id"]) is None
-                or not isinstance(snapshot.get("code_digest"), str)
-                or DIGEST.fullmatch(snapshot["code_digest"]) is None):
+        snapshot_id = store.snapshots.current_id()
+        if type(head) is not int or head < 0:
             return None
-        return _event_signature(queue_name, head, snapshot)
+        return _event_signature(queue_name, head, snapshot_id)
     except Exception:
         return None
 
@@ -144,9 +143,10 @@ def ready_work_event_changed(store, record, role_name: str, queue_name: str, *, 
     """Compare the ready set with a bounded dynamic probe, then use its event cursor.
 
     Static and published contributions come from the maintained index. At most
-    ``max_dynamic`` other wait rows are decoded; overflow is unknown, not an
-    incomplete signature. Only then do the immutable history-queue head and
-    current published snapshot identity act as conservative event triggers.
+    ``max_dynamic`` other wait rows are decoded; overflow is checked before
+    snapshot-dependent aggregation and is unknown, not an incomplete signature.
+    Only then do the immutable history-queue head and current content-addressed
+    published snapshot ID act as conservative event triggers.
     They may wake on unrelated transitions, but the role's bounded prompt page
     still establishes actionable work. Receipt-bound CI waits use their separate
     admission event rather than a duplicate scan here.

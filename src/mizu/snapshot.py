@@ -612,14 +612,29 @@ class Snapshots:
             raise SnapshotNotDescendant("Strict ancestry proof does not reach its ancestor")
         return descendant
 
+    def current_id(self) -> str:
+        """Read the bounded atomic publication pointer, not its large manifest.
+
+        The snapshot ID content-addresses the complete immutable record,
+        including its code digest. This lightweight identity is change evidence
+        only; callers needing record contents still use :meth:`get` or
+        :meth:`binding` for full integrity validation.
+        """
+        from .continuations import POINTER_BYTES
+        pointer = read_json(self.root / "current.json", max_bytes=POINTER_BYTES)
+        if pointer is None:
+            raise Denied("No published snapshot")
+        if (not isinstance(pointer, dict) or not isinstance(pointer.get("history"), str)
+                or not DIGEST.fullmatch(pointer["history"])):
+            raise Denied("Publication pointer requires a history generation")
+        snapshot_id = pointer.get("snapshot")
+        if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
+            raise Denied("Invalid snapshot ID")
+        return snapshot_id
+
     def get(self, snapshot_id: str | None = None) -> dict:
         if snapshot_id is None:
-            pointer = read_json(self.root / "current.json")
-            if pointer is None:
-                raise Denied("No published snapshot")
-            if not isinstance(pointer, dict) or not isinstance(pointer.get("history"), str) or not DIGEST.fullmatch(pointer["history"]):
-                raise Denied("Publication pointer requires a history generation")
-            snapshot_id = pointer.get("snapshot")
+            snapshot_id = self.current_id()
         if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
             raise Denied("Invalid snapshot ID")
         path = self.root / "snapshots" / f"{snapshot_id}.json"

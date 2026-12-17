@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 from mizu import platform as _platform
 from mizu.config import outcome_effects
+from mizu.continuations import POINTER_BYTES
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, write_json
+from mizu.fs import canonical, digest, read_json, write_json
 from mizu.snapshot import SnapshotNotDescendant, Snapshots
 
 
@@ -44,6 +45,26 @@ def publish(snapshot_store, record):
 
 
 class SnapshotRecordCacheTests(unittest.TestCase):
+    def test_current_id_reads_only_the_bounded_publication_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot_store = store(directory)
+            record = manifest({"src/a.py": file_entry()})
+            publish(snapshot_store, record)
+            write_json(snapshot_store.root / "current.json",
+                       {"snapshot": record["id"], "history": "a" * 64})
+            with (patch.object(snapshot_store, "get",
+                                side_effect=AssertionError("current identity read opened manifest")),
+                  patch("mizu.snapshot.read_json", wraps=read_json) as read):
+                self.assertEqual(snapshot_store.current_id(), record["id"])
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args[0], snapshot_store.root / "current.json")
+            self.assertEqual(read.call_args.kwargs["max_bytes"], POINTER_BYTES)
+            for pointer in ({"snapshot": record["id"], "history": "invalid"},
+                            {"snapshot": "invalid", "history": "a" * 64}):
+                write_json(snapshot_store.root / "current.json", pointer)
+                with self.assertRaises(Denied):
+                    snapshot_store.current_id()
+
     def test_unchanged_record_is_validated_once(self):
         with tempfile.TemporaryDirectory() as directory:
             snapshot_store = store(directory)
