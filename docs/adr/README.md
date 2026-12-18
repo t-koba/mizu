@@ -1043,8 +1043,9 @@ create/start specification. The helper issues one bounded operation through
 non-retryable. The helper must remain in its exact user unit/cgroup, with no
 background submitter outliving it. None of this helper contract is implemented
 or exposed to models or Engine runners; until the trusted request builder and
-supported-host lifecycle proof exist, no effectful helper or handback is
-permitted.
+supported-host lifecycle proof exist, no effectful helper is permitted. The
+in-process prepared settlement below is not that helper and takes no part of
+this contract.
 
 `cancel-requested` is the existing durable fence: owner cancellation and
 prepared recovery serialize with admission on `store.lock`.
@@ -1129,4 +1130,19 @@ replacement, a pending or late start job, a post-fence start attempt,
 changed/remote Podman stores, and exact cgroup/container cleanup on a real
 supported Linux user manager. The current sandbox preflight found cgroup v2 but
 no `systemctl` or `podman`; runtime guarantees remain unverified and
+`runner_integration_allowed` remains `false`.
+
+Prepared settlement is a separate, in-process decision recorded here: for a
+never-bound intent fenced by `runner_recover_prepared`, `runner_prepared_quiescent`
+stops and settles the exact run unit, proves the saved scope empty on cgroup v2,
+proves the saved container name and ID absent in the pinned local Podman store,
+revalidates the same intent under the lock and only then terminalizes it as
+`cancelled`. Every unknown or mismatch refuses and keeps the fence, so a retry
+repeats the settlement. It is not the effectful helper contract above and adds no
+model or Engine exposure. Its supported-host evidence is the
+`delegation-recovery-smoke` CI job on Ubuntu 24.04 with a real user manager and
+rootless Podman, which drives the production path; the unit tests mock those host
+primitives only to pin ordering and refusal behaviour, and a mocked proof is
+never host evidence. The bound handback remains refused, reconcile
+(`delegation_podman.reconcile`) removes only exact saved identities, and
 `runner_integration_allowed` remains `false`.
