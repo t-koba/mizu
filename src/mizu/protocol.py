@@ -456,16 +456,14 @@ DEFINITIONS = {
                     "code_digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "published_sha": {"type": "string", "maxLength": 64, "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}, ("op",))),
     "vcs_request": ("Request CI at an exact published commit and record the dispatch outcome. "
-                    "Name the target by publication_id, or by snapshot_id when that snapshot's "
-                    "code has exactly one recorded publication. "
+                    "Name the target by publication_id, or by snapshot_id when unique. "
                     "Covered work can wait only after successful dispatch. Returned runs are checked "
                     "against the published SHA. "
                     "Attempt defaults to 1. Keep the same request and attempt on retry: a resolved "
                     "request replays; an unresolved one queries reconcile_runs without dispatching. "
                     "Increment attempt only after a typed not_dispatched result confirms no run "
                     "could have been created. Missing, malformed, timed-out or uncertain results "
-                    "stay unresolved regardless of elapsed time. The adapter echoes request ID "
-                    "and attempt for reconciliation and no-dispatch evidence.",
+                    "stay unresolved. The adapter echoes request ID and attempt for reconciliation.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "snapshot_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "workflows": array(text(128), 8),
