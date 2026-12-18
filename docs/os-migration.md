@@ -59,6 +59,11 @@ Transferred (shipped runtime, authoritative):
   records to `work_history`. The ledger is a derived index; the rehearsal
   `work` queue is not the writer.
 
+- Writer plan persistence is shipped policy as well
+  (`mizu_development.work_order`): it owns the bounded `work-order/` record,
+  its CAS, explicit schema migration, run receipt and review-gated display;
+  the kernel keeps the shared record lock and the call sites that read the plan.
+
 Wait grammar, registration, validation and readiness (transferred):
 
 - Packaging and installation include
