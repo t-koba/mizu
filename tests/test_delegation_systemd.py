@@ -239,6 +239,28 @@ class SystemdObservationTests(unittest.TestCase):
             systemd._cancel_stop(self.config, self.run_id)
         self.assertFalse(any('cancel' in arg.lower() for call in run.call_args_list for arg in call.args[0]))
 
+    def test_scope_query_reads_only_the_exact_run_unit_with_configured_bounds(self):
+        run_id = 'a1' * 16
+        unit = f'mizu-delegation-{run_id}.service'
+        observed = Result(1, 'LoadState=not-found\nActiveState=inactive\nControlGroup=\n', '', 'exited', 0)
+        with mock.patch('mizu.process.run', return_value=observed) as run:
+            self.assertIs(systemd.scope_query(self.config, run_id)(unit), observed)
+        self.assertEqual(run.call_args, mock.call(
+            ['systemctl', '--user', '--no-pager', 'show',
+             '--property=LoadState,ActiveState,ControlGroup', unit],
+            timeout=17, maximum=2048, env=systemd._environment()))
+        for wrong in ('mizu-delegation-' + 'b' * 32 + '.service', unit + 'x'):
+            with self.subTest(wrong=wrong), mock.patch('mizu.process.run') as run:
+                with self.assertRaises(Denied):
+                    systemd.scope_query(self.config, run_id)(wrong)
+                run.assert_not_called()
+        for invalid in ('', 'A' * 32, run_id + '0', None):
+            with self.subTest(invalid=invalid), self.assertRaises(Denied):
+                systemd.scope_query(self.config, invalid)
+        with mock.patch('mizu.process.run', side_effect=OSError('missing')):
+            with self.assertRaises(Denied):
+                systemd.scope_query(self.config, run_id)(unit)
+
     def test_exact_current_uid_cgroup_required(self):
         group = self.fields['ControlGroup']
         properties_argv = ['systemctl', '--user', '--no-pager', 'show', '--all',

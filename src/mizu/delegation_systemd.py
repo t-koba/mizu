@@ -559,3 +559,33 @@ def stop(config: Config, run_id: str) -> Removal:
             or after.control_group or after.jobs):
         raise Denied('Delegation systemd unit did not settle after stop')
     return Removal(before, after)
+
+
+def scope_query(config: Config, run_id: str):
+    """Bounded read-only scope fields for the exact run unit.
+
+    Returns the query ``delegation_scope._scope_empty`` expects: it refuses any
+    unit other than the exact run-derived one and returns the raw bounded
+    process result, so the proof - not this reader - validates exit codes,
+    fields and the read budget.
+    """
+    if not isinstance(run_id, str) or re.fullmatch(r'[0-9a-f]{32}', run_id) is None:
+        raise Denied('Invalid delegation systemd run identity')
+    unit = f'mizu-delegation-{run_id}.service'
+
+    def query(requested):
+        if requested != unit:
+            raise Denied('Mismatched delegation systemd unit')
+        timeout = config.services.systemd_verify_timeout_seconds
+        maximum = config.limits.output_bytes
+        if type(timeout) is not int or timeout <= 0 or type(maximum) is not int or maximum <= 0:
+            raise Denied('Delegation systemd command bounds required')
+        try:
+            return process.run(
+                ['systemctl', '--user', '--no-pager', 'show',
+                 '--property=LoadState,ActiveState,ControlGroup', unit],
+                timeout=timeout, maximum=maximum, env=_environment())
+        except OSError as exc:
+            raise Denied('Unavailable delegation systemd controller') from exc
+
+    return query
