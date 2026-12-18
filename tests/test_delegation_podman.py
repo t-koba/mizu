@@ -417,5 +417,106 @@ class PodmanAbsenceTests(unittest.TestCase):
             run.assert_not_called()
 
 
+class PodmanReconcileTests(unittest.TestCase):
+    def setUp(self):
+        self.config = SimpleNamespace(
+            sandbox=SimpleNamespace(executable='podman', namespace_helper=(), mode='rootless',
+                                    cleanup_timeout_seconds=17),
+            limits=SimpleNamespace(output_bytes=4096))
+        self.pin = {'sentinel': 'pin'}
+        patcher = mock.patch('mizu.delegation_podman.revalidate', return_value=self.pin)
+        self.revalidate = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.record = {'name': 'mizu-run', 'id': 'a' * 64, 'uid': os.getuid()}
+
+    def result(self, exit_code=0, stdout='', **changes):
+        return replace(Result(exit_code, stdout, '', 'exited', 0), **changes)
+
+    def inspect(self, selector, found):
+        return self.result(stdout=found)
+
+    def exact(self):
+        # exists (name, id), inspect (name, id), rm, then the final absence proof.
+        return [self.result(), self.result(),
+                self.inspect('name', self.record['id'] + ' /' + self.record['name']),
+                self.inspect('id', self.record['id'] + ' ' + self.record['name']),
+                self.result(stdout=self.record['id'] + '\n'),
+                self.result(1), self.result(1)]
+
+    def test_exact_identity_is_removed_once_then_absence_is_proven(self):
+        with mock.patch('mizu.process.run', side_effect=self.exact()) as run:
+            self.assertTrue(podman.reconcile(self.config, self.pin, [self.record]))
+        self.revalidate.assert_called_once_with(self.config, self.pin)
+        self.assertEqual(run.call_args_list[4],
+                         mock.call([*runtime_base(self.config), '--remote=false',
+                                    'rm', '--force', self.record['id']],
+                                   timeout=17, maximum=4096, env=runtime_env(self.config)))
+
+    def test_selector_identity_mismatch_refuses_before_removal(self):
+        cases = ['b' * 64 + ' /' + self.record['name'],
+                 self.record['id'] + ' /other',
+                 self.record['id']]
+        for found in cases:
+            with self.subTest(found=found), mock.patch(
+                    'mizu.process.run',
+                    side_effect=[self.result(), self.result(),
+                                 self.inspect('name', found)]) as run:
+                with self.assertRaises(Denied):
+                    podman.reconcile(self.config, self.pin, [self.record])
+                self.assertFalse(any(call.args[0][-2:] == ('--force', self.record['id'])
+                                     for call in run.call_args_list))
+
+    def test_inconsistent_name_and_id_refuse_without_inspection(self):
+        with mock.patch('mizu.process.run',
+                        side_effect=[self.result(), self.result(1)]) as run:
+            with self.assertRaises(Denied):
+                podman.reconcile(self.config, self.pin, [self.record])
+        self.assertEqual(run.call_count, 2)
+
+    def test_already_absent_container_is_not_removed(self):
+        with mock.patch('mizu.process.run',
+                        side_effect=[self.result(1), self.result(1),
+                                     self.result(1), self.result(1)]) as run:
+            self.assertTrue(podman.reconcile(self.config, self.pin, [self.record]))
+        self.assertFalse(any(call.args[0][-3:-1] == ('rm', '--force')
+                             for call in run.call_args_list))
+
+    def test_surviving_container_is_not_absence(self):
+        side_effect = self.exact()
+        side_effect[-1] = self.result()
+        with mock.patch('mizu.process.run', side_effect=side_effect):
+            self.assertFalse(podman.reconcile(self.config, self.pin, [self.record]))
+
+    def test_failed_or_unobservable_removal_is_denied(self):
+        for removal in (self.result(125), self.result(1), self.result(stdout='x' * 4097),
+                        self.result(0, reason='timeout'), self.result(0, stderr='warning')):
+            with self.subTest(removal=removal), mock.patch(
+                    'mizu.process.run',
+                    side_effect=[self.result(), self.result(),
+                                 self.inspect('name', self.record['id'] + ' /' + self.record['name']),
+                                 self.inspect('id', self.record['id'] + ' /' + self.record['name']),
+                                 removal]):
+                with self.assertRaises(Denied):
+                    podman.reconcile(self.config, self.pin, [self.record])
+
+    def test_foreign_uid_refuses_before_any_query(self):
+        with mock.patch('mizu.process.run') as run:
+            with self.assertRaises(Denied):
+                podman.reconcile(self.config, self.pin, [{**self.record, 'uid': self.record['uid'] + 1}])
+            run.assert_not_called()
+
+    def test_malformed_records_refuse_before_any_query(self):
+        cases = [[], 'record', [self.record] * 9, [{'name': 'n', 'id': 'a' * 64}],
+                 [{**self.record, 'extra': 1}], [{**self.record, 'id': 'A' * 64}],
+                 [{**self.record, 'name': ''}], [{**self.record, 'uid': True}],
+                 [self.record, {**self.record, 'name': 'mizu-run', 'id': 'b' * 64}]]
+        with mock.patch('mizu.process.run') as run:
+            for records in cases:
+                with self.subTest(records=records):
+                    with self.assertRaises(Denied):
+                        podman.reconcile(self.config, self.pin, records)
+            run.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
