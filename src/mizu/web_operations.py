@@ -32,6 +32,15 @@ def _replay(context, kind: str, args: dict) -> dict:
     return record
 
 
+def _paged(record: dict, args: dict) -> dict:
+    """Apply the shared response paging to a retained or fresh web record."""
+    text = record.get('text', '')
+    offset, limit = args.get('offset', 0), args.get('limit', 8192)
+    end = min(len(text), offset + limit)
+    return {**record, 'text': text[offset:end], 'offset': offset,
+            'next_offset': end if end < len(text) else None, 'truncated': end < len(text)}
+
+
 def fetch(context, args: dict) -> dict:
     if "receipt_id" in args:
         if "url" in args:
@@ -44,11 +53,7 @@ def fetch(context, args: dict) -> dict:
             raise Denied("Supply receipt_id with run, not a new request")
         record = context._bounded_web_operation(context.config, context.run_dir, "fetch", args["url"],
                                             context.tools_cancelled, context.role.name)
-    text = record.get('text','')
-    offset,limit = args.get('offset',0),args.get('limit',8192)
-    end = min(len(text),offset+limit)
-    return {**record,'text':text[offset:end],'offset':offset,
-            'next_offset':end if end<len(text) else None,'truncated':end<len(text)}
+    return _paged(record, args)
 
 
 def probe(context, args: dict) -> dict:
@@ -65,11 +70,7 @@ def probe(context, args: dict) -> dict:
                    "headers": args.get("headers", []), "body": args.get("body", "")}
         record = context._bounded_web_operation(context.config, context.run_dir, "probe", payload,
                                             context.tools_cancelled, context.role.name)
-    text = record.get('text','')
-    offset,limit = args.get('offset',0),args.get('limit',8192)
-    end = min(len(text),offset+limit)
-    return {**record,'text':text[offset:end],'offset':offset,
-            'next_offset':end if end<len(text) else None,'truncated':end<len(text)}
+    return _paged(record, args)
 
 
 def search(context, args: dict) -> dict:
