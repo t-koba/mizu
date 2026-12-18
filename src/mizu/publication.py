@@ -651,6 +651,19 @@ def _check_product_receipt(intent, receipt):
         _check_snapshot_id(receipt["snapshot_id"])
 
 
+def _history_stat(info):
+    """Validate one branch history entry and return its stat tuple and count."""
+    if not isinstance(info, dict) or set(info) != {"stat", "count"}:
+        raise Denied("Invalid publication branch history")
+    stat_value, count = info["stat"], info["count"]
+    if (not isinstance(stat_value, list) or len(stat_value) != 4
+            or any(type(part) is not int for part in stat_value)):
+        raise Denied("Invalid publication branch history")
+    if type(count) is not int or count < 0:
+        raise Denied("Invalid publication branch history")
+    return stat_value, count
+
+
 def _summary(record: dict) -> dict:
     """Project one validated receipt onto its caller-visible fields."""
     summary = {k: record[k] for k in ("publication_id", "op", "branch", "published_sha",
@@ -1626,26 +1639,14 @@ class Publication:
         if not isinstance(histories, dict) or set(histories) != set(heads):
             raise Denied("Invalid publication branch history")
         for branch, info in histories.items():
-            if not isinstance(info, dict) or set(info) != {"stat", "count"}:
-                raise Denied("Invalid publication branch history")
-            stat_value, count = info["stat"], info["count"]
-            if (not isinstance(stat_value, list) or len(stat_value) != 4
-                    or any(type(part) is not int for part in stat_value)):
-                raise Denied("Invalid publication branch history")
-            if type(count) is not int or count < 1:
+            _, count = _history_stat(info)
+            if count < 1:
                 raise Denied("Invalid publication branch history")
         id_sets = view["ids"]
         if not isinstance(id_sets, dict) or set(id_sets) != set(heads):
             raise Denied("Invalid publication branch history")
         for branch, info in id_sets.items():
-            if not isinstance(info, dict) or set(info) != {"stat", "count"}:
-                raise Denied("Invalid publication branch history")
-            stat_value, count = info["stat"], info["count"]
-            if (not isinstance(stat_value, list) or len(stat_value) != 4
-                    or any(type(part) is not int for part in stat_value)):
-                raise Denied("Invalid publication branch history")
-            if type(count) is not int or count < 0:
-                raise Denied("Invalid publication branch history")
+            stat_value, count = _history_stat(info)
             if count > histories[branch]["count"]:
                 raise Denied("Invalid publication branch history")
             if stat_value[3] != count * _ID_LINE_BYTES:
