@@ -5,7 +5,8 @@
  * close/reopen with resume, committed usage, and replay-unsafe default.
  */
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,8 +20,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join as joinPath } from 'node:path';
 import { agentChanges, assertProviderAuth, boundStatusFor, buildBridgeTools, deliverCheckSteer,
-  MAX_STEER_ID_CHARS, MAX_STEER_MESSAGE_BYTES, MAX_STEER_NOTIFICATIONS, meterModels,
-  resolveConfiguredModel, settlementFields, STEER_REQUEST_ID_CHARS, submitWithCurrentAgent, usageDelta }
+  loadExtensionResources, MAX_STEER_ID_CHARS, MAX_STEER_MESSAGE_BYTES, MAX_STEER_NOTIFICATIONS,
+  meterModels, resolveConfiguredModel, selectedExtensions, settlementFields, STEER_REQUEST_ID_CHARS,
+  submitWithCurrentAgent, usageDelta }
   from '../adapters/pi-durable/launcher.mjs';
 import { ModelRuntime as PiModelRuntime }
   from '../adapters/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
@@ -529,6 +531,96 @@ test('the pinned model resolves from the engine directory models.json', async ()
   }
 });
 
+let extensionFixture = 0;
+function extensionResource(directory, source, { name = `extension-${++extensionFixture}.mjs`, sha256 = null } = {}) {
+  const path = join(directory, name);
+  writeFileSync(path, source);
+  return { kind: 'extension', path,
+    sha256: sha256 ?? createHash('sha256').update(readFileSync(path)).digest('hex') };
+}
+
+test('durable extension resources load in declared order and register their tools', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-extension-'));
+  try {
+    const first = extensionResource(directory,
+      `export const extensions = [{ name: 'reviewed-first', tools: [{ name: 'first_tool', description: 'First' }] }];`,
+      { name: 'first.mjs' });
+    const second = extensionResource(directory,
+      `export const extensions = [{ name: 'reviewed-second', tools: [{ name: 'second_tool' }] }];`,
+      { name: 'second.mjs' });
+    const loaded = await loadExtensionResources({ resources: [first, second] }, ['finish']);
+    const registry = createRegistry();
+    registry.install(defineExtension({ name: 'mizu', tools: [{ name: 'finish' }] }));
+    registry.install(defineExtension({ name: 'mizu-compaction-summary' }));
+    for (const extension of loaded) registry.install(extension);
+    assert.deepEqual(registry.snapshot().installed().map(extension => extension.name),
+      ['mizu', 'mizu-compaction-summary', 'reviewed-first', 'reviewed-second']);
+    assert.equal(registry.snapshot().extension('reviewed-first').tools[0].name, 'first_tool');
+    assert.equal(registry.snapshot().extension('reviewed-second').tools[0].name, 'second_tool');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('durable extension resources refuse Pi modules and invalid entries with sanitized reasons', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-extension-refuse-'));
+  try {
+    const cases = [
+      ['pi-module.mjs', 'export default function (pi) { pi.registerTool({}); }',
+        /ordinary Pi extension modules are not supported/],
+      ['not-array.mjs', 'export const extensions = { name: "x" };', /non-empty extensions array/],
+      ['empty.mjs', 'export const extensions = [];', /non-empty extensions array/],
+      ['invalid-entry.mjs', 'export const extensions = [{ name: "x", extra: true }];', /unsupported field extra/],
+      ['duplicate.mjs', 'export const extensions = [{ name: "twice" }, { name: "twice" }];',
+        /duplicate extension name twice/],
+      ['reserved.mjs', 'export const extensions = [{ name: "mizu" }];', /reserved/],
+      ['summary-reserved.mjs', 'export const extensions = [{ name: "mizu-compaction-summary" }];', /reserved/],
+      ['bridge-tool.mjs', 'export const extensions = [{ name: "other", tools: [{ name: "finish" }] }];',
+        /tool finish collides with an installed tool/],
+    ];
+    for (const [name, source, expected] of cases) {
+      const resource = extensionResource(directory, source, { name });
+      await assert.rejects(loadExtensionResources({ resources: [resource] }, ['finish']), error => {
+        assert.match(error.message, expected, name);
+        assert.match(error.message, new RegExp(name.replace('.', '\\.')), name);
+        assert.equal(error.message.includes(directory), false, name);
+        assert.equal(error.message.includes('\n'), false, name);
+        return true;
+      });
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('durable extension resources re-verify the declared digest and stay extension-only', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-extension-digest-'));
+  try {
+    const mismatched = extensionResource(directory, 'export const extensions = [{ name: "reviewed" }];',
+      { name: 'mismatched.mjs', sha256: '0'.repeat(64) });
+    await assert.rejects(loadExtensionResources({ resources: [mismatched] }), /SHA-256 digest mismatch/);
+    const tree = join(directory, 'extension-directory');
+    mkdirSync(tree);
+    await assert.rejects(loadExtensionResources({ resources: [{ kind: 'extension', path: tree,
+      sha256: '0'.repeat(64) }] }), /not a regular file/);
+    const skill = extensionResource(directory, 'export const extensions = [{ name: "reviewed" }];',
+      { name: 'skill.mjs' });
+    await assert.rejects(loadExtensionResources({ resources: [{ ...skill, kind: 'skill' }] }),
+      /Resource kinds are unsupported on pi-durable/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a persisted extension selection intersects installed names in stored order', () => {
+  const installed = [{ name: 'mizu' }, { name: 'kept' }];
+  assert.deepEqual(selectedExtensions(['gone', 'kept', 'mizu'], installed).map(extension => extension.name),
+    ['kept', 'mizu']);
+  assert.deepEqual(selectedExtensions(['gone'], installed), []);
+  assert.equal(selectedExtensions(undefined, installed), null);
+  assert.equal(selectedExtensions({ add: ['kept'] }, installed), null);
+});
+
 test('pi-durable execution names unsupported extension-only pins before the resource refusal', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-extension-model-'));
   try {
@@ -570,6 +662,18 @@ test('pi-durable execution names unsupported extension-only pins before the reso
     assert.equal(supportedPin.status, 1, supportedPin.stderr || supportedPin.error?.message);
     assert.match(supportedPin.stderr, /Resource kinds are unsupported on pi-durable/);
     assert.doesNotMatch(supportedPin.stderr, /missing-bridge/);
+
+    // Extension-only resources now pass the kind gate: the launcher imports
+    // them itself, so a missing file is a sanitized extension refusal before
+    // any bridge work instead of the old blanket resource error.
+    const missingExtension = run({ ...config, model: 'model-x', resources: [
+      { kind: 'extension', path: join(directory, 'missing-extension.mjs'), sha256: '0'.repeat(64) }] });
+    assert.equal(missingExtension.status, 1, missingExtension.stderr || missingExtension.error?.message);
+    assert.match(missingExtension.stderr, /pi-durable: missing-extension\.mjs: cannot read the resource file/);
+    assert.doesNotMatch(missingExtension.stderr, /Resource kinds are unsupported/);
+    assert.doesNotMatch(missingExtension.stderr, /missing-bridge/);
+    assert.doesNotMatch(missingExtension.stderr, /\n\s+at /);
+    assert.equal(missingExtension.stderr.includes(directory), false);
 
     const otherResource = run({ ...config, resources: [{ kind: 'skill', path: join(directory, 'skill') }] });
     assert.equal(otherResource.status, 1, otherResource.stderr || otherResource.error?.message);
@@ -655,7 +759,7 @@ test('agentChanges converges only what differs', async () => {
 });
 
 // Bounded fake harness for launcher ordering, not an SDK recovery simulation.
-function setupHarness(agent, { resolved = agent, applied = agent, failAt } = {}) {
+function setupHarness(agent, { resolved = agent, applied = agent, failAt, state = undefined } = {}) {
   const calls = [];
   const changes = [];
   const inputs = [];
@@ -689,6 +793,10 @@ function setupHarness(agent, { resolved = agent, applied = agent, failAt } = {})
       assert.equal(options.agent, agent);
       return root;
     },
+    async commit(change, ctx) {
+      await step('commit', ctx);
+      return change({ doc: async () => state });
+    },
     async usage(ctx) {
       await step('usage', ctx);
       return { models: {} };
@@ -721,6 +829,25 @@ test('launcher resumes after a current agent read without redundant configure', 
   assert.deepEqual(fake.calls, ['root', 'read', 'usage', 'resume', 'submit']);
   assert.deepEqual(fake.changes, []);
   assert.equal(fake.inputs[0], currentInput);
+});
+
+test('a persisted extension selection that lost an extension skips the tools convergence', { timeout: 1000 }, async () => {
+  const installed = [{ name: 'mizu' }, { name: 'kept' }];
+  const resolved = { ...currentAgent, extensions: [installed[1]], tools: [] };
+  const fake = setupHarness(currentAgent, { resolved, state: { extensions: ['gone', 'kept'] } });
+  await submitWithCurrentAgent(fake.harness, currentAgent, currentInput, context, null, { installed });
+  // The stored selection is read, intersected, and left untouched: no
+  // configure can pin a tools filter for a selection this run does not own.
+  assert.deepEqual(fake.calls, ['root', 'read', 'commit', 'usage', 'resume', 'submit']);
+  assert.deepEqual(fake.changes, []);
+});
+
+test('a complete persisted extension selection still converges tools', { timeout: 1000 }, async () => {
+  const installed = [{ name: 'mizu' }];
+  const resolved = { ...currentAgent, extensions: installed, tools: [] };
+  const fake = setupHarness(currentAgent, { resolved, state: { extensions: ['mizu'] } });
+  await submitWithCurrentAgent(fake.harness, currentAgent, currentInput, context, null, { installed });
+  assert.deepEqual(fake.changes, [{ tools: currentAgent.tools }]);
 });
 
 for (const [failAt, expected] of [

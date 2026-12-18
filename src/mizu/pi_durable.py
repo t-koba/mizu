@@ -99,6 +99,21 @@ def durable_options(settings: dict) -> dict:
             "summary_instructions": summary_instructions}
 
 
+def durable_resources(settings: dict) -> list[dict]:
+    """Reviewed local resources the durable engine loads: extensions only.
+
+    The launcher loads each entry as a durable extension module after
+    re-verifying its bytes against the declared digest; every other resource
+    kind (skills, prompts, themes, provider plugins) belongs to the Pi
+    resource loader this engine does not run, so it stays refused.
+    """
+    resources = settings.get("resources") or []
+    if any(item.get("kind") != "extension" for item in resources):
+        raise ConfigError("Resource kinds are unsupported on pi-durable")
+    return [{"kind": item["kind"], "path": item["path"], "sha256": item["sha256"]}
+            for item in resources]
+
+
 def durable_auth_path(config) -> Path:
     """Pi login store read by the durable launcher (same source as pi).
 
@@ -195,15 +210,15 @@ class PiDurableDriver:
         policy = durable_options(settings)
         # Capability/extension incompatibility is explicit: durable refuses
         # native host tools that bypass the bridge (same floor as Pi), and
-        # the durable launcher owns no MCP/resource surface to grant.
+        # the durable launcher owns no MCP surface to grant. Reviewed local
+        # extension resources are its only extension kind (durable_resources).
         for tool in context.role.engine_tools:
             if tool in ("bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit",
                         "Write", "NotebookEdit", "Computer", "Glob", "Grep"):
                 raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
         if settings.get("mcp_servers"):
             raise ConfigError("MCP servers are unsupported on pi-durable")
-        if settings.get("resources"):
-            raise ConfigError("Resource kinds are unsupported on pi-durable")
+        durable_resources(settings)
         run_key = context.run_dir.name
         attempt_ordinal = getattr(context, "attempt_ordinal", 0)
         if type(attempt_ordinal) is not int or not 0 <= attempt_ordinal <= MAX_ATTEMPT_ORDINAL:
@@ -386,6 +401,9 @@ class PiDurableDriver:
             "authPath": str(durable_auth_path(self.config)),
             "modelsPath": str(durable_models_path(self.config)),
         }
+        resources = durable_resources(settings)
+        if resources:
+            effective_config["resources"] = resources
         # Unset keeps the engine/provider default: omit the field so the
         # Harness resolves its own built-in policy instead of a Mizu value.
         # A partial triple passes through; the Harness merges it over its

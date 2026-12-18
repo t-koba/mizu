@@ -1770,8 +1770,8 @@ are refused on pi-durable profiles and durable policy is refused on pi
 profiles instead of silently ignored. Both Pi engines resolve the exact model
 through Pi's own model runtime: the bundled catalog plus the engine directory's
 `models.json` and cache. Pi also loads reviewed provider extensions; pi-durable
-does not load those extensions, so native-provider resolution parity is not
-claimed. Explicit `models.json` configuration remains available on both engines. Pi operators bound
+loads none of those (only reviewed durable extensions, below), so
+native-provider resolution parity is not claimed. Explicit `models.json` configuration remains available on both engines. Pi operators bound
 its live context through `options.settings.compaction` (`reserveTokens`,
 `keepRecentTokens`); pi-durable operators use the three `durable_compaction_*`
 keys above. Codex native configuration keys plus `options.turn` for native turn fields
@@ -1910,7 +1910,8 @@ do not prove an actual provider endpoint or new OS confinement.
 Tree hashes cover names, content and executable bits; no symlinks, a 4,096-entry
 traversal budget (including directories) and 64 MiB per resource. These are fixed
 safety ceilings; the entry bound also caps files. Claude supports local skill/plugin resources,
-Codex local skill resources, Pi extension/skill/prompt/theme resources.
+Codex local skill resources, Pi extension/skill/prompt/theme resources, and
+pi-durable extension resources only (any other kind is refused).
 Each run verifies content before launch. Profile `options` and `mcp_servers`
 are each capped at 262,144 canonical JSON bytes; `mcp_servers` accepts at most
 64 explicit servers. The runtime owns the `mizu` server. Stdio commands
@@ -2346,6 +2347,22 @@ run as trusted operator code in the adapter process; tool permissions do not
 isolate arbitrary extension code. Model-driven Mizu operations always use the
 bridge, including codemode nested calls. `finish` has model-only exposure and
 structured results; seal rejects later calls regardless of exposure.
+
+The `pi` engine accepts extension, skill, prompt and theme resources. The
+`pi-durable` engine accepts only `kind = "extension"`; every other kind keeps
+its refusal. A durable extension module is a regular local file that exports
+`extensions`: a non-empty array of durable extensions built with the pinned
+`defineExtension` API, each an object with a string `name` and only the
+`name`, `namespace`, `tools`, `sections`, `hooks`, `wraps` and `tasks` fields.
+Before importing it, the launcher re-verifies the file's SHA-256 against the
+declared digest (Python already verified it before launch). It refuses ordinary
+Pi extension modules (default-exported factory functions), a module without
+that export, invalid entries, duplicate names, names reserved by the bridge
+(`mizu`, `mizu-compaction-summary`) and tool names that collide with bridge
+tools. Valid extensions are installed after the bridge extensions in declared
+order. No extension resource is selected by default: a profile loads them
+only when it declares them, and a conversation that stored an extension
+selection keeps it by name, dropping names that are no longer installed.
 
 ## Web
 

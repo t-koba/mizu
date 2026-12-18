@@ -28,13 +28,14 @@
  * Python-side), per-request budget admission and usage reporting around every
  * provider call, mizu_finish seal required.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ModelRuntime, serializeConversation } from '@earendil-works/pi-coding-agent';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
+import { AgentDoc, AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
 import { createBeforeCompactHook, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
@@ -86,6 +87,139 @@ export async function resolveConfiguredModel(cfg) {
     throw new Error(`Configured exact model is unavailable on pi-durable: ${cfg.provider}/${cfg.model}${extensionHint}`);
   }
   return { models, model };
+}
+
+/** Fields the pinned durable Extension type declares. */
+const EXTENSION_KEYS = new Set(['name', 'namespace', 'tools', 'sections', 'hooks', 'wraps', 'tasks']);
+/** Names the launcher's own bridge/summary extensions already own. */
+const RESERVED_EXTENSION_NAMES = new Set(['mizu', 'mizu-compaction-summary']);
+
+/** One bounded line of an import failure, with no absolute path left. */
+function oneLineReason(error, path) {
+  let text = String(error?.message ?? error);
+  const url = pathToFileURL(path).href;
+  text = text.split(url).join(basename(path)).split(path).join(basename(path));
+  // Any remaining absolute path keeps only its last component.
+  text = text.replace(/(?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])(?:[^\s:'"`,;()[\]{}]+[\\/])*([^\s:'"`,;()[\]{}]+)/g, '$1');
+  text = text.split('\n')[0].replace(/\s+/g, ' ').trim();
+  return text.length > 240 ? `${text.slice(0, 240)}...` : text;
+}
+
+/** Why `extension` is not a pinned durable Extension, or null when it is. */
+function extensionProblem(extension) {
+  if (!extension || typeof extension !== 'object' || Array.isArray(extension)) {
+    return 'extension entry is not an object';
+  }
+  if (typeof extension.name !== 'string' || !extension.name) return 'extension entry has no name';
+  for (const key of Object.keys(extension)) {
+    if (!EXTENSION_KEYS.has(key)) return `extension ${extension.name} has unsupported field ${key}`;
+  }
+  for (const key of ['tools', 'sections', 'hooks', 'wraps', 'tasks']) {
+    if (extension[key] !== undefined && !Array.isArray(extension[key])) {
+      return `extension ${extension.name} has an invalid ${key}`;
+    }
+  }
+  if (extension.namespace !== undefined
+      && (!extension.namespace || typeof extension.namespace !== 'object'
+        || Array.isArray(extension.namespace)
+        || typeof extension.namespace.name !== 'string' || !extension.namespace.name)) {
+    return `extension ${extension.name} has an invalid namespace`;
+  }
+  for (const tool of extension.tools ?? []) {
+    if (!tool || typeof tool !== 'object' || typeof tool.name !== 'string' || !tool.name) {
+      return `extension ${extension.name} has an invalid tool`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Import reviewed durable extension modules, in declared order.
+ *
+ * Every entry must be a regular file whose bytes still match the declared
+ * SHA-256 (Python verified the same digest before launch). A module exports
+ * `extensions`: a non-empty array of durable extensions built with the pinned
+ * defineExtension API. Ordinary Pi extension modules (default-exported
+ * factory functions) are refused: the durable Harness has its own extension
+ * API and never runs Pi's resource loader. Refusals name the resource's
+ * basename and one reason, never a stack or an absolute path. The caller
+ * installs the returned extensions into the registry.
+ */
+export async function loadExtensionResources(cfg, bridgeToolNames = []) {
+  const resources = cfg.resources === undefined ? [] : cfg.resources;
+  if (!Array.isArray(resources) || resources.some(resource => !resource
+      || typeof resource !== 'object' || Array.isArray(resource) || resource.kind !== 'extension')) {
+    throw new Error('Resource kinds are unsupported on pi-durable');
+  }
+  const names = new Set(RESERVED_EXTENSION_NAMES);
+  const toolNames = new Set(bridgeToolNames);
+  const loaded = [];
+  for (const resource of resources) {
+    const path = resource.path;
+    if (typeof path !== 'string' || !path) throw new Error('extension: resource entry has no path');
+    const file = basename(path);
+    const refuse = reason => { throw new Error(`${file}: ${reason}`); };
+    if (typeof resource.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(resource.sha256)) {
+      refuse('resource entry has no valid SHA-256 digest');
+    }
+    let stats;
+    try {
+      stats = statSync(path);
+    } catch {
+      refuse('cannot read the resource file');
+    }
+    if (!stats.isFile()) refuse('resource is not a regular file');
+    let bytes;
+    try {
+      bytes = readFileSync(path);
+    } catch {
+      refuse('cannot read the resource file');
+    }
+    if (createHash('sha256').update(bytes).digest('hex') !== resource.sha256) {
+      refuse('SHA-256 digest mismatch');
+    }
+    let module;
+    try {
+      module = await import(pathToFileURL(path).href);
+    } catch (error) {
+      refuse(`cannot import the module (${oneLineReason(error, path)})`);
+    }
+    if (typeof module.default === 'function') {
+      refuse('ordinary Pi extension modules are not supported');
+    }
+    if (!Array.isArray(module.extensions) || !module.extensions.length) {
+      refuse('module must export a non-empty extensions array');
+    }
+    for (const extension of module.extensions) {
+      const problem = extensionProblem(extension);
+      if (problem) refuse(problem);
+      if (RESERVED_EXTENSION_NAMES.has(extension.name)) {
+        refuse(`extension name ${extension.name} is reserved`);
+      }
+      if (names.has(extension.name)) refuse(`duplicate extension name ${extension.name}`);
+      names.add(extension.name);
+      for (const tool of extension.tools ?? []) {
+        if (toolNames.has(tool.name)) refuse(`tool ${tool.name} collides with an installed tool`);
+      }
+    }
+    loaded.push(...module.extensions);
+  }
+  return loaded;
+}
+
+/**
+ * The extension selection a resumed conversation keeps: stored names in
+ * their stored order, limited to extensions installed now.
+ *
+ * `stored` is the persisted `pi.agent.extensions` value. An array selects
+ * exactly those extensions; anything else (unset, or an `{add, remove}`
+ * edit) follows the host default and needs no filtering, so null is
+ * returned. Read-only: the filtered result is never written back.
+ */
+export function selectedExtensions(stored, installed) {
+  if (!Array.isArray(stored)) return null;
+  const byName = new Map(installed.map(extension => [extension.name, extension]));
+  return [...new Set(stored)].flatMap(name => byName.has(name) ? [byName.get(name)] : []);
 }
 
 /**
@@ -349,24 +483,46 @@ export function usageDelta(before, after, key) {
 }
 
 /** Validate the current agent before unpausing recovery in the same session. */
-export async function submitWithCurrentAgent(harness, agent, input, context, onRoot = null) {
+export async function submitWithCurrentAgent(harness, agent, input, context, onRoot = null,
+  { installed = null } = {}) {
   const root = await harness.root(context, { agent });
   // Host-owned observation hook: the caller gets the live root immediately,
   // before any agent read, resume or submit. Four-argument callers are unchanged.
   if (typeof onRoot === 'function') await onRoot(root);
   const resolved = await root.agent(context);
+  let wanted = agent;
+  if (installed) {
+    // A conversation stores extension names, not objects. Intersect the
+    // persisted selection with what is installed now, preserving its order,
+    // so a formerly selected extension that is gone simply drops out.
+    // Nothing is written back: the stored selection stays the operator's.
+    const stored = await harness.commit(async tx => {
+      const state = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
+      // Copy inside the commit: the draft is a live overlay that settles
+      // when the commit ends.
+      return Array.isArray(state?.extensions) ? [...state.extensions] : null;
+    }, context);
+    const selected = selectedExtensions(stored, installed);
+    if (selected !== null && selected.length !== installed.length) {
+      // The resolved tools are exactly what that narrower selection
+      // provides. Converging them would persist a tools filter for a
+      // selection this run does not own, and the readback could then refuse
+      // the resumed session; compare against the resolved agent instead.
+      wanted = { ...agent, tools: resolved.tools };
+    }
+  }
   // Session continuity: model, tools, instructions, and cwd ride the live
   // conversation. A reopened session keeps its stored agent until told
   // otherwise, so apply the current submission's agent when it differs
   // (positional system entries keep prompt caches warm) instead of
   // refusing. New conversations already carry these values from root().
-  const change = agentChanges(resolved, agent);
+  const change = agentChanges(resolved, wanted);
   if (Object.keys(change).length) {
     await root.configure(change, context);
     // Fail closed: read back the retained conversation before recovery can
     // dispatch any unfinished work.
     const applied = await root.agent(context);
-    if (Object.keys(agentChanges(applied, agent)).length) {
+    if (Object.keys(agentChanges(applied, wanted)).length) {
       throw new Error('Durable session kept a stale agent after configure');
     }
   }
@@ -479,10 +635,12 @@ async function runOnce(cfg) {
   // model runtime. An operator-defined model therefore behaves the same on
   // both engines, and an unknown model still refuses loudly.
   const { models, model } = await resolveConfiguredModel(cfg);
-  // Extensions remain unsupported: resolving first only lets an unavailable
-  // pin with any configured extension report the reason instead of a generic
-  // resource error. No resource is loaded by this path.
-  if (cfg.resources?.length) throw new Error('Resource kinds are unsupported on pi-durable');
+  // Resolving first only lets an unavailable pin with any configured
+  // extension report the reason instead of a generic resource error. Every
+  // remaining resource is now an extension: import it (digest re-verified)
+  // before any bridge or Harness work, and install it with the registry.
+  const extensionResources = await loadExtensionResources(cfg,
+    cfg.tools.map(tool => tool?.name).filter(name => typeof name === 'string'));
   const bridge = JSON.parse(readFileSync(process.env.MIZU_BRIDGE_CONFIG, 'utf8'));
   // Credentials resolve like pi: the shared engine-directory login store
   // (authPath) plus environment API keys. Pi's own file-backed store
@@ -563,6 +721,16 @@ async function runOnce(cfg) {
   registry.install(defineExtension({ name: 'mizu-compaction-summary',
     hooks: [hook(CompactionTask, { beforeCompact: createBeforeCompactHook({
       model, thinkingLevel: cfg.thinkingLevel, ...summaryOptions }) })] }));
+  for (const extension of extensionResources) registry.install(extension);
+  // Enable the loaded extensions' tools beside the bridge tools. The map
+  // matches registry composition: a later tool of the same name replaces the
+  // earlier one in place, so the enabled list has one entry per name in
+  // first-declared order.
+  const enabled = new Map(tools.map(tool => [tool.name, tool]));
+  for (const extension of extensionResources) {
+    for (const tool of extension.tools ?? []) enabled.set(tool.name, tool);
+  }
+  const enabledTools = [...enabled.values()];
 
   const storage = await openNodeSqliteStorage(cfg.store);
   const context = BACKGROUND_CONTEXT;
@@ -589,11 +757,14 @@ async function runOnce(cfg) {
     // Agent tools take the installed tool registrations (not bare names);
     // the registry holds the same objects installed above.
     const agent = { model: { provider: cfg.provider, modelId: cfg.model },
-      tools, instructions: cfg.instructions, cwd: cfg.cwd };
+      tools: enabledTools, instructions: cfg.instructions, cwd: cfg.cwd };
     if (cfg.thinkingLevel) agent.thinkingLevel = cfg.thinkingLevel;
+    // Only a run that configured extension resources touches the stored
+    // extension selection; otherwise resume behaves exactly as before.
+    const installed = extensionResources.length ? registry.snapshot().installed() : null;
     const { root, submission: currentSubmission, usageBefore } = await submitWithCurrentAgent(harness, agent,
       { type: 'input', content: cfg.prompt, requestId: cfg.requestId }, context,
-      root => { activeRoot = root; });
+      root => { activeRoot = root; }, { installed });
     submission = currentSubmission;
     const settled = await submission.wait(context);
     if (boundTripped) {

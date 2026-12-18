@@ -1000,6 +1000,47 @@ class AuthPathTests(Fixture):
         # so no Mizu value is injected.
         self.assertNotIn("compaction", written)
 
+    def test_run_once_forwards_extension_resources_and_refuses_other_kinds(self):
+        import json
+        import types
+        from pathlib import Path
+        from unittest import mock
+        from mizu.engine_config import effective
+        from mizu.errors import ConfigError
+        from mizu.fs import digest
+        profile = self._durable_profile()
+        extension = self.root / "reviewed-extension.mjs"
+        extension.write_text("export const extensions = [{ name: 'reviewed' }];\n")
+        resource = {"kind": "extension", "path": str(extension),
+                    "sha256": digest(extension.read_bytes())}
+        self.config.profiles[profile]["resources"] = [resource]
+        driver = pi_durable.PiDurableDriver(self.config)
+        context = self.context()
+        context.handle("_hello", {})
+        context.handle("_budget", {"sequence": 1})
+        context.handle("finish", {"outcome": "wait", "summary": "s", "state": "n", "next_step": "Continue the work"})
+        reported = {"durable_result": True, "status": "done", "finish_called": True,
+                    "requests": 1, "usage": {"input": 1, "output": 1}}
+        fake = types.SimpleNamespace(reason="exited", exit_code=0,
+                                     stdout=json.dumps(reported), stderr="")
+        settings = effective(self.config, context.role, profile)
+        model = self.config.model(profile)
+        with mock.patch.object(pi_durable, "Bridge") as bridge_cls, \
+                mock.patch.object(pi_durable, "run", return_value=fake):
+            bridge_cls.return_value.__enter__.return_value.config_file = str(
+                context.run_dir / "bridge.json")
+            driver._run_once(context, settings, model, "hello", profile,
+                             "run-key", Path("/tmp/store.sqlite"))
+        written = json.loads((context.run_dir / "pi-durable-effective.json").read_text())
+        self.assertEqual(written["resources"], [resource])
+        # Mixed kinds are still refused before the launcher is started.
+        mixed = dict(settings)
+        mixed["resources"] = [resource,
+                              {"kind": "skill", "path": str(self.root), "sha256": "0" * 64}]
+        with self.assertRaises(ConfigError):
+            driver._run_once(context, mixed, model, "hello", profile,
+                             "run-key", Path("/tmp/store.sqlite"))
+
 
 class SessionIsolationTests(Fixture):
     def _durable_profile(self, **options):
