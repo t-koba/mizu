@@ -32,8 +32,30 @@ def _reconcile(settings, publication, sha, pending, cancel):
 
 
 class ContextVcsRequestToolsMixin:
+    def _publication_for_snapshot(self, snapshot_id: str) -> str:
+        """The one recorded publication of a snapshot's code, or refuse.
+
+        A role already knows the snapshot it works under, so naming it avoids
+        copying a receipt identity out of a listing. Ambiguity is refused
+        rather than guessed: the caller can still name the exact publication.
+        """
+        snapshot = self.project.snapshots.get(snapshot_id)
+        page = Publication.list_receipts(
+            self.project.root, code_digest=snapshot["code_digest"], limit=1,
+            strict=True, policy=self.config.publication_evidence)
+        if page["total"] != 1 or page["scan_stopped"] or len(page["publications"]) != 1:
+            raise Denied("Snapshot has no unique recorded publication; pass publication_id")
+        return page["publications"][0]["publication_id"]
+
     def _op_vcs_request(self, args: dict) -> dict:
-        receipt = Publication.read_receipt(self.project.root, args["publication_id"])
+        publication_id = args.get("publication_id")
+        if args.get("snapshot_id") is not None:
+            if publication_id is not None:
+                raise Denied("vcs_request takes a publication_id or a snapshot_id, not both")
+            publication_id = self._publication_for_snapshot(args["snapshot_id"])
+        if publication_id is None:
+            raise Denied("vcs_request needs a publication_id or a snapshot_id")
+        receipt = Publication.read_receipt(self.project.root, publication_id)
         publication, sha = receipt["publication_id"], receipt["published_sha"]
         _vcs.validate_ci_request(sha, args["workflows"])
         workflows = sorted(args["workflows"])

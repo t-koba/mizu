@@ -117,6 +117,40 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(stored["runs"][0]["head_sha"], SHA)
         self.assertIsNotNone(CiRequests(self.project.root).dispatched(identity))
 
+    def publish_snapshot(self, snapshot, source):
+        publication = Publication(self.project.root, source, snapshot["code_digest"],
+                                  "published", "push", projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        return publication.complete(intent, SHA)
+
+    def test_a_snapshot_names_its_unique_publication(self):
+        snapshot = self.project.snapshots.get()
+        receipt = self.publish_snapshot(snapshot, "f" * 40)
+        ctx = self.context(runs())
+        out = ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
+        self.assertEqual(out["publication_id"], receipt["publication_id"])
+        self.assertEqual(out["sha"], SHA)
+
+    def test_snapshot_publication_must_be_unique_present_and_exclusive(self):
+        snapshot = self.project.snapshots.get()
+        ctx = self.context(runs())
+        # No recorded publication for this code yet.
+        with self.assertRaises(Denied):
+            ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
+        # Both locators, or neither, are refused.
+        with self.assertRaises(Denied):
+            ctx.handle("vcs_request", {"publication_id": self.receipt["publication_id"],
+                                       "snapshot_id": snapshot["id"], "workflows": ["ci"]})
+        with self.assertRaises(Denied):
+            ctx.handle("vcs_request", {"workflows": ["ci"]})
+        # Two publications of the same code are ambiguous.
+        self.publish_snapshot(snapshot, "f" * 40)
+        self.publish_snapshot(snapshot, "e" * 40)
+        with self.assertRaises(Denied):
+            ctx.handle("vcs_request", {"snapshot_id": snapshot["id"], "workflows": ["ci"]})
+        self.assertEqual(self.request_records(), [])
+
     def pending_marker(self, **fields):
         fields = {"attempt": 1, "covered": [], **fields}
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"], fields["attempt"])

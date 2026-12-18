@@ -456,6 +456,8 @@ DEFINITIONS = {
                     "code_digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "published_sha": {"type": "string", "maxLength": 64, "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}, ("op",))),
     "vcs_request": ("Request CI at an exact published commit and record the dispatch outcome. "
+                    "Name the target by publication_id, or by snapshot_id when that snapshot's "
+                    "code has exactly one recorded publication. "
                     "Covered work can wait only after successful dispatch. Returned runs are checked "
                     "against the published SHA. "
                     "Attempt defaults to 1. Keep the same request and attempt on retry: a resolved "
@@ -465,10 +467,11 @@ DEFINITIONS = {
                     "stay unresolved regardless of elapsed time. The adapter echoes request ID "
                     "and attempt for reconciliation and no-dispatch evidence.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+                    "snapshot_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "workflows": array(text(128), 8),
                     "attempt": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
                     "covered": work_protocol.COVERED},
-                   ("publication_id", "workflows"))),
+                   ("workflows",))),
     "vcs_publish": ("Push a branch or open a PR through the trusted VCS adapter to publish your "
                     "code. Requires recorded human GO for the branch and code digest and an "
                     "authorized typed approval of the exact input snapshot; the workspace code needs to "
