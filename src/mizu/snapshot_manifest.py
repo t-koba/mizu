@@ -192,6 +192,60 @@ def _check_file_entry(entry, max_file: int) -> None:
         raise LimitExceeded('Snapshot file member exceeds audit limit')
 
 
+def _value_state(first: int):
+    """Carry the JSON value scanner state from a value's first byte."""
+    depth, quoted = 0, False
+    if first == 34:
+        quoted = True
+    elif first in (123, 91):
+        depth = 1
+    elif first in (125, 93):
+        depth = -1
+    return depth, quoted, False
+
+
+def _scan_value(chunk, position, depth, quoted, escaped):
+    """Advance one JSON value scan over ``chunk``.
+
+    Returns the consumed position (the whole chunk when the value continues),
+    the carried scanner state and the depth-zero delimiter that ended the
+    value, if any.
+    """
+    while position < len(chunk):
+        if quoted:
+            if escaped:
+                escaped = False
+                position += 1
+                continue
+            quote = chunk.find(b'"', position)
+            slash = chunk.find(b'\\', position)
+            if slash >= 0 and (quote < 0 or slash < quote):
+                escaped = True
+                position = slash + 1
+            elif quote >= 0:
+                quoted = False
+                position = quote + 1
+            else:
+                break
+            continue
+        match = _VALUE_SPECIAL.search(chunk, position)
+        if match is None:
+            break
+        value = match.group()[0]
+        position = match.end()
+        if value == 34:
+            quoted = True
+        elif value in (123, 91):
+            depth += 1
+        elif value in (125, 93):
+            if depth == 0 and value == 125:
+                return position, depth, quoted, escaped, b'}'
+            depth -= 1
+        elif value == 44 and depth == 0:
+            return position, depth, quoted, escaped, b','
+    return len(chunk), depth, quoted, escaped, None
+
+
 def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
                   max_files: int, max_file: int,
                   max_decoded_path: int) -> tuple[dict, str]:
@@ -281,55 +335,12 @@ def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
     def read_value(byte):
         if byte in (b',', b'}'):
             return byte
-        value = byte[0]
-        depth, quoted, escaped = 0, False, False
-        if value == 34:
-            quoted = True
-        elif value in (123, 91):
-            depth = 1
-        elif value in (125, 93):
-            depth = -1
+        depth, quoted, escaped = _value_state(byte[0])
         delimiter = None
         while delimiter is None:
             chunk = read_metadata_chunk()
-            consumed = len(chunk)
-            position = 0
-            while position < len(chunk):
-                if quoted:
-                    if escaped:
-                        escaped = False
-                        position += 1
-                        continue
-                    quote = chunk.find(b'"', position)
-                    slash = chunk.find(b'\\', position)
-                    if slash >= 0 and (quote < 0 or slash < quote):
-                        escaped = True
-                        position = slash + 1
-                    elif quote >= 0:
-                        quoted = False
-                        position = quote + 1
-                    else:
-                        break
-                    continue
-                match = _VALUE_SPECIAL.search(chunk, position)
-                if match is None:
-                    break
-                value = match.group()[0]
-                position = match.end()
-                if value == 34:
-                    quoted = True
-                elif value in (123, 91):
-                    depth += 1
-                elif value in (125, 93):
-                    if depth == 0 and value == 125:
-                        delimiter = b'}'
-                        consumed = position
-                        break
-                    depth -= 1
-                elif value == 44 and depth == 0:
-                    delimiter = b','
-                    consumed = position
-                    break
+            consumed, depth, quoted, escaped, delimiter = _scan_value(
+                chunk, 0, depth, quoted, escaped)
             metadata.extend(chunk[:consumed])
             stream.consume(consumed)
         return delimiter
@@ -435,14 +446,7 @@ def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
         if first in (b',', b'}'):
             raise Denied('Invalid snapshot file metadata')
         raw = bytearray(first)
-        value = first[0]
-        depth, quoted, escaped = 0, False, False
-        if value == 34:
-            quoted = True
-        elif value in (123, 91):
-            depth = 1
-        elif value in (125, 93):
-            depth = -1
+        depth, quoted, escaped = _value_state(first[0])
         delimiter = None
         # Fast path for single-byte values already complete is handled by the
         # loop below; bare scalars (numbers/literals) end at the first
@@ -453,51 +457,13 @@ def read_manifest(stream, metadata_bytes: int, snapshot_id: str,
             chunk = stream.peek(min(_CHUNK, _MAX_ENTRY_JSON_BYTES + 1 - len(raw) + 16))
             if not chunk:
                 raise Denied('Incomplete snapshot manifest')
-            consumed = len(chunk)
-            position = 0
-            while position < len(chunk):
-                if quoted:
-                    if escaped:
-                        escaped = False
-                        position += 1
-                        continue
-                    quote = chunk.find(b'"', position)
-                    slash = chunk.find(b'\\', position)
-                    if slash >= 0 and (quote < 0 or slash < quote):
-                        escaped = True
-                        position = slash + 1
-                    elif quote >= 0:
-                        quoted = False
-                        position = quote + 1
-                    else:
-                        break
-                    continue
-                match = _VALUE_SPECIAL.search(chunk, position)
-                if match is None:
-                    break
-                value = match.group()[0]
-                position = match.end()
-                if value == 34:
-                    quoted = True
-                elif value in (123, 91):
-                    depth += 1
-                elif value in (125, 93):
-                    if depth == 0 and value == 125:
-                        delimiter = b'}'
-                        consumed = position
-                        break
-                    depth -= 1
-                elif value == 44 and depth == 0:
-                    delimiter = b','
-                    consumed = position
-                    break
+            consumed, depth, quoted, escaped, delimiter = _scan_value(
+                chunk, 0, depth, quoted, escaped)
             # Bound the entry before buffering more.
             if len(raw) + consumed > _MAX_ENTRY_JSON_BYTES + 1:
                 raise LimitExceeded('Snapshot file member exceeds audit limit')
             raw.extend(chunk[:consumed])
             stream.consume(consumed)
-            if delimiter is None and consumed < len(chunk):
-                raise Denied('Incomplete snapshot manifest')
         if delimiter not in (b',', b'}'):
             raise Denied('Incomplete snapshot manifest')
         member_raw = bytes(raw[:-1])
