@@ -1143,6 +1143,5 @@ model or Engine exposure. Its supported-host evidence is the
 `delegation-recovery-smoke` CI job on Ubuntu 24.04 with a real user manager and
 rootless Podman, which drives the production path; the unit tests mock those host
 primitives only to pin ordering and refusal behaviour, and a mocked proof is
-never host evidence. The bound handback remains refused, reconcile
-(`delegation_podman.reconcile`) removes only exact saved identities, and
+never host evidence. The bound handback remains refused and
 `runner_integration_allowed` remains `false`.

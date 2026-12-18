@@ -19,10 +19,9 @@ size/mtime/ctime; directory identities deliberately omit those mutable fields so
 ordinary store activity does not invalidate a pin. Graph options support the
 Podman string/string-map wire forms; unknown forms fail closed.
 
-Each info, container-existence, inspect or removal command uses
-sandbox.cleanup_timeout_seconds and limits.output_bytes; the only mutating
-operation is reconcile()'s exact-identity removal for a caller-held settle,
-and there are no retries, cancellation, launch, grants or release operations.
+Each info, container-existence or inspect command uses
+sandbox.cleanup_timeout_seconds and limits.output_bytes; there is no mutating
+operation, retry, cancellation, launch, grant or release operation.
 The absence query is a read-only local query, not a release or settlement
 proof. Filesystem observations are not atomic with execution, and neither a
 matching pin nor a successful local command proves fencing, namespace absence
@@ -317,37 +316,3 @@ def _absent(config, identities):
         if _local(config, 'container', 'exists', identity, codes=(0, 1)).exit_code == 0:
             return False
     return True
-
-
-def reconcile(config: Config, pin: dict, identities) -> bool:
-    """Remove exactly the saved container identities, then prove their absence.
-
-    The pin is revalidated before any query, so the store is the observed one,
-    and the caller must hold a durable no-new-launch fence: this is cleanup,
-    never release authority. Each record is one exact {name, id, uid} binding;
-    a container is removed only when both selectors exist together and an
-    inspect under each reports exactly the saved ID and name for this process
-    uid. Removal is one bounded local `rm --force`; any mismatch, unknown
-    result or failed command raises Denied and removes nothing further. True
-    means every saved name and ID is absent afterwards, never a partial True.
-    """
-    revalidate(config, pin)
-    records = _container_records(identities)
-    for record in records:
-        name, saved = record['name'], record['id']
-        if record['uid'] != os.getuid():
-            raise Denied('Delegation Podman container user mismatch')
-        by_name = _local(config, 'container', 'exists', name, codes=(0, 1)).exit_code == 0
-        by_id = _local(config, 'container', 'exists', saved, codes=(0, 1)).exit_code == 0
-        if by_name != by_id:
-            raise Denied('Delegation Podman container identity is inconsistent')
-        if not by_name:
-            continue
-        for selector in (name, saved):
-            found = _local(config, 'inspect', '--format', '{{.Id}} {{.Name}}',
-                           selector).stdout.split()
-            if found not in ([saved, name], [saved, '/' + name]):
-                raise Denied('Delegation Podman container identity mismatch')
-        _local(config, 'rm', '--force', saved)
-    return _absent(config, [record['name'] for record in records]
-                   + [record['id'] for record in records])
