@@ -152,28 +152,29 @@ class FinishOutcomeTests(Fixture):
         self.assertNotIn("done=[", description)
         self.assertNotIn("parks this unit", description)
 
-    def test_no_parking_outcomes_have_no_parking_description(self):
-        for outcomes in (("continue", "done"), ("done",)):
+    def test_subset_descriptions_omit_unavailable_effects(self):
+        cases = [
+            (("continue", "done"), (),
+             ("waiting=[", "Waiting outcomes park", "parks this unit"), False),
+            (("done",), ("done=[terminal]", DONE_WAKE_FACT),
+             ("waiting=[", "Waiting outcomes park", "parks this unit", "continuation=[",
+              "next_step", "done is terminal; only an operator can reopen.",
+              "Writable units accept done only after configured verification passes."), True),
+            (("blocked",), ("blocked=[no_progress]",),
+             ("continuation=[", "next_step"), False),
+        ]
+        for outcomes, present, absent, role_aware in cases:
             with self.subTest(outcomes=outcomes):
-                description, _ = finish_definition(outcomes)
-                self.assertNotIn("waiting=[", description)
-                self.assertNotIn("Waiting outcomes park", description)
-                self.assertNotIn("parks this unit", description)
-
-    def test_done_only_description_has_no_parking_or_continuation(self):
-        role = self.configure(["done"])
-        text, _ = finish_definition(role.finish_outcomes, role=role, config=self.config)
-        self.assertIn("done=[terminal]", text)
-        self.assertIn(DONE_WAKE_FACT, text)
-        self.assertNotIn("done is terminal; only an operator can reopen.", text)
-        self.assertNotIn("Writable units accept done only after configured verification passes.", text)
-        self.assertNotRegex(text, r"waiting=\[|Waiting outcomes park|continuation=\[|next_step")
-
-    def test_blocked_only_description_omits_continuation(self):
-        description, _ = finish_definition(("blocked",))
-        self.assertIn("blocked=[no_progress]", description)
-        self.assertNotIn("continuation=[", description)
-        self.assertNotIn("next_step", description)
+                if role_aware:
+                    role = self.configure(list(outcomes))
+                    description, _ = finish_definition(role.finish_outcomes,
+                                                       role=role, config=self.config)
+                else:
+                    description, _ = finish_definition(outcomes)
+                for text in present:
+                    self.assertIn(text, description)
+                for text in absent:
+                    self.assertNotIn(text, description)
 
     def test_invalid_outcomes_fail_configuration(self):
         original = self.file.read_text()
