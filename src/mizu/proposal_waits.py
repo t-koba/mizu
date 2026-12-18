@@ -23,6 +23,7 @@ from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy,
 from .smoke_refs import validate_refs
 from .work_items import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
+from mizu_development import lifecycle
 from . import vcs
 
 KIND = "proposal_merged"
@@ -137,7 +138,7 @@ def normalize(store, value, *, stored=False):
 
 
 def _items(store):
-    for item in store.current_items(statuses=("blocked", "doing")):
+    for item in store.current_items(statuses=lifecycle.HOLDING):
         if (item.get("wait") or {}).get("kind") == KIND:
             yield item
 
@@ -298,7 +299,7 @@ def readiness_init(store, role, *, limit=10):
 
 def readiness_feed(state, store, item):
     """Feed one fully reconstructed work item to the proposal accumulator."""
-    if (item["status"] not in ("blocked", "doing")
+    if (item["status"] not in lifecycle.HOLDING
             or (item.get("wait") or {}).get("kind") != KIND
             or item["holder"] != state["role"]):
         return

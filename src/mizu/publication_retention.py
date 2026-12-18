@@ -37,6 +37,7 @@ from pathlib import Path
 from . import lineage
 from .config import CiRequestEvidence
 from .errors import Busy, Denied, LimitExceeded
+from mizu_development import lifecycle
 from .fs import canonical, digest, lock, safe_read, sync_dir
 
 #: Any of these means a reference could not be established: pin, never delete.
@@ -170,7 +171,7 @@ def _work_item_refs(items, policy, candidates):
                         pinned.add(value["publication_id"])
             live = retirement["head"]
             wait = live.get("wait") or {}
-            if live["status"] in ("doing", "blocked") and wait.get("kind") == "publication_ci":
+            if live["status"] in lifecycle.HOLDING and wait.get("kind") == "publication_ci":
                 anchors.add((wait["branch"], wait["code_digest"], wait["snapshot_id"]))
     except (Busy, *UNCERTAIN) as exc:
         raise Uncertain from exc

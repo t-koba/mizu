@@ -22,6 +22,7 @@ from .errors import Denied, LimitExceeded
 from .fs import digest, lock
 from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
+from mizu_development import lifecycle
 from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ def _receipt_wait_due(store, role, *, limit=1) -> bool:
     ci_state = ci_waits.readiness_init(store, role, limit=limit)
     proposal_state = proposal_waits.readiness_init(store, role, limit=limit)
     with lock(store.root / "locks" / "records.lock"):
-        for item in store.current_items(statuses=("blocked", "doing"), holder=role,
+        for item in store.current_items(statuses=lifecycle.HOLDING, holder=role,
                                         wait_kinds=(*ci_waits.KINDS, proposal_waits.KIND)):
             ci_waits.readiness_feed(ci_state, store, item)
             proposal_waits.readiness_feed(proposal_state, store, item)

@@ -31,6 +31,7 @@ from .errors import Busy, Denied, LimitExceeded
 from . import lock_diagnostics
 from .fs import (canonical, digest, identifier, loads_finite, lock, now, safe_read, safe_read_stream,
                  safe_write, sync_dir, write_json)
+from mizu_development import lifecycle
 from .smoke_refs import SMOKE_ID, project_record_lock, shared_lock, validate_refs
 
 MAX_RECORD = 128 * 1024
@@ -660,7 +661,7 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
         item = retirement["head"]
         refs = validate_refs(item.get("smoke_refs", []))
         wait_refs = validate_refs((item.get("wait") or {}).get("smoke_refs", []))
-        if item["status"] not in ("done", "dropped"):
+        if item["status"] not in lifecycle.TERMINALS:
             yield item_id, refs, wait_refs
 
 

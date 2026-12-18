@@ -26,6 +26,7 @@ from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
+from mizu_development import lifecycle
 from .work_items import _directory, _timestamp
 
 KINDS = ("ci", "publication_ci")
@@ -242,7 +243,7 @@ def _absence_matches(item, record, settings, source, activity, generation):
     return (generation is not None and isinstance(record.get("generation"), str)
             and record["generation"] == generation
             and source is not None and activity is not None and item is not None
-            and item["status"] in ("blocked", "doing")
+            and item["status"] in lifecycle.HOLDING
             and item["holder"] is not None and record.get("source") == source
             and record.get("activity") == activity
             and type(stamp) in (int, float)
@@ -393,7 +394,7 @@ def _check_names(checks):
 
 
 def _items(store, *, visible_to=None, include_blocked_since=False):
-    statuses = ("blocked", "doing")
+    statuses = lifecycle.HOLDING
     for item in store.current_items(statuses=statuses, wait_kinds=KINDS, holder=visible_to,
                                     include_unheld=True, include_blocked_since=include_blocked_since):
         # Recheck decoded content before using a selected row as a request.
@@ -670,7 +671,7 @@ def readiness_feed(state, store, item):
     full-chain reconstruction failures are never caught here; they abort
     the shared traversal. No recovery, writes or syncs are performed.
     """
-    if item["status"] not in ("blocked", "doing"):
+    if item["status"] not in lifecycle.HOLDING:
         return
     if (item.get("wait") or {}).get("kind") not in KINDS:
         return
@@ -829,7 +830,7 @@ def retire_waiter(store, item, *, replay=False):
     item history; flush that history directory before writing the release
     witness so a crash cannot retire a waiter whose superseding event vanished.
     """
-    if item["status"] not in ("blocked", "doing") or (item.get("wait") or {}).get("kind") != "ci":
+    if item["status"] not in lifecycle.HOLDING or (item.get("wait") or {}).get("kind") != "ci":
         return
     shared = shared_store(store)
     for cancellation in (True, False):
@@ -1318,7 +1319,7 @@ class _Enrollment:
             except Denied:
                 path.unlink()
                 continue
-            if (item is None or item["status"] not in ("blocked", "doing")
+            if (item is None or item["status"] not in lifecycle.HOLDING
                     or (item.get("wait") or {}).get("kind") not in KINDS
                     or _evidence(store, item) is not None):
                 path.unlink()

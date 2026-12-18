@@ -172,8 +172,10 @@ Work creation, successors and completion evidence (transferred):
   refused until converted offline. Imported blocked seeds remain readable. The host
   checks smoke pins for new writes under the record lock.
 
-- `mizu_development.lifecycle` owns the status vocabulary, manual holder
-  rules, successor format and transition replay. Manual changes, automatic
+- `mizu_development.lifecycle` owns the status vocabulary (kernel wait,
+  retention, admission and request code reads its holding and terminal sets
+  instead of repeating status literals), manual holder rules, successor format
+  and transition replay. Manual changes, automatic
   wait resolutions and audited completion challenges share one record builder.
   Exhaustion retirement binds the normalized drop request to the full chain;
   replay supplies one bounded terminal projection without advancing the revision.

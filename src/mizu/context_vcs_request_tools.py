@@ -6,6 +6,7 @@ from .ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
 from .fs import canonical, now, write_json
+from mizu_development import lifecycle
 from .publication import Publication
 
 
@@ -260,7 +261,7 @@ class ContextVcsRequestToolsMixin:
                 # Already registered: the item's revision moved with the wait.
                 waiting.append(entry["id"])
                 continue
-            if item["status"] in ("done", "dropped") or item["status"] == "blocked":
+            if item["status"] in lifecycle.TERMINALS or item["status"] == "blocked":
                 # A finished item takes no wait, and a blocked item carries
                 # another wait that only its holder may replace.
                 refused.append(entry["id"])

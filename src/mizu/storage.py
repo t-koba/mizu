@@ -32,6 +32,7 @@ from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, atomic_write,
 from . import acceptance, lock_diagnostics
 from .project import (Project, _check_project_paths, _directory_identity,
                       _discard_project_stage, _project_parents, check_project_settings, read_goal)
+from mizu_development import lifecycle
 from .snapshot import open_store
 
 #: Fixed archive-member read chunk; restore(max_bytes, max_members) separately bound totals/work.
@@ -954,7 +955,7 @@ def _work_item_references(project: Project):
                 current = record
             current = retirement["head"]
             wait = current.get("wait") or {}
-            if current["status"] in ("blocked", "doing") and wait.get("kind") == "publication_ci":
+            if current["status"] in lifecycle.HOLDING and wait.get("kind") == "publication_ci":
                 anchors = pending.setdefault(wait["branch"], set())
                 anchors.add(wait["snapshot_id"])
                 if current.get("delivery"):
