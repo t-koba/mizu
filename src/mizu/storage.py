@@ -914,14 +914,14 @@ def _work_item_references(project: Project):
     gapped or unreadable history fails closed into ``skipped`` so reclaim
     cannot authorize a removal that hides a reference.
     """
-    from .work_items import HISTORY_RETIREMENT_ORDINAL, history_inventory
+    from .work_items import HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, history_inventory
 
     ids: set[str] = set()
     pending: dict[str, set[str]] = {}
     resolved: dict[str, set[str]] = {}
     skipped: set[Path] = set()
     store = project.work_items
-    queue_path = project.root / "queues" / "work_history"
+    queue_path = project.root / "queues" / HISTORY_QUEUE
     try:
         inventory = history_inventory(project.root, project.config.queues)
     except (Denied, LimitExceeded, OSError, ValueError):
