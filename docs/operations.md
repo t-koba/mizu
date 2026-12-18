@@ -1267,7 +1267,9 @@ predecessor. A revision without its seed therefore indicates missing or
 corrupt source history (or a stale derived index), not a state that a normal
 transition can create. `--audit` validates the source chain; `--repair` only
 rebuilds the derived SQLite index after every source chain validates. It never
-reconstructs a seed or repairs a history gap.
+reconstructs a seed or repairs a history gap. The `work_history` declaration
+itself is validated at load: it must stay host-written, durable and
+append-only, so a deployment cannot configure its own history away.
 
 For a missing seed, pause writes and restore a verified project archive from
 before the loss into a new project name with `mizu restore`. Run
