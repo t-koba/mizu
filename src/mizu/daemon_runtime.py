@@ -152,7 +152,7 @@ def _wait_already_met(project, role_name):
 
 def _wake_deadline(config, project, name, role_name, ordinary_after,
                    baseline=(), delivery_cache=None,
-                   pause_wake_cache=None) -> float | None:
+                   pause_wake_cache=None, one_shot=None) -> float | None:
     """Earliest monotonic instant at which a quiet daemon re-checks state.
 
     Every deadline comes from a real fact with no watched-file write: cooldown,
@@ -165,10 +165,23 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     scoped-pause end: the same crossed end yields at most one clipped wake.
     It holds at most one wall-clock value and is released when no pause
     candidate exists. ``None`` disables the guard.
+
+    ``one_shot``, when given, receives the candidates that are one-shot wake
+    facts (a due delivery, a check or explicit wait, a pause end). Periodic
+    VCS-poll and probe deadlines are hints to look, not facts that should lift
+    a waiting unit's bound, so they are not included.
     """
     now_mono = time.monotonic()
     now_wall = time.time()
     candidates: list[float] = []
+    if one_shot is not None:
+        del one_shot[:]
+
+    def wake(at: float, *, fact: bool = False) -> None:
+        candidates.append(at)
+        if fact and one_shot is not None:
+            one_shot.append(at)
+
     if ordinary_after > now_mono:
         candidates.append(ordinary_after)
     control = {}
@@ -202,15 +215,15 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 if pause_wake_cache is not None:
                     pause_wake_cache.clear()
             elif pause_wake_cache is None:
-                candidates.append(now_mono + max(0.1, pause_at - now_wall))
+                wake(now_mono + max(0.1, pause_at - now_wall), fact=True)
             elif pause_at <= now_wall:
                 if pause_wake_cache.get("at") != pause_at:
                     pause_wake_cache.clear()
                     pause_wake_cache["at"] = pause_at
-                    candidates.append(now_mono + max(0.1, pause_at - now_wall))
+                    wake(now_mono + max(0.1, pause_at - now_wall), fact=True)
             else:
                 pause_wake_cache.clear()
-                candidates.append(now_mono + max(0.1, pause_at - now_wall))
+                wake(now_mono + max(0.1, pause_at - now_wall), fact=True)
         except (MizuError, OSError, ValueError, TypeError, AttributeError):
             pass
     if delivery_cache is not None:
@@ -233,7 +246,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
             delivery_cache["baseline"] = baseline
             delivery_cache["at"] = delivery_at
     if delivery_at is not None:
-        candidates.append(now_mono + max(0.1, delivery_at - now_wall))
+        wake(now_mono + max(0.1, delivery_at - now_wall), fact=True)
     if project is not None:
         try:
             # A restart resets cooldown, but a persisted check wait still holds
@@ -244,7 +257,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                 wait_until = hold.get("wait_until")
                 if (type(wait_until) in (int, float) and math.isfinite(wait_until)
                         and wait_until > 0):
-                    candidates.append(now_mono + max(0.1, wait_until - now_wall))
+                    wake(now_mono + max(0.1, wait_until - now_wall), fact=True)
         except (MizuError, OSError, ValueError):
             pass
     if project is not None:
@@ -263,7 +276,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
                     and recorded_finish_effects(snapshot)["waiting"]
                     and type(wake_at) in (int, float) and math.isfinite(wake_at)
                     and wake_at > now_wall):
-                candidates.append(now_mono + (wake_at - now_wall))
+                wake(now_mono + (wake_at - now_wall), fact=True)
             # The one bounded external observation (docs/kernel.md): CI and
             # upstream refs cannot notify the host, so the next VCS poll is an
             # exact deadline. Without it an idle daemon never observed a CI
@@ -417,19 +430,23 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 # A single interruptible wait covers every idle path: a state
                 # change, an explicit deadline, or a stop request ends it.
                 root = project.root if project is not None else None
+                one_shot_at: list[float] = []
                 deadline = _wake_deadline(config, project, name, role_name,
                                           ordinary_after, baseline, delivery_cache,
-                                          pause_wake_cache)
+                                          pause_wake_cache, one_shot=one_shot_at)
                 fallback_poll = role_event_poll_seconds(config.roles[role_name])
                 reason = daemon_wake.wait(stop, root, baseline, deadline,
                                           config_file=config_path,
                                           config_files=input_files,
                                           fallback_poll=fallback_poll)
                 if (reason == "deadline" and deadline is not None
+                        and one_shot_at and min(one_shot_at) <= deadline
                         and deadline < ordinary_after):
-                    # An explicit deadline (a due message, a probe, a pause end)
-                    # fired before the unit's bound: the bound is only a wake
-                    # deadline, so it must not gate this dispatch. Cooldown does.
+                    # An explicit one-shot wake fact (a due message, a check or
+                    # explicit wait, a pause end) fired before the unit's
+                    # bound: the bound is only a wake deadline, so it must not
+                    # gate this dispatch. Periodic poll/probe deadlines and the
+                    # cooldown do not lift it.
                     ordinary_after = min(ordinary_after, spacing_after)
                     hold_fingerprint = None
                 if reason == "change" or reason == "deadline":

@@ -28,7 +28,7 @@ class StopClock:
 
 
 class WaitingHoldTests(Fixture):
-    def _run(self, change_at, met=False, delivery_at=None):
+    def _run(self, change_at, met=False, delivery_at=None, vcs_poll=False):
         """Dispatch once (ending waiting with a far bound), then idle.
 
         ``change_at`` is the fake time at which the watched state changes
@@ -36,6 +36,8 @@ class WaitingHoldTests(Fixture):
         and otherwise sleeps to the deadline, like the real detector.
         ``delivery_at`` is a one-shot earlier deadline (a queued message
         becoming due) that ends the wait without a state change.
+        ``vcs_poll`` seeds the periodic VCS-poll deadline, which is not a
+        one-shot wake fact.
         """
         config = dataclasses.replace(
             self.config,
@@ -45,6 +47,14 @@ class WaitingHoldTests(Fixture):
         clock = StopClock(limit=3)
         project = Mock()
         project.control.return_value = {"armed": True}
+        if vcs_poll:
+            from mizu.ci_observation import POLL_STATE_FILE
+            from mizu.fs import write_json
+            project.root = self.root
+            project.snapshots.get.return_value = {}
+            write_json(self.root / POLL_STATE_FILE,
+                       {"last_fetch": clock.now, "last_poll": clock.now,
+                        "last_ci_wait_poll": clock.now})
         dispatched_at = []
         state = {"generation": 0}
         deliveries = iter(() if delivery_at is None else (delivery_at,))
@@ -76,7 +86,11 @@ class WaitingHoldTests(Fixture):
               patch("mizu.daemon_runtime.Project", return_value=project),
               patch("mizu.runtime.editor.ingest"),
               patch("mizu.daemon_runtime.should_run", return_value=True),
-              patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=False),
+              patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=vcs_poll),
+              patch("mizu.daemon_runtime.recorded_finish_effects",
+                    return_value={"waiting": False}),
+              patch("mizu.daemon_runtime.vcs_poll_interval", return_value=300.0),
+              patch("mizu.daemon_runtime.vcs_poll_proposals_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
               patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery),
@@ -114,6 +128,13 @@ class WaitingHoldTests(Fixture):
         # the role runs at its cooldown instead of a day later.
         dispatched_at = self._run(change_at=None, delivery_at=1030.0)
         self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
+
+    def test_a_periodic_poll_deadline_does_not_lift_the_bound(self):
+        # A VCS poll deadline fires without any state change: it is a hint to
+        # look, not a one-shot wake fact, so the waiting bound still holds and
+        # the role is not re-dispatched every poll interval.
+        dispatched_at = self._run(change_at=None, vcs_poll=True)
+        self.assertEqual(dispatched_at, [1000.0])
 
     def test_a_change_inside_the_cooldown_waits_for_the_cooldown(self):
         dispatched_at = self._run(change_at=1010.0)
