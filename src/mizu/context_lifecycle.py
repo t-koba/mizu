@@ -85,14 +85,8 @@ class ContextLifecycleMixin:
             raise Cancelled(self.DRAIN_REQUEST_REFUSED)
         raise DeadlineWrapUp(message)
 
-    def _activity_bucket(self) -> str:
-        return _run_activity.activity_bucket(self)
-
     def _activity_change(self, change, *, count: str | None = None) -> None:
         return _run_activity.activity_change(self, change, count=count)
-
-    def _publish_activity(self) -> None:
-        return _run_activity.publish_activity(self)
 
     def activity_summary(self) -> dict:
         return _run_activity.activity_summary(self)

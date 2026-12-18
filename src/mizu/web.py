@@ -535,10 +535,6 @@ class Web:
         self._body(identity, record)
         return self.receipts / identity / "payload", {"receipt_id": identity, **record["body"]}
 
-    def _decoded(self, identity: str, record: dict) -> str:
-        """Verify the persisted decoder output."""
-        return _read_decoded_file(self.receipts, self.settings, identity, record)
-
     def _finish(self, record: dict, receipts: Path, identity: str, kind: str) -> dict:
         result = _with_producer(dict(record["result"]), record)
         if "body" in record:
