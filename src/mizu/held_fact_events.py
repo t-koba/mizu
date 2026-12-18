@@ -326,37 +326,6 @@ def terminal_fact_confirmed(project, author, detail):
         return False
 
 
-def terminal_ci_for_publication(project, author, snapshot_id, publication_id):
-    """Return whether retained terminal CI evidence names this exact publication.
-
-    CI conclusions are emitted only after the host validates a terminal result
-    against a publication receipt. The detail binds snapshot, publication and
-    result evidence. Read the bounded current fact file, including its replay
-    key, so acknowledgement or waiter retirement does not erase the terminal
-    wake evidence. Older unbound CI details cannot authorize this route.
-    Missing, unreadable, or malformed evidence proves nothing; no status poll
-    or readiness mutation occurs here.
-    """
-    try:
-        author = identifier(author)
-        if (not isinstance(snapshot_id, str) or DIGEST.fullmatch(snapshot_id) is None
-                or not isinstance(publication_id, str) or DIGEST.fullmatch(publication_id) is None):
-            return False
-        current = _read_facts(project, author)
-        if current is None:
-            return False
-        details = [current.get("last_ci")]
-        details.extend(row.get("detail") for row in current["facts"]
-                       if row.get("kind") in CI_CONCLUSIONS)
-        return any(
-            (match := _DETAIL.fullmatch(detail)) is not None
-            and match.group(1) in CI_CONCLUSIONS and match.group(2) == snapshot_id
-            and match.group(3) == publication_id and match.group(4) is not None
-            for detail in details)
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError,
-            AttributeError, KeyError):
-        return False
-
 def _retained_event_ids(project, observer):
     """Return current exact event identities; None means retention is unknown."""
     path = _event_path(project, observer)
