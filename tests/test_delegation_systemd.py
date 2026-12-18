@@ -387,6 +387,17 @@ class SystemdLifecycleTests(unittest.TestCase):
                     systemd.start(self.config, request)
                 run.assert_not_called()
 
+    def test_socket_path_prefers_the_user_bus_over_the_private_peer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(systemd._socket_path({'XDG_RUNTIME_DIR': directory}),
+                             directory + '/systemd/private')
+            Path(directory, 'bus').touch()
+            self.assertEqual(systemd._socket_path({'XDG_RUNTIME_DIR': directory}),
+                             directory + '/bus')
+        self.assertEqual(
+            systemd._socket_path({'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/fixture/bus'}),
+            '/fixture/bus')
+
     def test_unit_file_is_pinned_under_the_user_manager_config(self):
         self.assertEqual(systemd.unit_file({'XDG_CONFIG_HOME': '/fixture/config'}, self.run_id),
                          '/fixture/config/systemd/user/' + self.unit)

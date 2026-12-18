@@ -162,7 +162,12 @@ def _socket_path(env):
         path = match[1]
     else:
         runtime = env.get('XDG_RUNTIME_DIR', '')
-        path = runtime + '/systemd/private' if runtime else ''
+        # systemctl --user reaches the manager over the user bus socket first
+        # and only then its private peer; name ownership, which the manager
+        # identity relies on, exists only on the bus. Prefer the bus when the
+        # runtime directory provides it and fall back to the private socket.
+        bus = runtime + '/bus' if runtime else ''
+        path = bus if bus and os.path.exists(bus) else (runtime + '/systemd/private' if runtime else '')
     if (not path.startswith('/') or not path.isascii()
             or any(part in ('', '.', '..') for part in path[1:].split('/'))
             or any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-' for c in path)):
