@@ -1030,121 +1030,57 @@ class ImportedWorkTests(Fixture):
                          ("open", 4, None))
         self.assertTrue(store.audit()["consistent"])
 
-    def test_imported_seed_with_inert_wait_opens_by_operator(self):
+    def test_imported_blocked_seed_requires_current_wait_shape(self):
         store = self.project.work_items
-        created = store.create(idempotency_key="converted-work", title="Converted work",
+        created = store.create(idempotency_key="converted-current", title="Converted work",
                                actor="worker")["record"]["work_item"]
         item_id = created["id"]
-        seed = make_seed(item_id, "Converted work", "insight:abc@2",
+        seed = make_seed(item_id, "Converted work", "decision:7f3a91c2d4e6@2",
                          "2026-01-01T00:00:00+00:00")
-        seed.update(status="blocked", wait={"kind": "retired_kind", "target": "abc"})
+        seed.update(status="blocked", wait={"kind": "code_change", "digest": "a" * 64})
         corrupt_history_record(self.project, item_id, 1,
                                record={"kind": "imported", "work_item": seed})
-        self.assertEqual(history_ordinals(self.project, item_id), [1])
-        self.assertTrue(history_message_path(self.project, item_id, 1).exists())
+        store._ledger.rebuild("items")
         item = store.current(item_id)
-        self.assertEqual((item["status"], item["origin"]), ("blocked", "insight:abc@2"))
-        from mizu_development.waits import liveness
-        self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
-        args = cli.parser().parse_args(["--config", str(self.file), "work-items", "open", "sample",
-                                        item_id, "--expected-rev", "1", "--reason", "Wait kind retired"])
-        opened = cli._execute(self.config, args)
-        self.assertEqual((opened["status"], opened["actor"], opened["holder"]), ("open", "operator", None))
-        self.assertEqual(store.audit()["consistent"], True)
-
-    def test_documented_imported_create_json_is_accepted_and_reopened(self):
-        # This is the exact imported record documented in docs/operations.md for a
-        # converted decision-seeded item whose wait kind was removed.
-        store = self.project.work_items
-        documented = store.create(idempotency_key="documented-import",
-                                  title="Finish the retained work",
-                                  actor="worker")["record"]["work_item"]
-        item_id = documented["id"]
-        document = {
-            "kind": "imported",
-            "work_item": {
-                "id": item_id,
-                "title": "Finish the retained work",
-                "origin": "decision:7f3a91c2d4e6@2",
-                "status": "blocked",
-                "wait": {"kind": "insight_decided", "target": "7f3a91c2d4e6"},
-                "rev": 1,
-                "holder": None,
-                "created_at": "2026-01-01T00:00:00+00:00",
-                "updated_at": "2026-01-01T00:00:00+00:00",
-            },
-        }
-        corrupt_history_record(self.project, item_id, 1, record=document)
-        self.assertEqual(history_ordinals(self.project, item_id), [1])
-        self.assertTrue(history_message_path(self.project, item_id, 1).exists())
-        item = store.current(item_id)
-        self.assertEqual(item["status"], "blocked")
-        self.assertEqual(item["origin"], "decision:7f3a91c2d4e6@2")
-        from mizu_development.waits import liveness
-        self.assertEqual(liveness(store, item["wait"], None)["reason"], "unsupported_wait")
-        # The removed wait is inert; the operator conversion reopens the item.
+        self.assertEqual((item["status"], item["wait"]), ("blocked", seed["wait"]))
+        self.assertTrue(store.audit()["consistent"])
         args = cli.parser().parse_args([
             "--config", str(self.file), "work-items", "open", "sample", item_id,
-            "--expected-rev", "1", "--reason", "Wait kind retired by stage 2; reopened for triage",
+            "--expected-rev", "1", "--reason", "Converted wait reopened for triage",
         ])
         opened = cli._execute(self.config, args)
         self.assertEqual((opened["status"], opened["actor"], opened["holder"]),
                          ("open", "operator", None))
         self.assertIsNone(opened.get("wait"))
-        self.assertEqual(store.audit()["consistent"], True)
+        self.assertTrue(store.audit()["consistent"])
 
-        # The same runbook promises reopening object_resolved on an insight or
-        # record. Those subjects were retired, so the stored wait must stay
-        # bounded inert history that audits and reopens by operator CAS, while
-        # live work-item object waits remain strictly validated.
-        for subject_type in ("insight", "record"):
-            created = store.create(idempotency_key=f"retired-{subject_type}",
-                                   title="Retired object wait",
-                                   actor="worker")["record"]["work_item"]
-            item_id = created["id"]
-            seed = make_seed(item_id, "Retired object wait", "decision:7f3a91c2d4e6@2",
-                             "2026-01-01T00:00:00+00:00")
-            seed.update(status="blocked",
-                        wait={"kind": "object_resolved", "subject": {"type": subject_type, "id": "legacy"}})
-            corrupt_history_record(self.project, item_id, 1,
-                                   record={"kind": "imported", "work_item": seed})
-            self.assertEqual(history_ordinals(self.project, item_id), [1])
-            store._ledger.rebuild("items")
-            current = store.current(item_id)
-            self.assertEqual(liveness(store, current["wait"], None)["reason"], "unsupported_wait")
-            self.assertEqual(store.audit()["consistent"], True)
-            args = cli.parser().parse_args([
-                "--config", str(self.file), "work-items", "open", "sample", item_id,
-                "--expected-rev", "1", "--reason", "Retired object subject; reopened for triage",
-            ])
-            reopened = cli._execute(self.config, args)
-            self.assertEqual((reopened["status"], reopened.get("wait")), ("open", None))
-            self.assertEqual(store.audit()["consistent"], True)
+        from mizu_development import waits
+        retired = (
+            {"kind": "retired_kind", "target": "abc"},
+            {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"},
+            {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"},
+            {"kind": "insight_decided", "target": "7f3a91c2d4e6"},
+            {"kind": "object_resolved", "subject": {"type": "insight", "id": "legacy"}},
+            {"kind": "object_resolved", "subject": {"type": "record", "id": "legacy"}},
+            {"kind": "queue_reply", "queue": "notes", "message_id": "a" * 32,
+             "responder": "role:worker"},
+        )
+        for wait in retired:
+            with self.subTest(wait=wait), self.assertRaises(Denied):
+                waits.stored(None, wait)
 
-        # A later blocked revision carrying a retired object wait stays replayable
-        # and reopenable, not reported as a corrupt chain.
-        target = store.create(idempotency_key="target", title="Target", actor="worker")["record"]["work_item"]
-        waiter = store.create(idempotency_key="waiter", title="Waiter", actor="worker")["record"]["work_item"]
-        store.transition(waiter["id"], expected_rev=1, status="blocked", actor="worker",
-                         wait={"kind": "object_resolved", "subject": {"type": "work_item", "id": target["id"]}})
-        record = history_record(self.project, waiter["id"], 2)
-        corrupt_history_record(
-            self.project, waiter["id"], 2,
-            record={**record, "wait": {"kind": "object_resolved",
-                                       "subject": {"type": "record", "id": target["id"]}}})
-        self.assertEqual(history_ordinals(self.project, waiter["id"]), [1, 2])
-        store._ledger.rebuild("items")
-        current = store.current(waiter["id"])
-        self.assertEqual((current["rev"], current["status"]), (2, "blocked"))
-        self.assertEqual(liveness(store, current["wait"], None)["reason"], "unsupported_wait")
-        self.assertEqual(store.audit()["consistent"], True)
-        args = cli.parser().parse_args([
-            "--config", str(self.file), "work-items", "open", "sample", waiter["id"],
-            "--expected-rev", "2", "--reason", "Retired object subject; reopened for triage",
-        ])
-        reopened = cli._execute(self.config, args)
-        self.assertEqual((reopened["status"], reopened.get("wait")), ("open", None))
-        self.assertEqual(store.audit()["consistent"], True)
+        created = store.create(idempotency_key="retired-history",
+                               title="Retired wait", actor="worker")["record"]["work_item"]
+        bad = make_seed(created["id"], "Retired wait", "decision:old@1",
+                        "2026-01-01T00:00:00+00:00")
+        bad.update(status="blocked", wait={"kind": "insight_decided", "target": "old"})
+        corrupt_history_record(self.project, created["id"], 1,
+                               record={"kind": "imported", "work_item": bad})
+        with self.assertRaisesRegex(Denied, "Unsupported wait kind"):
+            store.get(created["id"])
+        audit = store.audit()
+        self.assertFalse(audit["consistent"])
+        self.assertEqual(audit["corrupt_count"], 1)
 
     def test_new_origins_are_opaque_strings_and_closed_page_lists_them(self):
         store = self.project.work_items

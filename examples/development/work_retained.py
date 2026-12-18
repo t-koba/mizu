@@ -1,7 +1,6 @@
 """Check retained work catalog coverage, diagnose waits or verify smoke ownership."""
 from __future__ import annotations
 
-import datetime as dt
 import json
 import sqlite3
 import sys
@@ -14,12 +13,11 @@ from pathlib import Path
 
 from work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
-    SCHEMA_FILE, check_work_policy, declaration, timestamp,
+    SCHEMA_FILE, check_work_policy, declaration,
 )
 from work_object_liveness import target_verdict
 from work_object_waits import object_wait_target
-from work_outside_fact_liveness import observe_outside_fact_wait
-from work_wait_shapes import validate_code_change_wait, validate_deadline_wait
+from work_wait_shapes import validate_code_change_wait
 import work_smoke_refs
 from mizu import smoke_retention as retention
 from mizu.errors import Busy, Denied, MizuError
@@ -141,40 +139,7 @@ def retained_catalog(stack, root, config, schema, pages, history_pages, *, ident
     return catalog, require_catalog_coverage(catalog, views), views, snapshots
 
 
-def ready_fact_budget():
-    try:
-        policy = SCHEMA_FILE.with_name("work_policy.toml")
-        budget = tomllib.loads(policy.read_text(encoding="utf-8")).get("ready_fact_budget")
-    except (OSError, ValueError):
-        return None
-    return budget if type(budget) is int and budget >= 0 else None
-
-
-def outside_observer(store, budget):
-    """Charge once per supported observation, including failed reads."""
-    def observe(wait):
-        failure = "malformed_wait"
-
-        def query(args):
-            nonlocal budget, failure
-            if "cursor" not in args:
-                if not budget:
-                    failure = "budget_exhausted" if budget == 0 else "missing_evidence"
-                    raise ConversionError(failure)
-                budget -= 1
-            failure = "missing_evidence"
-            return query_page(store, args, inspect_retained=True)
-
-        try:
-            result = observe_outside_fact_wait(query, wait, store.queues)
-        except ConversionError:
-            return "unknown", failure
-        return result["status"], result["reason"]
-
-    return observe
-
-
-def retained_liveness(wait, targets, now, published_digest, outside):
+def retained_liveness(wait, targets, published_digest):
     if wait is None:
         return "none", "no_wait"
     try:
@@ -185,14 +150,6 @@ def retained_liveness(wait, targets, now, published_digest, outside):
                 return "unknown", "target_absent_from_catalog"
             verdict = target_verdict(targets[target])
             return verdict["status"], verdict["reason"]
-        if wait["kind"] == "outside_fact":
-            return outside(wait)
-        if wait["kind"] == "deadline":
-            if validate_deadline_wait(wait) != wait:
-                return "unknown", "malformed_wait"
-            if now >= timestamp(wait["at"], "catalog deadline"):
-                return "due", "deadline_due"
-            return "pending", "deadline_pending"
         if wait["kind"] == "code_change":
             baseline = validate_code_change_wait(wait)["digest"]
             current = published_digest()
@@ -217,7 +174,6 @@ def catalog_status(root, schema, pages, history_pages, *, coverage_only=False):
         if coverage_only:
             return {"project": root.name, "checked": len(owners), "catalog_coverage": True}
         stack.enter_context(reuse_owned_locks([root / "locks" / "queues.lock"]))
-        outside = outside_observer(QueueStore(root, config.queues), ready_fact_budget())
 
         @cache
         def published_digest():
@@ -228,7 +184,6 @@ def catalog_status(root, schema, pages, history_pages, *, coverage_only=False):
             except (MizuError, OSError, ValueError):
                 return None
 
-        now = dt.datetime.now(dt.timezone.utc)
         targets = {view["item"]: view for view in views}
         blocked, held = Counter(), Counter()
         counts = {"due": 0, "pending": 0, "impossible": 0, "unknown": 0}
@@ -240,7 +195,7 @@ def catalog_status(root, schema, pages, history_pages, *, coverage_only=False):
                 blocked[kind or "none"] += 1
             elif view["status"] == "doing" and view.get("holder") and kind:
                 held[kind] += 1
-            state, reason = retained_liveness(wait, targets, now, published_digest, outside)
+            state, reason = retained_liveness(wait, targets, published_digest)
             if state != "none":
                 counts[state] += 1
             if item in page:

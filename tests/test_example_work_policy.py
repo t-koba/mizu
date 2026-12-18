@@ -17,7 +17,7 @@ class DevelopmentWorkPolicyTests(unittest.TestCase):
         self.assertEqual(fragment.pop("object_wait_chain_limit"), 64)  # userland only
         self.assertEqual(fragment.pop("admission_rows"), 32)
         self.assertEqual(fragment.pop("admission_bytes"), 1048576)
-        for kind in ("object", "fact", "proposal", "ci"):
+        for kind in ("object", "proposal", "ci"):
             self.assertEqual(fragment.pop(f"ready_{kind}_budget"), 64)
         self.assertEqual(fragment, {"work_item_wait_resolution": "reopen",
                                       "published_content_change": {"register": True, "reopen": True,

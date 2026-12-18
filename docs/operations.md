@@ -738,16 +738,20 @@ writers and finish any interrupted upgrade with that release. Translate old
 history **externally before installation**, including old records already in
 the queue. A leftover `work-items/` directory is ignored, not imported.
 
-1. **Preserve active reminders.** The retired `doing`/`blocked` wait
-   `{kind: "deadline", at, smoke_refs?}` is inert stored data, not a timer.
-   For each active head, stage one delayed `{text}` message on the holder's
+1. **Preserve active reminders and clear retired waits.** Current readers
+   refuse a stored `{kind: "deadline", at, smoke_refs?}` wait rather than
+   keeping it inert. For each active head carrying one, stage one delayed
+   `{text}` message on the holder's
    [independent reminder queue](configuration.md#work-item-reminders) with
    `deliver_at` equal to `at` (including offset). Identify the item and
    revision in the text. Verify delivery routing and preserve the union of
-   item and wait smoke pins on the item before setting `wait` to null in
-   the translated revision. Resolve excess pins at source; never drop
-   evidence to fit. Keep the status: notification does not reopen work.
-   Superseded deadlines need no reminder.
+   item and wait smoke pins on the item before clearing `wait` in the
+   translated revision. Also clear a stored `outside_fact`, removed kind
+   (`insight_decided`, `dependency`, `record_closed`), non-work-item
+   `object_resolved` subject or unbound `queue_reply` below; replace one with a
+   validated current wait when the condition is still needed. Resolve excess
+   pins at source; never drop evidence to fit. Keep the status: notification
+   does not reopen work. Superseded deadlines need no reminder.
 2. **Map slots.** Under `work-items/<id>/`, `create.json` becomes ordinal 1,
    `2.json` through at most `256.json` are consecutive revisions and optional
    `retirement.json` follows revision 256 at ordinal 257. Use the host-only
@@ -765,7 +769,13 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    are immutable. Seed `origin` is null or a nonblank string of at most 512
    characters; an old JSON object is refused. Translate it to its canonical
    JSON text (sorted keys, compact UTF-8, literal non-ASCII) as a string, or
-   omit it when the provenance is not needed. Every subsequent revision includes
+   omit it when the provenance is not needed. A stored wait must use a current
+   kind and shape: clear a retired or unsupported wait on a seed, blocked
+   revision or wait overlay, or replace it with a validated current wait when
+   the item still needs that exact condition. A blocked revision without a wait
+   stays valid and visible. Preserve bound `queue_reply` requests with their
+   host binding; replay does not consult today's queue settings.
+   Every subsequent revision includes
    `scope` (null if unset), `blocked_since` (first block since the last open, otherwise null),
    `delivery_schema: 1`, `delivery`, `snapshot_id`, `verification`,
    `verification_scope` and `delivered_tree`, even when values are null.
@@ -1100,7 +1110,7 @@ needed. A seed with a `wait` has `status: "blocked"`; without one it has
 `status: "open"`.
 
 Full example — ordinal-1 `record` body for `item: wi_0123456789abcdef0123456789abcdef, ordinal: 1`
-for a converted decision-seeded item whose wait kind was retired:
+for an imported item starting blocked on a current code-change wait:
 
 ```json
 {
@@ -1110,7 +1120,7 @@ for a converted decision-seeded item whose wait kind was retired:
     "title": "Finish the retained work",
     "origin": "decision:7f3a91c2d4e6@2",
     "status": "blocked",
-    "wait": {"kind": "insight_decided", "target": "7f3a91c2d4e6"},
+    "wait": {"kind": "code_change", "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
     "rev": 1,
     "holder": null,
     "created_at": "2026-01-01T00:00:00+00:00",
@@ -1121,9 +1131,9 @@ for a converted decision-seeded item whose wait kind was retired:
 
 Do not write `work-items/` files or queue messages by hand; the operator installs only the translated queue bodies and the derived ledger index is rebuilt from the queue. A conflicting
 `id`, an unexpected field, a non-null holder, a `rev` other than 1, a wrong
-status for the presence of a wait, or a malformed timestamp is refused. The
-opaque origin keeps the old reference for provenance only; it creates no
-decision, insight, or dependency subscription.
+status for the presence of a wait, an unsupported wait, or a malformed
+timestamp is refused. The opaque origin keeps the old reference for provenance
+only; it creates no decision, insight, or dependency subscription.
 
 ### Observe an exact change-proposal merge wait
 
@@ -1139,32 +1149,39 @@ in `wait_events`; an explicit `finish.ack_events` selection consumes it after a
 successful unit. Observing the merge and acknowledging it never change the work
 item's status or holder.
 
-### Reopen a blocked item whose wait kind was retired
+### Convert or reopen an unsupported stored wait
 
-The product evaluates only `code_change`, `snapshot_identity`, `ci`,
-`publication_ci`, `object_resolved`, `proposal_merged`, and blocked-only
-`queue_reply` waits on work items. A stored `queue_reply` without a host binding
-stays inert. Bound requests replay without consulting today's queue settings;
-restore lost grants to observe replies or reopen manually. A reply never
-transitions the item automatically.
+The product evaluates only `code_change`, `snapshot_identity` (when subscribed),
+`ci`, `publication_ci`, `object_resolved` on a work-item subject,
+`proposal_merged`, and blocked-only bound `queue_reply` waits on work items.
+A stored wait with any other kind, a non-work-item object subject, or an
+unbound `queue_reply` is refused by replay and audit rather than kept inert.
 
-A blocked item whose stored wait names a removed kind (`insight_decided`,
-`dependency`, `record_closed`, or `object_resolved` on an insight or record)
-stays inert: the product never resolves it on its own. Such an item
-is not stuck. With the project paused, the host operator moves it to `open`
-with a reason:
+With the project paused and writers stopped, rewrite each affected history
+record externally before restarting, following
+[work-history conversion](#work-history-queue-current-only): clear the wait,
+preserving smoke pins and staging reminders for an active deadline, or replace
+it with a validated current wait when the item still needs that condition.
+Then rebuild the derived index and verify a consistent `--audit`. Bound
+`queue_reply` requests replay from their recorded host binding without
+consulting today's queue settings; restore lost grants to observe replies, or
+clear the wait when it is no longer wanted. A reply never transitions the item
+automatically.
+
+To move a blocked item whose wait has been cleared (or whose supported wait
+should no longer gate it) to `open`, the host operator runs:
 
 ```sh
 mizu pause demo
 mizu work-items open demo wi_0123456789abcdef0123456789abcdef \
-  --expected-rev 1 --reason "Wait kind retired by stage 2; reopened for triage"
+  --expected-rev 1 --reason "Wait cleared; reopened for triage"
 ```
 
 `--expected-rev` is the item's current revision from a fresh read; `--reason`
 is nonblank text of 1–4000 characters stored verbatim. The audited transition
-records the operator actor, clears the inert wait (only blocked items carry
-waits), and leaves the item open and unheld. The command is operator-only and
-cannot be combined with the read-only inventory options of `work-items`.
+records the operator actor, clears the wait (only blocked items carry waits),
+and leaves the item open and unheld. The command is operator-only and cannot be
+combined with the read-only inventory options of `work-items`.
 
 ### Work-item view (read-only)
 
@@ -1320,7 +1337,7 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
 A blocked work item can use `wait = {kind:"ci", publication_id, checks}` through
 `work_items_transition`. Obtain `publication_id` from a completed publication
 receipt; do not guess a SHA from the current branch head. Supply 1–64 unique
-exact check names (1–256 characters each; the serialized set is at most 2048 UTF-8 bytes). This is not a retired decision wait.
+exact check names (1–256 characters each; the serialized set is at most 2048 UTF-8 bytes).
 Automatic VCS polling and its trusted adapter must be enabled before
 registration; run the polling daemon to observe results. When a writer requests
 dispatched CI, include its work item in `mizu_vcs_request.covered` to bind the

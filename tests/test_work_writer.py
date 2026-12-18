@@ -72,7 +72,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=stale_view,
             previous_event_id=doing["message"]["id"], expected_rev=2,
             actor="worker",
-            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change", "digest": "a" * 64})
         view = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((view["rev"], view["status"]), (2, "doing"))
         self.assertIsNotNone(view.get("wait"))
@@ -751,7 +751,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=doing["message"]["id"], expected_rev=4,
             actor="worker",
-            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change", "digest": "a" * 64})
         view = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((view["rev"], view["status"]), (4, "doing"))
         self.assertIsNotNone(view["wait"])
@@ -867,8 +867,8 @@ class WorkWriterTests(DevelopmentWorkFixture):
         blocked = work_writer.append_blocked(
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for deadline",
-            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+            actor="worker", reason="Wait for code change",
+            wait={"kind": "code_change", "digest": "a" * 64})
         view = work_view.project(self.messages(), SCHEMA)[0]
         resumed = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=view,
@@ -923,7 +923,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             self.project.kernel_queues, SCHEMA, previous=view,
             previous_event_id=doing["message"]["id"], expected_rev=4,
             actor="worker", reason="Wait",
-            wait={"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"})
+            wait={"kind": "code_change", "digest": "a" * 64})
         view = work_view.project(self.messages(), SCHEMA)[0]
         self.assertEqual((view["rev"], view["status"]), (5, "blocked"))
         self.assertIsNotNone(view["wait"])
@@ -938,16 +938,26 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertNotIn("wait", final)
 
     def test_wait_honors_the_stored_canonical_byte_bound(self):
-        observation = "x" * 4000
-        waiter = self.project.work_items.create(
-            actor="worker", idempotency_key="bounded-wait",
-            title="Bounded wait")["record"]["work_item"]
-        self.project.work_items.transition(
-            waiter["id"], expected_rev=1, status="doing", actor="worker")
+        def bounded_wait():
+            wait = {
+                "kind": "ci", "publication_id": "a" * 64, "branch": "main",
+                "sha": "b" * 40, "checks": [f"{i:02d}" for i in range(8)],
+                "smoke_refs": [f"{i:032x}" for i in range(64)],
+            }
+            delta = work_records.MAX_WAIT_BYTES - len(work_records.canonical(wait))
+            for index, check in enumerate(wait["checks"]):
+                add = min(delta, 256 - len(check))
+                wait["checks"][index] = check + "x" * add
+                delta -= add
+                if not delta:
+                    break
+            self.assertEqual(delta, 0)
+            return wait
+
+        wait = bounded_wait()
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="bounded-wait", title="Bounded wait",
-            now=waiter["created_at"])
+            idempotency_key="bounded-wait", title="Bounded wait")
         view = work_view.project(self.messages(), SCHEMA)[0]
         doing = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=view,
@@ -957,214 +967,38 @@ class WorkWriterTests(DevelopmentWorkFixture):
         accepted = work_writer.append_wait(
             self.project.kernel_queues, SCHEMA, previous=doing_view,
             previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker",
-            wait={"kind": "outside_fact", "queue": "notices",
-                  "observation": observation})
-        self.assertLessEqual(len(work_records.canonical(accepted["wait"])), 4096)
+            actor="worker", wait=wait)
+        self.assertEqual(len(work_records.canonical(accepted["wait"])), 4096)
 
         before = len(self.messages())
+        oversized = bounded_wait()
+        oversized["checks"][-1] += "x"
         with self.assertRaises(work_records.ConversionError):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=doing_view,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
-                actor="worker",
-                wait={"kind": "outside_fact", "queue": "notices",
-                      "observation": "x" * 5000})
+                actor="worker", wait=oversized)
         self.assertEqual(len(self.messages()), before)
-        self.project.work_items.transition(
-            waiter["id"], expected_rev=2, status="open", actor="worker",
-            reason="Release store slot")
 
-        other = self.project.work_items.create(
-            actor="worker", idempotency_key="bounded-blocked",
-            title="Bounded blocked")["record"]["work_item"]
-        self.project.work_items.transition(
-            other["id"], expected_rev=1, status="doing", actor="worker")
         other_seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="bounded-blocked", title="Bounded blocked",
-            now=other["created_at"])
+            idempotency_key="bounded-blocked", title="Bounded blocked")
         other_view = next(view for view in work_view.project(
-            self.messages(), SCHEMA) if view["item"] == other["id"])
+            self.messages(), SCHEMA) if view["item"] == other_seed["item"]["id"])
         other_doing = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=other_view,
             previous_event_id=other_seed["message"]["id"], expected_rev=1,
             status="doing", actor="worker")
         other_view = next(view for view in work_view.project(
-            self.messages(), SCHEMA) if view["item"] == other["id"])
+            self.messages(), SCHEMA) if view["item"] == other_seed["item"]["id"])
         before = len(self.messages())
         with self.assertRaises(work_records.ConversionError):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=other_view,
                 previous_event_id=other_doing["message"]["id"], expected_rev=2,
                 actor="worker", reason="Wait for release",
-                wait={"kind": "outside_fact", "queue": "notices",
-                      "observation": "x" * 5000})
+                wait=oversized)
         self.assertEqual(len(self.messages()), before)
-
-    def test_outside_fact_resolution_binds_its_notice(self):
-        observation = "Release installed"
-        notice = self.project.kernel_queues.append(
-            "notices", {"body": observation}, "host")
-        waiter = self.project.work_items.create(
-            actor="worker", idempotency_key="outside-resolution",
-            title="Outside resolution")["record"]["work_item"]
-        self.project.work_items.transition(
-            waiter["id"], expected_rev=1, status="doing", actor="worker")
-        seed = work_writer.append_seed(
-            self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="outside-resolution", title="Outside resolution",
-            now=waiter["created_at"])
-        view = work_view.project(self.messages(), SCHEMA)[0]
-        doing = work_writer.append_transition(
-            self.project.kernel_queues, SCHEMA, previous=view,
-            previous_event_id=seed["message"]["id"], expected_rev=1,
-            status="doing", actor="worker")
-        view = work_view.project(self.messages(), SCHEMA)[0]
-        blocked = work_writer.append_blocked(
-            self.project.kernel_queues, SCHEMA, previous=view,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for release",
-            wait={"kind": "outside_fact", "queue": "notices",
-                  "observation": observation})
-        evidence = {"queue": "notices", "message_id": notice["id"]}
-        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
-        lookup = {notice["id"]: notice}.get
-        resolved = work_writer.append_resolution(
-            self.project.kernel_queues, SCHEMA, previous=blocked_view,
-            previous_event_id=blocked["message"]["id"], expected_rev=3,
-            actor="worker", evidence=evidence,
-            message_lookup=lookup)
-        view = work_view.project(self.messages(), SCHEMA,
-                                 message_lookup=lookup)[0]
-        self.assertEqual((view["rev"], view["status"], view.get("wait")),
-                         (4, "open", None))
-        self.assertEqual(view["wait_resolution"]["evidence"], evidence)
-        self.assertEqual(resolved["message"]["refs"],
-                         [blocked["message"]["id"], notice["id"]])
-        retry = work_writer.append_resolution(
-            self.project.kernel_queues, SCHEMA, previous=blocked_view,
-            previous_event_id=blocked["message"]["id"], expected_rev=3,
-            actor="worker", evidence=evidence,
-            now="2036-01-02T00:00:00+00:00",
-            message_lookup=lookup)
-        self.assertEqual(retry["message"], resolved["message"])
-        self.assertEqual(retry["record"], resolved["record"])
-
-        for evidence in ({"queue": "notices", "message_id": "bad"},
-                         {"queue": "questions", "message_id": notice["id"]}):
-            with self.subTest(evidence=evidence), self.assertRaises(
-                    work_records.ConversionError):
-                work_writer.append_resolution(
-                    self.project.kernel_queues, SCHEMA, previous=blocked_view,
-                    previous_event_id=blocked["message"]["id"], expected_rev=3,
-                    actor="worker", evidence=evidence)
-
-    def test_outside_fact_resolution_validates_trusted_fact_before_append(self):
-        observation = "Release installed trusted"
-        notice = self.project.kernel_queues.append(
-            "notices", {"body": observation}, "host")
-        other = self.project.kernel_queues.append(
-            "notices", {"body": "Other text"}, "host")
-        delayed = self.project.kernel_queues.append(
-            "notices", {"body": observation}, "host",
-            deliver_at="2099-01-01T00:00:00+00:00")
-        waiter = self.project.work_items.create(
-            actor="worker", idempotency_key="outside-trusted-fact",
-            title="Outside trusted fact")["record"]["work_item"]
-        self.project.work_items.transition(
-            waiter["id"], expected_rev=1, status="doing", actor="worker")
-        seed = work_writer.append_seed(
-            self.project.kernel_queues, SCHEMA, actor="worker",
-            idempotency_key="outside-trusted-fact", title="Outside trusted fact",
-            now=waiter["created_at"])
-        view = work_view.project(self.messages(), SCHEMA)[0]
-        doing = work_writer.append_transition(
-            self.project.kernel_queues, SCHEMA, previous=view,
-            previous_event_id=seed["message"]["id"], expected_rev=1,
-            status="doing", actor="worker")
-        view = work_view.project(self.messages(), SCHEMA)[0]
-        blocked = work_writer.append_blocked(
-            self.project.kernel_queues, SCHEMA, previous=view,
-            previous_event_id=doing["message"]["id"], expected_rev=2,
-            actor="worker", reason="Wait for release",
-            wait={"kind": "outside_fact", "queue": "notices",
-                  "observation": observation})
-        blocked_view = work_view.project(self.messages(), SCHEMA)[0]
-        good = {"queue": "notices", "message_id": notice["id"]}
-        good_lookup = {notice["id"]: notice,
-                       other["id"]: other,
-                       delayed["id"]: delayed}.get
-        before = len(self.messages())
-        common = dict(previous=blocked_view,
-                      previous_event_id=blocked["message"]["id"],
-                      expected_rev=3, actor="worker")
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "fact source is unavailable"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common, evidence=good)
-        self.assertEqual(len(self.messages()), before)
-        with self.assertRaises(work_records.ConversionError):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common,
-                evidence={"queue": "notices", "message_id": "c" * 32},
-                message_lookup={}.get)
-        self.assertEqual(len(self.messages()), before)
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "does not match the wait"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common,
-                evidence={"queue": "notices", "message_id": other["id"]},
-                message_lookup=good_lookup)
-        self.assertEqual(len(self.messages()), before)
-        fake = dict(notice, queue="questions")
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "does not match the wait"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common, evidence=good,
-                message_lookup={notice["id"]: fake}.get)
-        self.assertEqual(len(self.messages()), before)
-        forged = {**blocked_view, "wait": {**blocked_view["wait"],
-                                           "observation": "Forged observation"}}
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "exact current wait event"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, previous=forged,
-                previous_event_id=blocked["message"]["id"],
-                expected_rev=3, actor="worker", evidence=good,
-                message_lookup=good_lookup)
-        self.assertEqual(len(self.messages()), before)
-        tampered_wait = dict(blocked["message"], refs=[seed["message"]["id"]])
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "exact current wait event"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common, evidence=good,
-                message_lookup=good_lookup,
-                wait_event_lookup={blocked["message"]["id"]: tampered_wait}.get)
-        self.assertEqual(len(self.messages()), before)
-        with self.assertRaisesRegex(
-                work_records.ConversionError, "not available before"):
-            work_writer.append_resolution(
-                self.project.kernel_queues, SCHEMA, **common,
-                evidence={"queue": "notices", "message_id": delayed["id"]},
-                message_lookup=good_lookup,
-                now="2026-12-10T06:46:01+00:00")
-        self.assertEqual(len(self.messages()), before)
-        resolved = work_writer.append_resolution(
-            self.project.kernel_queues, SCHEMA, **common, evidence=good,
-            message_lookup=good_lookup)
-        self.assertEqual(resolved["message"]["refs"],
-                         [blocked["message"]["id"], notice["id"]])
-        view = work_view.project(
-            self.messages(), SCHEMA,
-            message_lookup={notice["id"]: notice}.get)[0]
-        self.assertEqual((view["rev"], view["status"]), (4, "open"))
-        self.assertEqual(view["wait_resolution"]["evidence"], good)
-        retry = work_writer.append_resolution(
-            self.project.kernel_queues, SCHEMA, **common, evidence=good,
-            message_lookup=good_lookup, now="2036-01-02T00:00:00+00:00")
-        self.assertEqual(retry["message"], resolved["message"])
-        self.assertEqual(retry["record"], resolved["record"])
 
     def test_receipt_resolution_validates_trusted_result_before_append(self):
         observed_at = "2026-12-10T06:46:00+00:00"
@@ -1304,7 +1138,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             work_writer.append_resolution(
                 self.project.kernel_queues, SCHEMA,
                 previous={**blocked_view,
-                          "wait": {"kind": "deadline", "at": "2036-01-01T00:00:00+00:00"}},
+                          "wait": {"kind": "unsupported_wait"}},
                 previous_event_id=blocked["message"]["id"], expected_rev=3,
                 actor="worker", evidence=good)
         with self.assertRaises(work_records.ConversionError):
@@ -2863,9 +2697,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
                      {"kind": "object_resolved",
                       "subject": {"type": "work_item", "id": "wi_" + "a" * 32,
                                   "extra": 1}},
-                     {"kind": "deadline"},
-                     {"kind": "deadline", "at": at, "extra": 1},
-                     {"kind": "deadline", "at": 123}):
+                     {"kind": "ci"},
+                     {"kind": "ci", "publication_id": "a" * 64,
+                      "branch": "main", "sha": "b" * 40,
+                      "checks": ["build"], "extra": 1},
+                     {"kind": "ci", "publication_id": "a" * 64,
+                      "branch": "main", "sha": "b" * 40, "checks": 123}):
             with self.subTest(wait=wait), self.assertRaises(
                     work_records.ConversionError):
                 work_writer.append_wait(
@@ -2876,11 +2713,10 @@ class WorkWriterTests(DevelopmentWorkFixture):
             work_writer.append_wait(
                 self.project.kernel_queues, SCHEMA, previous=previous,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
-                actor="other", wait={"kind": "deadline", "at": at})
+                actor="other", wait={"kind": "code_change", "digest": "a" * 64})
         self.assertEqual(self.project.kernel_queues._stored_head("work"), before)
 
     def test_blocked_rejects_wrong_state_holder_and_kind_before_append(self):
-        at = "2035-01-01T00:00:00+00:00"
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
             idempotency_key="blocked-bad", title="Blocked bad")
@@ -2890,7 +2726,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=open_view,
                 previous_event_id=seed["message"]["id"], expected_rev=1,
-                actor="worker", wait={"kind": "deadline", "at": at})
+                actor="worker", wait={"kind": "code_change", "digest": "a" * 64})
         doing = work_writer.append_transition(
             self.project.kernel_queues, SCHEMA, previous=open_view,
             previous_event_id=seed["message"]["id"], expected_rev=1,
@@ -2900,7 +2736,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
             work_writer.append_blocked(
                 self.project.kernel_queues, SCHEMA, previous=current,
                 previous_event_id=doing["message"]["id"], expected_rev=2,
-                actor="other", wait={"kind": "deadline", "at": at})
+                actor="other", wait={"kind": "code_change", "digest": "a" * 64})
         for wait in ({"kind": "code_change"},
                      {"kind": "code_change", "digest": "bad"},
                      {"kind": "code_change", "digest": "a" * 64, "extra": 1},
@@ -2911,9 +2747,12 @@ class WorkWriterTests(DevelopmentWorkFixture):
                      {"kind": "object_resolved",
                       "subject": {"type": "work_item", "id": "wi_" + "a" * 32,
                                   "extra": 1}},
-                     {"kind": "deadline"},
-                     {"kind": "deadline", "at": at, "extra": 1},
-                     {"kind": "deadline", "at": 123}):
+                     {"kind": "ci"},
+                     {"kind": "ci", "publication_id": "a" * 64,
+                      "branch": "main", "sha": "b" * 40,
+                      "checks": ["build"], "extra": 1},
+                     {"kind": "ci", "publication_id": "a" * 64,
+                      "branch": "main", "sha": "b" * 40, "checks": 123}):
             with self.subTest(wait=wait), self.assertRaises(
                     work_records.ConversionError):
                 work_writer.append_blocked(

@@ -46,10 +46,9 @@ In the example `role:worker` and `host` may write `worker_reminders`; only
 2048 characters), allows generic writes and sets `independent_delivery = true`
 so earlier future messages cannot delay a due reminder.
 
-Native work no longer accepts deadline waits. A blocked item without a wait
-stays visible. A reminder asks you to re-read it, not to infer resolution.
-The deadline handling below belongs only to the non-authoritative queue
-rehearsal, including `work_ready.py` and `work_action`.
+Only current wait kinds are accepted; retired stored waits are converted or
+reopened offline. A blocked item without a wait stays visible. A reminder asks
+you to re-read it, not to infer resolution.
 
 ## work
 
@@ -179,22 +178,6 @@ open transition releases the holder. Replay verifies only these live proofs:
   identities. The retained snapshot binding must match both and its digest
   must differ from the wait's `digest` baseline. This proves a retained binding
   with different code, not that the snapshot was published or verified.
-- `outside_fact`: exact evidence `{queue, message_id}` naming a 32-hex id in
-  the queue declared by the wait. The trusted reader must be able to read the
-  actual message; it must be authored by `host` or `operator`, and its
-  `body.body` text must equal the wait's `observation` verbatim. In addition to
-  its work predecessor, the live resolution must put that exact `message_id`
-  in its `refs`. The queue validates refs under the shared append lock, so the
-  ref proves the message existed before the resolution was appended. The
-  message and resolution `at` values must both be valid timezone-aware
-  timestamps, but they are sampled before locking and do not establish commit
-  order. An immediate message needs no further timing proof. If the message
-  has an explicit `deliver_at`, it must be a valid timezone-aware timestamp
-  strictly earlier than the resolution's `at`; equal or later does not prove it
-  was due before the resolution request. Replay proves what the message says,
-  who sent it and when it was available, not independent truth of the outside
-  fact. A role-authored proposal may prompt reevaluation, but does not establish
-  an outside fact.
 - `publication_ci` publisher supersession: exact evidence `{snapshot_id,
   code_digest, publication_id, receipt_digest, source_digest}` (64-hex identities).
   The sole ref is the inline blocked event. `snapshot` and `publication_id`
@@ -247,33 +230,25 @@ queue metadata never impersonates the original actor. Author identity is not
 an action permission: the work role's policy must authorize a reopen, and replay
 does not infer allowlist membership.
 
-In this example, an outside-fact wait is an immediately delivered `kind=wait`
-message whose `body` is a string containing JSON text for an object describing
-the fact, its source, the queue expected to carry it, and the `observation`
-that triggers reevaluation. Only a matching host/operator-authored message
-in the named queue can prove a live resolution; a role-authored proposal can
-still prompt reevaluation. The `work` schema
-declares this field as a string: encode the object as JSON text when writing
-the message, and decode that string before interpreting it. These are userland
-fields, not kernel schema. For the bounded outside-fact diagnostic, a
-`proposals` or `notices` message may include `outside_fact_digest`: the
-lowercase 64-hex SHA-256 of the exact UTF-8 `body` text. The diagnostic
-indexes this fixed-size hint, then verifies the verbatim body; a missing or
-mismatched digest only yields `unknown` and never proves absence or truth.
-Do not set `deliver_at` to guess when an external
-fact will become true, and do not change the item to `blocked` merely because
-that fact is absent. Both shipped `work` declarations use `retain_days = 0`, so
-messages do not expire by age; before cutover, only `host` and `operator` may
-explicitly remove work messages. At cutover, an
-unresolved thread stays until policy retires it. Any later worker removal grant
-is also policy: do not remove a message while its item is open or its history is
-still needed for provenance, review or another retained work proof.
+In this example, a live work wait is carried by an immediately delivered
+`kind=wait` message whose `body` is a string containing JSON text for the
+stored wait object. The `work` schema declares this field as a string: encode
+the object as JSON text when writing the message, and decode that string before
+interpreting it. These are userland fields, not kernel schema. Do not set
+`deliver_at` to guess when a wait will become satisfiable, and do not change
+the item to `blocked` merely because external evidence is absent. Both shipped
+`work` declarations use `retain_days = 0`, so messages do not expire by age;
+before cutover, only `host` and `operator` may explicitly remove work messages.
+At cutover, an unresolved thread stays until policy retires it. Any later
+worker removal grant is also policy: do not remove a message while its item is
+open or its history is still needed for provenance, review or another retained
+work proof.
 
-`proposals` and `notices` wake `role:worker`. Once `work` is authoritative, an
-outside fact about a specific item should include the seed message's id in
-`refs` when known. This delivers that direct message, not its descendant
-transitions or waits. Before comparing the fact with a wait, the worker uses
-its role-granted, non-consuming `queue_query` on `work` to read the item thread,
+`proposals` and `notices` wake `role:worker`. Once `work` is authoritative, a
+message about a specific item should include the seed message's id in `refs`
+when known. This delivers that direct message, not its descendant transitions
+or waits. Before comparing source evidence with a wait, the worker uses its
+role-granted, non-consuming `queue_query` on `work` to read the item thread,
 including its pending and removed rows. Pass this `query`, replacing `ITEM_ID`
 with the item id:
 
@@ -311,9 +286,9 @@ The pure `project` and `project_query_pages` helpers accept optional
 from authorized reads: the retained `{id, code_digest}` binding or the
 actual queue message envelope, including kernel `at` and optional `deliver_at`.
 The message lookup must enforce the declared queue's read ACL; replay verifies
-its exact id, queue, author, observation, ref and any explicit delivery time.
-A single-item query that may replay live outside-fact resolutions or delayed
-operator open requests must select the work row's `at` metadata. Return `None` or raise when a fact cannot be
+its exact id, queue, author, ref and any explicit delivery time.
+A single-item query that may replay live wait resolutions or delayed operator
+open requests must select the work row's `at` metadata. Return `None` or raise when a fact cannot be
 established; replay won't accept it. Scoped replay cannot prove an object
 resolution: use `project` with complete authenticated work histories for both
 the waiter and its dependencies. For
@@ -333,10 +308,9 @@ and wait state unknown. Do not infer absence or satisfaction; keep the item
 visible. Queue storage itself does not decide which facts satisfy a wait or
 project a ready-work set. The separate `work_ready.py` pre-cutover projection
 applies only its documented no-wait, bounded `object_resolved`, exact
-`code_change`, bounded exact `outside_fact`, `deadline`, exact receipt-pinned
-`ci`, bounded exact `publication_ci` (with separately budgeted strict-descendant
-evidence only when explicitly enabled), and bounded exact `proposal_merged`
-rules. It is non-atomic, read-only, and not runtime readiness.
+`code_change`, exact receipt-pinned `ci`, bounded exact `publication_ci` (with
+separately budgeted strict-descendant evidence only when explicitly enabled),
+and bounded exact `proposal_merged` rules. It is non-atomic, read-only, and not runtime readiness.
 
 ### Object-wait registration
 
@@ -410,26 +384,7 @@ validates terminal structure and proof-bundle format, not retained snapshot or
 CI acceptance. This projection preserves the recorded status and does not
 consume this diagnostic or perform a resolution, wake, or reopen. Unknown or
 incomplete evidence stays excluded with incomplete coverage; runtime parity
-remains false. Separately, `work_ready.py` includes a blocked or held-doing
-outside-fact waiter only when `work_outside_fact_liveness.observe_outside_fact_wait`
-with the injected trusted, authorized, non-consuming queue query and the
-caller-supplied queue declarations proves exactly one due live `host`/`operator`
-match on the wait-named queue's declared `body.outside_fact_digest` index with
-verbatim body agreement, within an explicit separate `outside_fact_budget` (one
-unit per supported-queue observation attempt; unsupported queue declarations
-perform no query and spend no budget but still leave coverage incomplete) that
-never spends `replay_budget`. Unknown, no match, missing or malformed
-index/digest, duplicate/ambiguous, removed/pending, or unavailable evidence stays
-excluded with incomplete coverage, never inferring
-source-wide absence or turning unknown into pending/due; runtime parity remains
-false. Separately, `work_ready.py` includes a blocked or held-doing
-deadline waiter only when the stored wait equals its validated form (optional
-`smoke_refs` validated) and the explicit timezone-aware `current_time`, parsed
-once with the trusted instant parser, satisfies `now >= wait.at`; a valid future
-deadline is pending and excluded without coverage loss, while missing, malformed,
-or unavailable `current_time` or wait evidence stays excluded with incomplete
-coverage, spending no budget or queue queries; runtime parity remains false.
-
+remains false.
 `work_wait_resolutions.build_object_wait_resolution(queue_query, waiter_id,
 schema, snapshot_lookup=..., message_lookup=...)` replays the blocked waiter and
 terminal target with the same trusted, authorized, non-consuming fact lookups
@@ -456,8 +411,7 @@ a waiter without both a current blocked work-item wait and holder `role:worker`.
 The operator-only `work_view.py PROJECT --item WI_ID --object-wait-resolution-plan`
 command displays those arguments under `object_wait_resolution_plan` alongside
 `project` and the worker’s effective `work_item_wait_resolution` mode. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
-`--pages`, `--object-wait-liveness`, `--outside-fact-liveness`,
-`--outside-fact-resolution-plan`, and `--code-change-resolution-plan` (with
+`--pages`, `--object-wait-liveness`, and `--code-change-resolution-plan` (with
 `--current-snapshot`) cannot be combined with this mode. Under
 `manual`, automatic reconciliation leaves the item blocked for explicit holder
 action; the CLI still displays the same no-write candidate and does not apply it.
@@ -466,40 +420,6 @@ reads are not atomic. This is not a resolution itself or proof of an append,
 status change, wake, reopen or readiness change. Replay validates the planned
 transition only if it is later appended by an authorized writer.
 
-`work_outside_fact_resolutions.build_outside_fact_resolution(queue_query, waiter_id,
-schema, queue_declarations)` replays one validated blocked `outside_fact` waiter and
-requires the same currently matching single due live `host`/`operator` candidate used
-by the outside-fact liveness diagnostic: the wait's named queue must declare the
-`outside_fact_digest` index and that index must hold exactly one due live message
-matching both the digest and the verbatim body. The candidate queue's declared `read`
-principals must also grant the current holder access; otherwise the plan refuses,
-without widening access, because the holder's append would reject that reference. It
-builds the exact append arguments
-for a worker resolution: status `open`, holder and scope preserved,
-`reason="mizu:wait-resolution-v1"`, the wait revision and canonical digest, evidence
-`{queue, message_id}`, and the canonical `proof_bundle` with its `proof` digest. It uses
-only bounded exact `work` and digest-index reads and returns
-`{"body": ..., "refs": [wait_event_id, candidate_id]}` without appending anything. It
-refuses an absent, malformed or unreplayable waiter, a waiter without a current blocked
-`outside_fact` wait held by `role:worker`, a holder without candidate-queue read access, an
-unappendable tail, or any `unknown` liveness (absent, ambiguous, delayed, removed,
-unsupported or malformed evidence). The plan is neither
-external truth nor proof until appended and queue-replayed.
-
-The operator-only `work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan`
-command displays those arguments under `outside_fact_resolution_plan` alongside
-`project` and the worker’s effective `work_item_wait_resolution` mode. `WI_ID` selects the waiter; `--catalog`, `--status`, `--deliveries`,
-`--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
-`--outside-fact-liveness`, and `--code-change-resolution-plan` (with
-`--current-snapshot`) cannot be combined with this mode. Under `manual`,
-automatic reconciliation leaves the item blocked for explicit holder action; the CLI
-still displays the same no-write candidate and does not apply it. It refuses rather
-than changing queue grants when the holder cannot read the candidate queue. On refusal
-it exits 1 with no JSON; retry the whole command because the reads are not atomic across
-queues.
-This is not a resolution itself or proof of an append, status change, wake, reopen or
-readiness change. Replay validates the planned transition only if it is later appended
-by an authorized writer.
 
 `work_code_change_resolutions.build_code_change_resolution(queue_query, waiter_id,
 schema, current_snapshot_id, snapshot_lookup=..., message_lookup=...)` replays one
@@ -524,8 +444,7 @@ The operator-only `work_view.py PROJECT --item WI_ID --code-change-resolution-pl
 `work_item_wait_resolution` mode. `WI_ID` selects the
 waiter and `--current-snapshot` explicitly selects the current snapshot; `--catalog`,
 `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-`--object-wait-resolution-plan`, `--outside-fact-liveness`,
-`--outside-fact-resolution-plan`, and `--wait-results` cannot be combined with this
+`--object-wait-resolution-plan`, and `--wait-results` cannot be combined with this
 mode. The selected id must match the current published snapshot. Under `manual`,
 automatic reconciliation leaves the item blocked for explicit holder action; the CLI
 still displays the same no-write candidate and does not apply it. On refusal it exits 1
@@ -549,7 +468,7 @@ opt-in `snapshot_identity`, `object_resolved` and superseded `publication_ci` wa
 
 The opt-in queue rehearsal reads the same project setting. Under `reopen`,
 [work_action](../README.md) accepts explicit `resolve` for proven blocked
-`code_change`, `object_resolved`, live `outside_fact` and delivered
+`code_change`, `object_resolved` and delivered
 `publication_ci` publisher supersessions. It preserves
 holder and scope in one evidence-bearing open transition. Under `manual`,
 reconciliation is read-only and the driver refuses `resolve`; the holder can
@@ -567,12 +486,12 @@ acknowledging it.
 
 A transition or completion carries the evidence a reader needs to judge the
 result. The item's `origin`, when present, is exactly the canonical JSON
-encoding of the stored provenance: a quoted string for a message id or free
-text, or an object for a legacy structured reference. Replay validates this
-encoding and source bounds. Decode it before using it as a reference; never
-treat the encoded field itself as an id. The kernel assigns no state or
-meaning to these messages: it stores, delivers and references them; their
-meaning is this policy.
+encoding of the stored provenance string (a quoted string for a message id or
+free text); legacy JSON-object origins are refused and must be converted
+externally. Replay validates this encoding and source bounds. Decode it before
+using it as a reference; never treat the encoded field itself as an id. The
+kernel assigns no state or meaning to these messages: it stores, delivers and
+references them; their meaning is this policy.
 
 ## work_open_requests
 
@@ -954,8 +873,7 @@ and malformed, mismatched, incomplete, or over-bound pages refuse the whole outp
 The operator-only `work_view.py PROJECT --item WI_ID --wait-results` command exposes
 this helper with the same exclusivity rules as the other single-waiter modes; it
 cannot be combined with `--catalog`, `--status`, `--deliveries`, `--pages`,
-`--object-wait-liveness`, `--object-wait-resolution-plan`, `--outside-fact-liveness`,
-or `--outside-fact-resolution-plan`.
+`--object-wait-liveness`, or `--object-wait-resolution-plan`.
 
 ## work_wait_result_acks
 
@@ -1247,7 +1165,7 @@ Missing, removed, mismatched or malformed endpoint evidence refuses the page.
 An edge does not set either item's status. Its kernel `refs` must be exactly
 `[source_event, target_event]`, in that order. These cross-queue message refs
 pin the exact work messages for retention; they are separate from `work.refs`,
-which still records the linear lifecycle thread and existing outside-fact
+which still records the linear lifecycle thread and existing wait-result
 references. The queue validates the referenced IDs before append, and replay
 checks that both referenced messages match the edge endpoints. Any other live
 queue refs to those endpoints also hold their identities; in a split or merge,

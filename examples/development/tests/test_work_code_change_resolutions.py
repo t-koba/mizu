@@ -272,7 +272,8 @@ class InvalidBindingTests(_CodeChangeResolutionCase):
             {"kind": "code_change", "digest": "G" * 64},
             {"kind": "code_change", "digest": 123},
             {"kind": "code_change", "digest": DIGEST_OLD, "extra": 1},
-            {"kind": "outside_fact", "queue": "notices", "observation": "x"},
+            {"kind": "ci", "publication_id": "a" * 64, "branch": "main",
+             "sha": "b" * 40, "checks": ["build"]},
             {"kind": "object_resolved", "subject": {"type": "work_item", "id": OTHER}},
         ]
         for bad in bad_waits:
@@ -318,7 +319,8 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
 
 
     def test_non_code_change_wait_refuses(self):
-        self.waiting(WAITER, {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"})
+        self.waiting(WAITER, {"kind": "object_resolved",
+                              "subject": {"type": "work_item", "id": OTHER}})
         lookup = self.snapshot_lookup({CURRENT_ID: self.binding()})
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):
             self.build(snapshot_lookup=lookup)
@@ -349,15 +351,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(work_view.main(["sample", "--item", WAITER,
                                          "--code-change-resolution-plan",
                                          "--current-snapshot", CURRENT,
-                                         "--outside-fact-resolution-plan"]), 1)
-        self.assertEqual(work_view.main(["sample", "--item", WAITER,
-                                         "--code-change-resolution-plan",
-                                         "--current-snapshot", CURRENT,
                                          "--object-wait-liveness"]), 1)
-        self.assertEqual(work_view.main(["sample", "--item", WAITER,
-                                         "--code-change-resolution-plan",
-                                         "--current-snapshot", CURRENT,
-                                         "--outside-fact-liveness"]), 1)
         self.assertEqual(work_view.main(["sample", "--item", WAITER,
                                          "--code-change-resolution-plan",
                                          "--current-snapshot", CURRENT,

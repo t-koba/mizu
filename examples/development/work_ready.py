@@ -1,7 +1,6 @@
 """Conservative, pre-cutover queue projection of role-ready work candidates."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 import datetime as dt
 import hashlib
 import heapq
@@ -19,17 +18,8 @@ from work_records import (
     origin_field,
     timestamp,
 )
-from work_wait_shapes import (
-    validate_code_change_wait,
-    validate_deadline_wait,
-    validate_outside_fact_wait,
-)
+from work_wait_shapes import validate_code_change_wait
 from work_object_waits import current_object_target, exact_work_reader, object_wait_target
-from work_outside_fact_liveness import (
-    _wait_observation,
-    observe_outside_fact_wait,
-    outside_fact_queue_supported,
-)
 import work_view
 
 MAX_PAGE_ROWS = 100
@@ -623,9 +613,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   object_wait_chain_limit: int | None = None,
                   current_snapshot_id: str | None = None,
                   writer_roles: set[str] | frozenset[str] | None = None,
-                  queue_declarations: Mapping | None = None,
-                  outside_fact_budget: int | None = None,
-                  current_time: str | None = None,
                   ci_status_lookup=None,
                   ci_budget: int | None = None,
                   publication_ci_status_lookup=None,
@@ -639,8 +626,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     """Project ready candidates with bounded, preparation-only wait evidence slices.
 
     ``local_report`` is for the installed driver: collect the entire bounded
-    selection, unknown waiter IDs and half-open deadline interval for
-    caller-side paging; never consult
+    selection and unknown waiter IDs for caller-side paging; never consult
     remote evidence providers. Both CI kinds share ci_budget for attempts
     against local_ci_due(row, wait, event), a trusted exact terminal reader.
 
@@ -668,8 +654,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     Advisory pre-cutover projection over a global unfiltered catalog: open
     work and held doing work without a wait are decided exactly; blocked or
     wait-bearing doing work is revalidated per wait kind (``object_resolved``,
-    ``code_change``, ``outside_fact``, ``deadline``, ``ci``,
-    ``publication_ci`` with optional strict descendants, ``proposal_merged``)
+    ``code_change``, ``ci``, ``publication_ci`` with optional strict
+    descendants, ``proposal_merged``)
     through injected trusted, authorized, non-consuming lookups that never
     touch local files, wall-clock, VCS, or dispatch. Due candidates keep their
     recorded ``blocked``/``doing`` status; pending waits are excluded except
@@ -686,10 +672,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     ``source_coverage_proved`` stays false. The optional ``writer_roles`` set
     contains project role names. Without this explicit set, no
     sole-writer inference is made. Extra proof work is bounded by explicit
-    caller budgets (``replay_budget`` with
-    ``object_wait_chain_limit``, ``outside_fact_budget``, ``ci_budget``,
-    ``publication_ci_budget`` with ``publication_ci_descendant_budget``,
-    ``proposal_merged_budget``); the caller supplies ``object_wait_chain_limit``
+    caller budgets (``replay_budget`` with ``object_wait_chain_limit``,
+    ``ci_budget``, ``publication_ci_budget`` with
+    ``publication_ci_descendant_budget``, ``proposal_merged_budget``); the
+    caller supplies ``object_wait_chain_limit``
     explicitly (the development policy value is 64; no default is invented).
     Missing
     or invalid budget/configuration raises ``ConversionError`` and never
@@ -742,12 +728,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         raise ConversionError("invalid ready-work object wait chain limit")
     if object_wait_chain_limit is not None and object_wait_chain_limit < 0:
         raise ConversionError("invalid ready-work object wait chain limit")
-    if queue_declarations is not None and not isinstance(queue_declarations, Mapping):
-        raise ConversionError("invalid ready-work queue declarations")
-    if outside_fact_budget is not None and type(outside_fact_budget) is not int:
-        raise ConversionError("invalid ready-work outside-fact budget")
-    if outside_fact_budget is not None and outside_fact_budget < 0:
-        raise ConversionError("invalid ready-work outside-fact budget")
     if ci_status_lookup is not None and not callable(ci_status_lookup):
         raise ConversionError("invalid ready-work ci status lookup")
     if ci_budget is not None and type(ci_budget) is not int:
@@ -779,11 +759,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     if (publication_ci_descendant_budget is not None
             and publication_ci_descendant_budget < 0):
         raise ConversionError("invalid ready-work publication_ci descendant budget")
-    try:
-        current_moment = (timestamp(current_time, "ready-work current_time")
-                          if current_time is not None else None)
-    except ConversionError:
-        current_moment = None
     after = _cursor_key(cursor, role)
     doing_in_use = 0
     parsed = []
@@ -807,12 +782,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         return holder in (None, role)
     has_relevant = False
     has_code_change = False
-    has_outside_fact = False
-    has_deadline = False
     has_ci = False
     has_publication_ci = False
     has_proposal_merged = False
-    validated_outside_waits = {}
     validated_ci_waits = {}
     validated_publication_ci_waits = {}
     validated_proposal_merged_waits = {}
@@ -823,28 +795,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if status != "blocked" and view.get("wait") is None:
             continue
         wait_value = view.get("wait")
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "deadline":
-            if status in ("blocked", "doing"):
-                has_deadline = True
-            continue
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "outside_fact":
-            if status in ("blocked", "doing"):
-                try:
-                    validated_wait = validate_outside_fact_wait(wait_value)
-                except Exception:
-                    continue
-                if validated_wait != wait_value:
-                    continue
-                try:
-                    queue, _ = _wait_observation(validated_wait)
-                except Exception:
-                    continue
-                if (isinstance(queue_declarations, Mapping)
-                        and not outside_fact_queue_supported(queue_declarations, queue)):
-                    continue
-                has_outside_fact = True
-                validated_outside_waits[row["id"]] = validated_wait
-            continue
         if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
             if status in ("blocked", "doing"):
                 has_code_change = True
@@ -909,14 +859,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         except Exception:
             # Invalid or unavailable userland policy cannot prove a target pending.
             object_statuses = frozenset()
-    if has_outside_fact:
-        if (outside_fact_budget is None or type(outside_fact_budget) is not int
-                or outside_fact_budget < 1):
-            raise ConversionError("ready-work outside-fact waits require a positive outside-fact budget")
-        if queue_query is None or not callable(queue_query):
-            raise ConversionError("ready-work outside-fact waits require a queue query")
-        if not isinstance(queue_declarations, Mapping):
-            raise ConversionError("ready-work outside-fact waits require queue declarations")
     if has_ci:
         if ci_budget is None or type(ci_budget) is not int or ci_budget < 1:
             raise ConversionError("ready-work ci waits require a positive ci budget")
@@ -952,12 +894,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if (proposal_merged_status_lookup is None
                 or not callable(proposal_merged_status_lookup)):
             raise ConversionError("ready-work proposal_merged waits require a status lookup")
-    if (has_relevant or has_code_change or has_outside_fact or has_deadline
+    if (has_relevant or has_code_change
             or has_ci or has_publication_ci or has_proposal_merged):
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
     remaining = replay_budget if replay_budget is not None else 0
-    remaining_outside = outside_fact_budget if outside_fact_budget is not None else 0
     remaining_ci = ci_budget if ci_budget is not None else 0
     remaining_publication_ci = (publication_ci_budget
                                 if publication_ci_budget is not None else 0)
@@ -969,7 +910,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     doing_wait_outcomes = {"due": 0, "pending": 0}
 
     unknown = {}
-    latest_due = earliest_pending = None
 
     def record_wait_outcome(outcome, status):
         if local_report:
@@ -1010,35 +950,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             continue
         if local_report:
             unknown[row["id"]] = status
-        if isinstance(wait, dict) and wait.get("kind") == "deadline":
-            try:
-                validated_wait = validate_deadline_wait(wait)
-            except Exception:
-                unsupported += 1
-                continue
-            if validated_wait != wait:
-                unsupported += 1
-                continue
-            if current_moment is None:
-                unsupported += 1
-                continue
-            try:
-                due_at = timestamp(validated_wait["at"], "ready-work deadline wait")
-            except ConversionError:
-                unsupported += 1
-                continue
-            if current_moment >= due_at:
-                if latest_due is None or due_at > latest_due:
-                    latest_due = due_at
-                record_wait_outcome("due", status)
-                due_row = dict(row)
-                due_row["wait"] = wait
-                select(due_row, key)
-            else:
-                if earliest_pending is None or due_at < earliest_pending:
-                    earliest_pending = due_at
-                record_wait_outcome("pending", status)
-            continue
         if isinstance(wait, dict) and wait.get("kind") == "code_change":
             try:
                 validated_wait = validate_code_change_wait(wait)
@@ -1075,51 +986,6 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                                 and doing_in_use < capacity_limit):
                 continue
             select(dict(row, wait=wait), key)
-            continue
-        if isinstance(wait, dict) and wait.get("kind") == "outside_fact":
-            validated_wait = validated_outside_waits.get(row["id"])
-            if validated_wait is None:
-                unsupported += 1
-                continue
-            if remaining_outside < 1:
-                unsupported += 1
-                continue
-            try:
-                observation = observe_outside_fact_wait(
-                    queue_query, validated_wait, queue_declarations)
-            except ConversionError:
-                # A supported-queue observation was attempted; charge the unit
-                # so the failure cannot be retried for free.
-                remaining_outside -= 1
-                unsupported += 1
-                continue
-            except Exception:
-                # Unreadable observation evidence never promotes a waiter; keep known rows.
-                # A supported-queue observation was attempted; charge the unit.
-                remaining_outside -= 1
-                unsupported += 1
-                continue
-            if (isinstance(observation, dict)
-                    and observation.get("status") == "unknown"
-                    and observation.get("reason") == "unsupported_queue"):
-                # Unsupported declarations perform no queue query; spend no budget.
-                unsupported += 1
-                continue
-            # A supported-queue observation was attempted; charge the one unit.
-            remaining_outside -= 1
-            if (not isinstance(observation, dict)
-                    or observation.get("status") != "due"
-                    or observation.get("reason") != "single_due_match"):
-                unsupported += 1
-                continue
-            candidate = observation.get("candidate")
-            if not isinstance(candidate, str) or MESSAGE_ID.fullmatch(candidate) is None:
-                unsupported += 1
-                continue
-            record_wait_outcome("due", status)
-            due_row = dict(row)
-            due_row["wait"] = wait
-            select(due_row, key)
             continue
         if local_report and isinstance(wait, dict) and wait.get("kind") in ("ci", "publication_ci"):
             if remaining_ci and local_ci_due is not None:
@@ -1327,7 +1193,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
     local = {}
     if local_report:
-        local = dict(unknown=unknown, deadline_window=[t and t.isoformat() for t in (latest_due, earliest_pending)])
+        local = dict(unknown=unknown)
     return {**local,
             "items": rows, "total": total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,

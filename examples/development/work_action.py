@@ -19,7 +19,7 @@ if __name__ == "__main__":
 from mizu import acceptance, ci_waits, proposal_waits, vcs
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
-from mizu.fs import atomic_write, digest, identifier, lock, now, read_json, safe_read
+from mizu.fs import atomic_write, digest, identifier, lock, read_json, safe_read
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
@@ -30,10 +30,8 @@ from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
 import work_records
 import work_catalog as catalog
 from work_code_change_resolutions import build_code_change_resolution
-from work_outside_fact_resolutions import build_outside_fact_resolution
 from work_object_waits import object_wait_target
 from work_wait_resolutions import build_object_wait_resolution
-from work_outside_fact_liveness import LIVE_AUTHORS, outside_fact_queue_supported
 import work_open_requests
 import work_ready
 import work_view
@@ -76,16 +74,6 @@ def check_done(body, lookup, receipt):
 
 
 VCS_WAITS = ("ci", "publication_ci", proposal_waits.KIND)
-
-
-def check_fact_source(store, actor, wait):
-    # The selector describes a future observation, never evidence of one.
-    queue = wait["queue"]
-    source = store._grant(queue, "role:" + actor, write=False)
-    if (not outside_fact_queue_supported(store.queues, queue)
-            or LIVE_AUTHORS.isdisjoint(source.write)):
-        raise ValueError
-    source.fields["body"].validate(wait["observation"])
 
 
 def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, receipt):
@@ -145,14 +133,12 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             if overlay or status == "blocked":
                 payload = body.get("body" if overlay else "wait")
                 wait = work_view.parsed_wait(payload, schema)
-                if (rev == 1 or wait.get("kind") not in ("deadline", "code_change", "object_resolved",
-                                                               "outside_fact", *VCS_WAITS)
+                if (rev == 1 or wait.get("kind") not in ("code_change", "object_resolved",
+                                                               *VCS_WAITS)
                         or work_writer.canonical(work_writer._normalized_wait(wait)) != payload.encode() + b"\n"):
                     raise ValueError
                 if wait["kind"] in VCS_WAITS:
                     vcs_wait(work_writer.wait_selector(wait), stored=True)
-                elif wait["kind"] == "outside_fact":
-                    check_fact_source(store, actor, wait)
                 work_writer._refuse_self_object_wait(item, wait)
             elif "wait" in body:
                 raise ValueError
@@ -593,7 +579,7 @@ def require_capacity(store, schema, actor, config, lookup, current):
 def ready_rows(store, schema, view, lookup, config, result, slots):
     result.update(scope="catalog_advisory", coverage_complete=False, source_coverage_proved=False)
     if view["coverage_incomplete"]:
-        return [], None  # Even the number of occupied slots is uncertain.
+        return [], False  # Even the number of occupied slots is uncertain.
     policy = work_policy()
     current = None
     if any(entry["view"].get("wait", {}).get("kind") == "code_change" for entry in view["active"]):
@@ -606,14 +592,14 @@ def ready_rows(store, schema, view, lookup, config, result, slots):
     report = work_ready.project_ready(
         view, role=catalog.WORKER, local_report=True,
         capacity_limit=slots,
-        queue_query=catalog_query(store), schema=schema, queue_declarations=store.queues,
+        queue_query=catalog_query(store), schema=schema,
         snapshot_lookup=lookup, message_lookup=catalog_lookup(store),
-        current_snapshot_id=current, current_time=now(), writer_roles=wait_writer_roles(config, project.roles),
+        current_snapshot_id=current, writer_roles=wait_writer_roles(config, project.roles),
         local_ci_due=(lambda *args: ci(*args) is not None) if ci else None,
         ci_budget=policy["ready_ci_budget"],
         proposal_merged_status_lookup=lambda request: proposal_status(store, config, request),
         proposal_merged_budget=policy["ready_proposal_budget"],
-        replay_budget=policy["ready_object_budget"], outside_fact_budget=policy["ready_fact_budget"],
+        replay_budget=policy["ready_object_budget"],
         object_wait_chain_limit=policy["object_wait_chain_limit"])
     result.update(coverage_complete=report["coverage_complete"], capacity_limit=report["capacity_limit"],
                   capacity_in_use=report["capacity_in_use"], pending_count=report["wait_outcomes"]["pending"],
@@ -622,8 +608,8 @@ def ready_rows(store, schema, view, lookup, config, result, slots):
             for row in report["items"]]
     rows.extend(dict(item=item, kind="unknown", status=status) for item, status in report["unknown"].items())
     reusable = report["coverage_complete"] and all(
-        entry["view"].get("wait", {}).get("kind") in (None, "deadline") for entry in view["active"])
-    return rows, report["deadline_window"] if reusable else None
+        entry["view"].get("wait") is None for entry in view["active"])
+    return rows, reusable
 
 
 LIST_QUEUES = (work_view.QUEUE, *CATALOG_QUEUES)
@@ -641,15 +627,15 @@ def projection_key(store, schema, slots, action):
                 raise Denied("Queue contains a message beyond its published head")
     # Bump the format version for changes to projection semantics.
     return hashlib.sha256(work_writer.canonical([
-        2, action, schema, repr(store.queues), slots, heads, generations,
+        3, action, schema, repr(store.queues), slots, heads, generations,
     ])).digest()
 
 
-def projection_bytes(key, pin, result, rows, window):
+def projection_bytes(key, pin, result, rows):
     # Fixed-width slots; bind each checksum to the header and absolute position.
     encoded = list(map(work_writer.canonical, rows))
     width = max(map(len, encoded))
-    header = work_writer.canonical([pin, result, len(rows), width, window])
+    header = work_writer.canonical([pin, result, len(rows), width])
     tag = hashlib.sha256(key + header).digest()
     data = bytearray(tag + header)
     for i, row in enumerate(encoded):
@@ -665,14 +651,9 @@ def projection_page(path, key, pin, start, size, budget):
             tag, header = f.read(32), f.readline(budget)
             if tag != hashlib.sha256(key + header).digest():
                 return None
-            saved, result, total, width, (lower, upper) = json.loads(header)
+            saved, result, total, width = json.loads(header)
             if saved != pin or start >= total or width > budget:
                 return None
-            if lower or upper:
-                moment = work_records.timestamp(now(), "ready-work current_time")
-                if ((lower and moment < work_records.timestamp(lower, "latest due"))
-                        or (upper and moment >= work_records.timestamp(upper, "earliest pending"))):
-                    return None
             base = f.tell()
             if f.seek(0, 2) != base + total * (32 + width):
                 return None
@@ -763,9 +744,9 @@ def discover(store, schema, actor, request, snapshots, config):
 
     view, lookup, result = live_catalog(store, schema, snapshots, config)
     if action == "ready":
-        rows, window = ready_rows(store, schema, view, lookup, config, result, slots)
+        rows, reusable = ready_rows(store, schema, view, lookup, config, result, slots)
     else:
-        window = (None, None)
+        reusable = True
         rows = [dict(item=row["item"], kind=kind) for kind in ("active", "stale") for row in view[kind]]
         rows.extend(dict(item=row["item"], kind="incomplete", reason=row["reason"]) for row in view["incomplete"])
     # Pin only the visible projection, not mutable details behind exact reads.
@@ -774,9 +755,9 @@ def discover(store, schema, actor, request, snapshots, config):
         raise ValueError
     page = list_page(driver, visible, start, size, result, rows[start:start + size], len(rows))
     if ("next_cursor" in page and not lookup.consulted and not view["coverage_incomplete"]
-            and window is not None
+            and reusable
             and key == projection_key(store, schema, slots, action)):
-        atomic_write(path, projection_bytes(key, visible, result, rows, window))
+        atomic_write(path, projection_bytes(key, visible, result, rows))
     else:
         path.unlink(missing_ok=True)
     return page
@@ -841,13 +822,6 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
         plan = build_object_wait_resolution(query, item, schema, **facts)
     elif kind == "code_change":
         plan = build_code_change_resolution(query, item, schema, snapshots.get()["id"], **facts)
-    elif kind == "outside_fact":
-        def read(args):
-            if args["queue"] == work_view.QUEUE:
-                return query(args)
-            return query_queue(store, actor=catalog.WORKER, **args)
-
-        plan = build_outside_fact_resolution(read, item, schema, store.queues, **facts)
     else:
         raise ValueError
     if plan["refs"][0] != event:
@@ -957,7 +931,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         elif action in ("blocked", "wait"):
             fields.add("wait_smoke_refs")
             selector = set(request) - fields
-            if selector not in ({"deadline"}, {"target_item"}, {"code_change"}, {"queue", "observation"},
+            if selector not in ({"target_item"}, {"code_change"},
                                 {"publication_id", "proposal_id"}, {"publication_id", "checks"},
                                 {"snapshot_id", "checks"}):
                 raise ValueError
@@ -1161,10 +1135,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 tail.update(object_wait_query=query, object_wait_snapshot_lookup=lookup,
                             object_wait_message_lookup=facts["message_lookup"],
                             object_wait_chain_limit=work_policy()["object_wait_chain_limit"])
-            elif "queue" in request:
-                wait = work_writer._normalized_wait(dict(kind="outside_fact", queue=request["queue"],
-                                                         observation=request["observation"]))
-                check_fact_source(store, actor, wait)
             elif "snapshot_id" in request:
                 value = dict(kind="publication_ci", snapshot_id=request["snapshot_id"], checks=request["checks"])
                 if overlay and current["wait"]["kind"] == "publication_ci":
@@ -1195,7 +1165,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 else:
                     wait = {"kind": "code_change", "digest": snapshots.get()["code_digest"]}
             else:
-                wait = {"kind": "deadline", "at": request["deadline"]}
+                raise ValueError
             # Rebuild metadata from the request even when reusing immutable
             # derived pins. Omission and an explicit empty list are distinct.
             wait = work_writer.wait_selector(wait)

@@ -2,8 +2,7 @@
 
 Single owner for every wait kind the product evaluates. Fresh waits are
 registered under the caller's locks; stored waits are validated without
-rebasing evidence; readiness is read-only liveness. Inert history stays
-bounded and replayable without resubscribing.
+rebasing evidence; readiness is read-only liveness.
 """
 from __future__ import annotations
 
@@ -66,29 +65,14 @@ def split_wait(wait):
     return raw, {"smoke_refs": validate_refs(raw.pop("smoke_refs"))}
 
 
-#: Bound of a stored wait the product no longer evaluates.
-MAX_INERT_WAIT_BYTES = 4096
-
-
 def stored(store, value, *, item=None) -> dict:
-    """Validate a normalized stored wait, with smoke pins reattached.
+    """Validate a current stored wait, with smoke pins reattached.
 
     ``store`` is the owning WorkItems (or None for storeless seed checks).
     Kinds that need receipts, snapshots or history require a store and raise
-    when it is absent. Inert history is bounded and returned unchanged.
+    when it is absent. Unsupported kinds or subjects fail closed; retired
+    stored waits must be converted or reopened offline before upgrade.
     """
-    if not evaluated(value):
-        if not isinstance(value, dict):
-            raise Denied("Blocked work items require a structured wait")
-        kind = value.get("kind")
-        if not isinstance(kind, str):
-            raise Denied("Invalid stored work-item wait")
-        try:
-            if len(canonical(value)) > MAX_INERT_WAIT_BYTES:
-                raise Denied("Stored work-item wait exceeds its bound")
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise Denied("Invalid stored work-item wait") from exc
-        return value
     wait = _normalize(store, value, stored=True, item_id=None)
     if item is not None and wait["kind"] == queue_reply_waits.KIND:
         holder = item.get("holder")

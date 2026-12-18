@@ -213,14 +213,14 @@ class CodeChangeSliceTests(ReadyQueueCase):
         self.assertTrue(page["coverage_complete"])
         self.assertEqual(page["unsupported_count"], 0)
 
-        deadline = {"item": WAITER_A, "title": "Example", "status": "blocked",
-                    "created_at": VIEW_TIMESTAMP,
-                    "rev": 2, "holder": WORKER,
-                    "wait": {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}}
+        unsupported = {"item": WAITER_A, "title": "Example", "status": "blocked",
+                       "created_at": VIEW_TIMESTAMP,
+                       "rev": 2, "holder": WORKER,
+                       "wait": {"kind": "unknown-extension"}}
         page = work_ready.project_ready(
             self.catalog([{"item": WAITER_B, "title": "Example", "status": "open",
                            "created_at": VIEW_TIMESTAMP,
-                           "rev": 1, "holder": None}, deadline]),
+                           "rev": 1, "holder": None}, unsupported]),
             role=WORKER, capacity_limit=10, snapshot_lookup=lookup,
             current_snapshot_id=SNAPSHOT_ID)
         self.assertEqual([row["id"] for row in page["items"]], [WAITER_B])
@@ -235,14 +235,14 @@ class CodeChangeSliceTests(ReadyQueueCase):
             calls.append(key)
             return {"id": key, "code_digest": CHANGED}
 
-        deadline = {"item": TARGET_A, "title": "Example", "status": "blocked",
-                    "created_at": VIEW_TIMESTAMP,
-                    "rev": 2, "holder": WORKER,
-                    "wait": {"kind": "deadline", "at": "2999-01-01T00:00:00+00:00"}}
+        unsupported = {"item": TARGET_A, "title": "Example", "status": "blocked",
+                       "created_at": VIEW_TIMESTAMP,
+                       "rev": 2, "holder": WORKER,
+                       "wait": {"kind": "unknown-extension"}}
         views = [blocked_view(WAITER_A, code_wait(BASELINE)),
                  {"item": WAITER_B, "title": "Example", "status": "open",
                   "created_at": VIEW_TIMESTAMP,
-                  "rev": 1, "holder": None}, deadline]
+                  "rev": 1, "holder": None}, unsupported]
         page = work_ready.project_ready(
             self.catalog(views), role=WORKER, capacity_limit=10,
             snapshot_lookup=lookup, current_snapshot_id=SNAPSHOT_ID)

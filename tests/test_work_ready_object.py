@@ -401,13 +401,21 @@ class DuePendingAbsentTests(ReadyQueueCase):
         self.assertEqual(page["unsupported_count"], 1)
 
     def test_non_object_waits_stay_unsupported_without_budget(self):
-        self.waiting(WAITER, {"kind": "code_change", "digest": "b" * 64})
-        view = self.view_for_catalog(WAITER)
-        catalog = self.catalog([view])
-        page = work_ready.project_ready(catalog, role=WORKER, capacity_limit=10)
-        self.assertEqual(page["items"], [])
-        self.assertFalse(page["coverage_complete"])
-        self.assertEqual(page["unsupported_count"], 1)
+        calls = []
+        for wait in ({"kind": "code_change", "digest": "b" * 64},
+                     {"kind": "outside_fact", "queue": "notices",
+                      "observation": "Release installed"}):
+            with self.subTest(wait=wait):
+                view = {"item": WAITER, "title": "Example", "status": "blocked",
+                        "rev": 2, "holder": WORKER, "wait": wait,
+                        "created_at": VIEW_TIMESTAMP}
+                page = work_ready.project_ready(
+                    self.catalog([view]), role=WORKER, capacity_limit=10,
+                    queue_query=lambda *args, **kwargs: calls.append(args))
+                self.assertEqual(page["items"], [])
+                self.assertFalse(page["coverage_complete"])
+                self.assertEqual(page["unsupported_count"], 1)
+        self.assertEqual(calls, [])
 
 
 class BudgetVisibilityPropagationTests(ReadyQueueCase):

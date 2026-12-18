@@ -20,7 +20,7 @@ def object_wait_target(wait: object) -> str | None:
         return None
     subject = wait.get("subject")
     if type(subject) is not dict or subject.get("type") != "work_item":
-        return None  # The store treats non-work-item subjects as inert history.
+        return None  # Non-work-item subjects are unsupported and never evaluated.
     if (set(wait) - {"kind", "subject", "smoke_refs"}
             or set(subject) != {"type", "id"}
             or not _item_id(subject.get("id"))):

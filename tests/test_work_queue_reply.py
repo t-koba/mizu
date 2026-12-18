@@ -163,7 +163,7 @@ class QueueReplyTests(Fixture):
         refs.write_bytes(canonical([{}] * (MAX_REFS + 1)))
         self.assertEqual(self.state(), "unknown")
 
-    def test_protocol_binding_and_inert_history(self):
+    def test_protocol_binding_and_unbound_history_refused(self):
         validate(self.request, WORK_ITEM_WAIT_SCHEMA)
         for change in (dict(reply_target_v1={}), dict(queue="q" * 64), dict(message_id="0" * 33),
                        dict(responder="role:*"), dict(responder="role:" + "a" * 64)):
@@ -177,5 +177,6 @@ class QueueReplyTests(Fixture):
                 waits.stored(None, dict(bound, reply_target_v1=dict(bound["reply_target_v1"], **change)))
         self.reply()
         self.assertFalse(waits.evaluated(self.request))
-        self.assertEqual(waits.stored(None, self.request), self.request)
+        with self.assertRaises(Denied):
+            waits.stored(None, self.request)
         self.assertEqual(waits.liveness(self.store, self.request, None, item=self.item)["state"], "unknown")

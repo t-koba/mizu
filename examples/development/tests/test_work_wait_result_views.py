@@ -272,8 +272,7 @@ class WaiterTests(_Case):
 
     def test_unsupported_wait_kinds_are_refused(self):
         for wait in ({"kind": "code_change", "digest": "a" * 64},
-                     {"kind": "object_resolved", "subject": {"type": "work_item", "id": OTHER}},
-                     {"kind": "outside_fact", "queue": "notices", "observation": "hi"}):
+                     {"kind": "object_resolved", "subject": {"type": "work_item", "id": OTHER}}):
             self.reset_store()
             self.waiting(WAITER, wait)
             with self.subTest(wait=wait["kind"]), self.assertRaisesRegex(ConversionError, "ci/publication_ci/proposal_merged"):
@@ -636,8 +635,7 @@ class CliTests(unittest.TestCase):
     def test_cli_requires_item_and_rejects_combinations(self):
         self.assertEqual(work_view.main(["sample", "--wait-results"]), 1)
         for extra in (["--catalog"], ["--status", "open"], ["--deliveries"],
-                      ["--pages", "2"], ["--object-wait-liveness"], ["--object-wait-resolution-plan"],
-                      ["--outside-fact-liveness"], ["--outside-fact-resolution-plan"]):
+                      ["--pages", "2"], ["--object-wait-liveness"], ["--object-wait-resolution-plan"]):
             with self.subTest(extra=extra):
                 self.assertEqual(work_view.main(["sample", "--item", WAITER, "--wait-results", *extra]), 1)
 

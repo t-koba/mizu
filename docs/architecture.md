@@ -840,11 +840,13 @@ on a doing-to-doing transition with any scope in force (the binding event stores
 `snapshot_id` exactly equal to that binding and valid embedded or retained
 acceptance proof. The live workspace may have advanced independently.
 `dropped` requires a reason. A `blocked` transition may omit the wait.
-Supported waits include code-change or exact dependency-result waits, an
-object wait (`{kind:"object_resolved", subject}` with `{type:"work_item",id}`),
-a work-item-only CI wait (`{kind:"ci", publication_id, checks}` or
-`{kind:"publication_ci", snapshot_id, checks}`), or a blocked-only
-queue-reply wait (`{kind:"queue_reply", queue, message_id, responder}`).
+Supported waits include published `code_change` or subscribed
+`snapshot_identity` waits, an object wait (`{kind:"object_resolved", subject}`
+with `{type:"work_item",id}`), a work-item-only CI wait
+(`{kind:"ci", publication_id, checks}` or
+`{kind:"publication_ci", snapshot_id, checks}`), a `proposal_merged` wait, or
+a blocked-only queue-reply wait
+(`{kind:"queue_reply", queue, message_id, responder, reply_target_v1}`).
 A queue-reply wait needs holder equal to actor with queues capability, queues
 prompt and queue wake, a declared queue readable by `role:*` and the holder,
 another concrete responder allowed to read and write it, and an exact live due
@@ -853,8 +855,10 @@ reuse. It is due only on a live due same-queue direct referrer by the exact
 responder; delayed or removed replies stay pending, a retired target is
 impossible (`target_gone`), corrupt state is unknown. Replies already wake the
 author; the wait never transitions status, records delivery, or discloses bodies. Historical blocked
-records without waits, and retired object subjects in stored history,
-remain readable and are not rewritten. New object waits require validated
+records without waits remain readable; stored waits with retired kinds or
+non-work-item object subjects are refused and must be converted externally
+([work-history conversion](operations.md#work-history-queue-current-only)).
+New object waits require validated
 `done`/`dropped` target history. They reject self/cyclic work-item edges and
 fail closed on uncertain traversal; missing is impossible only when established. CI wait results use
 the host event path only to wake the holder; they never change item status.
@@ -1023,8 +1027,9 @@ Legacy data from before the kernel migration is not converted by any command.
 Work items are immutable records with opaque origins; an operator can carry a
 previously tracked item forward by writing an `imported` seed directly (see
 [operations](operations.md#re-seed-work-items-that-were-seeded-from-decisions))
-and can reopen a blocked item whose old wait kind is no longer evaluated (see
-[operations](operations.md#reopen-a-blocked-item-whose-wait-kind-was-retired)).
+and any blocked item whose stored wait is no longer current must be converted
+offline before it can be read (see
+[operations](operations.md#work-history-queue-current-only)).
 Role-to-role information lives in declared [queues](kernel.md#queues). No reader
 performs migration, reconciliation, or Tasks retirement, and no current tool
 advertises those operations.

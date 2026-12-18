@@ -203,7 +203,7 @@ class DueTests(unittest.TestCase):
         result = project_ready(
             catalog_for([entry_for(WAITER, wait=wait)]),
             role=WORKER, capacity_limit=10, queue_query=failing_query,
-            replay_budget=0, outside_fact_budget=0,
+            replay_budget=0,
             ci_status_lookup=lookup, ci_budget=1,
         )
         self.assertTrue(result["coverage_complete"])
@@ -505,7 +505,7 @@ class BudgetTests(unittest.TestCase):
         calls = []
         result = ready([entry_for(WAITER, wait=wait)],
                        lookup_for({PUB: status_for(wait, ["success"])}, calls),
-                       ci_budget=1, replay_budget=0, outside_fact_budget=0)
+                       ci_budget=1, replay_budget=0)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["total"], 1)
         self.assertEqual(len(calls), 1)
@@ -532,7 +532,7 @@ class PublicationCiTests(unittest.TestCase):
     def test_published_terminal_status_is_due_and_preserves_wait(self):
         wait = publication_ci_wait(checks=["build", "lint"], smoke_refs=[SMOKE])
         evidence = publication_ci_status_for(wait, ["success", "failure"])
-        result = self.project(wait, evidence, replay_budget=0, outside_fact_budget=0, ci_budget=0)
+        result = self.project(wait, evidence, replay_budget=0, ci_budget=0)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["unsupported_count"], 0)
         self.assertEqual(result["items"][0]["status"], "blocked")
@@ -790,7 +790,7 @@ class PublicationCiTests(unittest.TestCase):
                        publication_lookup_for({SNAPSHOT: publication_ci_status_for(wait, ["success"])}),
                        publication_ci_branch=BRANCH, publication_ci_budget=1,
                        ci_wait_descendants=False,
-                       replay_budget=0, outside_fact_budget=0)
+                       replay_budget=0)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual({item["id"] for item in result["items"]}, {SECOND, WAITER})
 
@@ -1229,8 +1229,8 @@ class StrictDescendantTests(unittest.TestCase):
                                publication_ci_branch=BRANCH,
                                publication_ci_budget=1,
                                ci_wait_descendants=policy,
-                               replay_budget=0, outside_fact_budget=0)
-                # No publication_ci waiter exists; the extra policy is inert.
+                               replay_budget=0)
+                # No publication_ci waiter exists; the extra policy is ignored.
                 self.assertTrue(result["coverage_complete"])
                 self.assertEqual(result["total"], 1)
 

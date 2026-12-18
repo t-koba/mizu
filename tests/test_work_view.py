@@ -130,8 +130,6 @@ def resolution_thread(wait, evidence, *, item=ITEM_A, seq=1):
                   reason=VIEW.WAIT_RESOLUTION_REASON, **proof_fields(bundle))]
     for event in events:
         event["at"] = event_time(event["seq"])
-    if wait["kind"] == "outside_fact":
-        events[-1]["refs"].append(evidence["message_id"])
     return events
 
 
@@ -265,50 +263,6 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(current.stderr, "")
             self.assertEqual((current.stdout, current.stderr),
                              (previous.stdout, previous.stderr))
-
-    def test_cli_reads_wait_facts_from_fixture_storage(self):
-        baseline = self.make_snapshot("before-change")
-        (self.project.workspace / "change.txt").write_text("changed", encoding="utf-8")
-        changed = self.make_snapshot("after-change")
-        queue = self.project.kernel_queues
-        observation = "Release installed"
-        # The fact commits first even though its request timestamp is later.
-        notice = queue.append("notices", {"body": observation}, "host",
-                              now="2020-01-01T00:00:02+00:00")
-        code = resolution_thread({"kind": "code_change", "digest": baseline["code_digest"]},
-                                 {"snapshot_id": changed["id"], "code_digest": changed["code_digest"]})
-        outside = resolution_thread({"kind": "outside_fact", "queue": "notices",
-                                     "observation": observation},
-                                    {"queue": "notices", "message_id": notice["id"]}, item=ITEM_B, seq=5)
-        for event in code + outside:
-            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"],
-                         now="2020-01-01T00:00:01+00:00")
-
-        before = self.seed_fingerprint()
-        self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
-        result = self.view()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        views = json.loads(result.stdout)["items"]
-        self.assertEqual([(v["item"], v["status"], v["holder"]) for v in views],
-                         [(item, "open", "role:worker") for item in (ITEM_A, ITEM_B)])
-        self.assertEqual(self.seed_fingerprint(), before)
-        self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
-
-        pages = query_pages(self.context("worker"), item_query(
-            ITEM_B, limit=2, select=("seq", "id", "author", "at", "removed", "message")))
-        with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable"):
-            VIEW.project_query_pages(pages, ITEM_B, SCHEMA)
-        self.assertEqual(VIEW.project_query_pages(pages, ITEM_B, SCHEMA,
-                                                message_lookup={notice["id"]: notice}.get), [views[1]])
-        without_event_time = [
-            (cursor, {**page, "rows": [
-                {key: value for key, value in entry.items() if key != "at"}
-                for entry in page["rows"]]})
-            for cursor, page in pages
-        ]
-        with self.assertRaisesRegex(VIEW.ConversionError, "timestamp is unavailable"):
-            VIEW.project_query_pages(without_event_time, ITEM_B, SCHEMA,
-                                     message_lookup={notice["id"]: notice}.get)
 
     def test_cli_object_wait_liveness_reads_each_exact_index_once(self):
         queue = self.project.kernel_queues
@@ -579,225 +533,6 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(json.loads(after_liveness.stdout)["object_wait_liveness"],
                          {"status": "due", "reason": "target_terminal"})
 
-    def test_object_wait_replays_prior_outside_fact_through_trusted_lookups(self):
-        declarations = parse_queues(QUEUES)
-        queue = QueueStore(self.project.root, declarations)
-        observation = "Release installed"
-        outside_wait = {"kind": "outside_fact", "queue": "notices", "observation": observation}
-        waiter_id, target_id, registration_waiter = ITEM_A, ITEM_B, ITEM_C
-
-        def query(request):
-            return query_queue(queue, request["queue"], "operator",
-                               query=request["query"], cursor=request.get("cursor"))
-
-        def append_work(body, refs=()):
-            return queue.append("work", body, "role:worker", refs=list(refs))
-
-        def work(item, title, kind, rev, status, *, refs=(), **fields):
-            body = {"item": item, "title": title, "kind": kind,
-                    "rev": rev, "status": status}
-            if kind == "transition":
-                body.update(UNBOUND_DELIVERY)
-            body.update(fields)
-            return append_work(body, refs)
-
-        snapshot_lookup = lambda key: self.project.snapshots.binding(key)
-        message_lookup = lambda key: queue.message(key, "operator")
-
-        pin = "a" * 32
-        seed = work(waiter_id, "Waiter", "item", 1, "open")
-        first = work(waiter_id, "Waiter", "transition", 2, "blocked",
-                     refs=[seed["id"]], holder="role:worker", smoke_refs=[pin])
-        outside_wait_row = work(waiter_id, "Waiter", "wait", 2, "blocked",
-                                refs=[first["id"]], body=json.dumps(outside_wait))
-        digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
-        notice = queue.append("notices", {"body": observation, "outside_fact_digest": digest}, "host")
-
-        with patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]):
-            from work_object_liveness import observe_object_wait
-            from work_object_waits import check_object_wait_registration
-            from work_outside_fact_resolutions import build_outside_fact_resolution
-            from work_transitions import transition_body
-            from work_wait_resolutions import build_object_wait_resolution
-
-            outside_plan = build_outside_fact_resolution(
-                query, waiter_id, SCHEMA, declarations,
-                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-            self.assertEqual(outside_plan["refs"], [outside_wait_row["id"], notice["id"]])
-            self.assertEqual(outside_plan["body"]["smoke_refs"], [pin])
-            resolved = append_work(outside_plan["body"], outside_plan["refs"])
-
-            current = VIEW.project_thread(
-                query, waiter_id, SCHEMA, snapshot_lookup=snapshot_lookup,
-                message_lookup=message_lookup)["item"]
-            self.assertEqual(current["smoke_refs"], [pin])
-            self.assertFalse(queue.delivered("notices", notice["seq"], "operator"))
-            doing_body = transition_body(current, status="doing")
-            doing_body["holder"] = "role:worker"
-            doing = append_work(doing_body, [resolved["id"]])
-            current = VIEW.project_thread(
-                query, waiter_id, SCHEMA, snapshot_lookup=snapshot_lookup,
-                message_lookup=message_lookup)["item"]
-            blocked_body = transition_body(current, status="blocked")
-            blocked_body["holder"] = "role:worker"
-            blocked = append_work(blocked_body, [doing["id"]])
-
-            snapshot = self.make_snapshot("object-wait-code-change")
-            baseline = "0" * 64
-            code_wait = {"kind": "code_change", "digest": baseline}
-            target_seed = work(target_id, "Terminal target", "item", 1, "open")
-            target_blocked = work(target_id, "Terminal target", "transition", 2, "blocked",
-                                  refs=[target_seed["id"]], holder="role:worker")
-            target_wait_row = work(target_id, "Terminal target", "wait", 2, "blocked",
-                                   refs=[target_blocked["id"]], body=json.dumps(code_wait))
-            target_current = VIEW.project_thread(query, target_id, SCHEMA)["item"]
-            bundle = {"wait_rev": target_current["rev"],
-                      "wait_digest": hashlib.sha256(canonical(code_wait)).hexdigest(),
-                      "evidence": {"snapshot_id": snapshot["id"],
-                                   "code_digest": snapshot["code_digest"]}}
-            encoded = canonical(bundle)
-            target_resolution_body = transition_body(
-                target_current, status="open", reason=VIEW.WAIT_RESOLUTION_REASON)
-            target_resolution_body.update(holder="role:worker",
-                                          proof=hashlib.sha256(encoded).hexdigest(),
-                                          proof_bundle=encoded.decode("utf-8"))
-            target_resolution = append_work(target_resolution_body, [target_wait_row["id"]])
-            target_current = VIEW.project_thread(
-                query, target_id, SCHEMA, snapshot_lookup=snapshot_lookup)["item"]
-            terminal_transition = append_work(
-                transition_body(target_current, status="dropped", reason="Closed"),
-                [target_resolution["id"]])
-
-            object_wait = {"kind": "object_resolved",
-                           "subject": {"type": "work_item", "id": target_id}}
-            wait_row = work(waiter_id, "Waiter", "wait", 5, "blocked",
-                            refs=[blocked["id"]], body=json.dumps(object_wait))
-            work_rows = (seed, first, outside_wait_row, resolved, doing, blocked,
-                         target_seed, target_blocked, target_wait_row, target_resolution,
-                         terminal_transition, wait_row)
-            watched = {("work", row["seq"], actor)
-                       for row in work_rows for actor in ("operator", "role:worker")}
-            watched.update({("notices", notice["seq"], actor)
-                            for actor in ("operator", "role:worker")})
-            before = {fact: queue.delivered(fact[0], fact[1], fact[2]) for fact in watched}
-
-            # Registration, liveness and planning all replay both historical facts.
-            proposed_wait = {"kind": "object_resolved",
-                             "subject": {"type": "work_item", "id": waiter_id}}
-            operations = (
-                lambda **lookups: check_object_wait_registration(
-                    query, registration_waiter, proposed_wait, SCHEMA, max_hops=4, **lookups),
-                lambda **lookups: observe_object_wait(query, waiter_id, SCHEMA, **lookups),
-                lambda **lookups: build_object_wait_resolution(query, waiter_id, SCHEMA, **lookups),
-            )
-            for operation in operations:
-                with self.assertRaisesRegex(
-                        VIEW.ConversionError, "outside-fact resolution fact source is unavailable"):
-                    operation()
-            for operation in operations:
-                with self.assertRaises(VIEW.ConversionError):
-                    operation(message_lookup=message_lookup)
-
-            path = operations[0](snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-            self.assertEqual(path, [waiter_id, target_id])
-            self.assertEqual(operations[1](snapshot_lookup=snapshot_lookup,
-                                           message_lookup=message_lookup),
-                             {"status": "due", "reason": "target_terminal"})
-            planned = operations[2](snapshot_lookup=snapshot_lookup,
-                                    message_lookup=message_lookup)
-            self.assertEqual(planned["refs"], [wait_row["id"]])
-
-            args = ["sample", "--item", waiter_id]
-            fact_project = SimpleNamespace(
-                kernel_queues=queue, config=SimpleNamespace(queues=declarations),
-                snapshots=self.project.snapshots, settings={})
-            with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
-                  patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
-                  patch("mizu.project.Project", return_value=fact_project),
-                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
-                  patch.object(QueueStore, "read", side_effect=AssertionError("consuming read")),
-                  patch.object(QueueStore, "append", side_effect=AssertionError("queue write"))):
-                for flag, key in (("--object-wait-liveness", "object_wait_liveness"),
-                                  ("--object-wait-resolution-plan", "object_wait_resolution_plan")):
-                    output, errors = io.StringIO(), io.StringIO()
-                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                        self.assertEqual(VIEW.main([*args, flag]), 0, errors.getvalue())
-                    self.assertEqual(errors.getvalue(), "")
-                    result = json.loads(output.getvalue())
-                    if key == "object_wait_liveness":
-                        self.assertEqual(result[key], {"status": "due", "reason": "target_terminal"})
-                    else:
-                        self.assertEqual(result[key], planned)
-
-            self.assertEqual({fact: queue.delivered(fact[0], fact[1], fact[2]) for fact in watched}, before)
-
-    def test_cli_outside_fact_liveness_uses_named_digest_index_without_delivery(self):
-        observation = "Release installed"
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": observation}
-        with tempfile.TemporaryDirectory() as root:
-            queue = QueueStore(Path(root), parse_queues(QUEUES))
-            events = (
-                row("item", ITEM_A, 1, 1, author="role:worker"),
-                row("transition", ITEM_A, 2, 2, status="blocked", holder="role:worker",
-                    author="role:worker"),
-                row("wait", ITEM_A, 2, 3, status="blocked", body=json.dumps(wait),
-                    author="role:worker"),
-            )
-            for event in events:
-                queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
-            digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
-            notice = queue.append("notices", {"body": observation, "outside_fact_digest": digest}, "host")
-            before = {(queue_name, seq, actor): queue.delivered(queue_name, seq, actor)
-                      for queue_name, seq in (("work", 1), ("work", 2), ("work", 3),
-                                             ("notices", notice["seq"]))
-                      for actor in ("operator", "role:worker")}
-            project = SimpleNamespace(kernel_queues=queue, config=SimpleNamespace(queues=parse_queues(QUEUES)),
-                                      snapshots=SimpleNamespace(binding=lambda _: None))
-            with (patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)}),
-                  patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
-                  patch("mizu.config.load", return_value=object()),
-                  patch("mizu.project.Project", return_value=project),
-                  patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
-                  patch.object(QueueStore, "read", side_effect=AssertionError("consuming read")),
-                  patch.object(QueueStore, "append", side_effect=AssertionError("queue write"))):
-                output, errors = io.StringIO(), io.StringIO()
-                with (patch.object(VIEW, "query_queue", wraps=query_queue) as queries,
-                      contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
-                    self.assertEqual(VIEW.main(["sample", "--item", ITEM_A,
-                                                "--outside-fact-liveness"]), 0, errors.getvalue())
-            self.assertEqual(errors.getvalue(), "")
-            self.assertEqual(json.loads(output.getvalue()), {
-                "project": "sample", "outside_fact_liveness": {
-                    "status": "due", "reason": "single_due_match", "candidate": notice["id"]}})
-            self.assertEqual([(call.args[1], call.args[2], call.kwargs["query"]["scope"])
-                              for call in queries.call_args_list], [
-                ("work", "operator", {"field": "body.item", "value": ITEM_A}),
-                ("notices", "operator", {"field": "body.outside_fact_digest", "value": digest}),
-            ])
-            after = {(queue_name, seq, actor): queue.delivered(queue_name, seq, actor)
-                     for queue_name, seq in (("work", 1), ("work", 2), ("work", 3),
-                                            ("notices", notice["seq"]))
-                     for actor in ("operator", "role:worker")}
-            self.assertEqual(after, before)
-
-    def test_cli_outside_fact_liveness_refuses_argument_conflicts(self):
-        flag = "--outside-fact-liveness"
-        conflicts = (("--catalog",), ("--status", "blocked"), ("--deliveries",),
-                     ("--deliveries", "--deliveries-for", "role:worker"),
-                     ("--pages", "64"), ("--object-wait-liveness",),
-                     ("--object-wait-resolution-plan",))
-        cases = [([], "requires --item"), *(
-            (["--item", ITEM_A, *conflict], "cannot be combined") for conflict in conflicts)]
-        for args, message in cases:
-            with self.subTest(args=args), patch.object(VIEW, "declaration") as declaration:
-                output, errors = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                    self.assertEqual(VIEW.main(["sample", flag, *args]), 1)
-                self.assertEqual(output.getvalue(), "")
-                self.assertIn("work_view:", errors.getvalue())
-                self.assertIn(message, errors.getvalue())
-                declaration.assert_not_called()
-
     def test_cli_object_wait_resolution_plan_is_exact_and_non_consuming(self):
         queue = self.project.kernel_queues
         wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
@@ -931,94 +666,6 @@ class WorkView(DevelopmentWorkFixture):
                          delivery_files_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
-    def test_cli_outside_fact_liveness_and_resolution_plan_bind_notice_without_writing(self):
-        # Enable the documented optional digest index on this temporary project's
-        # notices queue so the process exercises the configured lookup path.
-        config_text = self.file.read_text(encoding="utf-8")
-        old_notices = '''[queues.notices]         # operator and host facts for the roles
-write = ["operator", "host"]
-read = ["role:*", "operator"]
-wake = ["role:worker"]
-[queues.notices.schema]
-body = {type = "string", max = 16384, required = true}
-'''
-        indexed_notices = '''[queues.notices]         # operator and host facts for the roles
-write = ["operator", "host"]
-read = ["role:*", "operator"]
-wake = ["role:worker"]
-query_indexes = ["outside_fact_digest"]
-[queues.notices.schema]
-body = {type = "string", max = 16384, required = true}
-outside_fact_digest = {type = "digest"}
-'''
-        self.assertEqual(config_text.count(old_notices), 1)
-        self.file.write_text(config_text.replace(old_notices, indexed_notices),
-                             encoding="utf-8")
-        self.config = load(self.file)
-        self.project = Project(self.config, self.project.name)
-
-        queue = self.project.kernel_queues
-        observation = "Release installed"
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": observation}
-        events = [
-            row("item", ITEM_A, 1, 1, author="role:worker"),
-            row("transition", ITEM_A, 2, 2, author="role:worker",
-                status="blocked", holder="role:worker"),
-            row("wait", ITEM_A, 2, 3, author="role:worker", status="blocked",
-                body=canonical(wait).decode("utf-8")),
-        ]
-        stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
-                               refs=event["refs"], now=event_time(event["seq"]))
-                  for event in events]
-        digest = hashlib.sha256(observation.encode("utf-8")).hexdigest()
-        notice = queue.append("notices", {
-            "body": observation, "outside_fact_digest": digest}, "host")
-        heads_before = {name: queue._stored_head(name) for name in ("work", "notices")}
-        actors = {"work": ("operator", "role:worker", "host"),
-                  "notices": ("operator", "role:worker")}
-
-        def deliveries():
-            return {(name, seq, actor): queue.delivered(name, seq, actor)
-                    for name, head in heads_before.items()
-                    for seq in range(1, head + 1) for actor in actors[name]}
-
-        deliveries_before = deliveries()
-        store_before = self.seed_fingerprint()
-        output = self.view("--item", ITEM_A, "--outside-fact-resolution-plan")
-
-        self.assertEqual(output.returncode, 0, output.stderr)
-        self.assertEqual(output.stderr, "")
-        report = json.loads(output.stdout)
-        self.assertEqual(report["project"], "sample")
-        self.assertEqual(report["work_item_wait_resolution"], "reopen")
-        plan = report["outside_fact_resolution_plan"]
-        self.assertEqual(plan["refs"], [stored[-1]["id"], notice["id"]])
-        body = plan["body"]
-        self.assertEqual((body["item"], body["rev"], body["status"], body["holder"]),
-                         (ITEM_A, 3, "open", "role:worker"))
-        self.assertEqual(body["reason"], "mizu:wait-resolution-v1")
-        bundle = json.loads(body["proof_bundle"])
-        self.assertEqual(bundle["wait_rev"], 2)
-        self.assertEqual(bundle["wait_digest"], hashlib.sha256(canonical(wait)).hexdigest())
-        self.assertEqual(bundle["evidence"], {"queue": "notices", "message_id": notice["id"]})
-        self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
-        liveness = self.view("--item", ITEM_A, "--outside-fact-liveness")
-        self.assertEqual(liveness.returncode, 0, liveness.stderr)
-        self.assertEqual(liveness.stderr, "")
-        self.assertEqual(json.loads(liveness.stdout), {
-            "project": "sample",
-            "outside_fact_liveness": {
-                "status": "due", "reason": "single_due_match", "candidate": notice["id"]},
-        })
-        self.assertEqual({name: queue._stored_head(name) for name in heads_before}, heads_before)
-        self.assertEqual(deliveries(), deliveries_before)
-        self.assertEqual(self.seed_fingerprint(), store_before)
-        thread = VIEW.project_thread(
-            lambda request: query_queue(queue, request["queue"], "operator",
-                                        query=request["query"], cursor=request.get("cursor")),
-            ITEM_A, SCHEMA, message_lookup=lambda key: queue.message(key, "operator"))
-        self.assertEqual(thread["item"]["status"], "blocked")
-
     def test_queue_replay_of_result_resolution_does_not_mutate_the_work_store_or_deliver_result(self):
         self.make_item("unrelated", "Unrelated work", "Unrelated authoritative item")
         queue = self.project.kernel_queues
@@ -1052,42 +699,6 @@ outside_fact_digest = {type = "digest"}
         self.assertEqual(replay(), view)
         self.assertEqual(self.seed_fingerprint(), before)
         self.assertEqual(ctx.message_acks.delivered, delivered_before)
-
-    def test_outside_fact_cannot_prove_resolution_committed_before_it(self):
-        queue = self.project.kernel_queues
-        message_id = "a" * 32
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
-        *history, resolution = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
-        for event in history:
-            queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"],
-                         now=event["at"])
-
-        def resolve(refs):
-            queue.append("work", resolution["body"], "role:worker", id=resolution["id"],
-                         refs=refs, now=resolution["at"])
-
-        queue_lock = queue._locked
-
-        @contextlib.contextmanager
-        def commit_resolution_first():
-            # Pause the notice append at shared-lock entry, after sampling its
-            # request time. The resolution gets the real lock first.
-            clock.return_value = event_time(5)
-            with patch.object(queue, "_locked", queue_lock):
-                with self.assertRaisesRegex(Denied, "not a message the actor may read"):
-                    resolve(resolution["refs"])
-                resolve(resolution["refs"][:-1])
-            with queue_lock():
-                yield
-
-        with patch("mizu.kernel.queues.clock", return_value=event_time(3)) as clock:
-            with patch.object(queue, "_locked", commit_resolution_first):
-                notice = queue.append("notices", {"body": wait["observation"]}, "host", id=message_id)
-        committed_resolution = queue.message(resolution["id"], "role:worker")
-        self.assertLess(notice["at"], committed_resolution["at"])
-        result = self.view()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("lacks its matching message reference", result.stderr)
 
     def test_delivery_diagnostic_reports_only_operator_facts_without_consuming(self):
         queue = self.project.kernel_queues
@@ -3493,8 +3104,8 @@ outside_fact_digest = {type = "digest"}
 
     def test_origin_requires_canonical_bounded_source_value(self):
         good_string = canonical("source message").decode("utf-8")
-        good_object = canonical({"message": "a" * 32}).decode("utf-8")
-        for item, origin in ((ITEM_A, good_string), (ITEM_B, good_object)):
+        good_null = canonical(None).decode("utf-8")
+        for item, origin in ((ITEM_A, good_string), (ITEM_B, good_null)):
             with self.subTest(origin=origin[:20]):
                 view = VIEW.project([row("item", item, 1, 1, origin=origin)], SCHEMA)[0]
                 self.assertEqual(view["origin"], origin)
@@ -3502,7 +3113,7 @@ outside_fact_digest = {type = "digest"}
         invalid = [
             ("raw text", "source message", "not canonical JSON"),
             ("noncanonical JSON", '"source message"', "not canonical JSON"),
-            ("null", canonical(None).decode("utf-8"), "not canonical JSON"),
+            ("legacy object", canonical({"message": "a" * 32}).decode("utf-8"), "malformed"),
             ("array", canonical(["source"]).decode("utf-8"), "malformed"),
             ("oversized string", canonical("x" * 513).decode("utf-8"), "malformed"),
             ("oversized object", canonical({"x": "y" * 510}).decode("utf-8"), "malformed"),
@@ -3523,7 +3134,7 @@ outside_fact_digest = {type = "digest"}
         blocked = row("transition", ITEM_C, 2, 2, author="role:worker", status="blocked",
                       holder="role:worker")
         blocked_wait = row("wait", ITEM_C, 2, 3, author="role:worker", status="blocked",
-                           body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+                           body='{"kind":"code_change","digest":"' + "a" * 64 + '"}')
         blocked_no_op = row("transition", ITEM_C, 3, 4, author="role:worker",
                             status="blocked", holder="role:worker")
         with self.assertRaisesRegex(VIEW.ConversionError,
@@ -3535,20 +3146,20 @@ outside_fact_digest = {type = "digest"}
         blocked_first = row("transition", ITEM_B, 2, 2, author="role:worker",
                             status="blocked", holder="role:worker")
         first_wait = row("wait", ITEM_B, 2, 3, author="role:worker", status="blocked",
-                         body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+                         body='{"kind":"code_change","digest":"' + "a" * 64 + '"}')
         blocked_second = row("transition", ITEM_B, 3, 4, author="role:worker",
                              status="blocked", holder="role:worker")
         second_wait = row("wait", ITEM_B, 3, 5, author="role:worker", status="blocked",
-                          body='{"kind":"deadline","at":"2036-01-01T00:00:00+00:00"}')
+                          body='{"kind":"code_change","digest":"' + "b" * 64 + '"}')
         replaced, = VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
                                   blocked_second, second_wait], SCHEMA)
-        self.assertEqual(replaced["wait"]["at"], "2036-01-01T00:00:00+00:00")
+        self.assertEqual(replaced["wait"]["digest"], "b" * 64)
         with self.assertRaisesRegex(VIEW.ConversionError,
                                     "same-status work transition has no effective state change"):
             VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
                           blocked_second], SCHEMA)
         same_wait = row("wait", ITEM_B, 3, 5, author="role:worker", status="blocked",
-                        body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+                        body='{"kind":"code_change","digest":"' + "a" * 64 + '"}')
         with self.assertRaisesRegex(VIEW.ConversionError,
                                     "same-status work transition has no effective state change"):
             VIEW.project([blocked_replacement_seed, blocked_first, first_wait,
@@ -3578,7 +3189,7 @@ outside_fact_digest = {type = "digest"}
         doing = row("transition", ITEM_C, 2, 2, author="role:worker", status="doing",
                     holder="role:worker")
         wait = row("wait", ITEM_C, 2, 3, author="role:worker", status="doing",
-                   body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+                   body='{"kind":"code_change","digest":"' + "a" * 64 + '"}')
         renewed = row("transition", ITEM_C, 3, 4, author="role:worker", status="doing",
                       holder="role:worker")
         updated = VIEW.project([doing_seed, doing, wait, renewed], SCHEMA)[0]
@@ -3597,8 +3208,8 @@ outside_fact_digest = {type = "digest"}
                                         scope=old_scope),
                                     row("wait", ITEM_A, 2, 3, status="blocked",
                                         scope=new_scope,
-                                        body='{"kind":"deadline",'
-                                             '"at":"2035-01-01T00:00:00+00:00"}')],
+                                        body='{"kind":"code_change",'
+                                             '"digest":"' + "a" * 64 + '"}')],
              "work wait changes transition scope"),
             ("completion changes scope", [seed(old_scope),
                                           row("completion", ITEM_A, 1, 2, status="done",
@@ -3631,7 +3242,7 @@ outside_fact_digest = {type = "digest"}
 
         blocked = row("transition", ITEM_A, 2, 2, status="blocked", scope=old_scope)
         wait = row("wait", ITEM_A, 2, 3, status="blocked",
-                   body='{"kind":"deadline","at":"2035-01-01T00:00:00+00:00"}')
+                   body='{"kind":"code_change","digest":"' + "a" * 64 + '"}')
         view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
         self.assertEqual(view["scope"], old_scope)
 
@@ -3790,12 +3401,11 @@ class ReplayRules(unittest.TestCase):
             VIEW.project([done_seed, done, forged_completion], SCHEMA)
 
     def test_live_wait_resolution_is_bound_and_preserves_its_holder(self):
-        wait_value = {"kind": "outside_fact", "source": "release feed",
-                      "queue": "notices", "observation": "release is available"}
+        wait_value = {"kind": "code_change", "digest": "a" * 64}
         wait_payload = json.dumps(wait_value, sort_keys=True, separators=(",", ":"))
         bundle = {"wait_rev": 2,
                   "wait_digest": hashlib.sha256(canonical(wait_value)).hexdigest(),
-                  "evidence": {"queue": "notices", "message_id": "a" * 32}}
+                  "evidence": {"snapshot_id": "b" * 64, "code_digest": "c" * 64}}
 
         def thread(proof=bundle, *, reason=VIEW.WAIT_RESOLUTION_REASON,
                    holder="role:worker", include_proof=True):
@@ -3807,34 +3417,30 @@ class ReplayRules(unittest.TestCase):
             fields = {"reason": reason, "holder": holder}
             if include_proof:
                 fields.update(proof_fields(proof))
-            refs = [wait["id"]]
-            if reason == VIEW.WAIT_RESOLUTION_REASON:
-                refs.append(bundle["evidence"]["message_id"])
             resolution = row("transition", ITEM_A, 3, 4, author="role:worker",
-                             refs=refs, status="open", **fields)
+                             refs=[wait["id"]], status="open", **fields)
             events = [seed, blocked, wait, resolution]
             for event in events:
                 event["at"] = event_time(event["seq"])
             return events
 
-        notice = {"queue": "notices", "id": "a" * 32, "author": "operator",
-                  "at": event_time(1), "body": {"body": wait_value["observation"]}}
-        state = VIEW.project(thread(), SCHEMA, message_lookup={notice["id"]: notice}.get)[0]
+        lookup = {"b" * 64: {"id": "b" * 64, "code_digest": "c" * 64}}.get
+        state = VIEW.project(thread(), SCHEMA, snapshot_lookup=lookup)[0]
         self.assertEqual((state["status"], state["holder"], state["wait_resolution"]),
                          ("open", "role:worker", bundle))
         for name, bad, error in (
             ("wait revision", {**bundle, "wait_rev": 1}, "not bound"),
             ("wait digest", {**bundle, "wait_digest": "0" * 64}, "not bound"),
             ("empty evidence", {**bundle, "evidence": {}}, "not bound"),
-            ("fact queue", {**bundle, "evidence": {"queue": "proposals",
-                                                       "message_id": "a" * 32}},
-             "outside-fact resolution"),
-            ("fact id", {**bundle, "evidence": {"queue": "notices",
-                                                    "message_id": "bad"}},
-             "outside-fact resolution"),
+            ("changed digest", {**bundle, "evidence": {"snapshot_id": "b" * 64,
+                                                        "code_digest": wait_value["digest"]}},
+             "does not identify changed code"),
+            ("bad snapshot", {**bundle, "evidence": {"snapshot_id": "bad",
+                                                      "code_digest": "c" * 64}},
+             "does not identify changed code"),
         ):
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, error):
-                VIEW.project(thread(bad), SCHEMA)
+                VIEW.project(thread(bad), SCHEMA, snapshot_lookup=lookup)
         with self.assertRaisesRegex(VIEW.ConversionError, "proof bundle is missing"):
             VIEW.project(thread(include_proof=False), SCHEMA)
         with self.assertRaisesRegex(VIEW.ConversionError, "completion proof fields"):
@@ -3845,8 +3451,8 @@ class ReplayRules(unittest.TestCase):
             VIEW.project(thread(reason="Ordinary transition", include_proof=False), SCHEMA)
         foreign_holder = {"rev": 2, "status": "blocked", "holder": "role:reviewer",
                           "scope": None, "wait": wait_value}
-        foreign_bundle = {**bundle, "evidence": {"queue": "notices",
-                                                    "message_id": "a" * 32}}
+        foreign_bundle = {**bundle, "evidence": {"snapshot_id": "b" * 64,
+                                                    "code_digest": "c" * 64}}
         foreign_body = {"reason": VIEW.WAIT_RESOLUTION_REASON, "status": "open",
                         "holder": "role:reviewer", "scope": None,
                         **proof_fields(foreign_bundle)}
@@ -3944,7 +3550,7 @@ class ReplayRules(unittest.TestCase):
         events = resolution_thread(wait, evidence)
         state = VIEW.project(events, SCHEMA, snapshot_lookup=lookup)[0]
         self.assertEqual(state["wait_resolution"]["evidence"], evidence)
-        with self.assertRaisesRegex(VIEW.ConversionError, "only an outside-fact resolution"):
+        with self.assertRaisesRegex(VIEW.ConversionError, "only a wait-result resolution"):
             VIEW.project([*events[:-1], {**events[-1], "refs": [events[-2]["id"], "a" * 32]}],
                          SCHEMA, snapshot_lookup=lookup)
         for bad_wait, bad_evidence in (
@@ -3961,82 +3567,18 @@ class ReplayRules(unittest.TestCase):
             with self.subTest(fact=fact), self.assertRaisesRegex(VIEW.ConversionError, error):
                 VIEW.project(events, SCHEMA, snapshot_lookup=lambda key: fact)
 
-    def test_outside_fact_requires_an_exact_authorized_message_in_its_queue(self):
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
-        message_id = "a" * 32
-        evidence = {"queue": "notices", "message_id": message_id}
-        events = resolution_thread(wait, evidence)
-        notice = {"queue": "notices", "id": message_id, "author": "host",
-                  "at": event_time(1), "body": {"body": wait["observation"]}}
-        for patch_fields in ({"queue": "proposals"}, {"id": "b" * 32}, {"author": "role:worker"},
-                             {"author": None}, {"removed": {}}, {"body": {"body": "Other release"}}):
-            with self.subTest(patch_fields=patch_fields):
-                with self.assertRaisesRegex(VIEW.ConversionError, "message does not match"):
-                    VIEW.project(events, SCHEMA, message_lookup=lambda key: {**notice, **patch_fields})
-        with self.assertRaisesRegex(VIEW.ConversionError, "fact is missing"):
-            VIEW.project(events, SCHEMA, message_lookup={}.get)
-        wrong_queue = resolution_thread({**wait, "queue": "proposals"}, {**evidence, "queue": "proposals"})
-        with self.assertRaisesRegex(VIEW.ConversionError, "message does not match"):
-            VIEW.project(wrong_queue, SCHEMA, message_lookup={message_id: notice}.get)
-
-        predecessor = events[-2]["id"]
-        for refs in ([predecessor], [predecessor, "b" * 32]):
-            with self.subTest(refs=refs), self.assertRaisesRegex(
-                    VIEW.ConversionError, "lacks its matching message reference"):
-                VIEW.project([*events[:-1], {**events[-1], "refs": refs}], SCHEMA,
-                             message_lookup={message_id: notice}.get)
-
-        # A wait may name another declared queue. The trusted lookup enforces
-        # queue ACLs; replay checks the exact queue, author, and observation.
-        proposal_wait = {"kind": "outside_fact", "queue": "proposals",
-                         "observation": "Release installed"}
-        proposal_message = {"queue": "proposals", "id": message_id, "author": "host",
-                            "at": event_time(1),
-                            "body": {"title": "Release", "body": "Release installed"}}
-        proposal = resolution_thread(proposal_wait,
-                                     {"queue": "proposals", "message_id": message_id}, seq=5)
-        self.assertEqual(VIEW.project(proposal, SCHEMA,
-                                      message_lookup={message_id: proposal_message}.get)[0]
-                         ["wait_resolution"]["evidence"]["queue"], "proposals")
-
-    def test_outside_fact_checks_explicit_delivery_against_the_resolution_request(self):
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"}
-        message_id = "a" * 32
-        events = resolution_thread(wait, {"queue": "notices", "message_id": message_id})
-        notice = {"queue": "notices", "id": message_id, "author": "host",
-                  "at": event_time(1), "body": {"body": wait["observation"]}}
-        due = {**notice, "deliver_at": event_time(3)}
-        self.assertEqual(VIEW.project(events, SCHEMA, message_lookup={message_id: due}.get)[0]
-                         ["status"], "open")
-        for deliver_at, error in ((events[-1]["at"], "not available before"),
-                                  (event_time(5), "not available before"),
-                                  ("unknown", "delivery timestamp is unavailable")):
-            with self.subTest(deliver_at=deliver_at), self.assertRaisesRegex(VIEW.ConversionError, error):
-                VIEW.project(events, SCHEMA, message_lookup=lambda _key: {**notice, "deliver_at": deliver_at})
-        for bad_at in (None, "2035-01-01T00:00:00"):
-            with self.subTest(at=bad_at):
-                with self.assertRaisesRegex(VIEW.ConversionError, "message timestamp is unavailable"):
-                    VIEW.project(events, SCHEMA, message_lookup=lambda _key: {**notice, "at": bad_at})
-                with self.assertRaisesRegex(VIEW.ConversionError, "resolution timestamp is unavailable"):
-                    VIEW.project([*events[:-1], {**events[-1], "at": bad_at}], SCHEMA,
-                                 message_lookup={message_id: notice}.get)
-
     def test_live_resolution_refuses_absent_and_failed_sources_and_unknown_kinds(self):
         def unavailable(_key):
             raise RuntimeError("private diagnostics")
 
-        for key, wait, evidence in (
-            ("snapshot_lookup", {"kind": "code_change", "digest": "a" * 64},
-             {"snapshot_id": "b" * 64, "code_digest": "c" * 64}),
-            ("message_lookup", {"kind": "outside_fact", "queue": "notices", "observation": "Fact"},
-             {"queue": "notices", "message_id": "a" * 32}),
-        ):
-            events = resolution_thread(wait, evidence)
-            for lookup in (None, unavailable):
-                with self.subTest(key=key, lookup=lookup):
-                    with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable$"):
-                        VIEW.project(events, SCHEMA, **{key: lookup})
-        for kind in ("deadline", "unknown"):
+        events = resolution_thread(
+            {"kind": "code_change", "digest": "a" * 64},
+            {"snapshot_id": "b" * 64, "code_digest": "c" * 64})
+        for lookup in (None, unavailable):
+            with self.subTest(lookup=lookup):
+                with self.assertRaisesRegex(VIEW.ConversionError, "source is unavailable$"):
+                    VIEW.project(events, SCHEMA, snapshot_lookup=lookup)
+        for kind in ("unsupported_wait", "unknown"):
             with self.subTest(kind=kind), self.assertRaisesRegex(VIEW.ConversionError, "unsupported live wait"):
                 VIEW.project(resolution_thread({"kind": kind}, {"claim": "observed"}), SCHEMA)
 
@@ -4339,7 +3881,7 @@ class ReplayRules(unittest.TestCase):
 
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
         wait_payload = json.dumps(
-            {"kind": "deadline", "at": "2035-01-01T00:00:00+00:00",
+            {"kind": "code_change", "digest": "a" * 64,
              "smoke_refs": ["g" * 32]}, sort_keys=True, separators=(",", ":"))
         wait = row("transition", ITEM_A, 2, 2, status="blocked", wait=wait_payload,
                    holder="role:worker", author="role:worker")
@@ -5192,8 +4734,6 @@ class PageRules(unittest.TestCase):
             ("--thread-audit", ("--thread-audit",)),
             ("--object-wait-liveness", ("--object-wait-liveness",)),
             ("--object-wait-resolution-plan", ("--object-wait-resolution-plan",)),
-            ("--outside-fact-liveness", ("--outside-fact-liveness",)),
-            ("--outside-fact-resolution-plan", ("--outside-fact-resolution-plan",)),
             ("--code-change-resolution-plan",
              ("--code-change-resolution-plan", "--current-snapshot", "a" * 64)),
             ("--deliveries-for", ("--deliveries", "--deliveries-for", "role:worker")),

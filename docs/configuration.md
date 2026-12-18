@@ -721,7 +721,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `selection_max_interval_seconds` | Positive TOML signed-64-bit integer (1–9,223,372,036,854,775,807), default `31536000`. Operator policy ceiling for selector/classifier `retry_seconds`, on-error `seconds`/`probe_seconds`, and `reselection_interval_seconds` (whose `0` still disables reselection). Raising or lowering the cap does not change any timer value or default; configuration above it is refused. Saved selection/contribution intervals remain readable after lowering it; computed deadlines must still fit the existing finite Unix timestamp format through year 9999 or fail closed before persistence. See [model selection](model-selection.md). |
 | `probe_executable_bytes` | Positive TOML signed-64-bit integer, default `268435456` (256 MiB). Host I/O policy for the largest local executable recovery probes will hash to bind target identity; an over-limit file fails closed before reading. Hashing uses a fixed 64 KiB streaming buffer, so this is a total-size budget, not an allocation size. Raise or lower it for the installed executable and host; the previous 256 MiB refusal behavior is the default. |
 | `queue_observations` | Contended execution-admission observations retained in `started.json` (0–100; default 8). This is an upper bound: runtime also trims the sample to the retained-evidence read cap (64 KiB, or lower `file_bytes`), and every observation not retained increments `omitted` instead of growing the record. Zero retains only the omitted count and disables choice-set detail capture (observations never acquire extra resource or slot locks). Run-local evidence only; no scheduling, admission or history effect |
-| `wait_events_limit` | CI waits and dependency waits delivered per dispatch (1–100; default 10). The same policy applies independently to each source; there is no shared total. Existing oldest-first delivery and explicit acknowledgement are unchanged; the 100-row ceiling is fixed mechanism |
+| `wait_events_limit` | CI waits and proposal waits delivered per dispatch (1–100; default 10). The same policy applies independently to each source; there is no shared total. Existing oldest-first delivery and explicit acknowledgement are unchanged; the 100-row ceiling is fixed mechanism |
 | `session_max_tokens` | Cumulative session tokens at which a resumed persistent session restarts with a fresh session key (0 disables; 0–1,073,741,824; default 0). The published snapshot and composed policy reload on the next unit; Pi accumulates per-run usage into the session record, Codex/Claude reuse their saved cumulative totals, unknown shapes count 0 (age still rotates) |
 | `session_max_cost_usd` | Estimated session cost (USD) at which a resumed persistent session restarts (0 disables; 0–1,000,000; default 0). Cost is the native provider estimate where reported (ADR-005); sessions without cost evidence never rotate on this bound |
 | `session_max_age_seconds` | Restart a persistent conversation at this age (0 disables; 0–31,536,000s; default 0). Mizu records `created_at` as finite non-negative epoch seconds on first save or ID change. Same-ID saves preserve it. Unreadable or malformed records block resume and replacement; reset explicitly with `mizu session reset PROJECT --role ROLE`. |
@@ -855,8 +855,7 @@ member or live pin target makes the entire scan incomplete, not just that compon
 
 Run-component pins are current inbox `run` and `evidence[].run`, active role `run`,
 and valid selector `*-wait.json` pointers whose waiting audit result and
-selection record are intact. Blocked WorkItem dependency waits pin their target's exact terminal revision
-when it names a local Mizu run. Separately, typed source references from current
+selection record are intact. Separately, typed source references from current
 queue messages and nonterminal WorkItems retain only an exact fetched-source
 receipt. Prune moves a local cited receipt to `source-receipts/` only when its
 producer run is in a component selected for expiry; young, incomplete, pinned,
@@ -3924,8 +3923,8 @@ suppress other wakes. Supported resolutions are:
   `{type:"work_item", id}`. It is due only on validated target history with
   status `done`/`dropped`, including exhausted-chain retirement. Registration
   refuses self-dependency, cycles and uncertain work-item traversal. Missing
-  is impossible only when established; unavailable/corrupt is unknown. Older
-  object subjects remain inert stored history and replay without rewriting.
+  is impossible only when established; unavailable/corrupt is unknown. A stored
+  wait with another object subject is refused and must be converted offline.
 - `code_change`: the current published code digest differs from the stored
   `digest` (replay checks the exact recorded snapshot). `register` permits
   new waits, `reopen` permits automatic resolution and `sole_writer_actionable`
@@ -3942,8 +3941,8 @@ suppress other wakes. Supported resolutions are:
 
 Missing, unknown, corrupt, ambiguous, or bounded-out proof leaves the wait
 pending. This does not request hosted CI, declare a CI result, finish work, or
-change the target object. Exact-result `dependency` waits and CI waits retain their separate routes. Non-superseded CI waits keep their exact receipt/result
-route. A stale CAS is not retried. Exhausted revision chains are not retired
+change the target object. CI waits retain their separate receipt/result route.
+Non-superseded CI waits keep their exact receipt/result route. A stale CAS is not retried. Exhausted revision chains are not retired
 automatically. The manual policy does not rewrite earlier resolutions.
 
 `queue_reply` is **manual only**. On a blocked transition supply
@@ -3954,7 +3953,8 @@ where the holder can receive replies. Name another concrete reader and writer
 (`operator`, `host`, or `role:name`, never a wildcard). The 32-lowercase-hex
 ID must identify the holder's own live, due message there. The host adds
 `reply_target_v1:{seq,digest}` (positive queue sequence and SHA-256 of the
-canonical message) to distinguish ID reuse. Do not supply this binding.
+canonical message) to distinguish ID reuse. Do not supply this binding. A
+stored `queue_reply` without it is refused.
 
 The bounded incoming-reference index (at most 512 entries) is read without
 recording delivery or exposing bodies. Only a live, due, same-queue direct
@@ -4095,9 +4095,9 @@ status and ordinary CI waits do not establish equivalence.
 
 ## Work-item reminders
 
-For clock reminders instead of native work-item deadline waits, declare a
-`<holder>_reminders` queue per holder as in
+For clock reminders, declare a `<holder>_reminders` queue per holder as in
 [worker_reminders](../examples/development/policies/messages.md#worker_reminders).
 Use `independent_delivery = true` so each delayed message can wake its reader
 when due. Translate [active deadlines](operations.md#work-history-queue-current-only)
-externally before installation. Stored deadlines are inert.
+externally and clear the retired wait before installation; current readers
+refuse a stored deadline.

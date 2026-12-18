@@ -36,9 +36,6 @@ proposal_id = {type="string", minLength=1, maxLength=128}
 checks = {type="array", minItems=1, maxItems=64, uniqueItems=true, items={type="string", minLength=1, maxLength=256}}
 code_change = {type="boolean", enum=[true]}
 target_item = {type="string", minLength=35, maxLength=35}
-queue = {type="string", minLength=1, maxLength=63}
-observation = {type="string", minLength=1, maxLength=4096}
-deadline = {type="string", minLength=1, maxLength=64}
 request_id = {type="string", minLength=32, maxLength=32}
 reason = {type="string", minLength=1, maxLength=4000}
 [drivers.work_action.tool.response_schema]

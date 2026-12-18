@@ -2,8 +2,8 @@
 
 It appends the immutable seed, nonterminal doing/open transitions (including
 an ordinary resume from blocked), an audited done-to-open completion reopen, a
-doing-to-doing retained-snapshot delivery binding, a same-revision deadline,
-code-change, object-resolution, outside-fact, CI or proposal wait overlay on a
+doing-to-doing retained-snapshot delivery binding, a same-revision
+code-change, object-resolution, CI or proposal wait overlay on a
 doing item, a doing-to-blocked transition whose
 wait travels in the same message, a single transition resolving an inline
 blocked wait, a done transition carrying its completion proof inline, a
@@ -60,7 +60,6 @@ import work_open_requests
 import work_view
 
 
-QUEUE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 
 
@@ -165,11 +164,6 @@ def _normalized_wait_shape(wait: dict) -> dict:
     the writer checks target history and cycles through the caller's trusted query.
     """
     kind = wait.get("kind")
-    if kind == "deadline":
-        if set(wait) != {"kind", "at"}:
-            raise ConversionError("a deadline wait requires exactly kind and at")
-        moment = timestamp(wait["at"], "deadline wait")
-        return {"kind": "deadline", "at": moment.isoformat(timespec="seconds")}
     if kind == "code_change":
         digest = wait.get("digest")
         if (set(wait) != {"kind", "digest"} or not isinstance(digest, str)
@@ -221,19 +215,8 @@ def _normalized_wait_shape(wait: dict) -> dict:
                 "proposal_id": _checked_proposal_id(wait.get("proposal_id")),
                 "head": _checked_endpoint(wait.get("head")),
                 "base": _checked_endpoint(wait.get("base"))}
-    if kind == "outside_fact":
-        queue = wait.get("queue")
-        observation = wait.get("observation")
-        if (set(wait) != {"kind", "queue", "observation"}
-                or not isinstance(queue, str) or QUEUE_NAME.fullmatch(queue) is None
-                or not isinstance(observation, str) or not observation.strip()
-                or len(observation) > 16384 or "\x00" in observation):
-            raise ConversionError(
-                "an outside-fact wait requires exactly kind, a queue and an observation")
-        return {"kind": "outside_fact", "queue": queue,
-                "observation": observation}
     raise ConversionError(
-        "a work-item wait must be a deadline, code_change, object_resolved, outside_fact, ci, publication_ci or proposal_merged wait")
+        "a work-item wait must be a code_change, object_resolved, ci, publication_ci or proposal_merged wait")
 
 
 def _previous_delivery(previous: dict):
@@ -1102,8 +1085,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
     accepted only in normalized form and within the stored canonical byte
     bound; a code-change digest is a trusted
     projection of the published baseline, an object subject is an exact
-    work-item identity, an outside-fact wait names its queue and the exact
-    observation text, a CI wait carries its trusted receipt/snapshot
+    work-item identity, a CI wait carries its trusted receipt/snapshot
     projection and normalized check set, and a proposal wait carries its
     trusted publication and exact endpoint projection. The writer validates
     cross-item target history and cycles through a caller-supplied trusted
@@ -1195,15 +1177,6 @@ def _checked_resolution_evidence(wait: dict, evidence: object) -> dict:
             raise ConversionError(
                 "code-change resolution requires changed snapshot evidence")
         return evidence
-    if kind == "outside_fact":
-        if (set(evidence) != {"queue", "message_id"}
-                or evidence.get("queue") != wait.get("queue")
-                or not isinstance(evidence.get("queue"), str)
-                or not isinstance(evidence.get("message_id"), str)
-                or MESSAGE_ID.fullmatch(evidence["message_id"]) is None):
-            raise ConversionError(
-                "outside-fact resolution requires its exact queue and message")
-        return evidence
     if kind in ("ci", "publication_ci", "proposal_merged"):
         result_id = evidence.get("result_id")
         if (set(evidence) != {"result_id", "observed_at", "detail"}
@@ -1250,22 +1223,21 @@ def append_resolution(queue, schema: dict, *, previous: dict,
                       wait_event_lookup=None) -> dict:
     """Resolve one live inline blocked wait as a single open transition.
 
-    Code-change, object, outside-fact and receipt-routed waits are accepted.
+    Code-change, object and receipt-routed waits are accepted.
     The caller supplies the exact evidence projection: a changed published
     snapshot for code_change, the replayed terminal digest of the queue
-    projection for an object subject, the exact queue and message id of the
-    outside-fact observation, or {result_id, observed_at, detail} for a
-    ci/publication_ci/proposal_merged result. For publication_ci only, None
+    projection for an object subject, or {result_id, observed_at, detail}
+    for a ci/publication_ci/proposal_merged result. For publication_ci only, None
     requests supersession evidence from the authorized snapshot reader.
     The writer validates shape and wait binding; result truth and snapshot
     retention stay the store's authority
     (cross-item history was checked when the wait was written). An object wait
-    cannot target its own item. For outside-fact and receipt waits the writer
-    reuses the replay predicates before the first queue append, checking the
-    exact current wait event and deterministic refs plus the exact trusted
-    host fact identity, body binding and availability through trusted
-    authorized lookups. A missing or unavailable lookup fails closed and
-    caller evidence is never trusted.
+    cannot target its own item. For receipt waits the writer reuses the
+    replay predicates before the first queue append, checking the exact
+    current wait event and deterministic refs plus the exact trusted host
+    result identity, body binding and availability through trusted authorized
+    lookups. A missing or unavailable lookup fails closed and caller evidence
+    is never trusted.
     Publication supersession also binds delivery to the referenced blocked
     transition and requires the publisher decision and receipt. For objects
     it checks evidence shape and subject; the planner must replay the target.
@@ -1284,10 +1256,10 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         raise ConversionError("wait resolutions require a blocked item")
     wait = previous.get("wait")
     if not isinstance(wait, dict) or wait.get("kind") not in (
-            "code_change", "object_resolved", "outside_fact",
+            "code_change", "object_resolved",
             "ci", "publication_ci", "proposal_merged"):
         raise ConversionError(
-            "only code-change, object, outside-fact or receipt waits can be resolved locally")
+            "only code-change, object or receipt waits can be resolved locally")
     if type(expected_rev) is not int or expected_rev < 1:
         raise ConversionError("previous work-item revision is invalid")
     if previous.get("rev") != expected_rev:
@@ -1346,14 +1318,12 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     elif wait["kind"] == "code_change":
         # The queue retains declared digest fields, not nested proof evidence.
         body["snapshot"] = evidence["snapshot_id"]
-    elif wait["kind"] == "outside_fact":
-        refs.append(evidence["message_id"])
     elif wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         refs.append(evidence["result_id"])
     guard = {}
     holder = "role:" + actor
     wait_event = None
-    if wait["kind"] in ("outside_fact", "ci", "publication_ci", "proposal_merged"):
+    if wait["kind"] in ("ci", "publication_ci", "proposal_merged"):
         existing = _existing_live_event(queue, item, record["rev"], "transition", actor)
         if superseded and existing is None:
             guard, wait_event = _tail_guard(queue, previous_event_id, actor)
@@ -1379,8 +1349,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     def verify_resolution(current, bundle, row, event):
         if event is None or superseded:
             return  # Already committed or verified above against trusted facts.
-        check = (work_view.check_outside_fact_resolution if wait["kind"] == "outside_fact"
-                 else work_view.check_wait_result_resolution)
+        check = work_view.check_wait_result_resolution
         check(current["wait"], bundle, event, row, message_lookup=message_lookup)
 
     bundle = work_view.checked_wait_resolution(
@@ -1406,7 +1375,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                    object_wait_query=None, object_wait_chain_limit=None,
                    object_wait_snapshot_lookup=None,
                    object_wait_message_lookup=None) -> dict:
-    """Append one blocked transition with a CI wait or a local/outside-fact wait.
+    """Append one blocked transition with a code-change, object, CI or proposal wait.
 
     The transition itself carries the canonical wait payload, so a crash can
     never publish a blocked revision without its wait. An

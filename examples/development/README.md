@@ -63,9 +63,8 @@ nothing here specially.
   event, never an older result for a newer wait; only a matching `message_read`
   supplies an ack token. Delivery does not acknowledge the result or change
   item status.
-  At cutover, outside-fact waits stay
-  visible; `proposals` and `notices` wake the worker instead of a chosen date
-  hiding the work. The `work` queue
+  At cutover, unresolved waits stay visible; `proposals` and `notices` wake the
+  worker instead of a chosen date hiding the work. The `work` queue
   uses `retain_days = 0` so messages do not age out; `rev` is bounded to
   1-256 in both shipped declarations, preserving the current lifecycle ceiling.
   The `work` queue declares `generic_write = false`, so generic `queue_write`
@@ -295,8 +294,7 @@ nothing here specially.
   budget/configuration raises `ConversionError` and never implies pending.
   Exact injected lookups are `queue_query`, `snapshot_lookup`, `message_lookup`,
   `ci_status_lookup`, `publication_ci_status_lookup` (branch from
-  `publication_ci_branch`), and `proposal_merged_status_lookup`; outside-fact
-  queue indexes come from the caller-supplied `queue_declarations` mapping,
+  `publication_ci_branch`), and `proposal_merged_status_lookup`;
   doing capacity from the caller-supplied `capacity_limit`, and sole-writer
   code-change behavior from the optional validated `writer_roles` set of
   project role names (for example, the configured wait-writer roles). Without
@@ -310,9 +308,8 @@ nothing here specially.
   `work_ready.py`
   projects the globally catalogued no-wait cohort (role-visible open work
   and held doing work) plus a bounded, preparation-only `object_resolved`
-  slice, a preparation-only exact `code_change` slice, a bounded,
-  preparation-only exact `outside_fact` slice, a preparation-only
-  `deadline` slice, a bounded preparation-only exact `ci` slice, a bounded
+  slice, a preparation-only exact `code_change` slice, a bounded
+  preparation-only exact `ci` slice, a bounded
   preparation-only exact/strict-descendant `publication_ci` slice, and a bounded preparation-only
   exact `proposal_merged` slice,
   preserving role
@@ -363,29 +360,7 @@ nothing here specially.
   `writer_roles` never infers sole-writer status. `wait_outcomes.pending`
   continues to count the recorded waiter. Missing, malformed, unavailable,
   mismatched or untrusted binding evidence excludes with
-  `coverage_complete=false`. A visible blocked or held-doing waiter with an
-  validated `outside_fact` wait is decided only by
-  `work_outside_fact_liveness.observe_outside_fact_wait` with the injected
-  trusted, authorized, non-consuming `queue_query` and the caller-supplied
-  queue declarations: only the wait-named queue's declared
-  `body.outside_fact_digest` index is queried for the SHA-256 of the exact
-  UTF-8 `observation`, the stored digest and verbatim `body.body` text must
-  both match, and the author must be `host` or `operator`. Only exactly one
-  due live match is due and included preserving the recorded `blocked`/`doing`
-  status and wait; unknown, no match, missing or malformed index/digest,
-  duplicate/ambiguous, removed/pending, or unavailable evidence excludes with
-  `coverage_complete=false`, never inferring source-wide absence or turning
-  unknown into pending/due, and spending no `replay_budget`. A visible blocked
-  or held-doing waiter with a validated `deadline` wait is decided only by an
-  explicit timezone-aware `current_time` instant that is validated and parsed
-  once with the existing trusted instant parser (never wall-clock, time, or
-  environment) and spends no budget or queue queries: the stored wait must
-  equal its validated form (optional `smoke_refs` must also validate), `now >=
-  wait.at` is due and included preserving the recorded `blocked`/`doing`
-  status and wait, while a valid future deadline is pending and excluded
-  without coverage loss. Missing, malformed, or unavailable `current_time` or
-  wait evidence excludes with `coverage_complete=false` while known no-wait
-  results are kept. A visible blocked or held-doing waiter with a validated
+  `coverage_complete=false`. A visible blocked or held-doing waiter with a validated
   `ci` wait is decided only by an injected trusted, authorized, non-consuming
   exact CI status lookup for that wait's `publication_id` (never direct
   VCS/network calls or CI dispatch): the stored wait must equal its validated
@@ -405,7 +380,7 @@ nothing here specially.
   exact set with recognized nonterminal rows is pending and excluded without
   coverage loss. Missing, duplicated, wrong-SHA, malformed, incomplete,
   mismatched or unavailable evidence excludes with `coverage_complete=false`,
-  spending no `replay_budget` or `outside_fact_budget`. A visible blocked or
+  spending no `replay_budget`. A visible blocked or
   held-doing `publication_ci` wait uses a separate injected trusted, authorized,
   non-consuming exact snapshot/publication/status observer; it never calls VCS,
   dispatches CI, queries queues or changes work status. The wait must have only
@@ -480,7 +455,7 @@ nothing here specially.
   `publication_ci_descendant_budget` bounds `len(descendants.candidates)` per observation
   and is carried in the exact lookup request when descendants are enabled. Its explicit
   `publication_ci_budget` is independent
-  of `replay_budget`, `outside_fact_budget` and `ci_budget`; visible candidates
+  of `replay_budget` and `ci_budget`; visible candidates
   matching visible candidates consume one unit in output order (one call per valid
   visible waiter, candidate ordering/pagination/capacity preserved); branch mismatches
   are unsupported without lookup and invisible candidates consume none. The
@@ -537,21 +512,7 @@ nothing here specially.
   remains. `code_change` candidates
   never consume `replay_budget` or queue queries, and no snapshot lookup runs
   when no role-visible blocked or held-doing `code_change` waiter exists.
-  `deadline` candidates likewise never consume budget or queue queries and are
-  decided only by the explicit `current_time` instant.
-  The caller separately supplies an explicit positive `outside_fact_budget`
-  (one unit per supported-queue observation attempt) when supported
-  outside-fact waits are present; missing budget, queue query or declarations
-  then rejects the projection call rather than proving pending. Unsupported or
-  unconfigured queue declarations (a queue lacking the required `body` string,
-  digest field, or `outside_fact_digest` index) perform no queue query and
-  spend no budget but still leave coverage incomplete. When a supplied
-  declaration mapping shows no supported waiter, no budget or queue query is
-  required; a missing mapping remains invalid configuration for a syntactically
-  valid outside-fact wait. After exhaustion, remaining outside-fact waits are
-  unsupported while known no-wait results are kept. `outside_fact_budget`
-  never pays for object-wait replay and `replay_budget` never pays for
-  outside-fact queries. The caller separately supplies an explicit positive
+  The caller separately supplies an explicit positive
   `ci_budget` (one unit per visible valid `ci` candidate) when `ci` waits are
   present, with a callable `ci_status_lookup`; no lookup runs when no
   role-visible blocked or held-doing `ci` waiter exists, and no budget pays
@@ -563,13 +524,11 @@ nothing here specially.
   role and capacity filters; `overflow_count` and `truncated` page that proven
   subset. When `coverage_complete=false`, an exhausted cursor does not establish
   a complete ready-candidate count because unsupported waits are excluded.
-  Increase `replay_budget`, `outside_fact_budget`, `ci_budget`,
-  `publication_ci_budget` or `proposal_merged_budget` on a later call to evaluate
+  Increase `replay_budget`, `ci_budget`, `publication_ci_budget` or
+  `proposal_merged_budget` on a later call to evaluate
   more lower-priority waits of those kinds. Increasing
   `publication_ci_descendant_budget` allows more descendant candidates per
   observation. Missing or invalid evidence remains unsupported regardless of budget.
-  `deadline` waits need no budget: a later call with a valid `current_time`
-  re-evaluates them without extra budget.
   The catalog, exact queue replays and injected snapshot/publication/status
   observations are not one atomic snapshot; concurrent changes can stale the
   projection, so rerun before any separate action. Candidates are ordered by
@@ -621,7 +580,7 @@ nothing here specially.
   bundles keep `scope_digest` as a fourth field for audit, not authorization.
 - **Native work reminders.** Use delayed messages on `<holder>_reminders`
   (see [worker_reminders](policies/messages.md#worker_reminders)). Stored
-  deadline waits are inert, not timers.
+  Reminders are not work waits or timers.
 - `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data. Native work tools remain authoritative;
@@ -727,13 +686,11 @@ nothing here specially.
   - `ready`: open if capacity remains, or held doing without a wait.
     A sole project writer's unchanged blocked code wait may project as
     open while its wait still counts as pending. Use `read` for actual state.
-  - `due`: host-clock deadline, changed published code digest, terminal
-    direct dependency, recorded CI or publisher outcome, exact proposal merge,
-    or single indexed,
-    readable, exact live host/operator fact match (a candidate, not proof of truth).
+  - `due`: changed published code digest, terminal direct dependency, recorded
+    CI or publisher outcome, or exact proposal merge.
   - `unknown` follows selected rows. Missing or ambiguous evidence, exhausted
     budgets and missing grants are not pending. `work_policy.toml` sets independent
-    per-call object, fact, proposal and CI waiter budgets (64 each) and the
+    per-call object, proposal and CI waiter budgets (64 each) and the
     object chain hop limit (64).
 
   With worker `vcs_read`, both CI kinds share `ready_ci_budget` attempts.
@@ -826,15 +783,13 @@ nothing here specially.
   pages shrink to fit the driver byte budget. The first page always projects
   the live catalog. For complete projections without snapshot reads,
   positive message lookups or extra queue queries (and for `ready`, no
-  active waits other than deadlines), the driver can save one
+  active waits), the driver can save one
   disposable `work-<action>.page` per action in the trusted project root.
   It atomically replaces this linear-size file or discards it on a new
   successful projection. Continuations recheck grants, schema, declarations,
   capacity and queue state under the queue lock (all declared heads because
   absent abort IDs are global, plus work/catalog mutation generations), then
   seek to just the requested checksummed slots. Pending mutations block reads.
-  `ready` reuse also requires the clock to remain at or after the latest due
-  deadline and before the earliest pending deadline, where present.
   A missing or damaged page, changed inputs or dynamic evidence requires full
   replay; N pages can still cost N projections. Prefer the default page size.
   Pass `next_cursor` back as
@@ -1009,18 +964,8 @@ nothing here specially.
   `expected_rev` and
   exactly one of the following, with optional `reason` but no `scope`:
 
-  - `deadline`: timezone-aware ISO timestamp, up to 64 characters, e.g.
-    `2040-01-01T09:00:00+09:00` (fraction discarded, offset retained).
-  - `queue` **and** `observation`: register `outside_fact` for an exact
-    nonblank string (no NUL, ≤4096 characters, complete canonical wait
-    ≤4096 UTF-8 bytes). Whitespace is significant. Name a configured queue
-    (1–63 characters), e.g. `notices`. Registration and every selected
-    history replay, including cleared waits and dependency hops, require
-    worker read access, a `host` or `operator` writer, a string `body`
-    accepting that text and an indexed `outside_fact_digest` digest field.
-    Mixed-writer queues such as `proposals` qualify, but role messages
-    cannot establish a fact. Registration neither accepts evidence nor reads
-    source messages; the selector alone says nothing about availability.
+  - `target_item`: register an `object_resolved` wait whose subject is that
+    exact work-item id.
   - `code_change=true`: the driver reads the current published snapshot at
     action time and records its validated `code_digest` as the wait's `digest`.
     No caller-supplied baseline, run input or workspace content is used.
@@ -1088,13 +1033,11 @@ nothing here specially.
   `work` and effective `reopen` mode for `worker` (default).
   The driver replays the held block under the action and publication locks
   and derives evidence itself: a validated terminal target (`done` or
-  `dropped`), a changed published code digest, publisher supersession as
-  described below, or one matching due live host/operator outside fact.
-  It appends one proof-bearing `open` revision,
-  preserving holder, scope and delivery. The event references the block and
-  any outside message; `snapshot` pins a changed manifest for replay. Keep
-  source messages and grants available. Missing or ambiguous evidence, stale
-  pins, doing overlays, deadlines, CI results and proposal waits are refused.
+  `dropped`), a changed published code digest, or publisher supersession as
+  described below. It appends one proof-bearing `open` revision,
+  preserving holder, scope and delivery. `snapshot` pins a changed manifest
+  for replay. Keep source messages and grants available. Missing or ambiguous
+  evidence, stale pins, doing overlays and CI results are refused.
 
   For blocked `publication_ci`, resolution requires a delivery binding,
   worker `vcs_read` and `work_ci_refs` read access, the configured CI branch,
@@ -1186,24 +1129,22 @@ nothing here specially.
   cutover.
   Exact retries of every live append return the committed queue timestamp;
   transition and blocked reasons follow the store's nonblank 4000-character
-  rule. `append_wait(...)` accepts a deadline, a code-change digest trusted as
-  a projection of the published baseline, an `object_resolved` wait whose
-  subject is an exact work-item identity, an `outside_fact` wait naming its
-  queue and exact observation, a `ci`/`publication_ci` wait carrying its
-  trusted receipt/snapshot projection and normalized check set, or a
+  rule. `append_wait(...)` accepts a code-change digest trusted as a
+  projection of the published baseline, an `object_resolved` wait whose
+  subject is an exact work-item identity, a `ci`/`publication_ci` wait carrying
+  its trusted receipt/snapshot projection and normalized check set, or a
   `proposal_merged` wait carrying its trusted publication and exact head/base
   endpoints. It appends one same-revision locally
   observable wait overlay on a doing item held by the caller, using the same
   exact predecessor binding. `append_blocked(...)` appends one doing-to-blocked
   transition carrying any of those waits in that same message, so the revision
   and its wait cannot be split. `append_resolution(...)` turns one inline
-  blocked code-change, object, outside-fact or receipt-routed wait into a
-  single open transition carrying the exact proof bundle. Code-change evidence
-  is a changed snapshot fact; object evidence is the replayed terminal digest
-  of the queue's target projection, not the store record digest; outside-fact
-  evidence names the exact message in the waited queue and is appended as the
-  second reference; receipt evidence is `{result_id, observed_at, detail}`,
-  with the result id appended as the second reference. The reader verifies
+  blocked code-change, object or receipt-routed wait into a single open
+  transition carrying the exact proof bundle. Code-change evidence is a
+  changed snapshot fact; object evidence is the replayed terminal digest of
+  the queue's target projection, not the store record digest; receipt evidence
+  is `{result_id, observed_at, detail}`, with the result id appended as the
+  second reference. The reader verifies
   the source; result production/source truth and retained acceptance/publication
   stay the store's authority. The writer validates cross-item target history and cycles
   through a caller-supplied trusted exact work-history query; without it object
@@ -1245,8 +1186,6 @@ nothing here specially.
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-liveness`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --outside-fact-resolution-plan`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`,
   `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`,
@@ -1274,7 +1213,7 @@ nothing here specially.
   is absent from the source or queue. Both catalog
   modes accept at most one `--item`; repeated selectors are rejected before project
   or queue access. The same rule applies to `--wait-results`, `--open-requests`,
-  `--thread-audit`, object/outside-fact liveness and resolution, code-change resolution,
+  `--thread-audit`, object liveness and resolution, code-change resolution,
   and selected-thread delivery views. For the separate retained-coverage check on a quiesced
   project, run
   `python3 examples/development/work_retained.py --project-root DIR --catalog-coverage`.
@@ -1474,8 +1413,8 @@ nothing here specially.
   cannot be combined with other view modes and does not post, acknowledge,
   remove, or resolve requests.
   `--object-wait-liveness` requires the blocked waiter's `--item` and excludes
-  `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-resolution-plan`,
-  `--outside-fact-liveness`, and `--outside-fact-resolution-plan`. It returns only
+  `--catalog`, `--status`, `--deliveries`, `--pages` and
+  `--object-wait-resolution-plan`. It returns only
   `{"project": ..., "object_wait_liveness": {"status": ..., "reason": ...}}`:
   `due` (`target_terminal`), `pending` (`target_active`), or `unknown`
   (`target_thread_absent`) when the exact target index is empty, which is not
@@ -1484,7 +1423,7 @@ nothing here specially.
   command. The reads are not atomic and the result is not a resolution proof.
   `--object-wait-resolution-plan` requires the blocked waiter's `--item` and
   excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
-  `--object-wait-liveness`, `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It uses the same bounded, non-consuming exact index
+  `--object-wait-liveness` and `--code-change-resolution-plan`. It uses the same bounded, non-consuming exact index
   reads and returns `project`, the worker’s effective `work_item_wait_resolution`,
   and `object_wait_resolution_plan` only when replay validates the blocked
   object wait and terminal target, the current holder is `role:worker`, and the
@@ -1496,58 +1435,10 @@ nothing here specially.
   displayed plan is still only
   a no-write candidate: it does not resolve the wait or prove that anything was
   appended or changed status. On refusal it exits 1 with no JSON; rerun from the waiter.
-  `--outside-fact-liveness` requires the blocked waiter's `--item` and excludes
-  `--catalog`, `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-  `--object-wait-resolution-plan`, `--outside-fact-resolution-plan`, and `--code-change-resolution-plan`. It replays that one waiter through the
-  exact `work` item index, then queries only the wait's named queue through its
-  exact `body.outside_fact_digest` index for the SHA-256 digest of the exact
-  UTF-8 `observation`. A queue is supported only when the project declares a
-  string `body` field and indexes the digest field; the shipped `proposals` and
-  `notices` declarations opt in. Other queues report `unknown`
-  (`unsupported_queue`) without scanning. To make a message
-  discoverable, store `outside_fact_digest` alongside `body` as the 64-hex
-  SHA-256 of the exact UTF-8 `body` text (for example
-  `python3 -c "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode('utf-8')).hexdigest())" "text"`);
-  the digest keeps the index fixed-size (indexing raw `body` would cost
-  733,184 extra bytes for 20 repeated 16-KiB bodies) and is optional. It
-  returns only
-  `{"project": ..., "outside_fact_liveness": {"status": ..., "reason": ...}}`,
-  plus `candidate` only when `due`: `due` (`single_due_match`) names the exact
-  message id when exactly one due live `host`/`operator` message matches both
-  the digest and the verbatim body, while
-  `unknown` covers `no_live_match` (no match, delayed/pending, removed,
-  missing or mismatched digest, body mismatch, role-authored only, or empty
-  index), `ambiguous_match`, and
-  `unsupported_queue`. `unknown` never proves the source lacks the fact,
-  including when the digest is absent. Both
-  reads are bounded (64 pages of up to 64 rows), non-consuming, and not atomic
-  across queues; the candidate is diagnostic only, not truth or a resolution
-  proof. Invalid or unavailable evidence (including an unreadable observation
-  query) exits 1 with no JSON; rerun from the
-  waiter.
-  `--outside-fact-resolution-plan` requires the blocked waiter's `--item` and
-  excludes `--catalog`, `--status`, `--deliveries`, `--pages`,
-  `--object-wait-liveness`, `--object-wait-resolution-plan`,
-  `--outside-fact-liveness`, and `--code-change-resolution-plan` (--current-snapshot only with the code-change mode). It replays that one waiter through the exact `work`
-  item index, then requires the same currently matching single due live
-  `host`/`operator` candidate from the wait's named declaration-backed
-  `body.outside_fact_digest` index used by `--outside-fact-liveness`. It returns
-  `project`, the worker’s effective `work_item_wait_resolution`, and
-  `outside_fact_resolution_plan`: the no-write `mizu:wait-resolution-v1` append
-  arguments with status `open`, the `role:worker` holder and scope, the wait revision
-  and canonical wait digest, evidence `{queue, message_id}`, the proof digest and bundle,
-  and refs `[current wait-event id, candidate id]`. Under `manual` it still prints the
-  no-write candidate; policy prevents automatic reconciliation, not explicit holder
-  action. It refuses when liveness is `unknown`, the match is absent, ambiguous,
-  delayed, removed, unsupported or malformed, or the waiter is not a blocked wait
-  held by `role:worker` with an appendable tail; on refusal it exits 1 with no JSON
-  and reruns from the waiter.
-  The plan is neither external truth nor proof until appended by an authorized writer
-  and queue-replayed; it does not append, resolve the wait, or prove a status change.
   `--code-change-resolution-plan` requires the blocked waiter's `--item` with an explicitly
   selected `--current-snapshot` snapshot id and excludes `--catalog`, `--status`,
-  `--deliveries`, `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`,
-  `--outside-fact-liveness`, `--outside-fact-resolution-plan`, and `--wait-results`. The
+  `--deliveries`, `--pages`, `--object-wait-liveness`, `--object-wait-resolution-plan`
+  and `--wait-results`. The
   selected snapshot id is checked against the current published snapshot. It
   replays that one waiter through the exact `work` item index, then binds the
   snapshot through the trusted,
@@ -1572,8 +1463,7 @@ nothing here specially.
   `--wait-results` requires exactly one held waiter `--item` and excludes
   `--catalog`,
   `--status`, `--deliveries`, `--pages`, `--object-wait-liveness`,
-  `--object-wait-resolution-plan`, `--outside-fact-liveness`,
-  `--outside-fact-resolution-plan`, and `--code-change-resolution-plan` (--current-snapshot
+  `--object-wait-resolution-plan` and `--code-change-resolution-plan` (--current-snapshot
   only with the code-change mode). It replays that one waiter through the exact `work`
   item index, requires a current held `blocked` or `doing` wait whose parsed kind is
   `ci`, `publication_ci`, or `proposal_merged` with holder `role:worker`, then queries
@@ -1715,17 +1605,14 @@ nothing here specially.
   active and wait totals and the first 100 active IDs in lexical order with
   revision, holder, status, wait kind, `liveness` and `liveness_reason`.
   `liveness_counts` covers all waits, including overflow (`none` excluded).
-  Deadlines, published code changes and retained targets can be `due`
-  or `pending`. A missing target is `unknown` (`target_absent_from_catalog`):
-  it may still be active in native work. A retained terminal target is `due`
-  even if evidence for another wait is missing.
-  Outside-fact checks use `ready_fact_budget` in catalog
-  order (unsupported queues cost nothing). Only one visible, verbatim
-  host/operator match on the declared digest index is `due`; no match,
-  ambiguity, exhausted budget, unsupported waits or unavailable evidence
-  yield `unknown`, making `evidence_complete` false despite `inventory_complete`.
-  This non-consuming diagnostic is not parity or scheduling; native work
-  stays authoritative. On contention retry the whole command.
+  Published code changes and retained targets can be `due` or `pending`.
+  A missing target is `unknown` (`target_absent_from_catalog`): it may still
+  be active in native work. A retained terminal target is `due` even if
+  evidence for another wait is missing. Unsupported waits or unavailable
+  evidence yield `unknown`, making `evidence_complete` false despite
+  `inventory_complete`. This non-consuming diagnostic is not parity or
+  scheduling; native work stays authoritative. On contention retry the whole
+  command.
 - `outcomes.toml` declares which finish outcomes have each positive progress
   effect (daemon self-admission, no-progress policy, writer continuation,
   idle diagnostic and writer wait deadlines). It is stage-4

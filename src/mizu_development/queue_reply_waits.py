@@ -10,7 +10,7 @@ _BINDING = "reply_target_v1"
 
 
 def bound(wait):
-    # Old unsupported waits (including holder-shaped requests) stay inert.
+    """Whether one stored request names its exact reply target binding."""
     return _BINDING in wait
 
 

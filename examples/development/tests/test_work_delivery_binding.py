@@ -409,7 +409,7 @@ class ReplayBindingTests(unittest.TestCase):
 
     def test_wait_overlay_can_be_cleared_by_an_effective_transition(self):
         carried = delivery_object(3)
-        wait_payload = canonical({"kind": "deadline", "at": "2035-01-01T00:00:00+00:00"}).decode("utf-8")
+        wait_payload = canonical({"kind": "code_change", "digest": "a" * 64}).decode("utf-8")
         bodies = [
             item_body(1, "open", scope=SCOPE),
             transition_body(2, "doing", scope=SCOPE),

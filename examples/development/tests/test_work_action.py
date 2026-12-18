@@ -68,7 +68,7 @@ class WorkAction(DevelopmentWorkFixture):
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
         wait = self.apply(action="wait", item=item, expected_rev=2,
-                          wait_smoke_refs=[wait_key], deadline="2040-01-01T00:00:00Z")
+                          wait_smoke_refs=[wait_key], code_change=True)
         providers = {"catalog": work_retained.smoke_owner_provider(self.config, pages=1)}
         moment = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=32)
 
@@ -96,14 +96,17 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual([row["id"] for row in ready["items"]], [item])
         self.apply(action="doing", item=item, expected_rev=1)
         wait = self.call(action="wait", item=item, expected_rev=2, wait_smoke_refs=[],
-                         deadline="2040-01-01T00:00:00Z")
+                         code_change=True)
         catalog = self.catalog()
         held, = catalog["active"]
         self.assertEqual(held["tail_event"], wait["event"])
-        self.assertEqual(held["view"]["wait"]["kind"], "deadline")
+        self.assertEqual(held["view"]["wait"]["kind"], "code_change")
         self.assertEqual(held["view"]["wait"]["smoke_refs"], [])
-        due = work_ready.project_ready(catalog, role="role:worker", capacity_limit=1,
-                                       current_time="2041-01-01T00:00:00Z")
+        snapshot = self.project.snapshots.get()
+        due = work_ready.project_ready(
+            catalog, role="role:worker", capacity_limit=1,
+            current_snapshot_id=snapshot["id"],
+            snapshot_lookup=lambda key: {"id": snapshot["id"], "code_digest": "f" * 64})
         self.assertEqual(due["items"][0]["wait"], held["view"]["wait"])
         self.apply(action="open", item=item, expected_rev=2, expected_event=wait["event"])
         self.call(action="dropped", item=item, expected_rev=3, reason="obsolete")
@@ -161,12 +164,8 @@ class WorkAction(DevelopmentWorkFixture):
     def test_active_pages_replay_once(self):
         self.install(slots=2)
         items = [self.apply(**dict(CREATE, idempotency_key=str(i)))["item"] for i in range(8)]
-        for action, pending in (("discover", False), ("ready", False), ("ready", True)):
-            if pending:
-                self.apply(action="doing", item=items[0], expected_rev=1)
-                self.apply(action="wait", item=items[0], expected_rev=2, deadline="2040-01-01T00:00:00Z")
-            with self.subTest(action=action, pending=pending), patch.object(
-                    work_action, "now", return_value="2039-01-01T00:00:00Z"), patch.object(
+        for action in ("discover", "ready"):
+            with self.subTest(action=action), patch.object(
                     work_catalog, "project_thread", wraps=work_catalog.project_thread) as replay:
                 page = self.apply(action=action, limit=2)
                 cursor = page["next_cursor"]
@@ -174,10 +173,10 @@ class WorkAction(DevelopmentWorkFixture):
                 seen = list(page["rows"])
                 while "next_cursor" in page:
                     page = self.apply(action=action, limit=2, cursor=page["next_cursor"])
-                    self.assertEqual(len(page["rows"]), 1 if pending and "next_cursor" not in page else 2)
+                    self.assertEqual(len(page["rows"]), 2)
                     self.assertEqual(replay.call_count, len(items))
                     seen.extend(page["rows"])
-                self.assertCountEqual([row["item"] for row in seen], items[1:] if pending else items)
+                self.assertCountEqual([row["item"] for row in seen], items)
         # Removal mutates an existing sequence without advancing its head.
         candidate = work_catalog.catalog_id(items[0], work_writer._message_id(items[0]))
         self.project.kernel_queues.remove(candidate, work_catalog.WORKER)
@@ -206,19 +205,19 @@ class WorkAction(DevelopmentWorkFixture):
             replay.assert_called_once()
         self.apply(action="doing", item=item, expected_rev=1)
         self.assertEqual(self.apply(**request), expected)  # New history, same visible projection.
-        self.apply(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        self.apply(action="wait", item=item, expected_rev=2, code_change=True)
         self.assertEqual(self.apply(**request, limit=1)["rows"], expected["rows"][:1])
         with patch.object(work_catalog, "project_catalog", side_effect=AssertionError):
-            self.assertEqual(self.apply(**request), expected)  # Discovery does not evaluate deadlines.
-        with patch.object(work_action, "now", return_value="2039-01-01T00:00:00Z"):
-            cursor = self.apply(action="ready", limit=1)["next_cursor"]
-        with patch.object(work_action, "now", return_value="2040-01-01T00:00:00Z"):
-            with self.assertRaises(ValueError):
-                self.apply(action="ready", cursor=cursor)
-            cursor = self.apply(action="ready", limit=1)["next_cursor"]
-            with patch.object(work_catalog, "project_catalog", side_effect=AssertionError):
-                self.apply(action="ready", cursor=cursor)
-        with patch.object(work_action, "now", return_value="2039-01-01T00:00:00Z"), self.assertRaises(ValueError):
+            self.assertEqual(self.apply(**request), expected)  # Discovery does not evaluate waits.
+        cursor = self.apply(action="ready", limit=1)["next_cursor"]
+        self.assertIsNotNone(cursor)
+        (self.project.workspace / "app.py").write_text("VALUE = 3\n")
+        snapshots = self.project.snapshots
+        changed = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                   state="", run="next", outcome="wait", summary="Next",
+                                   verification=None)
+        snapshots.publish(changed)
+        with self.assertRaises(ValueError):
             self.apply(action="ready", cursor=cursor)
 
     def test_ready_pages(self):
@@ -231,14 +230,21 @@ class WorkAction(DevelopmentWorkFixture):
         last = self.call(action="ready", cursor=cursor)
         self.assertCountEqual(first["rows"] + last["rows"],
                               [dict(item=i, kind="ready", status="open") for i in (a, b)])
-        for request in (dict(action="discover", cursor=cursor), dict(action="ready", deadline="now")):
+        for request in (dict(action="discover", cursor=cursor), dict(action="ready", item=a)):
             with self.assertRaises(Denied):
                 self.call(**request)
         self.apply(action="doing", item=a, expected_rev=1)
         with self.assertRaises(Denied):
             self.call(action="ready", cursor=cursor)
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="ready", status="doing")])
-        self.apply(action="wait", item=a, expected_rev=2, deadline="2000-01-01T00:00:00Z")
+        self.apply(action="dropped", item=b, expected_rev=1, reason="obsolete")
+        self.apply(action="wait", item=a, expected_rev=2, code_change=True)
+        (self.project.workspace / "app.py").write_text("VALUE = 3\n")
+        snapshots = self.project.snapshots
+        changed = snapshots.create(snapshots.capture_files(self.project.workspace), goal="Goal",
+                                   state="", run="next", outcome="wait", summary="Next",
+                                   verification=None)
+        snapshots.publish(changed)
         self.assertEqual(self.call(action="ready")["rows"], [dict(item=a, kind="due", status="doing")])
 
     def test_admission_checkpoints_only_committed_changes(self):
@@ -283,7 +289,7 @@ class WorkAction(DevelopmentWorkFixture):
         hidden = work_writer.append_seed(store, schema, actor="worker", idempotency_key="hidden", title="Hidden")
         item = hidden["item"]["id"]
         self.apply(action="doing", item=item, expected_rev=1)
-        wait = dict(item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        wait = dict(item=item, expected_rev=2, code_change=True)
         held = self.apply(action="wait", **wait)
         other = self.apply(**CREATE)["item"]
         claim = dict(action="doing", item=other, expected_rev=1)
@@ -511,7 +517,7 @@ class WorkAction(DevelopmentWorkFixture):
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1, smoke_refs=[])
         wait = dict(action="wait", item=item, expected_rev=2, wait_smoke_refs=[key],
-                    deadline="2040-01-01T00:00:00Z")
+                    code_change=True)
         with self.assertRaises(Denied):
             self.apply(**wait)
         self.assertEqual(len(self.messages()), 2)
@@ -684,6 +690,12 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((current["rev"], current["status"], current["scope"]), (4, "doing", "γ"))
         self.assertEqual(current["body"], create["description"])
         self.assertEqual(json.loads(current["origin"]), create["origin"])
+        work_view.check_origin_field({"origin": canonical(create["origin"]).decode("utf-8")})
+        work_view.check_origin_field({"origin": canonical(None).decode("utf-8")})
+        for bad_origin in (canonical({"legacy": True}).decode("utf-8"), "raw text",
+                           canonical(" ").decode("utf-8"), canonical("bad\x00").decode("utf-8")):
+            with self.subTest(origin=bad_origin), self.assertRaises(work_records.ConversionError):
+                work_view.check_origin_field({"origin": bad_origin})
         for bad in (CREATE, dict(create, scope="γ"), revise, dict(revise, expected_rev=4),
                     dict(revise, expected_rev=4, scope=" ")):
             with self.subTest(request=bad), self.assertRaises(
@@ -726,49 +738,13 @@ class WorkAction(DevelopmentWorkFixture):
             lambda args: query_queue(self.project.kernel_queues, actor="role:worker", **args),
             item, work_records.declaration(), snapshot_lookup=self.project.snapshots.binding)
 
-    def test_inline_deadline(self):
-        self.install()
-        create = dict(CREATE, description="details", origin="request", scope="α")
-        seed = self.apply(**create)
-        item = seed["item"]
-        doing = self.apply(action="doing", item=item, expected_rev=1)
-        original = self.thread(item)["item"]
-        block = dict(action="blocked", item=item, expected_rev=2, reason="pause",
-                     deadline="2040-01-01T09:00:00.999+09:00")
-        before = self.messages()
-        for bad in (dict(block, deadline="2040-01-01T09:00:00"), dict(block, deadline="bad"),
-                    dict(block, scope="β"), dict(block, action="open"), dict(block, expected_rev=1),
-                    dict(action="blocked", item=item, expected_rev=2)):
-            with self.subTest(request=bad), self.assertRaises((ValueError, work_records.ConversionError)):
-                self.apply(**bad)
-        self.assertEqual(self.messages(), before)
-        receipt = self.call(**block)
-        rows = self.messages()
-        self.assertEqual(receipt, dict(item=item, rev=3, status="blocked", event=rows[-1]["id"]))
-        self.assertEqual(rows[-1]["refs"], [doing["event"]])
-        current = self.thread(item)["item"]
-        self.assertEqual(current["wait"], dict(kind="deadline", at="2040-01-01T09:00:00+09:00"))
-        self.assertEqual(current["reason"], "pause")
-        self.assertEqual(json.loads(self.apply(action="read", item=item)["wait"]), current["wait"])
-        self.assertEqual(self.apply(**create), seed)
-        with self.assertRaises(Denied):
-            self.call(**block)
-        self.assertEqual(self.messages(), rows)
-        self.call(action="doing", item=item, expected_rev=3)
-        self.apply(**dict(block, expected_rev=4))
-        self.apply(action="open", item=item, expected_rev=5)
-        resumed = self.thread(item)["item"]
-        self.assertEqual((resumed["status"], resumed["rev"], resumed.get("wait")), ("open", 6, None))
-        for field in ("title", "body", "origin", "scope"):
-            self.assertEqual(resumed[field], original[field])
-
     def test_revision_ceiling(self):
         self.install(slots=1)
         key = "a" * 32
         pair = self.smoke_pair(key)
         item = self.apply(**CREATE, smoke_refs=[key])["item"]
         doing = self.apply(action="doing", item=item, expected_rev=1)
-        wait = dict(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        wait = dict(action="wait", item=item, expected_rev=2, code_change=True)
         work_action.validate_request(self.config.drivers["work_action"], dict(
             action="dropped", item=item, expected_rev=work_records.MAX_REVISIONS, reason="obsolete"))
         # Exercise an existing overlay without permitting a new one at the ceiling.
@@ -813,7 +789,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         item = self.apply(**CREATE)["item"]
         self.apply(action="doing", item=item, expected_rev=1)
-        block = self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        block = self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
         read = dict(action="read", item=item)
         waiting = self.apply(**read)
         self.assertIn("wait", waiting)
@@ -1180,7 +1156,7 @@ require_retained = false
         before = self.messages()
         for bad in (dict(block, code_change=False), dict(block, code_change=1),
                     dict(block, digest="a" * 64), dict(block, target_item=other),
-                    dict(block, deadline="2040-01-01T00:00:00Z"), dict(block, action="open")):
+                    dict(block, scope="x"), dict(block, action="open")):
             with self.subTest(request=bad), self.assertRaises(Denied):
                 self.call(**bad)
         self.assertEqual(self.messages(), before)
@@ -1345,10 +1321,9 @@ require_retained = false
     def test_reconcile_bounded_code_change(self):
         item, request = self.blocked_code_change()
         snapshots = self.project.snapshots
-        other = self.apply(**dict(CREATE, idempotency_key="deadline-kind"))["item"]
+        other = self.apply(**dict(CREATE, idempotency_key="other-kind"))["item"]
         self.apply(action="doing", item=other, expected_rev=1)
-        self.apply(action="blocked", item=other, expected_rev=2,
-                   deadline="2040-01-01T00:00:00Z")
+        self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
         self.assertFalse(self.catalog()["coverage_incomplete"])
         before = self.messages()
         self.assertEqual(self.call(action="reconcile")["outcome"], "missing")
@@ -1472,7 +1447,7 @@ require_retained = false
         with self.assertRaisesRegex(work_records.ConversionError, "cycle"):
             self.apply(**cycle)
         for bad in (block, dict(cycle, target_item=c), dict(cycle, target_item="wi_" + "0" * 32),
-                    dict(cycle, target_item="bad"), dict(cycle, deadline="2040-01-01T00:00:00Z")):
+                    dict(cycle, target_item="bad"), dict(cycle, code_change=True)):
             with self.subTest(request=bad), self.assertRaises((ValueError, work_records.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), before)
@@ -1770,85 +1745,25 @@ print((root / 'response').read_text())
             code_digest=snapshot["code_digest"], approval="operator-review",
             projection=public_source_identity(snapshot["files"]))
 
-    def install_fact_sources(self):
-        config = self.file.read_text()
-        for queue in ("notices", "proposals"):
-            header = f"[queues.{queue}.schema]"
-            config = config.replace(header, 'query_indexes = ["outside_fact_digest"]\n'
-                                    + header + '\noutside_fact_digest = {type="digest"}')
-        self.file.write_text(config)
-        self.install(slots=2)
-
-    def test_outside_fact_waits(self):
-        self.install_fact_sources()
-        item = self.apply(**CREATE)["item"]
-        self.apply(action="doing", item=item, expected_rev=1)
-        text = "  Release α installed\n"
-        block = dict(action="blocked", item=item, expected_rev=2, queue="notices", observation=text, wait_smoke_refs=[])
-        blocked = self.call(**block)
-        self.assertEqual(blocked["rev"], 3)
-        self.assertEqual(self.thread(item)["item"]["wait"],
-                         dict(kind="outside_fact", queue="notices", observation=text, smoke_refs=[]))
-        self.assertEqual(self.call(action="ready")["unknown_count"], 1)
-        store = self.project.kernel_queues
-        fact = store.append("notices", dict(body=text, outside_fact_digest=hashlib.sha256(text.encode()).hexdigest()),
-                            "host")
-        delivery = store._delivery("notices", fact["seq"], "role:worker")
-        self.assertEqual(self.call(action="ready")["rows"], [dict(item=item, kind="due", status="blocked")])
-        self.assertEqual(store._delivery("notices", fact["seq"], "role:worker"), delivery)
-        resolve = dict(action="resolve", item=item, expected_rev=3, expected_event=blocked["event"])
-        receipt = self.call(**resolve)
-        self.assertEqual(self.messages()[-1]["refs"], [blocked["event"], fact["id"]])
-        self.assertEqual(self.call(**resolve), receipt)
-        self.apply(action="doing", item=item, expected_rev=4)
-        wait = dict(block, action="wait", queue="proposals", expected_rev=5)
-        held = self.call(**wait)
-        rows = self.messages()
-        self.assertEqual(self.apply(**wait), held)
-        for bad in (dict(wait, observation=text.strip()), dict(wait, queue="notices")):
-            with self.assertRaises((Denied, ValueError, work_records.ConversionError)):
-                self.apply(**bad)
-        self.assertEqual(self.messages(), rows)
-        other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
-        self.apply(action="doing", item=other, expected_rev=1)
-        queues = self.project.kernel_queues.queues
-        with patch.dict(queues, notices=replace(queues["notices"], read=("operator",))):
-            with self.assertRaises(Denied):  # cleared history still checked
-                self.apply(**wait)
-            with self.assertRaises((Denied, work_records.ConversionError)):
-                self.apply(action="blocked", item=other, expected_rev=2, target_item=item)
-        self.apply(action="open", item=item, expected_rev=5, expected_event=held["event"])
-
     def test_wait_refs_count_toward_canonical_bound(self):
-        wait = dict(kind="outside_fact", queue="notices", observation="α", smoke_refs=["a" * 32])
-        wait["observation"] += "x" * (work_records.MAX_WAIT_BYTES - len(canonical(wait)))
+        wait = {
+            "kind": "ci", "publication_id": "a" * 64, "branch": "main",
+            "sha": "b" * 40, "checks": [f"{i:02d}" for i in range(8)],
+            "smoke_refs": [f"{i:032x}" for i in range(64)],
+        }
+        delta = work_records.MAX_WAIT_BYTES - len(canonical(wait))
+        checks = wait["checks"]
+        for index in range(len(checks)):
+            add = min(delta, 256 - len(checks[index]))
+            checks[index] += "x" * add
+            delta -= add
+            if not delta:
+                break
+        self.assertEqual(delta, 0)
         self.assertEqual(work_writer._normalized_wait(wait), wait)
+        wait["checks"][-1] += "x"
         with self.assertRaisesRegex(work_records.ConversionError, "byte bound"):
-            work_writer._normalized_wait(dict(wait, observation=wait["observation"] + "x"))
-
-    def test_refuse_outside_fact(self):
-        self.install_fact_sources()
-        item = self.apply(**CREATE)["item"]
-        self.apply(action="doing", item=item, expected_rev=1)
-        base = dict(action="wait", item=item, expected_rev=2)
-        wait = dict(base, queue="notices", observation="ready")
-        before = self.messages()
-        for bad in (dict(base, queue="notices"), dict(base, observation="ready"),
-                    dict(wait, queue="missing"), dict(wait, observation="  "),
-                    dict(wait, observation="x\x00"), dict(wait, observation="α" * 2048),
-                    dict(wait, code_change=True), dict(wait, outside_fact_digest="a" * 64),
-                    dict(wait, message_id="a" * 32)):
-            with self.subTest(fields=bad.keys()), self.assertRaises((Denied, ValueError, work_records.ConversionError)):
-                self.apply(**bad)
-        queues = self.project.kernel_queues.queues
-        source = queues["notices"]
-        fields = source.fields
-        for change in (dict(read=("operator",)), dict(write=("role:*",)), dict(query_indexes=()),
-                       dict(fields=dict(fields, body=replace(fields["body"], max=2))),
-                       dict(fields=dict(fields, outside_fact_digest=fields["body"]))):
-            with patch.dict(queues, notices=replace(source, **change)), self.assertRaises((Denied, ValueError)):
-                self.apply(**wait)
-        self.assertEqual(self.messages(), before)
+            work_writer._normalized_wait(wait)
 
     def test_proposal_waits(self):
         self.file.write_text(self.file.read_text().replace('observation_queue = ""',
@@ -2046,7 +1961,7 @@ print((root / 'response').read_text())
                               ("dropped", dict(reason="obsolete"))):
             item = self.apply(**dict(CREATE, idempotency_key=action))["item"]
             doing = self.apply(action="doing", item=item, expected_rev=1)
-            self.apply(action="wait", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+            self.apply(action="wait", item=item, expected_rev=2, code_change=True)
             read = dict(action="read", item=item)
             wait = self.apply(**read)
             close = dict(action=action, item=item, expected_rev=2, **proof)
@@ -2073,20 +1988,20 @@ print((root / 'response').read_text())
         snapshot = self.project.snapshots.get()
         bound = self.apply(action="bind", item=item, expected_rev=2, snapshot_id=snapshot["id"])
         request = dict(action="wait", item=item, expected_rev=3, reason="pause",
-                       deadline="2040-01-01T09:00:00.999+09:00")
+                       code_change=True)
         receipt = self.call(**request)
         rows = self.messages()
         self.assertEqual(receipt, dict(item=item, rev=3, status="doing", event=rows[-1]["id"]))
         self.assertEqual(rows[-1]["refs"], [bound["event"]])
         self.assertEqual(self.thread(item)["item"]["delivery"], rows[-2]["body"]["delivery"])
         self.assertEqual(json.loads(rows[-1]["body"]["body"]),
-                         dict(kind="deadline", at="2040-01-01T09:00:00+09:00"))
+                         dict(kind="code_change", digest=snapshot["code_digest"]))
         self.assertEqual(self.apply(**request), receipt)
         resume = dict(action="doing", item=item, expected_rev=3)
         for bad in (resume, dict(resume, action="open"), dict(resume, expected_event=bound["event"]),
                     dict(resume, action="done", snapshot_id=snapshot["id"]),
                     dict(resume, action="dropped", reason="obsolete"), dict(request, reason="changed"),
-                    dict(request, deadline="2041-01-01T00:00:00Z"), dict(request, action="blocked")):
+                    dict(request, target_item=item), dict(request, action="blocked")):
             with self.subTest(request=bad), self.assertRaises((Denied, ValueError, work_records.ConversionError)):
                 self.apply(**bad)
         self.assertEqual(self.messages(), rows)
@@ -2466,7 +2381,7 @@ print((root / 'response').read_text())
         seed = self.apply(**CREATE)
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
-        self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
         request_id = "ab" * 16
         store.append(work_open_requests.REQUESTS,
                      work_open_requests.request_body(item, 3, "please reopen"),
@@ -2497,7 +2412,7 @@ print((root / 'response').read_text())
         pair = self.smoke_pair(key)
         smoked = self.apply(**dict(CREATE, idempotency_key="smoked", smoke_refs=[key]))["item"]
         self.apply(action="doing", item=smoked, expected_rev=1)
-        self.apply(action="blocked", item=smoked, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        self.apply(action="blocked", item=smoked, expected_rev=2, code_change=True)
         marked_id = "ef" * 16
         store.append(work_open_requests.REQUESTS,
                      work_open_requests.request_body(smoked, 3, "marked reopen"),
@@ -2517,7 +2432,7 @@ print((root / 'response').read_text())
         seed = self.apply(**CREATE)
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
-        self.apply(action="blocked", item=item, expected_rev=2, deadline="2040-01-01T00:00:00Z")
+        self.apply(action="blocked", item=item, expected_rev=2, code_change=True)
         request_id = "11" * 16
         store.append(work_open_requests.REQUESTS,
                      work_open_requests.request_body(item, 3, "please reopen"),

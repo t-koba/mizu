@@ -169,8 +169,9 @@ Clock reminders use ordinary delayed queue messages, not `ready_work` tokens
 or ledger waits. On a configured `<holder>_reminders` queue, independent
 delivery lets each due message wake its reader even behind a future message.
 The queue wake does not require the `ready_work` section, resolve the item or
-establish wait liveness. Offline migration clears the deadline wait; a blocked
-item without a wait remains visible even before the reminder arrives.
+establish wait liveness. Current readers refuse a stored deadline wait, so
+offline conversion clears it; a blocked item without a wait remains visible
+even before the reminder arrives.
 
 Retired progress records require [offline migration](operations.md#progress-history-migration).
 Busy
@@ -499,13 +500,12 @@ floored to integer seconds, clamps future timestamps to zero and saturates at
 produce JSON null, never a fabricated age. Age is display-only and does not
 prioritize admission.
 
-A blocked item with a satisfied `code_change`, `snapshot_identity`,
-`object_resolved`, or `dependency` wait re-enters `ready_work` for reassessment.
-Imported blocked seeds may start unheld with one of these waits, with the wait
-recorded in the immutable seed. No per-task transition or wait registration
-is needed. Once satisfied, an unheld blocked seed is claimable just like unheld
-open work; a held blocked item is routed only to its holder. Dependency
-`recipient` keeps its existing condition semantics, not task assignment.
+A blocked item with a satisfied `code_change`, `snapshot_identity`, or
+`object_resolved` wait re-enters `ready_work` for reassessment. Imported blocked
+seeds may start unheld with one of these waits, with the wait recorded in the
+immutable seed. No per-task transition or wait registration is needed. Once
+satisfied, an unheld blocked seed is claimable just like unheld open work; a
+held blocked item is routed only to its holder.
 Its prompt row includes the normalized `wait`, `wait_liveness` (`state`,
 `reason`, `wait_kind`), and `wait_satisfied: true` only for a due condition.
 A `queue_reply` wait is instead registered by its holder on a blocked
@@ -563,9 +563,10 @@ work-item-only `object_resolved` wait supports one durable subject:
   hides work from readiness. Cleared waits and terminal items add no edges.
 
 Missing targets are impossible only when absence is established; corrupt or
-unavailable targets are unknown. Only work-item subjects are registered now;
-older object subjects stay as inert stored history and never resolve on their
-own. Exact `dependency` revision/action waits keep their existing semantics. Read tools never reopen items. When the holder’s effective
+unavailable targets are unknown. Only work-item subjects are accepted; retired
+object subjects and other unsupported stored waits are refused and must be
+converted offline ([work-history conversion](operations.md#work-history-queue-current-only)).
+Read tools never reopen items. When the holder’s effective
 `work_item_wait_resolution` mode is `reopen` and the holder queue consumer
 selects `object_resolved`, admission reconciliation may reopen
 the waiting item for that holder with immutable proof binding the exact subject,
@@ -591,8 +592,8 @@ not a new authority or watcher. It never locks, recovers, writes, assigns or
 transitions work. Rows carry `id`, `rev`, `holder`, `wait_kind`, `state`, and a
 bounded reason code, plus `blocked_since`, `blocked_age_seconds` (integer seconds,
 clamped to zero after clock rollback). States are
-`absent` (no wait), `pending`, `due`, `impossible` (missing work-item target, an exact dependency revision superseded
-or substantively conflicting, a held CI/publication_ci wait whose pinned commit can never receive a run,
+`absent` (no wait), `pending`, `due`, `impossible` (missing work-item target,
+a held CI/publication_ci wait whose pinned commit can never receive a run,
 or a publication_ci wait whose pinned snapshot manifest is no longer retained),
 `terminal` (the same exact CI/publication/proposal route as holder readiness), and `unknown`. Generic wait diagnostics without a current
 item retain `receipt_bound`; status scans have the current item and validate its
@@ -654,18 +655,18 @@ timestamps are unchanged; any changed, missing or unsafe path revalidates and
 fails closed. There is no cursor: use the existing
 work-item read/explain APIs for the authoritative ledger and full history.
 Retries simply observe a new live view; no external facts or new CI facts are
-polled. Published-code and exact dependency-result conditions retain
-their existing meaning. Object-question waits use the authenticated answer route described above.
+polled. Published-code and snapshot-identity conditions retain their existing
+meaning. Object and queue-reply waits use their exact authenticated routes
+described above.
 
 ### Externality of a blocker
 
 A structured wait observes recorded state; it does not prove that an outside
-actor caused the condition. In particular, `code_change`, `snapshot_identity`, `object_resolved`,
-and `dependency` do not attest who produced the code change or resolution, and
-a dependency's `recipient` does not assign the task or restrict who may satisfy
-its condition. The task author should use `blocked` only when its condition is
-genuinely outside the active writer's control. If the writer can cause the
-code change or dependency resolution, or can retrieve the needed CI, log, artifact, or
+actor caused the condition. In particular, `code_change`, `snapshot_identity`,
+and `object_resolved` do not attest who produced the code change or resolution.
+The task author should use `blocked` only when its condition is genuinely
+outside the active writer's control. If the writer can cause the code change or
+resolution, or can retrieve the needed CI, log, artifact, or
 experiment evidence with its own tools, it should keep the work actionable
 rather than waiting on that condition. This is a usage rule; readiness checks
 do not mechanically establish externality.

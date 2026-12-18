@@ -253,7 +253,9 @@ class ContextTests(Fixture):
     def test_work_items_transition_refuses_retired_deadline_wait(self):
         item = self._accepted_work_item()
         ctx = self.context("worker")
-        for wait in ({"kind": "deadline"}, {"kind": "code_change", "at": "2030-01-01T00:00:00Z"}):
+        for wait in ({"kind": "deadline"},
+                     {"kind": "outside_fact", "queue": "notices", "observation": "x"},
+                     {"kind": "code_change", "at": "2030-01-01T00:00:00Z"}):
             with self.subTest(wait=wait), self.assertRaises(Denied):
                 ctx.handle("work_items_transition", {"id": item["id"], "expected_rev": item["rev"],
                                                      "status": "blocked", "wait": wait})

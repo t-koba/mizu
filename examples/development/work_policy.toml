@@ -17,6 +17,5 @@ admission_bytes = 1048576
 
 # Per ready call, independent of output page size. Further waits are unknown.
 ready_object_budget = 64
-ready_fact_budget = 64
 ready_proposal_budget = 64
 ready_ci_budget = 64

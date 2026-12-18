@@ -8,8 +8,6 @@ The CLI is an operator-only userland proof, not a product command or runtime pat
     python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
     python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
-    python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-liveness
-    python3 examples/development/work_view.py PROJECT --item WI_ID --outside-fact-resolution-plan
     python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
     python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
     python3 examples/development/work_view.py PROJECT --item WI_ID --open-requests [--pages N]
@@ -236,8 +234,7 @@ Set ``MIZU_CONFIG`` to select a non-default configuration.
 ``--object-wait-liveness`` requires ``--item`` and excludes ``--catalog``,
 ``--status``, ``--deliveries`` (including ``--deliveries-for`` or
 ``--delivery-audit``), ``--pages``,
-``--object-wait-resolution-plan``, ``--outside-fact-liveness``,
-``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan`` (with
+``--object-wait-resolution-plan`` and ``--code-change-resolution-plan`` (with
 ``--current-snapshot``). It uses
 bounded, exact work-item index reads to replay the blocked waiter and its
 work-item target, with trusted, authorized, non-consuming snapshot and message
@@ -250,8 +247,7 @@ non-consuming and not atomic across threads; the result is not a resolution proo
 excludes ``--catalog``, ``--status``, ``--deliveries`` (including
 ``--deliveries-for`` or ``--delivery-audit``),
 ``--pages``,
-``--object-wait-liveness``, ``--outside-fact-liveness``,
-``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``. It uses the same bounded, non-consuming exact
+``--object-wait-liveness`` and ``--code-change-resolution-plan``. It uses the same bounded, non-consuming exact
 item index reads and trusted, authorized, non-consuming snapshot and message
 lookups for prior resolutions, then requires a validated terminal target and a
 current ``role:worker`` holder. The selected tail must also be appendable: a
@@ -262,61 +258,10 @@ prints the no-write candidate; policy prevents automatic reconciliation, not
 explicit holder action. On refusal, retry from the beginning. The plan does not
 append a transition, resolve the wait or prove a status change.
 
-``--outside-fact-liveness`` requires the blocked waiter's ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including
-``--deliveries-for`` or ``--delivery-audit``),
-``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
-``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``.
-It replays the blocked waiter through the exact work-item index, then queries
-only the wait's named queue through its exact ``body.outside_fact_digest``
-index for the SHA-256 digest of the exact UTF-8 ``observation``. A queue is
-supported only when its project declaration has a string ``body`` field and
-indexes the digest field; the shipped ``proposals`` and ``notices`` declarations
-opt in. Other queues are ``unknown``. To make a message discoverable, the
-writer stores ``outside_fact_digest`` as the 64-hex SHA-256 of the exact UTF-8
-``body`` text alongside ``body``; the digest keeps the index fixed-size (no
-raw ``body`` index). It returns only ``{"project": ...,
-"outside_fact_liveness": {"status": ..., "reason": ...[, "candidate": ...]}}``:
-``due`` with ``single_due_match`` and the exact message id only when exactly
-one due live ``host``/``operator`` message matches both digest and verbatim
-body; otherwise ``unknown`` with ``no_live_match``, ``ambiguous_match`` or
-``unsupported_queue``. A delayed or pending message, a removed row, a missing
-or mismatched digest, a body mismatch, a role-authored message, an ambiguous
-pair and an empty index are all ``unknown``, never proof the source lacks the
-fact. Invalid or unavailable evidence refuses the output. The reads are
-non-consuming and not atomic across queues; the candidate is diagnostic only,
-not truth or a resolution proof.
-
-``--outside-fact-resolution-plan`` requires the blocked waiter's ``--item`` and
-excludes ``--catalog``, ``--status``, ``--deliveries`` (including
-``--deliveries-for`` or ``--delivery-audit``),
-``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
-``--outside-fact-liveness`` and ``--code-change-resolution-plan``. It replays that one waiter through the exact work-item
-index, then requires the waiter to be held by ``role:worker`` and the same currently
-matching single due live ``host``/``operator`` candidate from the wait's named
-declaration-backed ``body.outside_fact_digest`` index
-used by ``--outside-fact-liveness``. It returns the effective worker
-``work_item_wait_resolution`` mode (``reopen`` or ``manual``) with ``project`` and
-``outside_fact_resolution_plan``: the no-write ``mizu:wait-resolution-v1`` append
-arguments with status ``open``, holder ``role:worker`` and scope, wait revision
-and canonical wait digest, evidence ``{queue, message_id}``, the proof digest and
-bundle,
-and refs ``[current wait-event id, candidate id]``. The candidate queue's current
-``read`` declaration must grant the holder access; otherwise the plan refuses instead
-of widening access. Under ``manual`` it still prints the
-no-write candidate; policy prevents automatic reconciliation, not explicit holder
-action. It refuses when liveness is ``unknown``, the match is absent, ambiguous,
-delayed, removed, unsupported or malformed, the holder cannot read the candidate queue,
-or the waiter is not an appendable blocked wait held by ``role:worker``; on refusal
-retry from the beginning. The plan is neither external truth nor proof until appended by an
-authorized writer and queue-replayed; it does not append, resolve the wait or prove a
-status change.
-
 ``--code-change-resolution-plan`` requires the blocked waiter's ``--item`` with
 an explicitly selected ``--current-snapshot`` snapshot id and excludes
 ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
-``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
-``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and
+``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan`` and
 ``--wait-results``. The CLI checks the selected snapshot id against the current
 published snapshot. It replays that one waiter through the exact work-item
 index and requires the waiter to be held by ``role:worker`` with an appendable
@@ -344,8 +289,7 @@ append, resolve the wait or prove a status change.
 
 ``--wait-results`` requires exactly one held waiter ``--item`` and excludes
 ``--catalog``, ``--status``, ``--deliveries`` (including ``--deliveries-for`` or ``--delivery-audit``),
-``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan``,
-``--outside-fact-liveness``, ``--outside-fact-resolution-plan`` and ``--code-change-resolution-plan``. It replays that one
+``--pages``, ``--object-wait-liveness``, ``--object-wait-resolution-plan`` and ``--code-change-resolution-plan``. It replays that one
 waiter through the exact work-item index, requires a current held ``blocked`` or
 ``doing`` wait whose parsed kind is ``ci``, ``publication_ci`` or ``proposal_merged``
 with holder ``role:worker``, then queries only ``work_wait_results`` through its exact
@@ -387,8 +331,7 @@ rerun before any separate action. Invalid or unavailable evidence refuses the ou
 retry from the beginning.
 
 Queue-backed readers require authenticated ``author`` metadata alongside the
-integer ``seq``, 32-hex ``id`` and object ``body``; live outside-fact resolutions
-also require an authenticated fact ref and trusted timestamps. A worker
+integer ``seq``, 32-hex ``id`` and object ``body``. A worker
 transition applying an operator open request requires the exact live request
 ref. Every body is checked against ``queues.toml`` ``[queues.work.schema]``, including undeclared
 keys. Each thread must form one predecessor-linked stream; forks, disconnected rows and malformed refs fail closed.
@@ -398,7 +341,7 @@ keys. Each thread must form one predecessor-linked stream; forks, disconnected r
 ``(cursor_used, result)`` pairs for one unchanged query from start to exhaustion
 and supply the declared work schema. Like indexed item and catalog replay,
 this accepts up to ``MAX_THREAD_PAGES`` pages for one thread. Select kernel ``at`` metadata to expose
-native seed creation times; it is required for live outside-fact resolutions.
+native seed creation times.
 The reader ignores
 visible rows for other items and fails closed on removed rows or null messages
 with unavailable attribution. An
@@ -577,7 +520,6 @@ class ItemAction(argparse.Action):
 _SINGLE_ITEM_VIEW_OPTIONS = (
     "--catalog-summary", "--catalog", "--wait-results", "--open-requests",
     "--thread-audit", "--object-wait-liveness", "--object-wait-resolution-plan",
-    "--outside-fact-liveness", "--outside-fact-resolution-plan",
     "--code-change-resolution-plan", "--deliveries-for", "--delivery-audit",
     "--deliveries",
 )
@@ -695,10 +637,6 @@ def parser(*, validate_status: bool = True) -> argparse.ArgumentParser:
                             help="Requires --item; report only object-wait liveness")
     cli_parser.add_argument("--object-wait-resolution-plan", action="store_true",
                             help="Requires --item; print a no-write object-wait resolution plan")
-    cli_parser.add_argument("--outside-fact-liveness", action="store_true",
-                            help="Requires --item; report only outside-fact liveness")
-    cli_parser.add_argument("--outside-fact-resolution-plan", action="store_true",
-                            help="Requires --item; print a no-write outside-fact resolution plan")
     cli_parser.add_argument("--code-change-resolution-plan", action="store_true",
                             help="Requires --item and --current-snapshot; print a no-write code-change resolution plan")
     cli_parser.add_argument("--current-snapshot", metavar="SNAPSHOT_ID", default=None,
@@ -994,7 +932,11 @@ def check_immutable_fields(current: dict, body: dict, *, has_description: bool,
 
 
 def check_origin_field(body: dict) -> None:
-    """Validate the canonical queue encoding of one optional source origin."""
+    """Validate the canonical queue encoding of one optional source origin.
+
+    The stored origin is null or a 1-512-character nonblank string without
+    NUL; legacy JSON-object origins are refused by ``origin_field``.
+    """
     if "origin" not in body:
         return
     payload = body["origin"]
@@ -1003,7 +945,7 @@ def check_origin_field(body: dict) -> None:
         encoded = canonical(value).decode("utf-8")
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
         raise ConversionError("work-item origin is not canonical JSON: " + bounded(exc)) from exc
-    if value is None or encoded != payload:
+    if encoded != payload:
         raise ConversionError("work-item origin is not canonical JSON")
     origin_field(value)
 
@@ -1203,12 +1145,6 @@ def checked_wait_resolution(current: dict, row: dict, body: dict,
             or body.get("holder") != current["holder"]
             or body.get("scope") != current.get("scope")):
         raise ConversionError("wait resolution is not bound to the held blocked state")
-    if "queue" in wait and (
-            not isinstance(wait["queue"], str) or not wait["queue"]
-            or evidence.get("queue") != wait["queue"]
-            or not isinstance(evidence.get("message_id"), str)
-            or not MESSAGE_ID.fullmatch(evidence["message_id"])):
-        raise ConversionError("outside-fact resolution lacks its matching message reference")
     if row.get("author") == "role:worker":
         if current.get("holder") != row["author"]:
             raise ConversionError("live wait resolution was not authored by its holder")
@@ -1288,48 +1224,6 @@ def check_wait_result_resolution(wait: dict, bundle: dict, wait_event: dict | No
         raise ConversionError(
             "invalid wait-result resolution: " + bounded(exc)) from exc
 
-
-def check_outside_fact_resolution(wait: dict, bundle: dict, wait_event: dict | None,
-                                   resolution_row: dict, *,
-                                   message_lookup: FactLookup | None) -> None:
-    """Validate one outside-fact resolution against its exact trusted message.
-
-    Shared by replay and the live writer: the evidence projection, the
-    deterministic ``[wait_event, message]`` refs and the trusted host
-    message identity, verbatim body and availability are all checked.
-    Anything missing or mismatched fails closed; caller evidence is never
-    trusted.
-    """
-    evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
-    observation = wait.get("observation") if isinstance(wait, dict) else None
-    message_id = evidence.get("message_id") if isinstance(evidence, dict) else None
-    queue = wait.get("queue") if isinstance(wait, dict) else None
-    refs = resolution_row.get("refs", []) if isinstance(resolution_row, dict) else []
-    if (not isinstance(evidence, dict)
-            or set(evidence) != {"queue", "message_id"}
-            or not isinstance(queue, str) or not queue
-            or evidence.get("queue") != queue or not isinstance(message_id, str)
-            or not MESSAGE_ID.fullmatch(message_id) or wait_event is None
-            or not isinstance(wait_event, dict)
-            or refs != [wait_event.get("id"), message_id]
-            or not isinstance(observation, str) or not observation.strip()):
-        raise ConversionError(
-            "outside-fact resolution lacks its matching message reference")
-    message = lookup_fact(message_lookup, message_id, "outside-fact")
-    body = message.get("body")
-    if (message.get("id") != message_id or message.get("queue") != queue
-            or message.get("author") not in ("operator", "host")
-            or message.get("removed", False) is not False
-            or not isinstance(body, dict) or body.get("body") != observation):
-        raise ConversionError(
-            "outside-fact resolution message does not match the wait")
-    checked_instant(message.get("at"), "outside-fact message")
-    resolution_at = checked_instant(resolution_row.get("at"), "outside-fact resolution")
-    deliver_at = message.get("deliver_at")
-    if (deliver_at is not None
-            and checked_instant(deliver_at, "outside-fact delivery") >= resolution_at):
-        raise ConversionError(
-            "outside-fact message was not available before the resolution")
 
 
 def check_open_request(current: dict, row: dict, body: dict, previous: str,
@@ -1578,10 +1472,10 @@ def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
 
     The snapshot lookup returns a retained binding (``id``, ``code_digest``);
     the message lookup returns an authenticated, readable queue message envelope
-    including its kernel ``at`` and optional ``deliver_at`` timestamps. For a
-    live outside fact or open request, an authenticated work event ref proves
-    prior existence; an explicit ``deliver_at`` is checked against the work
-    event's ``at``. Request timestamps do not prove commit order. Both lookups
+    including its kernel ``at`` and optional ``deliver_at`` timestamps. For an
+    operator open request, an authenticated work event ref proves prior
+    existence; an explicit ``deliver_at`` is checked against the work event's
+    ``at``. Request timestamps do not prove commit order. Both lookups
     return None or raise when they cannot establish the fact. These inputs
     must come from trusted storage or results, not from the worker's proof.
     Object evidence requires the target's complete work thread in ``messages``:
@@ -1671,8 +1565,8 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             check_wait_result_resolution(wait, bundle, wait_event, resolution_row,
                                          message_lookup=message_lookup)
             return
-        if kind != "outside_fact" and len(refs) != 1:
-            raise ConversionError("only an outside-fact resolution or a wait-result resolution may carry a second ref")
+        if len(refs) != 1:
+            raise ConversionError("only a wait-result resolution may carry a second ref")
         if kind == "code_change":
             baseline = wait.get("digest")
             if (set(evidence) != {"snapshot_id", "code_digest"}
@@ -1683,9 +1577,6 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
             binding = lookup_fact(snapshot_lookup, snapshot_id, "code-change")
             if binding.get("id") != snapshot_id or binding.get("code_digest") != evidence["code_digest"]:
                 raise ConversionError("code-change resolution snapshot binding mismatch")
-        elif kind == "outside_fact":
-            check_outside_fact_resolution(wait, bundle, wait_event, resolution_row,
-                                          message_lookup=message_lookup)
         elif kind == "object_resolved":
             target = evidence.get("event")
             if (set(evidence) != {"event", "digest", "rev", "state"}
@@ -3228,7 +3119,6 @@ def main(argv: list[str] | None = None) -> int:
                     or args.global_delivery_audit or args.summary_only
                     or args.inventory_summary or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_requests
                     or args.open_request_result is not None or args.changes
@@ -3242,8 +3132,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.deliveries_for is not None or args.delivery_audit
                     or args.global_delivery_audit or args.summary_only or args.inventory_summary
                     or args.thread_audit or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.outside_fact_liveness
-                    or args.outside_fact_resolution_plan or args.code_change_resolution_plan
+                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
                     or args.current_snapshot is not None or args.wait_results
                     or args.open_request_result is not None):
                 raise ConversionError("--open-requests cannot be combined with another view mode")
@@ -3263,7 +3152,6 @@ def main(argv: list[str] | None = None) -> int:
                     or args.delivery_audit or args.global_delivery_audit
                     or getattr(args, "summary_only", False) or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_request_result is not None):
                 raise ConversionError(
@@ -3271,7 +3159,6 @@ def main(argv: list[str] | None = None) -> int:
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
                     "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --thread-audit, "
                     "--object-wait-liveness, --object-wait-resolution-plan, "
-                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot, "
                     "--wait-results or --open-request-result")
         if args.global_delivery_audit:
@@ -3279,15 +3166,13 @@ def main(argv: list[str] | None = None) -> int:
                     or args.deliveries or args.deliveries_for is not None
                     or args.delivery_audit or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_request_result is not None):
                 raise ConversionError(
                     "--global-delivery-audit cannot be combined with --item, --catalog, --catalog-summary, "
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
                     "--thread-audit, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --outside-fact-liveness, "
-                    "--outside-fact-resolution-plan, --code-change-resolution-plan, "
+                    "--object-wait-resolution-plan, --code-change-resolution-plan, "
                     "--current-snapshot, --wait-results or --open-request-result")
         if args.thread_audit:
             if args.item is None:
@@ -3295,7 +3180,6 @@ def main(argv: list[str] | None = None) -> int:
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.pages is not None
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results):
                 raise ConversionError(
@@ -3307,7 +3191,6 @@ def main(argv: list[str] | None = None) -> int:
             if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None or args.pages is not None
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.thread_audit):
                 raise ConversionError(
@@ -3318,54 +3201,22 @@ def main(argv: list[str] | None = None) -> int:
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results):
                 raise ConversionError(
                     "--object-wait-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.object_wait_liveness:
             if args.item is None:
                 raise ConversionError("--object-wait-liveness requires --item")
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
-                    or args.object_wait_resolution_plan or args.outside_fact_liveness
-                    or args.outside_fact_resolution_plan or args.code_change_resolution_plan
+                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
                     or args.current_snapshot is not None or args.wait_results):
                 raise ConversionError(
                     "--object-wait-liveness cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --object-wait-resolution-plan, "
-                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot or --wait-results")
-        if args.outside_fact_liveness:
-            if args.item is None:
-                raise ConversionError("--outside-fact-liveness requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.outside_fact_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results):
-                raise ConversionError(
-                    "--outside-fact-liveness cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --outside-fact-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot or --wait-results")
-        if args.outside_fact_resolution_plan:
-            if args.item is None:
-                raise ConversionError("--outside-fact-resolution-plan requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.outside_fact_liveness
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results):
-                raise ConversionError(
-                    "--outside-fact-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --outside-fact-liveness, "
                     "--code-change-resolution-plan, --current-snapshot or --wait-results")
         if args.code_change_resolution_plan:
             if args.item is None:
@@ -3375,13 +3226,12 @@ def main(argv: list[str] | None = None) -> int:
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.outside_fact_liveness
-                    or args.outside_fact_resolution_plan or args.wait_results):
+                    or args.object_wait_resolution_plan or args.wait_results):
                 raise ConversionError(
                     "--code-change-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --outside-fact-liveness, "
-                    "--outside-fact-resolution-plan or --wait-results")
+                    "--object-wait-resolution-plan, "
+                    " or --wait-results")
         if args.current_snapshot is not None and not args.code_change_resolution_plan:
             raise ConversionError("--current-snapshot requires --code-change-resolution-plan")
         if args.wait_results:
@@ -3390,14 +3240,13 @@ def main(argv: list[str] | None = None) -> int:
             if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
                     or args.deliveries_for is not None
                     or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.outside_fact_liveness
-                    or args.outside_fact_resolution_plan or args.code_change_resolution_plan
+                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
                     or args.current_snapshot is not None):
                 raise ConversionError(
                     "--wait-results cannot be combined with --catalog, --catalog-summary, --status, "
                     "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --outside-fact-liveness, "
-                    "--outside-fact-resolution-plan, --code-change-resolution-plan "
+                    "--object-wait-resolution-plan, "
+                    "--code-change-resolution-plan "
                     "or --current-snapshot")
         if args.deliveries and args.item is None:
             raise ConversionError("--deliveries requires --item")
@@ -3428,7 +3277,6 @@ def main(argv: list[str] | None = None) -> int:
                     or args.global_delivery_audit or getattr(args, "summary_only", False)
                     or args.inventory_summary or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_requests
                     or args.open_request_result is not None):
@@ -3437,7 +3285,6 @@ def main(argv: list[str] | None = None) -> int:
                     "--deliveries, --deliveries-for, --delivery-audit, "
                     "--global-delivery-audit, --summary-only, --inventory-summary, "
                     "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
-                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot, --wait-results, "
                     "--open-requests or --open-request-result")
         if args.catalog and (args.status is not None or args.deliveries
@@ -3463,7 +3310,6 @@ def main(argv: list[str] | None = None) -> int:
                     or args.global_delivery_audit or getattr(args, "summary_only", False)
                     or args.inventory_summary or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.outside_fact_liveness or args.outside_fact_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_requests
                     or args.open_request_result is not None or args.pages is not None):
@@ -3472,7 +3318,6 @@ def main(argv: list[str] | None = None) -> int:
                     "--status, --deliveries, --deliveries-for, --delivery-audit, "
                     "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --inventory-summary, "
                     "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
-                    "--outside-fact-liveness, --outside-fact-resolution-plan, "
                     "--code-change-resolution-plan, --current-snapshot, --wait-results, "
                     "--open-requests, --open-request-result or --pages")
             if args.limit is not None and (
@@ -3595,14 +3440,6 @@ def main(argv: list[str] | None = None) -> int:
                           queue_query, args.item, schema,
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
-        elif args.outside_fact_liveness:
-            from work_outside_fact_liveness import observe_outside_fact
-
-            output = {"project": args.project,
-                      "outside_fact_liveness": observe_outside_fact(
-                          queue_query, args.item, schema, fact_project().config.queues,
-                          snapshot_lookup=snapshot_lookup,
-                          message_lookup=message_lookup)}
         elif args.object_wait_resolution_plan:
             from work_wait_resolutions import build_object_wait_resolution
 
@@ -3611,16 +3448,6 @@ def main(argv: list[str] | None = None) -> int:
                       "object_wait_resolution_plan":
                       build_object_wait_resolution(
                           queue_query, args.item, schema,
-                          snapshot_lookup=snapshot_lookup,
-                          message_lookup=message_lookup)}
-        elif args.outside_fact_resolution_plan:
-            from work_outside_fact_resolutions import build_outside_fact_resolution
-
-            output = {"project": args.project,
-                      "work_item_wait_resolution": effective_mode(fact_project().settings, "worker"),
-                      "outside_fact_resolution_plan":
-                      build_outside_fact_resolution(
-                          queue_query, args.item, schema, fact_project().config.queues,
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
         elif args.code_change_resolution_plan:

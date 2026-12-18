@@ -44,7 +44,7 @@ class OpenRequestsTest(unittest.TestCase):
         self.rows = [
             work_row("item", 1, "open", 1, origin=ORIGIN),
             work_row("transition", 2, "blocked", 2, holder=WORKER),
-            work_row("wait", 2, "blocked", 3, body='{"kind":"outside_fact"}'),
+            work_row("wait", 2, "blocked", 3, body='{"kind":"unknown-extension"}'),
         ]
         for row in self.rows:
             self.store.append("work", row["body"], WORKER, refs=row["refs"], id=row["id"])
@@ -183,7 +183,7 @@ class OpenRequestsTest(unittest.TestCase):
                                          holder=WORKER, body=f"Revision {rev}")
                               for rev in range(2, 256)]
         exhausted.extend([work_row("transition", 256, "blocked", 256, holder=WORKER),
-                          work_row("wait", 256, "blocked", 257, body='{"kind":"outside_fact"}')])
+                          work_row("wait", 256, "blocked", 257, body='{"kind":"unknown-extension"}')])
         for outcome, rev, thread in (
                 ("missing", None, None), ("stale", 2, blocked),
                 ("nonblocked", 1, {"item": seed["body"], "events": [(seed, seed["body"])]}),

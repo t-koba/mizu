@@ -91,7 +91,7 @@ class DueTests(unittest.TestCase):
             catalog_for([entry_for(WAITER, wait=wait)]),
             role=WORKER, capacity_limit=10, current_snapshot_id=CURRENT_ID,
             snapshot_lookup=lookup, queue_query=failing_query,
-            replay_budget=0, outside_fact_budget=0,
+            replay_budget=0,
         )
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["total"], 1)

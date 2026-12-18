@@ -20,12 +20,12 @@ Transferred (shipped runtime, authoritative):
 - Scope: edits no longer constrain delivery or completion. Follow the
   [stopped upgrade](operations.md#work-history-queue-current-only) including reminders. Only the development queue retains the binding-time scope
   digest as audit provenance.
-- Deadlines: native deadline waits are retired. Stored deadlines are inert
-  history, not timers. Before installation, externally
+- Deadlines: native deadline waits are retired and current readers refuse a
+  stored deadline rather than keeping it inert. Before installation, externally
   replace active deadlines with delayed messages on `<holder>_reminders`,
-  preserving `at` as `deliver_at`. A blocked item without a wait remains
-  visible. A reminder wakes its reader through the queue, not a work token,
-  and never resolves the item.
+  preserving `at` as `deliver_at`, and clear the wait in the translated
+  history. A blocked item without a wait remains visible. A reminder wakes its
+  reader through the queue, not a work token, and never resolves the item.
 - Work-in-progress limits: now belong to
   [role policy](operations.md#active-work-holds-and-review-age). Native
   claims and ready reads no longer enforce a slot count.
@@ -73,7 +73,8 @@ Wait grammar, registration, validation and readiness (transferred):
   Fresh waits are registered by one `waits.register` call (smoke pins,
   VCS polling gates, receipt/snapshot pinning, subscription check and
   object cycle check); stored waits by one `waits.stored` call (receipt,
-  snapshot and history replay, inert bound). The publication lock follows
+  snapshot and history replay; retired or unsupported stored waits fail
+  closed). The publication lock follows
   `waits.needs_publication_lock`, and readiness follows `waits.liveness`
   with lazy snapshots, receipt evidence, stale-identity hints and host locks.
   For each role sampled by the host, development policy checks grants, the
@@ -310,7 +311,7 @@ cutover.
 |---|---|---|---|
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
-| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; outside-fact waits remain visible and are reconsidered when a message arrives on a declared fact queue; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
+| 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; retired stored waits are converted offline; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
 | 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
 | 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, work_order, continuations, `workspace == "write"` behavioural branches |

@@ -9,11 +9,8 @@ from mizu_development import waits
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from work_records import ConversionError, canonical
-    from work_wait_shapes import (
-        validate_code_change_wait,
-        validate_outside_fact_wait,
-    )
+    from work_records import ConversionError
+    from work_wait_shapes import validate_code_change_wait
 
 DIGEST_OLD = "b" * 64
 
@@ -26,23 +23,16 @@ def runtime_accepts(wait):
     return result
 
 
-def stored_accepts(kind, wait):
+def userland_accepts(wait):
     """Mirror work_ready's stored-form check: validated must equal input."""
     try:
-        if kind == "code_change":
-            validated = validate_code_change_wait(
-                dict(wait) if isinstance(wait, dict) else wait)
-        else:
-            validated = validate_outside_fact_wait(wait)
+        validated = validate_code_change_wait(
+            dict(wait) if isinstance(wait, dict) else wait)
     except ConversionError:
         return None
     if isinstance(wait, dict) and validated != wait:
         return None
     return validated
-
-
-def userland_accepts(kind, wait):
-    return stored_accepts(kind, wait)
 
 
 class CodeChangeParityTests(unittest.TestCase):
@@ -62,6 +52,9 @@ class CodeChangeParityTests(unittest.TestCase):
         {"kind": "code_change", "digest": DIGEST_OLD, "smoke_refs": ["e" * 32, "e" * 32]},
         {"kind": "code_change", "digest": DIGEST_OLD, "smoke_refs": None},
         {"kind": "code_change", "digest": DIGEST_OLD, "smoke_refs": "e" * 32},
+        {"kind": "retired_kind"},
+        {"kind": "deadline", "at": "2030-01-01T00:00:00+00:00"},
+        {"kind": "outside_fact", "queue": "notices", "observation": "Release installed"},
         "not-a-dict",
     ]
 
@@ -69,7 +62,7 @@ class CodeChangeParityTests(unittest.TestCase):
         for wait in self.accepted:
             with self.subTest(wait=wait):
                 runtime = runtime_accepts(wait)
-                userland = userland_accepts("code_change", wait)
+                userland = userland_accepts(wait)
                 self.assertIsNotNone(runtime)
                 self.assertIsNotNone(userland)
                 self.assertEqual(userland, runtime)
@@ -79,12 +72,13 @@ class CodeChangeParityTests(unittest.TestCase):
         for wait in self.refused:
             with self.subTest(wait=wait):
                 self.assertIsNone(runtime_accepts(wait), f"runtime accepted {wait!r}")
-                self.assertIsNone(userland_accepts("code_change", wait))
+                self.assertIsNone(userland_accepts(wait))
 
     def test_wrong_kind_is_refused(self):
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):
-            validate_code_change_wait({"kind": "outside_fact", "queue": "notices",
-                                       "observation": "hi"})
+            validate_code_change_wait({"kind": "ci", "publication_id": "a" * 64,
+                                       "branch": "main", "sha": "b" * 40,
+                                       "checks": ["build"]})
 
     def test_shared_validator_message_contract(self):
         with self.assertRaisesRegex(ConversionError, "exact code_change wait"):
@@ -93,41 +87,6 @@ class CodeChangeParityTests(unittest.TestCase):
             validate_code_change_wait(
                 {"kind": "code_change", "digest": DIGEST_OLD,
                  "smoke_refs": ["invalid"]})
-
-
-class OutsideFactParityTests(unittest.TestCase):
-    def test_small_wait_is_inert_and_unchanged(self):
-        wait = {"kind": "outside_fact", "queue": "notices", "observation": "hi"}
-        runtime = runtime_accepts(wait)
-        userland = userland_accepts("outside_fact", wait)
-        self.assertEqual(runtime, wait)
-        self.assertIs(userland, wait)
-        self.assertEqual(userland, runtime)
-
-    def test_malformed_fields_still_pass_bound_in_both(self):
-        # The inert validator only bounds bytes; field checks stay with
-        # _wait_observation. Both layers must agree on bound-only acceptance.
-        for wait in [
-            {"kind": "outside_fact", "queue": "notices", "observation": "   "},
-            {"kind": "outside_fact"},
-            {"kind": "outside_fact", "queue": "", "observation": ""},
-        ]:
-            with self.subTest(wait=wait):
-                self.assertIsNotNone(runtime_accepts(wait))
-                self.assertIsNotNone(userland_accepts("outside_fact", wait))
-
-    def test_oversized_is_refused_by_both(self):
-        wait = {"kind": "outside_fact", "queue": "notices",
-                "observation": "Release installed", "extra": "x" * 5000}
-        self.assertGreater(len(canonical(wait)), 4096)
-        self.assertIsNone(runtime_accepts(wait))
-        self.assertIsNone(userland_accepts("outside_fact", wait))
-
-    def test_non_dict_is_refused_by_both(self):
-        for bad in [None, "x", 123, []]:
-            with self.subTest(bad=bad):
-                self.assertIsNone(runtime_accepts(bad))
-                self.assertIsNone(userland_accepts("outside_fact", bad))
 
 
 class WaitImportTests(unittest.TestCase):

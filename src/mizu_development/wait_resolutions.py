@@ -87,8 +87,6 @@ def validate_resolution(store, previous, record, *, allow_missing_proof=False):
         valid_stamp = False
     if not valid_stamp:
         raise Denied('Invalid wait resolution time')
-    if not waits.evaluated(wait):
-        return
     try:
         wait = waits.stored(store, wait)
     except MissingPublicationReceipt:
