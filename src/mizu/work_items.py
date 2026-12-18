@@ -713,12 +713,12 @@ class WorkItems:
     def validated_live_heads(self, *, limit):
         """Yield validated nonterminal heads under queue lock.
 
-        Completeness is accounted per indexed item: each chain walk is
-        bounded by MAX_REVISIONS pointer steps and reads no record bodies
-        for terminal items, and the summed chain lengths must equal the
-        retained history head, so an index omission still fails closed
-        without resolving every retained row. Candidate heads additionally
-        replay their full validated chains.
+        Completeness is accounted per indexed item from the index itself:
+        each item contributes its indexed revision count plus one seed and
+        one retirement pointer existence check, and the sum must equal the
+        retained history head, so an index omission still fails closed in
+        O(indexed items) without walking every retained revision. Only
+        live candidates replay their full validated chains.
         """
         path = self.root / "locks" / "queues.lock"
         if not can_reuse_lock(path):
@@ -735,18 +735,21 @@ class WorkItems:
         if prefix:
             raise Denied("Work history cannot be pruned")
         with self._ledger.read("items", locked=False) as db:
-            indexed = [row[0] for row in _rows(db, "SELECT id FROM items")]
+            indexed = _rows(db, "SELECT id, rev FROM items")
         live = {item["id"] for item in candidates}
         accounted = 0
         revisions_by_id = {}
-        for item_id in indexed:
-            revisions = self._history_revisions_locked(item_id)
-            if revisions is None:
+        for item_id, rev in indexed:
+            if (type(rev) is not int or rev < 1
+                    or _pointer(store, history_id(item_id, 1)) is None):
                 raise Denied("Work-item history inventory does not match its index")
-            accounted += len(revisions) + 1
+            accounted += rev
             if _pointer(store, history_id(item_id, HISTORY_RETIREMENT_ORDINAL)) is not None:
                 accounted += 1
             if item_id in live:
+                revisions = self._history_revisions_locked(item_id)
+                if revisions is None or len(revisions) + 1 != rev:
+                    raise Denied("Work-item history inventory does not match its index")
                 revisions_by_id[item_id] = revisions
         if accounted != head_rows:
             raise Denied("Work-item history inventory does not match its index")

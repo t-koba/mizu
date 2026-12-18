@@ -887,9 +887,10 @@ runs; integer 1–100,000), independent of `[usage]` report overrides and the
 storage-run entry safety ceiling; the aggregate directory-entry and distinct-pin
 bounds still apply separately. Typed source discovery reads current queue messages
 and validates only nonterminal WorkItem chains; completeness is accounted
-per indexed item (bounded pointer-chain walks summed against the retained
-history head), so an index omission refuses retention without resolving
-every retained row body.
+per indexed item (indexed revision counts plus seed and retirement
+pointer checks summed against the retained history head), so an index
+omission refuses retention in indexed-item time without resolving or
+walking every retained row.
 It caps retained queue-history slots, nonterminal WorkItem owners, and source
 addresses at 100,000 each. The shared scan also caps filesystem entries at 100,000
 and metadata reads at 64 MiB; payload bytes are hashed only when a local receipt
