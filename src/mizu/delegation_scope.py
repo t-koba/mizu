@@ -25,8 +25,8 @@ def _scope_empty(binding, *, query, maximum, cgroup_root=Path('/sys/fs/cgroup'))
 
     Loaded units must report the exact saved ControlGroup when it still exists.
     An absent group is proof only with an empty ControlGroup and an inactive
-    loaded/not-found unit, after observing cgroup v2 and every exact user-manager
-    ancestor.
+    loaded unit or a not-found unit (whose remembered failed state is not a live
+    scope), after observing cgroup v2 and every exact user-manager ancestor.
     Missing evidence files/ancestors, aliases and partial reads are never absence.
     The host protects the saved binding and cgroup hierarchy from replacement;
     dirfd/no-follow reads prevent following substituted symlinks.
@@ -47,15 +47,19 @@ def _scope_empty(binding, *, query, maximum, cgroup_root=Path('/sys/fs/cgroup'))
             or len(result.stdout.encode('utf-8')) > maximum):
         raise Denied('Unobservable delegation systemd scope')
     fields = _systemd_fields(result.stdout, ('LoadState', 'ActiveState', 'ControlGroup'))
+    absent = fields['LoadState'] == 'not-found'
     if (fields['LoadState'] not in ('loaded', 'not-found')
             or fields['ActiveState'] not in ('active', 'activating', 'deactivating',
                                               'reloading', 'failed', 'inactive')
             or fields['ControlGroup'] not in ('', scope['cgroup'])
-            or (result.exit_code == 1 and fields['LoadState'] != 'not-found')
-            or (fields['LoadState'] == 'not-found'
-                and (fields['ActiveState'] != 'inactive' or fields['ControlGroup']))):
+            or (result.exit_code == 1 and not absent)
+            # A not-found unit has no identity; a failed state is remembered
+            # from the past, and an empty ControlGroup holds no processes, so
+            # the cgroup checks below decide whether the scope is really gone.
+            or (absent and (fields['ActiveState'] not in ('inactive', 'failed')
+                            or fields['ControlGroup']))):
         raise Denied('Unknown or mismatched delegation systemd scope')
-    if fields['ActiveState'] != 'inactive':
+    if not absent and fields['ActiveState'] != 'inactive':
         return False
 
     # Open each component, including ancestors of an injected test root, without

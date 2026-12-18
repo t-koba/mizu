@@ -93,8 +93,9 @@ class ScopeTests(unittest.TestCase):
         self.path.rmdir()
         with self.assertRaises(Denied):
             self.proof()  # systemd still reports this missing group
-        for load in ('loaded', 'not-found'):
-            self.query.return_value = self.state(load=load, group='')
+        for load, active in (('loaded', 'inactive'), ('not-found', 'inactive'),
+                             ('not-found', 'failed')):
+            self.query.return_value = self.state(load=load, active=active, group='')
             self.assertTrue(self.proof())
         self.path.parent.rmdir()
         with self.assertRaises(FileNotFoundError):
