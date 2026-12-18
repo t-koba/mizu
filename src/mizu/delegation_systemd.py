@@ -264,7 +264,9 @@ def _observe(config: Config, run_id: str, env, timeout=None) -> Observation:
             or (invocation != '' and re.fullmatch(r'[0-9a-f]{32}', invocation) is None)
             or (group != '' and group != user_cgroup(unit))
             or (fields['LoadState'] == 'not-found'
-                and (fields['ActiveState'] != 'inactive' or fields['SubState'] != 'dead' or group or invocation))):
+                and ((fields['ActiveState'], fields['SubState'])
+                     not in {('inactive', 'dead'), ('failed', 'failed')}
+                     or group or invocation))):
         raise Denied('Unknown or malformed delegation systemd unit state')
     # --full prevents ellipsizing the exact unit name in list-jobs output.
     jobs = _jobs(_command(config, 'list-jobs', '--no-legend', '--plain', '--full', unit,

@@ -116,6 +116,31 @@ class SystemdObservationTests(unittest.TestCase):
                 self.assertTrue(observation.point_in_time)
                 self.assertFalse(observation.release_authority)
 
+    def test_absent_unit_keeps_a_remembered_failed_marker_readable(self):
+        # Real manager output after stop: the unit is gone but the failure
+        # marker remains, and stop's reset-failed branch clears it.
+        properties = self.properties(LoadState='not-found', ActiveState='failed',
+                                     SubState='failed', ControlGroup='', InvocationID='')
+        outputs = self.outputs()
+        outputs[3] = self.result(properties)
+        observation, _ = self.observe(outputs)
+        self.assertEqual((observation.load_state, observation.active_state,
+                          observation.sub_state), ('not-found', 'failed', 'failed'))
+        for inconsistent in (
+                self.properties(LoadState='not-found', ActiveState='failed',
+                                SubState='dead', ControlGroup='', InvocationID=''),
+                self.properties(LoadState='not-found', ActiveState='inactive',
+                                SubState='failed', ControlGroup='', InvocationID=''),
+                self.properties(LoadState='not-found', ActiveState='failed',
+                                SubState='failed', InvocationID=''),
+                self.properties(LoadState='not-found', ActiveState='failed', SubState='failed')):
+            with self.subTest(text=inconsistent), mock.patch('mizu.process.run',
+                    side_effect=[self.result(self.owner), self.result(self.version),
+                                 self.result(self.owner), self.result(inconsistent)]) as run:
+                with self.assertRaises(Denied):
+                    systemd.observe(self.config, self.run_id)
+                self.assertEqual(run.call_count, 4)
+
     def test_invalid_identity_and_bounds_never_invoke_process(self):
         with mock.patch('mizu.process.run') as run:
             for identity in (None, 1, '', 'A' * 32, 'a' * 31, 'a' * 33, self.run_id + '\n',
