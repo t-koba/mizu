@@ -6,8 +6,17 @@ from mizu.source_refs import validate_source_refs
 from . import completion, waits
 
 OPEN_STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
+OPEN_STATUSES = tuple(OPEN_STATUS_ORDER)
+HOLDING = ("doing", "blocked")  # statuses that may carry a wait or a delivery
 TERMINALS = ("done", "dropped")
 STATUSES = ("open", "doing", "blocked", *TERMINALS)
+
+
+def doing_start(previous, record):
+    """Hold start: the first doing revision since the last non-doing one."""
+    return (previous or record["updated_at"]) if record["status"] == "doing" else None
+
+
 MAX_REOPEN_REV = 252  # Leaves four appends for reopen/claim/bind/close before 256.
 _RESET = {**dict.fromkeys(completion.PROOF_FIELDS), "delivery_schema": 1}
 DELIVERY_EVENT_FIELDS = SEED_FIELDS | _RESET.keys() | {

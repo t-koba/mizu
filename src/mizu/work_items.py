@@ -54,6 +54,8 @@ MAX_OPEN_PAGE_BYTES = 1024 * 1024
 MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 MAX_CLOSED_PAGE_ROWS = 100
 MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
+open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))
+terminal_placeholders = ",".join("?" * len(lifecycle.TERMINALS))
 
 HISTORY_QUEUE = "work_history"
 HISTORY_DOMAIN = "work-history-v1"
@@ -396,7 +398,8 @@ class WorkItems:
 
     def _count_open(self, *, locked: bool) -> int:
         with self._ledger.read("items", locked=locked) as db:
-            return _rows(db, "SELECT COUNT(*) FROM items WHERE status IN ('open', 'doing', 'blocked')")[0][0]
+            return _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
+                              f"({open_placeholders})", lifecycle.OPEN_STATUSES)[0][0]
 
     def count_open(self) -> int:
         """Count seeded open/doing/blocked work while holding records.lock."""
@@ -529,7 +532,7 @@ class WorkItems:
             lifecycle.validate_transition(
                 self, current, record, verify_snapshots=verify_snapshots,
                 allow_missing_proof=True)
-            if (superseded_ci is not None and current["status"] in ("blocked", "doing")
+            if (superseded_ci is not None and current["status"] in lifecycle.HOLDING
                     and (current.get("wait") or {}).get("kind") == "ci"):
                 superseded_ci.append({key: current[key] for key in
                                       ("id", "rev", "status", "holder", "updated_at", "wait")})
@@ -554,7 +557,7 @@ class WorkItems:
                 elif current["status"] == "blocked":
                     blocked_waiter.clear()
                     blocked_waiter.update(current, blocked_since=waits.blocked_since(current))
-            since = (since or current["updated_at"]) if current["status"] == "doing" else None
+            since = lifecycle.doing_start(since, current)
         terminal = retirement["record"]
         if (verify_current_delivery and not verify_snapshots and terminal is None
                 and current["status"] in lifecycle.OPEN_STATUS_ORDER and current.get("delivery") is not None):
@@ -840,7 +843,7 @@ class WorkItems:
             for record in self._iter_chain(item_id,
                                           retirement=retirement, verify_snapshots=False):
                 current = record
-                since = (since or record["updated_at"]) if record["status"] == "doing" else None
+                since = lifecycle.doing_start(since, record)
                 revision = record["rev"]
                 if revision <= after_rev or len(history) >= limit or stopped_for_bytes:
                     continue
@@ -921,8 +924,8 @@ class WorkItems:
         with self._ledger.read("items", locked=locked, durable=durable) as db:
             yield from db.execute(
                 "SELECT item, doing_since, blocked_since FROM items"
-                " WHERE status IN ('open', 'doing', 'blocked')"
-                " ORDER BY id")
+                f" WHERE status IN ({open_placeholders})"
+                " ORDER BY id", lifecycle.OPEN_STATUSES)
 
     def _ci_unreachable_hints(self, *, role_name=None) -> dict:
         """Ask the adapter about current CI waiters without records.lock.
@@ -961,7 +964,7 @@ class WorkItems:
         except bounded:
             return None
         wait = item.get("wait")
-        if (item.get("status") not in ("blocked", "doing")
+        if (item.get("status") not in lifecycle.HOLDING
                 or not isinstance(wait, dict)
                 or wait.get("kind") not in ("ci", "publication_ci")):
             return {}
@@ -1032,9 +1035,11 @@ class WorkItems:
         if type(limit) is not int or not 0 <= limit <= MAX_CLOSED_PAGE_ROWS:
             raise Denied("Closed work-item page limit must be an integer in [0, 100]")
         with self._ledger.read("items", locked=not readonly) as db:
-            total = _rows(db, "SELECT COUNT(*) FROM items WHERE status IN ('done', 'dropped')")[0][0]
-            newest = _rows(db, "SELECT item FROM items WHERE status IN ('done', 'dropped') "
-                               "ORDER BY updated_key DESC, id LIMIT ?", (limit,))
+            total = _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
+                          f"({terminal_placeholders})", lifecycle.TERMINALS)[0][0]
+            newest = _rows(db, "SELECT item FROM items WHERE status IN "
+                           f"({terminal_placeholders}) "
+                           "ORDER BY updated_key DESC, id LIMIT ?", (*lifecycle.TERMINALS, limit))
         selected = []
         for (raw,) in newest:
             item = json.loads(raw)
@@ -1185,8 +1190,8 @@ class WorkItems:
         if after_key is not None and before_key is not None and after_key > before_key:
             raise Denied("Closed work-item time range is inverted")
 
-        clauses = ["status IN ('done', 'dropped')"]
-        filters: list = []
+        clauses = [f"status IN ({terminal_placeholders})"]
+        filters: list = list(lifecycle.TERMINALS)
         if status is not None:
             clauses.append("status = ?")
             filters.append(status)
