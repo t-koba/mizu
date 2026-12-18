@@ -2082,6 +2082,13 @@ to pin the current watermark; continuations filter below `before_seq` while
 reusing that watermark, so rows appended after the first page are excluded
 while older rows stay reachable. The watermark is exact because individual rows are never
 deleted; role reset removes the whole database.
+An optional `source` object recalls rows by an exact address instead of
+browsing: recorded provenance values (`run`, `attempt`, `operation`, `part`,
+`job`, `source`, `session_key`, `prompt_mode`, `engine`, `snapshot`) matched by
+equality, with `run` required. It keeps the same newest-first cursor and
+`total`, `next_cursor` ends when no older matching row exists, and the `run`
+expression index bounds the lookup to that run's rows. Any other key, a
+mismatched value type or a malformed run is refused.
 `mizu_input_history_read` pages one body by opaque id with UTF-8 byte
 `offset`/`limit` (`limit` 1-8192 bytes, offsets up to the JSON safe-integer
 maximum), returning digest, `total_bytes`, `next_offset`, provenance and

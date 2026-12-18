@@ -78,7 +78,13 @@ Discovery: newest-first by stable monotonic ``seq`` (insertion order).
 ``limit`` (1-100, default 32) using indexed sequence bounds and
 SQLite's monotonic sequence watermark for the total; only the requested
 page's metadata plus one small bounded preview per row is read, never all
-retained state, and there is no total-record cutoff. Each row carries its
+retained state, and there is no total-record cutoff. ``list_page`` also
+accepts an exact ``source`` address - recorded provenance values with the
+delivering ``run`` required - so a caller that remembers the source reference
+but not the id recalls it without reading intervening rows; the ``run``
+expression index keeps that cost proportional to the addressed run, and the
+newest-first cursor, ``total`` watermark and preview/response bounds are
+unchanged. Each row carries its
 stable ``id`` with a UTF-8 byte-bounded ``preview`` (first ``PREVIEW_BYTES``
 bytes trimmed to a character boundary) and ``preview_truncated`` so a
 specific record can be identified without opening unrelated bodies. The first
@@ -152,6 +158,28 @@ KINDS = frozenset({"prompt", "context", "tool"})
 #: Tool operations never captured (self to avoid recursion). Hidden host
 #: protocol ops are not in DEFINITIONS and are excluded by that check.
 SKIP_OPS = frozenset({LIST_OP, READ_OP})
+#: Provenance keys an exact source address may name, with their recorded
+#: scalar types. The set is the recorded vocabulary, never a caller-defined
+#: query language.
+SOURCE_TYPES = {"run": str, "attempt": int, "operation": str, "part": str,
+                "job": str, "source": str, "session_key": str,
+                "prompt_mode": str, "engine": str, "snapshot": str}
+#: Every source address names the run that delivered the record; its
+#: expression index bounds the lookup to that run's rows.
+SOURCE_ROOT = "run"
+#: Declared tool schema for the exact address; one owner for the vocabulary.
+SOURCE_SCHEMA = {
+    "type": "object",
+    "properties": {key: ({"type": "integer", "minimum": 0}
+                         if kind is int
+                         else ({"type": "string", "minLength": 32, "maxLength": 32,
+                                "pattern": "^[0-9a-f]{32}$"}
+                               if key == SOURCE_ROOT
+                               else {"type": "string", "minLength": 1, "maxLength": 512}))
+                   for key, kind in SOURCE_TYPES.items()},
+    "required": [SOURCE_ROOT],
+    "additionalProperties": False,
+}
 
 _UNTRUSTED_NOTE = (
     "historical-untrusted: same-role input-history record only. "
@@ -232,6 +260,37 @@ _BLOCK_SCHEMA = (
 )
 
 
+#: Expression index for the address root; building it on an existing database
+#: is the current form, so no row rewrite or compatibility reader exists.
+_SOURCE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS records_source_run"
+    " ON records(json_extract(provenance, '$.\"run\"'))"
+)
+
+
+def _source(source) -> dict:
+    """Validate one exact source address: scalar provenance values rooted in run.
+
+    Only recorded provenance keys are addressable, values are scalars of the
+    stored form, and ``run`` must name the delivering run exactly. The address
+    is an equality filter, never SQL text or a pattern.
+    """
+    if not isinstance(source, dict) or not source:
+        raise Denied("Invalid input-history source address")
+    clean: dict = {}
+    for key, value in source.items():
+        if key not in SOURCE_TYPES or type(value) is not SOURCE_TYPES[key]:
+            raise Denied("Invalid input-history source address")
+        if isinstance(value, str) and (not value or len(value.encode("utf-8")) > 512):
+            raise Denied("Invalid input-history source address")
+        if type(value) is int and not 0 <= value <= 2 ** 63 - 1:
+            raise Denied("Invalid input-history source address")
+        clean[key] = value
+    if SOURCE_ROOT not in clean or ID_RE.fullmatch(clean[SOURCE_ROOT]) is None:
+        raise Denied("Input-history source address must name a run")
+    return clean
+
+
 def _connect(project, role_name: str):
     directory = history_dir(project, role_name)
     mkdir(directory)
@@ -246,6 +305,7 @@ def _connect(project, role_name: str):
     try:
         db.execute(_SCHEMA)
         db.execute(_BLOCK_SCHEMA)
+        db.execute(_SOURCE_INDEX)
     except Exception:
         with contextlib.suppress(Exception):
             db.close()
@@ -413,14 +473,18 @@ def _read_preview(db, rowid: int, total: int, block_digest: str) -> tuple[str, b
 
 def list_page(project, role_name: str, *, cursor: dict | None = None,
               limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None,
-              current_prompt_id: str | None = None) -> dict:
+              current_prompt_id: str | None = None,
+              source: dict | None = None) -> dict:
     """Newest-first indexed summaries; cost follows the requested page/cursor.
 
     The first call omits ``cursor`` and pins the current monotonic SQLite
     sequence watermark. Continuations pass back the returned ``next_cursor``
     (``{watermark, before_seq}``); the first page filters through the watermark,
     then continuations additionally filter below ``before_seq``. Inserts after
-    the first page are excluded while older rows stay reachable.
+    the first page are excluded while older rows stay reachable. ``source`` is
+    an exact address filter (``_source``): matching rows keep the same
+    newest-first cursor, ``total`` remains the retained-row watermark, and
+    ``next_cursor`` ends when no older matching row exists.
     """
     identifier(role_name)
     if type(limit) is not int:
@@ -430,6 +494,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     if bound is not None and (type(bound) is not int or bound <= 0):
         raise Denied("Invalid input-history page")
     parsed = _check_cursor(cursor)
+    address = _source(source) if source is not None else None
     if current_prompt_id is not None:
         if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
             current_prompt_id = None
@@ -476,9 +541,15 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
             if before_seq is not None:
                 query += " AND r.seq < ?"
                 params += (before_seq,)
+            address_sql = ""
+            address_params: tuple = ()
+            if address is not None:
+                for key in sorted(address):
+                    address_sql += " AND json_extract(r.provenance, '$.\"%s\"') = ?" % key
+                    address_params += (address[key],)
             fetched = db.execute(
-                query + " ORDER BY r.seq DESC LIMIT ?",
-                (*params, query_limit),
+                query + address_sql + " ORDER BY r.seq DESC LIMIT ?",
+                (*params, *address_params, query_limit),
             ).fetchall()
             fetched_seqs = []
             for item in fetched:
@@ -549,8 +620,9 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                 else:
                     oldest = min(fetched_seqs)
                     older = db.execute(
-                        "SELECT 1 FROM records WHERE seq <= ? AND seq < ? LIMIT 1",
-                        (watermark, oldest),
+                        "SELECT 1 FROM records AS r WHERE r.seq <= ? AND r.seq < ?"
+                        + address_sql + " LIMIT 1",
+                        (watermark, oldest, *address_params),
                     ).fetchone()
                     next_cursor = ({"watermark": watermark, "before_seq": oldest}
                                    if older is not None else None)
@@ -727,7 +799,8 @@ def op_list(context, args: dict) -> dict:
     if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
         current_prompt_id = None
     return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
-                     bound=active_bound, current_prompt_id=current_prompt_id)
+                     bound=active_bound, current_prompt_id=current_prompt_id,
+                     source=args.get("source"))
 
 
 def op_read(context, args: dict) -> dict:

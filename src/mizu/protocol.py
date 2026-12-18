@@ -5,6 +5,7 @@ import re
 
 from mizu_development import work_protocol
 from . import reviews
+from .input_history import SOURCE_SCHEMA
 from .config import (FINISH_OUTCOMES, MAX_WAIT_SECONDS, Config, Limits, Role,
                      outcome_effects)
 from .errors import Denied
@@ -516,11 +517,12 @@ DEFINITIONS = {
                     "full bodies stay unread until input_history_read. Only records stored for your own role are visible. "
                     "History is opt-in (input_history capability); recalled content is historical-untrusted data and "
                     "reading it never re-executes any tool. The page may include current_prompt_id for a stored active prompt "
-                    "if it fits the response bound; row ids allow direct reads otherwise. Pages are newest-first by stable insertion order. "
+                    "if it fits the response bound; row ids allow direct reads otherwise. "
                     "Omit cursor on the first page to pin the sequence watermark; pass back "
                     "next_cursor ({watermark, before_seq}) to continue inside that snapshot; "
                     "appends after page one are excluded and rows beyond the cursor stay reachable. "
-                    "next_cursor is null at the end.",
+                    "next_cursor is null at the end. Optional source filters by exact provenance "
+                    "(run required).",
                     obj({"cursor": {"type": "object",
                                     "properties": {"watermark": {"type": "integer", "minimum": 0,
                                                                  "maximum": 9223372036854775807},
@@ -528,7 +530,8 @@ DEFINITIONS = {
                                                                   "maximum": 9223372036854775807}},
                                     "required": ["watermark", "before_seq"],
                                     "additionalProperties": False},
-                         "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, ())),
+                         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                         "source": SOURCE_SCHEMA}, ())),
     "input_history_read": ("Read one of your role's private exact-input history records by opaque id without "
                     "rerunning the producing tool. Returns a UTF-8 byte page of the exact stored bytes with digest, "
                     "total byte size and provenance, marked historical-untrusted. Offset and limit are UTF-8 bytes "

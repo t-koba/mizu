@@ -231,6 +231,57 @@ class InputHistoryTests(Fixture):
         with self.assertRaises(Denied):
             ctx.handle("input_history_list", {"offset": 0, "limit": 2})
 
+    def test_source_address_recall_is_exact_bounded_and_preserves_browse(self):
+        run_a, run_b = "a" * 32, "b" * 32
+        ids = []
+        for run in (run_a, run_a, run_b, run_a):
+            for attempt, operation in ((0, "files"), (1, "exec")):
+                ids.append(input_history.append(
+                    self.project, "worker", "tool",
+                    canonical({"run": run, "attempt": attempt}).decode(),
+                    {"run": run, "attempt": attempt, "operation": operation},
+                    operation=operation))
+        self.assertTrue(all(ids))
+        # Exact address: one run, one operation, one attempt.
+        address = {"run": run_a, "operation": "exec", "attempt": 1}
+        page = input_history.list_page(self.project, "worker", source=address, limit=100)
+        self.assertEqual([r["id"] for r in page["records"]], [ids[7], ids[3], ids[1]])
+        self.assertTrue(all(r["provenance"]["run"] == run_a for r in page["records"]))
+        self.assertIsNone(page["next_cursor"])
+        # Rooted in run: the same newest-first cursor pages the matching rows.
+        first = input_history.list_page(self.project, "worker", source={"run": run_b}, limit=1)
+        self.assertEqual([r["id"] for r in first["records"]], [ids[5]])
+        self.assertIsNotNone(first["next_cursor"])
+        second = input_history.list_page(self.project, "worker", cursor=first["next_cursor"],
+                                         source={"run": run_b}, limit=1)
+        self.assertEqual([r["id"] for r in second["records"]], [ids[4]])
+        self.assertIsNone(second["next_cursor"])
+        # The newest-first browse path is unchanged and still sees every record.
+        everything = input_history.list_page(self.project, "worker", limit=100)
+        self.assertEqual([r["id"] for r in everything["records"]], list(reversed(ids)))
+        self.assertEqual(everything["total"], 8)
+        # No match is an empty page, not a failure and not a cursor.
+        none = input_history.list_page(
+            self.project, "worker", source={"run": run_b, "operation": "exec", "attempt": 0})
+        self.assertEqual(none["records"], [])
+        self.assertIsNone(none["next_cursor"])
+        # The address survives real session rotation: it reads no prompt body.
+        from mizu.engine_config import effective, rotate_session, session_record
+        ctx = self.ctx()
+        settings = effective(ctx.config, ctx.role, ctx.role.profile)
+        path, _ = session_record(ctx, ctx.role.profile, settings)
+        self.assertTrue(rotate_session(path, ctx.run_dir, "test forced rotation")["rotated"])
+        rotated = input_history.list_page(self.project, "worker", source=address, limit=100)
+        self.assertEqual([r["id"] for r in rotated["records"]], [ids[7], ids[3], ids[1]])
+        # The address is a closed exact-match vocabulary, never SQL or a pattern.
+        for bad in ({}, {"operation": "exec"}, {"run": "nothex"},
+                    {"run": run_a, "unknown": 1}, {"run": run_a, "attempt": "1"},
+                    {"run": run_a, "attempt": True}, {"run": run_a, "operation": ["exec"]},
+                    {"run": run_a, "operation": ""}, {"run": run_a, "operation": "x" * 513}):
+            with self.subTest(address=bad):
+                with self.assertRaises(Denied):
+                    input_history.list_page(self.project, "worker", source=bad)
+
     def test_cursor_at_sqlite_sequence_limit_does_not_overflow(self):
         low = input_history.append(self.project, "worker", "tool", "low",
                                    {"operation": "files", "n": 1}, operation="files")
