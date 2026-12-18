@@ -444,6 +444,15 @@ class SystemdLifecycleTests(unittest.TestCase):
                 systemd.start(self.config, self.request())
         remove.assert_called_once_with('/fixture/config/systemd/user/' + self.unit)
 
+    def test_start_fails_fast_when_the_unit_dies_without_jobs(self):
+        failed = self.observation(load='loaded', active='failed', sub='failed')
+        with mock.patch.object(systemd, '_observe',
+                               side_effect=[self.observation(), failed]), \
+                mock.patch.object(systemd, '_write_unit'), \
+                mock.patch.object(systemd, '_command', return_value=''):
+            with self.assertRaisesRegex(Denied, 'failed'):
+                systemd.start(self.config, self.request())
+
     def test_stop_stops_reloads_removes_and_reobserves(self):
         before = self.observation(load='loaded', active='active', sub='running',
                                   group=systemd.user_cgroup(self.unit))

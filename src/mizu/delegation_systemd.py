@@ -447,6 +447,8 @@ def _settle(config: Config, env, run_id: str, settled, what: str) -> Observation
         observation = _observe(config, run_id, env)
         if settled(observation):
             return observation
+        if not observation.jobs and observation.active_state in ('failed', 'inactive'):
+            raise Denied(f'Delegation unit is {observation.active_state} after {what}')
         if time.monotonic() >= deadline:
             raise Denied('Unsettled delegation systemd ' + what)
         time.sleep(0.1)
