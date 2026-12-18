@@ -35,7 +35,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ModelRuntime, serializeConversation } from '@earendil-works/pi-coding-agent';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { AgentDoc, AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTool, DEFAULT_COMPACTION_POLICY, Harness, hook } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { request, typeSchema } from './bridge-client.mjs';
 import { createBeforeCompactHook, validateCompactionSummaryInstructions } from './compaction-summary.mjs';
@@ -205,21 +205,6 @@ export async function loadExtensionResources(cfg, bridgeToolNames = []) {
     loaded.push(...module.extensions);
   }
   return loaded;
-}
-
-/**
- * The extension selection a resumed conversation keeps: stored names in
- * their stored order, limited to extensions installed now.
- *
- * `stored` is the persisted `pi.agent.extensions` value. An array selects
- * exactly those extensions; anything else (unset, or an `{add, remove}`
- * edit) follows the host default and needs no filtering, so null is
- * returned. Read-only: the filtered result is never written back.
- */
-export function selectedExtensions(stored, installed) {
-  if (!Array.isArray(stored)) return null;
-  const byName = new Map(installed.map(extension => [extension.name, extension]));
-  return [...new Set(stored)].flatMap(name => byName.has(name) ? [byName.get(name)] : []);
 }
 
 /**
@@ -492,22 +477,15 @@ export async function submitWithCurrentAgent(harness, agent, input, context, onR
   const resolved = await root.agent(context);
   let wanted = agent;
   if (installed) {
-    // A conversation stores extension names, not objects. Intersect the
-    // persisted selection with what is installed now, preserving its order,
-    // so a formerly selected extension that is gone simply drops out.
-    // Nothing is written back: the stored selection stays the operator's.
-    const stored = await harness.commit(async tx => {
-      const state = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
-      // Copy inside the commit: the draft is a live overlay that settles
-      // when the commit ends.
-      return Array.isArray(state?.extensions) ? [...state.extensions] : null;
-    }, context);
-    const selected = selectedExtensions(stored, installed);
-    if (selected !== null && selected.length !== installed.length) {
-      // The resolved tools are exactly what that narrower selection
-      // provides. Converging them would persist a tools filter for a
-      // selection this run does not own, and the readback could then refuse
-      // the resumed session; compare against the resolved agent instead.
+    // The Harness already resolved the stored selection (an array, or an
+    // {add, remove} edit over the installed default) into extension objects:
+    // a proper subset of the installed names is a narrower selection. Its
+    // tools are exactly what that selection provides. Converging them would
+    // persist a tools filter for a selection this run does not own, and the
+    // readback could then refuse the resumed session; compare against the
+    // resolved agent instead. The stored selection is never written back.
+    const selected = new Set(resolved.extensions.map(extension => extension.name));
+    if (installed.some(extension => !selected.has(extension.name))) {
       wanted = { ...agent, tools: resolved.tools };
     }
   }

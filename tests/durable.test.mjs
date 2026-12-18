@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join as joinPath } from 'node:path';
 import { agentChanges, assertProviderAuth, boundStatusFor, buildBridgeTools, deliverCheckSteer,
   loadExtensionResources, MAX_STEER_ID_CHARS, MAX_STEER_MESSAGE_BYTES, MAX_STEER_NOTIFICATIONS,
-  meterModels, resolveConfiguredModel, selectedExtensions, settlementFields, STEER_REQUEST_ID_CHARS,
+  meterModels, resolveConfiguredModel, settlementFields, STEER_REQUEST_ID_CHARS,
   submitWithCurrentAgent, usageDelta }
   from '../adapters/pi-durable/launcher.mjs';
 import { ModelRuntime as PiModelRuntime }
@@ -612,15 +612,6 @@ test('durable extension resources re-verify the declared digest and stay extensi
   }
 });
 
-test('a persisted extension selection intersects installed names in stored order', () => {
-  const installed = [{ name: 'mizu' }, { name: 'kept' }];
-  assert.deepEqual(selectedExtensions(['gone', 'kept', 'mizu'], installed).map(extension => extension.name),
-    ['kept', 'mizu']);
-  assert.deepEqual(selectedExtensions(['gone'], installed), []);
-  assert.equal(selectedExtensions(undefined, installed), null);
-  assert.equal(selectedExtensions({ add: ['kept'] }, installed), null);
-});
-
 test('pi-durable execution names unsupported extension-only pins before the resource refusal', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mizu-durable-extension-model-'));
   try {
@@ -759,7 +750,7 @@ test('agentChanges converges only what differs', async () => {
 });
 
 // Bounded fake harness for launcher ordering, not an SDK recovery simulation.
-function setupHarness(agent, { resolved = agent, applied = agent, failAt, state = undefined } = {}) {
+function setupHarness(agent, { resolved = agent, applied = agent, failAt } = {}) {
   const calls = [];
   const changes = [];
   const inputs = [];
@@ -792,10 +783,6 @@ function setupHarness(agent, { resolved = agent, applied = agent, failAt, state 
       await step('root', ctx);
       assert.equal(options.agent, agent);
       return root;
-    },
-    async commit(change, ctx) {
-      await step('commit', ctx);
-      return change({ doc: async () => state });
     },
     async usage(ctx) {
       await step('usage', ctx);
@@ -831,21 +818,23 @@ test('launcher resumes after a current agent read without redundant configure', 
   assert.equal(fake.inputs[0], currentInput);
 });
 
-test('a persisted extension selection that lost an extension skips the tools convergence', { timeout: 1000 }, async () => {
+test('a resolved extension selection narrower than installed skips the tools convergence', { timeout: 1000 }, async () => {
   const installed = [{ name: 'mizu' }, { name: 'kept' }];
+  // The Harness resolved a narrower selection than what is installed - a
+  // stored array that lost a name, or an {add, remove} edit; both forms look
+  // the same here. Its resolved tools are what that selection provides.
   const resolved = { ...currentAgent, extensions: [installed[1]], tools: [] };
-  const fake = setupHarness(currentAgent, { resolved, state: { extensions: ['gone', 'kept'] } });
+  const fake = setupHarness(currentAgent, { resolved });
   await submitWithCurrentAgent(fake.harness, currentAgent, currentInput, context, null, { installed });
-  // The stored selection is read, intersected, and left untouched: no
-  // configure can pin a tools filter for a selection this run does not own.
-  assert.deepEqual(fake.calls, ['root', 'read', 'commit', 'usage', 'resume', 'submit']);
+  // No configure can pin a tools filter for a selection this run does not own.
+  assert.deepEqual(fake.calls, ['root', 'read', 'usage', 'resume', 'submit']);
   assert.deepEqual(fake.changes, []);
 });
 
-test('a complete persisted extension selection still converges tools', { timeout: 1000 }, async () => {
+test('a complete resolved extension selection still converges tools', { timeout: 1000 }, async () => {
   const installed = [{ name: 'mizu' }];
   const resolved = { ...currentAgent, extensions: installed, tools: [] };
-  const fake = setupHarness(currentAgent, { resolved, state: { extensions: ['mizu'] } });
+  const fake = setupHarness(currentAgent, { resolved });
   await submitWithCurrentAgent(fake.harness, currentAgent, currentInput, context, null, { installed });
   assert.deepEqual(fake.changes, [{ tools: currentAgent.tools }]);
 });
