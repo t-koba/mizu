@@ -3432,12 +3432,12 @@ class QueueStore:
         """
         return self._scan_wakes(queue, actor, now, due_only=False)[1]
 
-    def _read_by_id(self, id: str, actor: str, stamp: dt.datetime) -> dict:
-        """Grant-checked body lookup by id; callers decide its due contract.
+    def _readable_pointer(self, id: str, actor: str, stamp: dt.datetime):
+        """Resolve one granted message id to its queue position under the lock.
 
-        ``refs`` uses this listing path so an authorized reader can still
-        follow a reference to a pending delayed message; only a reader handoff
-        (``message``, including nested opening bodies) requires the body due.
+        Returns ``(message_id, queue, seq)``. An unauthorized reader is refused
+        exactly like a missing message; a present body records the read grant
+        before the refusal.
         """
         message_id = _id(id, "message id")
         pointer = self._id_pointer(message_id)
@@ -3450,6 +3450,16 @@ class QueueStore:
                 self._grant(queue, actor, write=False)
             raise Denied(f"No message {message_id}")
         self._maintain_operations(declaration, stamp)
+        return message_id, queue, seq
+
+    def _read_by_id(self, id: str, actor: str, stamp: dt.datetime) -> dict:
+        """Grant-checked body lookup by id; callers decide its due contract.
+
+        ``refs`` uses this listing path so an authorized reader can still
+        follow a reference to a pending delayed message; only a reader handoff
+        (``message``, including nested opening bodies) requires the body due.
+        """
+        message_id, _, _ = self._readable_pointer(id, actor, stamp)
         message = self._message_by_id(message_id)
         if message is None:
             removed = self._removed_view(message_id, actor)
@@ -3519,17 +3529,7 @@ class QueueStore:
             raise Denied("reference read budget must be a non-negative integer")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
-            message_id = _id(id, "message id")
-            pointer = self._id_pointer(message_id)
-            if pointer is None:
-                raise Denied(f"No message {message_id}")
-            queue, seq = pointer["queue"], pointer["seq"]
-            declaration = self._decl(queue)
-            if not allows(declaration.read, actor):
-                if self._present(self._body_path(queue, seq)):
-                    self._grant(queue, actor, write=False)
-                raise Denied(f"No message {message_id}")
-            self._maintain_operations(declaration, stamp)
+            message_id, queue, seq = self._readable_pointer(id, actor, stamp)
             name = self._relative(queue, "messages", f"{seq:020d}.json")
             limit = min(max_bytes, MAX_MESSAGE_BYTES)
             try:
