@@ -252,6 +252,21 @@ class RetainedWork(DevelopmentWorkFixture):
             with self.assertRaisesRegex(work_retained.ConversionError, "conflicting"):
                 activate()
 
+    def test_the_installed_driver_answers_over_the_process_protocol(self):
+        install = self.install_work_action()
+        self.open_work_driver()
+        envelope = {"context": {"project_root": str(self.project.root),
+                                "config_file": str(self.file),
+                                "project": self.project.name,
+                                "role": "worker", "run_id": "run-1"},
+                    "request": {"action": "discover"}}
+        done = subprocess.run([sys.executable, "-I", "-S",
+                               str(install / "examples/development/work_action.py")],
+                              input=json.dumps(envelope).encode(),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode())
+        self.assertEqual(json.loads(done.stdout), self.call(action="discover"))
+
     def test_marked_work_acl(self):
         config = self.grant_catalog()
         self.mark()
