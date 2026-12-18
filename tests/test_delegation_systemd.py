@@ -398,6 +398,7 @@ class SystemdLifecycleTests(unittest.TestCase):
                     systemd.start(self.config, request)
                 run.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX runtime socket paths')
     def test_socket_path_prefers_the_user_bus_over_the_private_peer(self):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(systemd._socket_path({'XDG_RUNTIME_DIR': directory}),
@@ -546,6 +547,7 @@ class SystemdLifecycleTests(unittest.TestCase):
         observe.assert_called_once_with(self.config, self.run_id, {}, timeout=7)
         self.assertEqual(clock.sleeps, [0.0])
 
+    @unittest.skipUnless(hasattr(os, 'O_NOFOLLOW'), 'POSIX no-follow unit file creation')
     def test_unit_write_owns_its_partial_file_and_never_replaces(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'mizu.service')
