@@ -200,25 +200,6 @@ def _jobs(project, *, locked=False):
     return project.ledger.read('check_jobs', locked=locked)
 
 
-def raw_jobs(project, *, invalid=False):
-    """Raw records of every valid job, from the index; ``invalid`` adds the readable invalid ones."""
-    with _jobs(project) as db:
-        return {job_id: json.loads(raw) for job_id, raw in
-                db.execute('SELECT id, job FROM check_jobs WHERE job IS NOT NULL'
-                           + ('' if invalid else ' AND valid=1') + ' ORDER BY created_at, id')}
-
-
-def strict_jobs(project):
-    """Like :func:`raw_jobs`, but an invalid record or entry refuses the read."""
-    with _jobs(project) as db:
-        rows = db.execute('SELECT id, valid, code, job FROM check_jobs ORDER BY created_at, id').fetchall()
-    for job_id, valid, code, _ in rows:
-        if not valid:
-            raise Denied('Invalid acceptance producer entry') if code == 'non_producer_entry' \
-                else InvalidProducer(job_id, code)
-    return {job_id: json.loads(raw) for job_id, _, _, raw in rows}
-
-
 def discover(project, *, ids=None):
     """One consistent read of the job index with complete internal exclusions.
 

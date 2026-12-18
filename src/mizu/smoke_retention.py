@@ -626,12 +626,6 @@ def _preflight(metadata, root, names, *, require_clean=False):
                 raise LimitExceeded("Smoke reference store entry bound exceeded")
 
 
-def _store_entries(base: Path, metadata: Metadata):
-    """Yield committed record names, never a writer's atomic temporary."""
-    return (path for path in entries(base, metadata.budgets.entries, optional=True)
-            if not ATOMIC_TEMPORARY.fullmatch(path.name))
-
-
 def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
     from .ledger import Ledger

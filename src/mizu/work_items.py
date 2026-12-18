@@ -185,11 +185,6 @@ def _event_bound(record):
     return MAX_EVENT_BYTES if "wait_resolution" in record else min(PREVIEW_BYTES, MAX_EVENT_BYTES)
 
 
-def history_get(root, queues, item_id: str, ordinal: int):
-    """Read a logical slot, fetching at most one linked input, without recovery."""
-    return _history_get(root, queues, item_id, ordinal, None)
-
-
 def _history_get(root, queues, item_id, ordinal, prior):
     _check_source(root, queues)
     store = QueueStore(root, queues)
