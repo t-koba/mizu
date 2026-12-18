@@ -421,6 +421,8 @@ def recover(path):
         if fields['LoadState'] == 'loaded':
             command('systemctl', '--user', 'kill', '--kill-whom=all',
                     '--signal=SIGKILL', scope['unit'], codes=(0, 1))
+        if fields['LoadState'] == 'loaded' or os.path.exists(
+                delegation_systemd.unit_file(os.environ, reservation['run_id'])):
             delegation_systemd.stop(trusted_config(), reservation['run_id'])
         return scope_query(unit)
 

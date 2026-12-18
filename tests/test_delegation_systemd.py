@@ -466,8 +466,57 @@ class SystemdLifecycleTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in command.call_args_list],
                          ['stop', 'daemon-reload'])
         remove.assert_called_once_with('/fixture/config/systemd/user/' + self.unit)
+
+    def test_stop_is_idempotent_when_unit_and_file_are_absent(self):
         with mock.patch.object(systemd, '_observe', return_value=self.observation()), \
                 mock.patch.object(systemd, '_command') as command:
-            with self.assertRaises(Denied):
-                systemd.stop(self.config, self.run_id)
+            removal = systemd.stop(self.config, self.run_id)
+        self.assertFalse(removal.release_authority)
+        self.assertEqual(removal.after.load_state, 'not-found')
         command.assert_not_called()
+
+    def test_stop_completes_an_interrupted_removal_on_retry(self):
+        loaded = self.observation(load='loaded', active='active', sub='running',
+                                  group=systemd.user_cgroup(self.unit))
+        after = self.observation()
+        with mock.patch.object(systemd, '_observe', side_effect=[loaded, after]), \
+                mock.patch.object(systemd, '_settle', return_value=after), \
+                mock.patch.object(systemd, '_remove_unit', return_value=False), \
+                mock.patch.object(systemd, '_command', return_value='') as command:
+            removal = systemd.stop(self.config, self.run_id)
+        self.assertEqual(removal.after.load_state, 'not-found')
+        self.assertEqual([call.args[1] for call in command.call_args_list],
+                         ['stop', 'daemon-reload'])
+
+    def test_settlement_spends_the_aggregate_bound_not_one_per_command(self):
+        class Clock:
+            now = 0
+            sleeps = []
+
+            def monotonic(self):
+                self.now += 10
+                return self.now
+
+            def sleep(self, seconds):
+                self.sleeps.append(seconds)
+        clock = Clock()
+        activating = self.observation(load='loaded', active='activating', sub='start')
+        with mock.patch.object(systemd, 'time', clock), \
+                mock.patch.object(systemd, '_observe', return_value=activating) as observe:
+            with self.assertRaisesRegex(Denied, 'Unsettled'):
+                systemd._settle(self.config, {}, self.run_id,
+                                lambda observation: False, 'start settlement')
+        observe.assert_called_once_with(self.config, self.run_id, {}, timeout=7)
+        self.assertEqual(clock.sleeps, [0.0])
+
+    def test_unit_write_owns_its_partial_file_and_never_replaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'mizu.service')
+            with mock.patch.object(systemd.os, 'write', side_effect=OSError('disk full')):
+                with self.assertRaises(Denied):
+                    systemd._write_unit(path, 'x')
+            self.assertFalse(os.path.exists(path))
+            Path(path).write_text('keep')
+            with self.assertRaises(Denied):
+                systemd._write_unit(path, 'x')
+            self.assertEqual(Path(path).read_text(), 'keep')

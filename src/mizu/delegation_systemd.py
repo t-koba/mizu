@@ -123,9 +123,9 @@ def _jobs(text: str, unit: str) -> tuple[PendingJob, ...]:
     return tuple(rows)
 
 
-def _command(config: Config, *args, env=None, tool='systemctl') -> str:
+def _command(config: Config, *args, env=None, tool='systemctl', timeout=None) -> str:
     """One bounded command, no retry and no interpretation of partial output."""
-    timeout = config.services.systemd_verify_timeout_seconds
+    timeout = config.services.systemd_verify_timeout_seconds if timeout is None else timeout
     maximum = config.limits.output_bytes
     if type(timeout) is not int or timeout <= 0 or type(maximum) is not int or maximum <= 0:
         raise Denied('Delegation systemd command bounds required')
@@ -210,11 +210,11 @@ def _endpoint(env):
     return uid, boot.strip(), path, tuple(chain)
 
 
-def _name_owner(config, env, socket_path):
+def _name_owner(config, env, socket_path, timeout=None):
     output = _command(config, '--address=unix:path=' + socket_path, 'call',
                       'org.freedesktop.DBus', '/org/freedesktop/DBus',
                       'org.freedesktop.DBus', 'GetNameOwner', 's',
-                      'org.freedesktop.systemd1', env=env, tool='busctl')
+                      'org.freedesktop.systemd1', env=env, tool='busctl', timeout=timeout)
     match = re.fullmatch(r's "(:[0-9]+\.[0-9]+)"\n', output)
     if match is None or len(match[1]) > 255:
         # If the owner cannot be queried (including a private peer without the
@@ -223,20 +223,21 @@ def _name_owner(config, env, socket_path):
     return match[1]
 
 
-def _manager(config, env):
+def _manager(config, env, timeout=None):
     endpoint = _endpoint(env)
-    owner_before = _name_owner(config, env, endpoint[2])
+    owner_before = _name_owner(config, env, endpoint[2], timeout)
     version = _fields(
-        _command(config, 'show', '--all', '--property=Version', env=env), ('Version',))['Version']
+        _command(config, 'show', '--all', '--property=Version', env=env, timeout=timeout),
+        ('Version',))['Version']
     if re.fullmatch(r'[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9.+~]+)?', version) is None:
         raise Denied('Unknown delegation systemd manager version')
-    owner_after = _name_owner(config, env, endpoint[2])
+    owner_after = _name_owner(config, env, endpoint[2], timeout)
     if owner_before != owner_after or _endpoint(env) != endpoint:
         raise Denied('Changed delegation systemd manager endpoint')
     return ManagerPin(*endpoint, version, owner_after)
 
 
-def _observe(config: Config, run_id: str, env) -> Observation:
+def _observe(config: Config, run_id: str, env, timeout=None) -> Observation:
     """Read exact unit state and pending jobs with a diagnostic manager identity.
 
     Results span separate reads and may already be stale when returned. Unknown
@@ -246,9 +247,10 @@ def _observe(config: Config, run_id: str, env) -> Observation:
     if not isinstance(run_id, str) or re.fullmatch(r'[0-9a-f]{32}', run_id) is None:
         raise Denied('Invalid delegation systemd run identity')
     unit = f'mizu-delegation-{run_id}.service'
-    manager = _manager(config, env)
+    manager = _manager(config, env, timeout)
     fields = _fields(_command(config, 'show', '--all',
-                              '--property=' + ','.join(_PROPERTIES), unit, env=env), _PROPERTIES)
+                              '--property=' + ','.join(_PROPERTIES), unit, env=env,
+                              timeout=timeout), _PROPERTIES)
     group = fields['ControlGroup']
     invocation = fields['InvocationID']
     if (fields['Id'] != unit or fields['LoadState'] not in _LOAD
@@ -260,8 +262,9 @@ def _observe(config: Config, run_id: str, env) -> Observation:
                 and (fields['ActiveState'] != 'inactive' or fields['SubState'] != 'dead' or group or invocation))):
         raise Denied('Unknown or malformed delegation systemd unit state')
     # --full prevents ellipsizing the exact unit name in list-jobs output.
-    jobs = _jobs(_command(config, 'list-jobs', '--no-legend', '--plain', '--full', unit, env=env), unit)
-    if _manager(config, env) != manager:
+    jobs = _jobs(_command(config, 'list-jobs', '--no-legend', '--plain', '--full', unit,
+                          env=env, timeout=timeout), unit)
+    if _manager(config, env, timeout) != manager:
         raise Denied('Changed delegation systemd manager identity')
     return Observation(unit, manager, fields['LoadState'], fields['ActiveState'],
                        fields['SubState'], group, invocation, jobs)
@@ -421,37 +424,59 @@ def _write_unit(path: str, text: str) -> None:
                 raise Denied('Incomplete delegation systemd unit file')
             written += count
         os.fsync(fd)
-    except OSError as exc:
-        raise Denied('Unavailable delegation systemd unit file') from exc
+    except BaseException as exc:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        if isinstance(exc, OSError):
+            raise Denied('Unavailable delegation systemd unit file') from exc
+        raise
     finally:
         os.close(fd)
 
 
-def _remove_unit(path: str) -> None:
-    """Unlink only the pinned regular file this uid owns, never a link."""
+def _remove_unit(path: str) -> bool:
+    """Unlink only the pinned regular file this uid owns, never a link.
+
+    Returns whether a file was removed. An absent entry is not an error: the
+    manager may still hold an already-removed unit, so cleanup must be able to
+    reload and re-observe instead of being refused.
+    """
     try:
         entry = os.lstat(path)
-        if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
-            raise Denied('Unsafe delegation systemd unit file')
-        os.unlink(path)
-    except FileNotFoundError as exc:
-        raise Denied('Delegation systemd unit file is absent') from exc
+    except FileNotFoundError:
+        return False
     except OSError as exc:
         raise Denied('Unavailable delegation systemd unit file') from exc
+    if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
+        raise Denied('Unsafe delegation systemd unit file')
+    try:
+        os.unlink(path)
+    except OSError as exc:
+        raise Denied('Unavailable delegation systemd unit file') from exc
+    return True
 
 
 def _settle(config: Config, env, run_id: str, settled, what: str) -> Observation:
-    """Re-observe one exact unit until ``settled`` or the configured bound."""
+    """Re-observe one exact unit until ``settled`` or the configured bound.
+
+    The configured bound is the aggregate policy for the whole settlement, not
+    for one command: each observation may spend only the remaining budget, and
+    the poll cadence never sleeps past the deadline. What counts as settled is
+    the caller's policy.
+    """
     deadline = time.monotonic() + config.services.systemd_verify_timeout_seconds
     while True:
-        observation = _observe(config, run_id, env)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Denied('Unsettled delegation systemd ' + what)
+        observation = _observe(config, run_id, env, timeout=max(1, int(remaining)))
         if settled(observation):
             return observation
         if not observation.jobs and observation.active_state in ('failed', 'inactive'):
             raise Denied(f'Delegation unit is {observation.active_state} after {what}')
-        if time.monotonic() >= deadline:
-            raise Denied('Unsettled delegation systemd ' + what)
-        time.sleep(0.1)
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
 
 def start(config: Config, request: LaunchRequest) -> Launch:
@@ -486,6 +511,10 @@ def start(config: Config, request: LaunchRequest) -> Launch:
             _remove_unit(path)
         except Denied:
             pass
+        try:
+            _command(config, 'daemon-reload', env=env)
+        except Denied:
+            pass
         raise
     return Launch(request, unit, path, before, settled)
 
@@ -494,8 +523,10 @@ def stop(config: Config, run_id: str) -> Removal:
     """Stop, remove and re-observe one exact derived unit.
 
     No [Install] section is ever rendered, so there is no enablement to undo;
-    unlinking the pinned file and reloading the manager is the exact inverse of
-    ``start``. The result is point-in-time and carries no release authority.
+    stopping, unlinking the pinned file and reloading the manager is the exact
+    inverse of ``start``. Already-absent parts are tolerated and re-observed, so
+    a retry completes an interrupted earlier removal instead of being refused.
+    The result is point-in-time and carries no release authority.
     """
     env = _environment()
     if not isinstance(run_id, str) or re.fullmatch(r'[0-9a-f]{32}', run_id) is None:
@@ -503,17 +534,17 @@ def stop(config: Config, run_id: str) -> Removal:
     unit = f'mizu-delegation-{run_id}.service'
     path = unit_file(env, run_id)
     before = _observe(config, run_id, env)
-    if before.load_state == 'not-found':
-        raise Denied('Delegation systemd unit is absent')
-    _command(config, 'stop', unit, env=env)
-    _settle(config, env, run_id,
-            lambda observation: not observation.jobs
-            and observation.active_state in ('inactive', 'failed')
-            and not observation.control_group, 'stop settlement')
-    _remove_unit(path)
-    _command(config, 'daemon-reload', env=env)
+    if before.load_state != 'not-found':
+        _command(config, 'stop', unit, env=env)
+        _settle(config, env, run_id,
+                lambda observation: not observation.jobs
+                and observation.active_state in ('inactive', 'failed')
+                and not observation.control_group, 'stop settlement')
+    removed = _remove_unit(path)
+    if removed or before.load_state != 'not-found':
+        _command(config, 'daemon-reload', env=env)
     after = _observe(config, run_id, env)
     if (after.load_state != 'not-found' or after.active_state != 'inactive'
-            or after.sub_state != 'dead' or after.control_group or after.jobs):
-        raise Denied('Unproven delegation systemd removal')
+            or after.control_group or after.jobs):
+        raise Denied('Delegation systemd unit did not settle after stop')
     return Removal(before, after)
