@@ -323,8 +323,10 @@ class RetainedWork(DevelopmentWorkFixture):
         self.project.set_control(paused=True)
         archive = self.root / "marked.tar.gz"
         storage.backup(self.project, archive)
+        config = self.grant_catalog()
         with self.assertRaisesRegex(Denied, "Unavailable smoke ownership provider"):
-            storage.restore(self.grant_catalog(), "restored", archive)
+            storage.restore(config, "restored", archive)
+        self.assertFalse((config.data / "projects" / "restored").exists())
 
     def test_marked_restore(self):
         pin = "a" * 32
