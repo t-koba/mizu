@@ -120,20 +120,19 @@ class SystemdObservationTests(unittest.TestCase):
         # Real manager output after stop: the unit is gone but the failure
         # marker remains, and stop's reset-failed branch clears it.
         properties = self.properties(LoadState='not-found', ActiveState='failed',
-                                     SubState='failed', ControlGroup='', InvocationID='')
+                                     SubState='failed', ControlGroup='',
+                                     InvocationID='4' * 32)
         outputs = self.outputs()
         outputs[3] = self.result(properties)
         observation, _ = self.observe(outputs)
         self.assertEqual((observation.load_state, observation.active_state,
                           observation.sub_state), ('not-found', 'failed', 'failed'))
         for inconsistent in (
-                self.properties(LoadState='not-found', ActiveState='failed',
-                                SubState='dead', ControlGroup='', InvocationID=''),
-                self.properties(LoadState='not-found', ActiveState='inactive',
-                                SubState='failed', ControlGroup='', InvocationID=''),
-                self.properties(LoadState='not-found', ActiveState='failed',
-                                SubState='failed', InvocationID=''),
-                self.properties(LoadState='not-found', ActiveState='failed', SubState='failed')):
+                self.properties(LoadState='not-found', ActiveState='active',
+                                SubState='running', ControlGroup='', InvocationID=''),
+                self.properties(LoadState='not-found', ActiveState='activating',
+                                SubState='start', ControlGroup='', InvocationID=''),
+                self.properties(LoadState='not-found', ActiveState='maintenance')):
             with self.subTest(text=inconsistent), mock.patch('mizu.process.run',
                     side_effect=[self.result(self.owner), self.result(self.version),
                                  self.result(self.owner), self.result(inconsistent)]) as run:
@@ -189,7 +188,7 @@ class SystemdObservationTests(unittest.TestCase):
                self.properties(ControlGroup='/app.slice//wrong'), self.properties(ControlGroup='/app.slice/with space'),
                self.properties(ControlGroup='/app.slice/\x1bwrong'), self.properties(ControlGroup='/app.slice/\ufffd'),
                self.properties(LoadState='not-found'),
-               self.properties(LoadState='not-found', ActiveState='inactive', SubState='dead', ControlGroup='')]
+               self.properties(LoadState='not-found', ActiveState='maintenance')]
         for text in bad:
             with self.subTest(text=text), mock.patch('mizu.process.run',
                     side_effect=[self.result(self.owner), self.result(self.version),
