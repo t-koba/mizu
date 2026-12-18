@@ -29,7 +29,8 @@ import sqlite3
 import stat
 from pathlib import Path
 
-from mizu_development import completion, creation, history_fields, lifecycle, notices, ready_index, waits, work_rows
+from mizu_development import (closed_pages, completion, creation, history_fields, lifecycle,
+                              notices, ready_index, waits, work_rows)
 from mizu_development.open_pages import BlockedSelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
@@ -52,8 +53,6 @@ MAX_OPEN_PAGE_ROWS = 100
 MAX_OPEN_CURSOR_CHARS = 128
 MAX_OPEN_PAGE_BYTES = 1024 * 1024
 MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
-MAX_CLOSED_PAGE_ROWS = 100
-MAX_CLOSED_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))
 terminal_placeholders = ",".join("?" * len(lifecycle.TERMINALS))
 
@@ -243,7 +242,6 @@ def _queue_inventory(store, *, name_limit=None):
 
 _HISTORY_UNSET = object()
 _OPEN_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
-_CLOSED_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 
 
 def _reject_json_constant(value: str):
@@ -275,27 +273,6 @@ def _open_cursor_token(row: dict) -> str:
     if len(token) > MAX_OPEN_CURSOR_CHARS:
         raise LimitExceeded("Work-item cursor exceeds character bound")
     return token
-
-def _closed_cursor_key(cursor: str | None):
-    if cursor is None:
-        return None
-    if not isinstance(cursor, str) or len(cursor) > MAX_OPEN_CURSOR_CHARS:
-        raise Denied("Invalid closed work-item cursor")
-    parts = cursor.split("|")
-    if (len(parts) != 4 or parts[0] != "wc2" or parts[1] not in lifecycle.TERMINALS
-            or _CLOSED_CURSOR_TIME.fullmatch(parts[2]) is None
-            or creation.ITEM_ID.fullmatch(parts[3]) is None):
-        raise Denied("Invalid closed work-item cursor")
-    return (parts[1], int(parts[2]), parts[3])
-
-
-def _closed_cursor_token(row: dict) -> str:
-    updated = work_rows.timestamp_order(row["updated_at"])
-    token = f"wc2|{row['status']}|{updated}|{row['id']}"
-    if len(token) > MAX_OPEN_CURSOR_CHARS:
-        raise LimitExceeded("Work-item cursor exceeds character bound")
-    return token
-
 
 class _ReverseKey:
     """Heap wrapper that keeps the worst (largest) natural key at the root."""
@@ -703,7 +680,17 @@ class WorkItems:
 
     def closed_items(self, *, limit: int):
         """Return the closed page and the current records of its rows."""
-        return self._page_closed_impl(limit=limit, readonly=True, include_items=True)
+        return closed_pages.page_readonly(self, limit=limit, include_items=True)
+
+    def page_closed(self, *, cursor=None, limit=25, status=None, origin=None,
+                    closed_after=None, closed_before=None) -> dict:
+        """Bounded terminal-item page; see :func:`mizu_development.closed_pages.page`."""
+        return closed_pages.page(self, cursor=cursor, limit=limit, status=status, origin=origin,
+                                 closed_after=closed_after, closed_before=closed_before)
+
+    def page_closed_readonly(self, *, limit=10) -> dict:
+        """Newest terminal items without a lock; see closed_pages.page_readonly."""
+        return closed_pages.page_readonly(self, limit=limit)
 
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)
@@ -1026,36 +1013,6 @@ class WorkItems:
             return result, digest(canonical(["work-order-inventory-v1", total, f"{order_sum:064x}"]))
         return result
 
-    def _page_closed_impl(self, *, limit, readonly: bool, include_items=False):
-        """Collect the newest seeded terminal items from the index.
-
-        Internal receipt projections can retain the current items of just the
-        selected page.
-        """
-        if type(limit) is not int or not 0 <= limit <= MAX_CLOSED_PAGE_ROWS:
-            raise Denied("Closed work-item page limit must be an integer in [0, 100]")
-        with self._ledger.read("items", locked=not readonly) as db:
-            total = _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
-                          f"({terminal_placeholders})", lifecycle.TERMINALS)[0][0]
-            newest = _rows(db, "SELECT item FROM items WHERE status IN "
-                           f"({terminal_placeholders}) "
-                           "ORDER BY updated_key DESC, id LIMIT ?", (*lifecycle.TERMINALS, limit))
-        selected = []
-        for (raw,) in newest:
-            item = json.loads(raw)
-            sort_key, row = work_rows.closed_row(item)
-            selected.append((None, sort_key, row, item if include_items else None))
-        rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
-        overflow_count = max(0, total - len(rows))
-        more = overflow_count > 0
-        result = {"items": rows, "total": total,
-                  "overflow_count": overflow_count, "truncated": more}
-        if len(canonical(result)) > MAX_CLOSED_PAGE_BYTES:
-            raise LimitExceeded("Closed work-item page exceeds byte bound")
-        if include_items:
-            return result, [entry[3] for entry in sorted(selected, key=lambda value: value[1])]
-        return result
-
     def ci_invalidation_head(self) -> tuple[str, int]:
         """Durable item head for CI-wait invalidation, without enumerating items.
 
@@ -1162,99 +1119,6 @@ class WorkItems:
                                      "coverage_complete": False, "diagnostic": "unreadable"}}
         open_count = blocked.pop("open_count")
         return {"open_count": open_count, "blocked_work": blocked}
-
-    def page_closed(self, *, cursor=None, limit=25, status=None, origin=None,
-                    closed_after=None, closed_before=None) -> dict:
-        """Return a bounded cursor page of seeded terminal work items.
-
-        Items are ordered by status, then newest ``updated_at`` first, then
-        ascending ID. The exclusive ``cursor``
-        carries the last row's status, update-order key and ID so callers reach
-        the whole set. ``status`` (done or dropped), ``origin`` (exact origin text),
-        ``closed_after`` and ``closed_before`` (timezone-aware timestamps)
-        narrow matching; they never cap ``total``. Each row is at most
-        work_rows.MAX_ROW_BYTES and the page at most MAX_CLOSED_PAGE_BYTES. Reads
-        never lock or mutate. Malformed cursors, filters or committed rows fail
-        closed.
-        """
-        if type(limit) is not int or not 1 <= limit <= MAX_CLOSED_PAGE_ROWS:
-            raise Denied("Closed work-item page limit must be an integer in [1, 100]")
-        cursor_key = _closed_cursor_key(cursor)
-        if status is not None and (not isinstance(status, str) or status not in lifecycle.TERMINALS):
-            raise Denied("Closed work-item status filter must be done or dropped")
-        if origin is not None and (not isinstance(origin, str) or not origin
-                                   or len(origin) > MAX_OPEN_CURSOR_CHARS):
-            raise Denied("Invalid closed work-item origin filter")
-        after_key = work_rows.timestamp_order(closed_after) if closed_after is not None else None
-        before_key = work_rows.timestamp_order(closed_before) if closed_before is not None else None
-        if after_key is not None and before_key is not None and after_key > before_key:
-            raise Denied("Closed work-item time range is inverted")
-
-        clauses = [f"status IN ({terminal_placeholders})"]
-        filters: list = list(lifecycle.TERMINALS)
-        if status is not None:
-            clauses.append("status = ?")
-            filters.append(status)
-        if origin is not None:
-            clauses.append("origin = ?")
-            filters.append(origin)
-        if after_key is not None:
-            clauses.append("updated_key >= ?")
-            filters.append(after_key)
-        if before_key is not None:
-            clauses.append("updated_key <= ?")
-            filters.append(before_key)
-        where = " AND ".join(clauses)
-
-        after_cursor = ""
-        cursor_params: list = []
-        if cursor_key is not None:
-            after_cursor = (" AND (status > ? OR (status = ? AND "
-                            "(updated_key < ? OR (updated_key = ? AND id > ?))))")
-            cursor_params = [cursor_key[0], cursor_key[0], cursor_key[1],
-                             cursor_key[1], cursor_key[2]]
-
-        with self._ledger.read("items", locked=False) as db:
-            total = _rows(db, "SELECT COUNT(*) FROM items WHERE " + where,
-                          tuple(filters))[0][0]
-            eligible = total
-            if cursor_key is not None:
-                eligible = _rows(db, "SELECT COUNT(*) FROM items WHERE "
-                                 + where + after_cursor,
-                                 tuple(filters + cursor_params))[0][0]
-            query = "SELECT item FROM items WHERE " + where + after_cursor
-            params = filters + cursor_params
-            query += " ORDER BY status ASC, updated_key DESC, id ASC LIMIT ?"
-            params.append(limit + 1)
-            found = _rows(db, query, tuple(params))
-
-        items = [json.loads(raw) for (raw,) in found[:limit]]
-        selected = [work_rows.closed_row(item)[1] for item in items]
-        more = len(found) > limit
-        result = {"items": selected, "total": total, "cursor": cursor,
-                  "next_cursor": _closed_cursor_token(selected[-1]) if more and selected else None,
-                  "overflow_count": max(0, eligible - len(selected)),
-                  "truncated": more, "coverage_complete": True}
-        if len(canonical(result)) > MAX_CLOSED_PAGE_BYTES:
-            raise LimitExceeded("Closed work-item page exceeds byte bound")
-        return result
-
-    def page_closed_readonly(self, *, limit=10) -> dict:
-        """Return the newest seeded terminal items without lock or recovery.
-
-        Schema: ``items`` newest ``updated_at`` first with a stable ascending
-        ID tie-break, plus ``total`` seeded closed count, ``overflow_count``
-        (closed rows beyond this page) and ``truncated`` (exactly
-        ``overflow_count > 0``). Limits are 0..100 (exact int); 0 returns no
-        rows but still reports the total. Each row carries ``id``, ``title``,
-        ``status`` (``done`` or ``dropped``), ``origin``, ``rev``,
-        ``updated_at``, ``actor``, a bounded ``reason_preview`` with
-        ``reason_truncated`` when a reason is stored, ``snapshot_id``
-        and ``delivered_tree`` (null without attached proof), and for ``done``
-        the recorded ``completion_policy``. Rows are
-        at most 8192 canonical bytes and the complete response at most 1 MiB.
-        """
-        return self._page_closed_impl(limit=limit, readonly=True)
 
     def reopen(self, item_id: str, *, expected_rev, reason, actor) -> dict:
         """Append an audited completion challenge; caller authenticates/authorizes actor.

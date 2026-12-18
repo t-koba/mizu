@@ -10,11 +10,9 @@ from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
+from mizu_development.closed_pages import MAX_BYTES as MAX_CLOSED_PAGE_BYTES
 from mizu_development.work_rows import MAX_ROW_BYTES
-from mizu.work_items import (
-    MAX_CLOSED_PAGE_BYTES,
-    MAX_OPEN_PAGE_BYTES,
-)
+from mizu.work_items import MAX_OPEN_PAGE_BYTES
 
 
 class WorkItemsCliViewTests(Fixture):

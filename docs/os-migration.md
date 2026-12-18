@@ -131,6 +131,11 @@ Wait grammar, registration, validation and readiness (transferred):
   query reachability of pinned CI revisions; incomplete inventories can
   prove liveness but not absence.
 
+- `mizu_development.closed_pages` owns the bounded closed-item page: its cursor
+  format, status/origin/time filters, terminal ordering, overflow counts and byte
+  bounds. It reads the item index read-only through the store's ledger handle;
+  the store keeps only the delegation that tools and status call.
+
 - `mizu_development.work_review` captures the same bounded open and ready
   pages for opening and fresh review. The v8 generation binds age-free rows,
   full inventory fingerprints, goal, queues, wait events and configured CI
