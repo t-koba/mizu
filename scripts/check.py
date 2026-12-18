@@ -1749,7 +1749,8 @@ def main():
         durable_name, pi_sdk_name, namespace_name, replay_name = SDK_GATE_NAMES
         durable_state, durable_details = verdicts['pi-durable']
         if durable_state == 'ready':
-            execute(durable_name, ['node', '--test', 'tests/durable.test.mjs'],
+            execute(durable_name, ['node', '--test', 'tests/durable.test.mjs',
+                                          'tests/durable-compaction.test.mjs'],
                     count=node_counts, later_phase=True)
         else:
             checks.append(sdk_gate_entry(durable_state, durable_details, allowed_not_run,

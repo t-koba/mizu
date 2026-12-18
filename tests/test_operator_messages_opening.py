@@ -136,7 +136,7 @@ class OperatorMessagesTests(OperatorMessagesFixture):
             self.assertNotEqual(row.get("queue"), "notes")
 
 
-    def test_operator_provenance_survives_repeated_compaction_and_rotation(self):
+    def test_operator_provenance_survives_repeated_reopen_and_rotation(self):
         message = self.write("notes", "Operator statement: preserve the public API.")
         store = self.project.kernel_queues
         store.record_delivery("notes", message["seq"], "role:worker", "unit-before", handed=True)
@@ -152,10 +152,10 @@ class OperatorMessagesTests(OperatorMessagesFixture):
         path, _ = session_record(ctx, ctx.role.profile, settings)
         save_session(path, "test-session", {"tokens": 0})
 
-        # Reopening the same transcript repeatedly (including a compacted
-        # prior-state note) keeps operator source metadata separate from the
-        # role's own historical decision. The summary hook contract is tested
-        # independently with deterministic provider mocks.
+        # Reopening the same transcript repeatedly keeps operator source
+        # metadata separate from the role's own historical decision. Actual
+        # compaction (repeated summary handoffs and the fallback summarizer) is
+        # exercised end to end in tests/durable-compaction.test.mjs.
         for _ in range(5):
             opening_context = self.context("worker")
             prompt_text, _, *_ = session_prompt(opening_context, opening_context.role,
