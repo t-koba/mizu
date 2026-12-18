@@ -267,27 +267,6 @@ def _local(config: Config, *arguments, codes=(0,)):
     return result
 
 
-def _container_records(identities):
-    """Validate 1..8 exact {name, id, uid} bindings with unique selectors."""
-    if not isinstance(identities, (list, tuple)) or not 1 <= len(identities) <= 8:
-        raise Denied('Malformed delegation Podman container identities')
-    records, seen = [], set()
-    for record in identities:
-        if (type(record) is not dict or set(record) != {'name', 'id', 'uid'}
-                or type(record['uid']) is not int or record['uid'] < 0):
-            raise Denied('Malformed delegation Podman container identities')
-        name, saved = record['name'], record['id']
-        _text(name)
-        if not isinstance(saved, str) or re.fullmatch(r'[0-9a-f]{64}', saved) is None:
-            raise Denied('Malformed delegation Podman container identities')
-        for identity in (name, saved):
-            if identity in seen:
-                raise Denied('Duplicate delegation Podman identity')
-            seen.add(identity)
-        records.append({'name': name, 'id': saved, 'uid': record['uid']})
-    return records
-
-
 def absent(config: Config, pin: dict, identities) -> bool:
     """Prove point-in-time absence of every exact identity in the pinned local store.
 
