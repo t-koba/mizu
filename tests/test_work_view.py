@@ -3117,6 +3117,8 @@ class WorkView(DevelopmentWorkFixture):
             ("array", canonical(["source"]).decode("utf-8"), "malformed"),
             ("oversized string", canonical("x" * 513).decode("utf-8"), "malformed"),
             ("oversized object", canonical({"x": "y" * 510}).decode("utf-8"), "malformed"),
+            ("blank string", canonical(" ").decode("utf-8"), "malformed"),
+            ("nul string", canonical("bad\x00").decode("utf-8"), "malformed"),
         ]
         for name, origin, expected in invalid:
             with self.subTest(name=name), self.assertRaisesRegex(VIEW.ConversionError, expected):

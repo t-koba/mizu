@@ -690,12 +690,6 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((current["rev"], current["status"], current["scope"]), (4, "doing", "γ"))
         self.assertEqual(current["body"], create["description"])
         self.assertEqual(json.loads(current["origin"]), create["origin"])
-        work_view.check_origin_field({"origin": canonical(create["origin"]).decode("utf-8")})
-        work_view.check_origin_field({"origin": canonical(None).decode("utf-8")})
-        for bad_origin in (canonical({"legacy": True}).decode("utf-8"), "raw text",
-                           canonical(" ").decode("utf-8"), canonical("bad\x00").decode("utf-8")):
-            with self.subTest(origin=bad_origin), self.assertRaises(work_records.ConversionError):
-                work_view.check_origin_field({"origin": bad_origin})
         for bad in (CREATE, dict(create, scope="γ"), revise, dict(revise, expected_rev=4),
                     dict(revise, expected_rev=4, scope=" ")):
             with self.subTest(request=bad), self.assertRaises(
