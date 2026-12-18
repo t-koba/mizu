@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from support import ci_binding, Fixture, ROOT, without_blocked_age
-from mizu import work_order as plan
+from mizu_development import work_order as plan
 from mizu_development import open_pages, work_review
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, write_json

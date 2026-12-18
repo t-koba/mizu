@@ -1,7 +1,7 @@
 """Development work tools registered directly in the host dispatch table."""
 from __future__ import annotations
 
-from mizu import work_order
+from . import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate

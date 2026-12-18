@@ -281,7 +281,7 @@ class Project(ProjectSettings):
         an uncomputable present (fail closed, never empty/current).
         """
         try:
-            from . import work_order as _plan
+            from mizu_development import work_order as _plan
             return _plan.status_for_project(self)
         except Exception:
             return {"status": "unavailable", "rev": None, "generation": None}

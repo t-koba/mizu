@@ -4,7 +4,8 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import queue_facts, work_order
+from mizu import queue_facts
+from mizu_development import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, lock, now
 from mizu.kernel.queues import INTEGER_LIMIT, MAX_REFS

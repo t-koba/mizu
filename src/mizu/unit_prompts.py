@@ -170,7 +170,7 @@ def _work_order_projection(context) -> dict | None:
     except Exception:
         return {"status": "unavailable"}
     try:
-        from . import work_order as _plan
+        from mizu_development import work_order as _plan
         projected = _plan.projection_for(context)
     except Exception:
         return {"status": "unavailable"}

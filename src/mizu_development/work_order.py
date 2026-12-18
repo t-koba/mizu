@@ -23,10 +23,10 @@ import re
 import stat
 from pathlib import Path
 
-from .errors import Denied, LimitExceeded
-from .fs import canonical, identifier, now, safe_read, write_json
-from mizu_development import work_review
-from mizu_development.creation import ITEM_ID
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import canonical, identifier, now, safe_read, write_json
+from . import work_review
+from .creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
 MAX_WORK_ORDER_ITEMS = 100
@@ -265,7 +265,7 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
     if opening_generation is None:
         raise Denied("Stale work-order review; re-read before recording")
     work_review.validate_generation(opening_generation)
-    from .fs import lock as _lock
+    from mizu.fs import lock as _lock
     with _lock(project.root / "locks" / "records.lock"):
         stored = _read_stored(project.root)
         if stored["status"] == "unavailable":
@@ -314,7 +314,7 @@ def migrate(project, *, run: str) -> dict:
     ``"migrated"``, ``"current"`` or ``"absent"``.
     """
     _validate_run(run)
-    from .fs import lock as _lock
+    from mizu.fs import lock as _lock
     with _lock(project.root / "locks" / "records.lock"):
         root = _root(project.root)
         if not _directory(root):

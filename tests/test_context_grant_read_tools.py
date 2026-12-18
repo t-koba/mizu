@@ -31,7 +31,7 @@ class ContextGrantReadToolsTests(unittest.TestCase):
                 context = _context()
                 with patch(f"{owner}.operation_allowed", return_value=False) as allowed, \
                         patch(f"{OWNER}._previous_report") as previous, \
-                        patch("mizu.work_order.projection_for") as order:
+                        patch("mizu_development.work_order.projection_for") as order:
                     with self.assertRaisesRegex(Denied, message):
                         Context._DISPATCH[key](context, {})
                 allowed.assert_called_once_with(key, context.role.capabilities)
@@ -45,7 +45,7 @@ class ContextGrantReadToolsTests(unittest.TestCase):
         context.config = context.project.config = load(default_config_tree() / "config.toml")
         context.project.work_items.queues = context.config.queues
         with patch.object(work_tools, "operation_allowed", return_value=True) as allowed, \
-                patch("mizu.work_order.projection_for",
+                patch("mizu_development.work_order.projection_for",
                       return_value={"status": "absent"}) as order:
             result = Context._DISPATCH["work_order_read"](context, {})
         allowed.assert_called_once_with("work_order_read", context.role.capabilities)

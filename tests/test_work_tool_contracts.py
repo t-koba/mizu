@@ -91,7 +91,7 @@ enums.wait.kind = ["ci"]
                     ctx.dispatch(op, {})
 
     def test_work_order_read_without_history(self):
-        from mizu import work_order
+        from mizu_development import work_order
         history_decl = self.config.queues['work_history']
         text = self.file.read_text()
         for start, end in (('[queues.work_history]', '[queues.worker_resolutions]'),
