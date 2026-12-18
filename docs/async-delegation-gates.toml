@@ -202,7 +202,10 @@ invoked there. Direct `runner_quiescent` refuses exact caller assertions without
 ledger mutation. `runner_prepared_quiescent` is the single supported path: for a
 never-bound recovering intent only, it performs the ordered settlement above and
 releases; an unpinned intent, a present container or any unknown state still
-refuses with the fence held, and no partial proof is saved. There is no supported
+refuses with the fence held, and no partial proof is saved. A present container is
+never removed by Mizu - even with an exact identity, removal could destroy a process
+outside the settled unit - so after establishing that nothing of the child runs in it,
+an operator removes it outside Mizu and a later attempt proves absence. There is no supported
 handback backend for a claimed or bound job, including Linux systemd/cgroup v2
 plus rootless Podman; the live `delegation-recovery-smoke` CI job is the only
 supported-host evidence, and relying on this path requires it green on the
