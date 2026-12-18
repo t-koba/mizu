@@ -195,7 +195,9 @@ def require_host():
 
 
 def unit_state(record):
-    result = command('systemctl', '--user', 'show', record['unit'],
+    # --all: systemctl omits empty-valued properties, and a never-started
+    # unit's ControlGroup is empty; absence of the property is not absence.
+    result = command('systemctl', '--user', 'show', '--all', record['unit'],
                      '--property=LoadState,ActiveState,ControlGroup', codes=(0, 1))
     fields = dict(line.split('=', 1) for line in result.stdout.splitlines())
     if (set(fields) != {'LoadState', 'ActiveState', 'ControlGroup'}
@@ -207,7 +209,7 @@ def unit_state(record):
 
 def scope_query(unit):
     result = command(
-        'systemctl', '--user', 'show', unit,
+        'systemctl', '--user', 'show', '--all', unit,
         '--property=LoadState,ActiveState,ControlGroup', codes=(0, 1))
     # The CI substrate is the only live systemd host, so a refused scope proof
     # must say what it observed; these fields hold no private data.
