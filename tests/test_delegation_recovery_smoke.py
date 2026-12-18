@@ -508,8 +508,9 @@ def live(path):
     # prepared and created, then this controller simulates interruption before ID
     # binding; a separate recovery process must fence, validate the singleton
     # intent candidate, persist its ID before removal, observe test-only cleanup,
-    # refuse product handback, and seed terminal TEST state. Uses its own
-    # idempotency key and exact ledger IDs; no production integration.
+    # and then hand the reservation back through the product's own prepared
+    # settlement (stop, empty scope, pinned-store absence). Uses its own
+    # idempotency key and exact ledger IDs.
     store, reservation, directory = create_job(path, key='smoke-prepared')
     credentials = reservation['id'], reservation['token']
     name = 'mizu-delegation-' + reservation['run_id']
