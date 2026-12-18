@@ -253,14 +253,6 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     keys(raw, set(TOOLS) | {"source"}, "work_tools")
     if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
         raise ConfigError("work_tools.source must name the declared work_history queue")
-    # The ledger's seed and every revision live in this queue: aging, replacing,
-    # expiring or removing a message would destroy immutable history, and any
-    # writer beyond the host could forge it.
-    history = queues[HISTORY_QUEUE]
-    if (history.write != ("host",) or history.retain_days or history.retain_last is not None
-            or history.remove or history.replace or history.expire_unread):
-        raise ConfigError(f"{HISTORY_QUEUE} must be host-written, durable and append-only: "
-                          "write = [\"host\"], no retain_days, retain_last, remove, replace or expire_unread")
 
     def subset(values, allowed, path):
         names = strings(values, path)
