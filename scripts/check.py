@@ -1769,7 +1769,8 @@ def main():
         # This gate uses both real installed SDKs, not the fake-RPC bridge.
         replay_deps = [(adapter, *verdicts[adapter]) for adapter in ('pi', 'pi-durable')]
         if all(state == 'ready' for _, state, _ in replay_deps):
-            execute(replay_name, ['node', '--test', 'tests/pi-reasoning.test.mjs'],
+            execute(replay_name, ['node', '--test', 'tests/pi-reasoning.test.mjs',
+                                   'tests/compaction-summary.test.mjs'],
                     count=node_counts, later_phase=True)
         else:
             state = ('mismatch' if any(s == 'mismatch' for _, s, _ in replay_deps)
