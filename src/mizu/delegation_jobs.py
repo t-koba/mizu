@@ -885,7 +885,10 @@ class DelegationJobs:
         container name and saved ID are proven absent in the pinned local
         Podman store (``delegation_podman.absent``). An unpinned intent passes
         only when no container ID exists and no create could have been issued;
-        a present container is never removed or released here. Any unknown
+        a present container is never removed or released here. A job with a
+        saved execution binding is refused before any host work: that is the
+        post-execution handback's state, and its binding identities are not
+        this path's proof. Any unknown
         state refuses and leaves the fence held, so a retry repeats the
         idempotent settlement. The reservation is terminalized only after a
         fresh locked revalidation of the same intent.
@@ -900,7 +903,7 @@ class DelegationJobs:
             intent = job['intent']
             if (intent is None or not intent['recovering'] or intent['claimed']
                     or job['status'] != 'cancel-requested'
-                    or job['execution'] is not None
+                    or job['execution'] is not None or job['binding'] is not None
                     or _directory_identity(intent['directory']['path']) != intent['directory']):
                 raise Denied('Delegation provisioning settlement is not admissible')
             saved, run_id = canonical(intent), job['run_id']

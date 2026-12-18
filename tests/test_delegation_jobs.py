@@ -839,6 +839,27 @@ class DelegationJobTests(unittest.TestCase):
             handback()
         self.assertIsNotNone(self.store.reservation())
 
+    def test_bound_intent_is_never_settled_by_prepared_handback(self):
+        credentials, intent = self.prepare()
+        container = intent['container']
+        saved = [{'name': container['name'], 'id': 'd' * 64, 'uid': container['uid']}]
+        self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'],
+                               saved, authority_digest='b' * 64)
+        self.assertTrue(self.store.runner_recover_prepared(*credentials)['recovering'])
+        config = SimpleNamespace(services=SimpleNamespace(systemd_verify_timeout_seconds=17),
+                                 limits=SimpleNamespace(output_bytes=8192))
+        # A bound intent belongs to the refused post-execution path: prepared
+        # settlement runs no host command and keeps the reservation held.
+        with (mock.patch('mizu.delegation_systemd.stop') as stop,
+              mock.patch('mizu.delegation_systemd.scope_query') as query,
+              mock.patch('mizu.delegation_scope._scope_empty') as proof,
+              mock.patch('mizu.delegation_podman.absent') as podman_absent):
+            with self.assertRaisesRegex(Denied, 'not admissible'):
+                self.store.runner_prepared_quiescent(*credentials, 'clean', config=config)
+        for unused in (stop, query, proof, podman_absent):
+            unused.assert_not_called()
+        self.assertIsNotNone(self.store.reservation())
+
     @unittest.skipUnless(hasattr(os, 'getuid'), 'User-manager binding requires a POSIX uid')
     def test_intent_accepts_any_bounded_safe_name_but_pins_marker(self):
         # Names are persisted in the intent, not reconstructed during recovery;
