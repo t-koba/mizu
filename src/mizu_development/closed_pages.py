@@ -2,30 +2,25 @@
 from __future__ import annotations
 
 import json
-import re
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.ledger import rows as _rows
 
-from . import lifecycle, work_rows
+from . import lifecycle, work_bounds, work_rows
 from .creation import ITEM_ID
 
-MAX_ROWS = 100
-MAX_BYTES = 1024 * 1024
-MAX_CURSOR_CHARS = 128
-_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _TERMINAL_PLACEHOLDERS = ",".join("?" * len(lifecycle.TERMINALS))
 
 
 def cursor_key(cursor: str | None):
     if cursor is None:
         return None
-    if not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS:
+    if not isinstance(cursor, str) or len(cursor) > work_bounds.MAX_CURSOR_CHARS:
         raise Denied("Invalid closed work-item cursor")
     parts = cursor.split("|")
     if (len(parts) != 4 or parts[0] != "wc2" or parts[1] not in lifecycle.TERMINALS
-            or _TIME.fullmatch(parts[2]) is None
+            or work_bounds.CURSOR_TIME.fullmatch(parts[2]) is None
             or ITEM_ID.fullmatch(parts[3]) is None):
         raise Denied("Invalid closed work-item cursor")
     return (parts[1], int(parts[2]), parts[3])
@@ -34,7 +29,7 @@ def cursor_key(cursor: str | None):
 def cursor_token(row: dict) -> str:
     updated = work_rows.timestamp_order(row["updated_at"])
     token = f"wc2|{row['status']}|{updated}|{row['id']}"
-    if len(token) > MAX_CURSOR_CHARS:
+    if len(token) > work_bounds.MAX_CURSOR_CHARS:
         raise LimitExceeded("Work-item cursor exceeds character bound")
     return token
 
@@ -54,7 +49,7 @@ def page_readonly(store, *, limit=10, include_items=False):
     the recorded ``completion_policy``. Rows are
     at most 8192 canonical bytes and the complete response at most 1 MiB.
     """
-    if type(limit) is not int or not 0 <= limit <= MAX_ROWS:
+    if type(limit) is not int or not 0 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Closed work-item page limit must be an integer in [0, 100]")
     with store._ledger.read("items", locked=False) as db:
         total = _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
@@ -72,7 +67,7 @@ def page_readonly(store, *, limit=10, include_items=False):
     overflow_count = max(0, total - len(rows))
     result = {"items": rows, "total": total,
               "overflow_count": overflow_count, "truncated": overflow_count > 0}
-    if len(canonical(result)) > MAX_BYTES:
+    if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Closed work-item page exceeds byte bound")
     if include_items:
         return result, [entry[2] for entry in ordered]
@@ -89,17 +84,17 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
     the whole set. ``status`` (done or dropped), ``origin`` (exact origin text),
     ``closed_after`` and ``closed_before`` (timezone-aware timestamps)
     narrow matching; they never cap ``total``. Each row is at most
-    work_rows.MAX_ROW_BYTES and the page at most MAX_BYTES. Reads
+    work_rows.MAX_ROW_BYTES and the page at most work_bounds.MAX_PAGE_BYTES. Reads
     never lock or mutate. Malformed cursors, filters or committed rows fail
     closed.
     """
-    if type(limit) is not int or not 1 <= limit <= MAX_ROWS:
+    if type(limit) is not int or not 1 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Closed work-item page limit must be an integer in [1, 100]")
     key = cursor_key(cursor)
     if status is not None and (not isinstance(status, str) or status not in lifecycle.TERMINALS):
         raise Denied("Closed work-item status filter must be done or dropped")
     if origin is not None and (not isinstance(origin, str) or not origin
-                               or len(origin) > MAX_CURSOR_CHARS):
+                               or len(origin) > work_bounds.MAX_CURSOR_CHARS):
         raise Denied("Invalid closed work-item origin filter")
     after_key = work_rows.timestamp_order(closed_after) if closed_after is not None else None
     before_key = work_rows.timestamp_order(closed_before) if closed_before is not None else None
@@ -150,6 +145,6 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
               "next_cursor": cursor_token(selected[-1]) if more and selected else None,
               "overflow_count": max(0, eligible - len(selected)),
               "truncated": more, "coverage_complete": True}
-    if len(canonical(result)) > MAX_BYTES:
+    if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Closed work-item page exceeds byte bound")
     return result

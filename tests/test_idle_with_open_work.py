@@ -10,7 +10,7 @@ from mizu.runtime import Engine
 from mizu_development import open_pages
 from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
 from mizu_development.progress import ObsoleteProgressRecord, PROGRESS_SIGNALS, progress_projection, validate_progress
-from mizu.work_items import MAX_OPEN_PAGE_ROWS
+from mizu_development.work_bounds import MAX_PAGE_ROWS as MAX_OPEN_PAGE_ROWS
 
 
 class IdleWithOpenWorkTests(Fixture):

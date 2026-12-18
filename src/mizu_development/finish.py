@@ -14,9 +14,9 @@ from mizu import held_fact_events
 from mizu.config import recorded_finish_effects
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest
-from mizu.work_items import MAX_OPEN_PAGE_ROWS
 
 from . import open_pages
+from .work_bounds import MAX_PAGE_ROWS
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
                        validate_progress, validate_ready_inventory)
 
@@ -108,7 +108,7 @@ def record_ready_inventory(context):
     """Only a complete bounded page can replace the unknown observation."""
     try:
         page = open_pages.page_ready(
-            context.project.work_items, role_name=context.role.name, limit=MAX_OPEN_PAGE_ROWS)
+            context.project.work_items, role_name=context.role.name, limit=MAX_PAGE_ROWS)
         if (not isinstance(page, dict) or page.get("truncated") is not False
                 or type(page.get("overflow_count")) is not int or page["overflow_count"] != 0):
             raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")

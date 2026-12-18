@@ -10,9 +10,9 @@ from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
-from mizu_development.closed_pages import MAX_BYTES as MAX_CLOSED_PAGE_BYTES
+from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES
 from mizu_development.work_rows import MAX_ROW_BYTES
-from mizu.work_items import MAX_OPEN_PAGE_BYTES
+from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_OPEN_PAGE_BYTES
 
 
 class WorkItemsCliViewTests(Fixture):
@@ -291,7 +291,7 @@ class WorkItemsCliViewTests(Fixture):
         seen += [row["id"] for row in second["open"]["items"]]
         self.assertEqual(len(set(seen)), 4)
         # Paging past the final row yields no rows but keeps the total.
-        from mizu.work_items import _open_cursor_token
+        from mizu_development.open_pages import cursor_token as _open_cursor_token
         cursor_walk, seen_walk, page = None, [], None
         while True:
             page = self.store.page_open_readonly(cursor=cursor_walk, limit=2)

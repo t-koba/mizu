@@ -55,7 +55,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `engine_execution.py` | Driver resolution, one-turn dispatch, safe-point checkpoint sealing and bounded execution, mixed back into `Engine` | Which profile or model runs, when to yield, or dispatch scheduling policy |
 | `engine_run.py` | Whole-run `Engine` orchestration: maintenance and probe service, slot admission, prompt projection, the sealed model turn and durable result/health records, mixed back into `Engine`; runtime re-exports its helpers | Which role runs, request priority, or configured limit values |
 | `mizu_development/work_rows.py` | Open and closed fields, ordering keys, hold age, bounded projections and previews shared with prompts and terminal notices | Storage reads or notice routing |
-| `mizu_development/open_pages.py` | Ready and blocked selections, ready display and ages shared by opening, work-order review and tool reads | Recording delivery or choosing work |
+| `mizu_development/open_pages.py` | The bounded open-page scan and cursor, ready and blocked selections, ready display and ages shared by opening, work-order review and tool reads; `work_bounds` owns the shared page limits | Recording delivery or choosing work |
 | `unit_prompts.py` | Full unit prompt, resumed-session delta, and bounded display projections for decisions, research, CI, and the writer work order | Session selection/rotation/recovery, admission, scheduling, or lifecycle policy |
 | `workspace_reads.py` | Role-scoped workspace file listing, paged reads, and snapshot diff projections, including virtual upstream refs | Role grants, workspace write policy, or publication semantics |
 | `evidence_records.py` | Exact role-bound retained-evidence reads and durable per-invocation/mutation evidence records | Adapter retries, reconciliation, or evidence truth |
@@ -76,7 +76,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
-| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads, bounded page scans and by-ID history | Work-item scheduling and policy |
+| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads, bounded by-ID history and change pages | Work-item scheduling and policy |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
 | `mizu_development/work_order.py` | Writer's bounded atomic current plan with CAS, explicit schema-1 migration, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
 | `web.py` | Allowed retrieval, policy-bounded protocol observation, and external source receipts | Scientific truth |

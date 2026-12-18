@@ -262,7 +262,7 @@ else:
     def test_byte_pagination_and_fail_closed_bounds(self):
         for _ in range(4):
             self.item(description="x" * 2000)
-        with patch("mizu.work_items.MAX_OPEN_PAGE_BYTES", 7000):
+        with patch("mizu_development.work_bounds.MAX_PAGE_BYTES", 7000):
             page = self.page(limit=100)
             self.assertTrue(page["has_more"])
             self.assertLessEqual(len(canonical(page)), 7000)

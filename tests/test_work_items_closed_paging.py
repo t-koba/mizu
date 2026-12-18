@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from support import Fixture, bind_delivery
 from mizu_development import lifecycle
-from mizu_development.closed_pages import MAX_BYTES as MAX_CLOSED_PAGE_BYTES, MAX_ROWS as MAX_CLOSED_PAGE_ROWS
+from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES, MAX_PAGE_ROWS as MAX_CLOSED_PAGE_ROWS
 from mizu.errors import Denied
 from mizu.fs import canonical
 from mizu_development.work_rows import MAX_ROW_BYTES

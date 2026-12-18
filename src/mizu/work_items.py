@@ -22,16 +22,14 @@ import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
-import heapq
 import json
-import re
 import sqlite3
 import stat
 from pathlib import Path
 
-from mizu_development import (closed_pages, completion, creation, history_fields, lifecycle,
-                              notices, ready_index, waits, work_notices, work_rows)
-from mizu_development.open_pages import BlockedSelection
+from mizu_development import (closed_pages, completion, creation, history_fields,
+                              lifecycle, notices, open_pages, ready_index, waits,
+                              work_bounds, work_notices, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
@@ -48,10 +46,6 @@ from .work_item_index import ITEMS
 MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
-MAX_OPEN_PAGE_ROWS = 100
-MAX_OPEN_CURSOR_CHARS = 128
-MAX_OPEN_PAGE_BYTES = 1024 * 1024
-MAX_HISTORY_PAGE_BYTES = MAX_OPEN_PAGE_BYTES
 open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))
 terminal_placeholders = ",".join("?" * len(lifecycle.TERMINALS))
 
@@ -64,11 +58,6 @@ _HISTORY_DECL = Queue(HISTORY_QUEUE, ("host",), ("host",), retain_days=0, replac
     "record": QueueField("record", "string", required=True, max=MAX_EVENT_BYTES)})
 _HISTORY_MAX_DECL = dataclasses.replace(
     _HISTORY_DECL, fields={**_HISTORY_DECL.fields, **history_fields.SUPPORTED})
-
-
-def validate_open_limit(limit):
-    if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
-        raise Denied(f"Work-item page limit must be an integer in [1, {MAX_OPEN_PAGE_ROWS}]")
 
 
 def history_id(item_id: str, ordinal: int) -> str:
@@ -240,7 +229,6 @@ def _queue_inventory(store, *, name_limit=None):
 
 
 _HISTORY_UNSET = object()
-_OPEN_CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 
 
 def _reject_json_constant(value: str):
@@ -252,39 +240,6 @@ def _timestamp(value) -> bool:
         return isinstance(value, str) and dt.datetime.fromisoformat(value).tzinfo is not None
     except ValueError:
         return False
-
-
-def _open_cursor_key(cursor: str | None):
-    if cursor is None:
-        return None
-    if not isinstance(cursor, str) or len(cursor) > MAX_OPEN_CURSOR_CHARS:
-        raise Denied("Invalid work-item cursor")
-    parts = cursor.split("|")
-    if (len(parts) != 4 or parts[0] != "wi1" or parts[1] not in lifecycle.OPEN_STATUS_ORDER
-            or _OPEN_CURSOR_TIME.fullmatch(parts[2]) is None or creation.ITEM_ID.fullmatch(parts[3]) is None):
-        raise Denied("Invalid work-item cursor")
-    return (lifecycle.OPEN_STATUS_ORDER[parts[1]], int(parts[2]), int(parts[3][3:], 16))
-
-
-def _open_cursor_token(row: dict) -> str:
-    created = work_rows.timestamp_order(row["created_at"])
-    token = f"wi1|{row['status']}|{created}|{row['id']}"
-    if len(token) > MAX_OPEN_CURSOR_CHARS:
-        raise LimitExceeded("Work-item cursor exceeds character bound")
-    return token
-
-class _ReverseKey:
-    """Heap wrapper that keeps the worst (largest) natural key at the root."""
-    __slots__ = ("value",)
-
-    def __init__(self, value):
-        self.value = value
-
-    def __lt__(self, other):
-        return self.value > other.value
-
-    def __eq__(self, other):
-        return isinstance(other, _ReverseKey) and self.value == other.value
 
 
 def _directory(path) -> bool:
@@ -748,7 +703,7 @@ class WorkItems:
         """Replay every chain strictly and compare it with the index.
 
         Holds the record lock for the whole run. Reports corrupt chains and
-        index divergence (at most MAX_OPEN_PAGE_ROWS IDs or bucket keys each, with counts),
+        index divergence (at most work_bounds.MAX_PAGE_ROWS IDs or bucket keys each, with counts),
         for work items and check jobs; ``repair`` then rebuilds a diverged
         index from the files (work items require every chain to validate).
         The audit itself never changes files.
@@ -784,9 +739,9 @@ class WorkItems:
                     "repaired": repaired or bool(jobs and jobs["repaired"]),
                     **({"check_jobs": jobs} if jobs is not None else {}),
                     "corrupt": [{"id": item_id, "error": str(exc)}
-                                for item_id, exc in errors[:MAX_OPEN_PAGE_ROWS]],
+                                for item_id, exc in errors[:work_bounds.MAX_PAGE_ROWS]],
                     "corrupt_count": len(errors),
-                    "divergent": divergent[:MAX_OPEN_PAGE_ROWS], "divergent_count": len(divergent)}
+                    "divergent": divergent[:work_bounds.MAX_PAGE_ROWS], "divergent_count": len(divergent)}
 
     def get(self, item_id: str) -> dict:
         """Read one item's current record under records.lock."""
@@ -812,7 +767,7 @@ class WorkItems:
             raise Denied("Invalid work-item ID")
         if type(after_rev) is not int or not 0 <= after_rev <= MAX_REVISIONS:
             raise Denied(f"Work-item history cursor must be an integer in [0, {MAX_REVISIONS}]")
-        if type(limit) is not int or not 1 <= limit <= MAX_OPEN_PAGE_ROWS:
+        if type(limit) is not int or not 1 <= limit <= work_bounds.MAX_PAGE_ROWS:
             raise Denied("Work-item history limit must be an integer in [1, 100]")
 
         with lock(self.root / "locks" / "records.lock"):
@@ -822,7 +777,7 @@ class WorkItems:
             stopped_for_bytes = False
             # Reserve the maximum independently bounded current projection and
             # ample fixed envelope space before admitting immutable history rows.
-            row_budget = MAX_HISTORY_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
+            row_budget = work_bounds.MAX_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
             current = None
             since = None
             retirement = {}
@@ -859,7 +814,7 @@ class WorkItems:
                       "truncated": more}
             if terminal:
                 result["retirement"] = terminal
-            if len(canonical(result)) > MAX_HISTORY_PAGE_BYTES:
+            if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
                 raise LimitExceeded("Work-item history response exceeds byte bound")
             return result
 
@@ -893,7 +848,7 @@ class WorkItems:
         membership.
         """
         with lock(self.root / "locks" / "records.lock"):
-            return self._page_open_impl(cursor=cursor, limit=limit, readonly=False)
+            return open_pages.page(self, cursor=cursor, limit=limit, readonly=False)
 
     def page_open_for_order(self, *, limit=25) -> tuple[dict, str]:
         """Return the normal open page and an order-only full-inventory fingerprint.
@@ -902,8 +857,14 @@ class WorkItems:
         signature is changed, and no bodies or history are retained.
         """
         with lock(self.root / "locks" / "records.lock"):
-            return self._page_open_impl(cursor=None, limit=limit, readonly=False,
+            return open_pages.page(self, cursor=None, limit=limit, readonly=False,
                                         order_fingerprint=True)
+
+    def _project(self, entry):
+        """Decode and project one active row within the protocol byte bound."""
+        item, since = self._decode(*entry)
+        return item, since, work_rows.projection(item, since, item.get("blocked_since"),
+                                                 MAX_PROJECTION_BYTES)
 
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""
@@ -962,56 +923,6 @@ class WorkItems:
             reason = None
         return {waits.ci_wait_identity(item): reason}
 
-    def _page_open_impl(self, *, cursor, limit, readonly: bool,
-                        selection=None, order_fingerprint: bool = False):
-        """Scan once under the caller's records lock or a read-only view.
-
-        A selection projects rows before heap admission and finishes the
-        full-scan summary. Only envelopes retaining `cursor` use open rows
-        for pagination.
-        """
-        cursor_key = _open_cursor_key(cursor)
-        validate_open_limit(limit)
-        active = self._active_rows(locked=not readonly)
-        selected = []
-        total = 0
-        project = work_rows.open_row if selection is None else selection.project
-        eligible = 0
-        order_sum = 0
-        for entry in active:
-            item, since = self._decode(*entry)
-            view = work_rows.projection(item, since, item.get("blocked_since"), MAX_PROJECTION_BYTES)
-            if order_fingerprint:
-                leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
-                order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
-            projected = project(item, view)
-            if projected is None:
-                continue
-            total += 1
-            sort_key, row = projected
-            if cursor_key is not None and sort_key <= cursor_key:
-                continue
-            eligible += 1
-            candidate = (_ReverseKey(sort_key), sort_key, row)
-            if len(selected) < limit:
-                heapq.heappush(selected, candidate)
-            elif sort_key < selected[0][1]:
-                heapq.heapreplace(selected, candidate)
-        rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
-        overflow_count = max(0, eligible - len(rows))
-        more = overflow_count > 0
-        result = {"items": rows, "total": total, "cursor": cursor,
-                  "overflow_count": overflow_count, "truncated": more}
-        if selection is not None:
-            result = selection.finish(result)
-        if "cursor" in result:
-            result["next_cursor"] = _open_cursor_token(rows[-1]) if more and rows else None
-        if len(canonical(result)) > MAX_OPEN_PAGE_BYTES:
-            raise LimitExceeded("Work-item page exceeds byte bound")
-        if order_fingerprint:
-            return result, digest(canonical(["work-order-inventory-v1", total, f"{order_sum:064x}"]))
-        return result
-
     def ci_invalidation_head(self) -> tuple[str, int]:
         """Durable item head for CI-wait invalidation, without enumerating items.
 
@@ -1032,7 +943,7 @@ class WorkItems:
         every response (including empty/completed pages) and upsert by ID/rev.
         Rebuilds invalidate cursors; pending intents refuse reads until repair.
         """
-        validate_open_limit(limit)
+        work_bounds.validate_page_limit(limit)
         with self._ledger.read("items", locked=False, durable=True) as db:
             key, after, fence = ITEMS.change_position(db, cursor)
             found = _rows(db, "SELECT change_seq, item, doing_since, blocked_since FROM items "
@@ -1048,7 +959,7 @@ class WorkItems:
                 row_bytes = len(canonical(row))
                 if row_bytes > MAX_PROJECTION_BYTES:
                     raise LimitExceeded("Work-item projection exceeds byte bound")
-                if size + row_bytes + 1 > MAX_OPEN_PAGE_BYTES:
+                if size + row_bytes + 1 > work_bounds.MAX_PAGE_BYTES:
                     break
                 selected.append(row)
                 size += row_bytes + 1
@@ -1060,7 +971,7 @@ class WorkItems:
                            else ITEMS.change_cursor(key, fence))
             result = {"items": selected, "cursor": cursor, "next_cursor": next_cursor,
                       "has_more": more}
-            if len(canonical(result)) > MAX_OPEN_PAGE_BYTES:
+            if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
                 raise LimitExceeded("Work-item page exceeds byte bound")
             return result
 
@@ -1071,7 +982,7 @@ class WorkItems:
         :meth:`page_open`, and never writes the index. A last-key cursor
         pages a live view and does not freeze membership.
         """
-        return self._page_open_impl(cursor=cursor, limit=limit, readonly=True)
+        return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
 
     def blocked_liveness_readonly(self, *, limit=25) -> dict:
         """Bounded diagnostic only; unknown inventory never becomes a zero.
@@ -1084,10 +995,10 @@ class WorkItems:
         invalidates the whole view.
         The ledger, not this live projection, remains authoritative.
         """
-        validate_open_limit(limit)
+        work_bounds.validate_page_limit(limit)
         try:
-            selection = BlockedSelection(self)
-            return self._page_open_impl(cursor=None, limit=limit, readonly=True,
+            selection = open_pages.BlockedSelection(self)
+            return open_pages.page(self, cursor=None, limit=limit, readonly=True,
                                         selection=selection)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {"items": [], "total": None, "counts": None, "overflow_count": None,
@@ -1105,11 +1016,11 @@ class WorkItems:
         A read error reports both as unavailable;
         it never falls back to a zero or an unvalidated cache.
         """
-        validate_open_limit(limit)
+        work_bounds.validate_page_limit(limit)
         try:
-            selection = BlockedSelection(self, writer_roles=writer_roles,
+            selection = open_pages.BlockedSelection(self, writer_roles=writer_roles,
                                          include_open_count=True)
-            blocked = self._page_open_impl(cursor=None, limit=limit, readonly=True,
+            blocked = open_pages.page(self, cursor=None, limit=limit, readonly=True,
                                            selection=selection)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
             return {"open_count": None,

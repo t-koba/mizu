@@ -689,7 +689,7 @@ class WriterParkingTests(Fixture):
                 self.assertEqual(ctx.finish_ready_inventory, {"status": "unknown"})
         # The finish scan uses the bounded page API maximum, not the smaller
         # prompt display setting; a real 101-row ready set is incomplete.
-        from mizu.work_items import MAX_OPEN_PAGE_ROWS
+        from mizu_development.work_bounds import MAX_PAGE_ROWS as MAX_OPEN_PAGE_ROWS
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, work_items_prompt=1))
         self.project.config = self.config

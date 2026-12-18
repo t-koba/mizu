@@ -15,9 +15,9 @@ from support import history_write_json as write_json
 from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
 from mizu_development.work_rows import MAX_ROW_BYTES, timestamp_order
+from mizu_development.work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_BYTES as MAX_HISTORY_PAGE_BYTES
 from mizu.work_items import (
-    MAX_EVENT_BYTES, MAX_HISTORY_PAGE_BYTES, MAX_OPEN_CURSOR_CHARS,
-    MAX_PROJECTION_BYTES, MAX_REVISIONS,
+    MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS,
     WorkItems,
 )
 
@@ -490,8 +490,9 @@ class WorkItemTests(Fixture):
         self.assertEqual(self.ordinals(), [1])
 
     def test_status_shares_one_open_scan_for_open_count_and_blocked_work(self):
+        from mizu_development import open_pages
         from mizu_development.open_pages import BlockedSelection
-        with patch.object(self.store, "_page_open_impl", wraps=self.store._page_open_impl) as scan:
+        with patch.object(open_pages, "page", wraps=open_pages.page) as scan:
             status = self.project.status()
         scan.assert_called_once()
         selection = scan.call_args.kwargs["selection"]
@@ -607,7 +608,7 @@ class WorkItemTests(Fixture):
     def test_page_open_validates_cursor_and_exact_integer_limit(self):
         for cursor in ("", "wi_" + "A" * 32, "../anything", 1, True,
                        "wi1|finished|2030-01-01T00:00:00+00:00|wi_" + "f" * 32,
-                       "x" * (MAX_OPEN_CURSOR_CHARS + 1)):
+                       "x" * (MAX_CURSOR_CHARS + 1)):
             with self.subTest(cursor=cursor), self.assertRaises(Denied):
                 self.store.page_open(cursor=cursor)
         for limit in (0, -1, 101, True, False, 1.0, "2", None):

@@ -337,7 +337,7 @@ class ContextTests(Fixture):
 
     def test_work_items_read_by_id_open_and_terminal_is_observational(self):
         from mizu.fs import canonical
-        from mizu.work_items import MAX_HISTORY_PAGE_BYTES
+        from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_HISTORY_PAGE_BYTES
 
         ctx = self.context("worker")
         done_seed = self._accepted_work_item("Runtime done read")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
 
-from . import object_waits
+from . import object_waits, work_bounds
 from mizu.kernel.queues import Queue
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
@@ -293,7 +293,7 @@ def prepare(consumer, selected, project, role_name, effective, *, role):
         return None
     kinds = tuple(evaluators)
     limit = effective.limits.work_items_prompt
-    work_items.validate_open_limit(limit)
+    work_bounds.validate_page_limit(limit)
     try:
         candidates = store.current_items(statuses=('blocked',), wait_kinds=kinds,
                                          holder=role_name, include_blocked_since=True)

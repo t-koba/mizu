@@ -339,8 +339,8 @@ class SchedulingParityTests(Fixture):
 
     def test_locked_dispatch_reuses_bounded_order_scan_for_prompt(self):
         self.resolved_dependency()
-        store = self.project.work_items
-        with patch.object(store, "_page_open_impl", wraps=store._page_open_impl) as scan:
+        from mizu_development import open_pages
+        with patch.object(open_pages, "page", wraps=open_pages.page) as scan:
             Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
         order = [call.kwargs for call in scan.call_args_list if call.kwargs.get("order_fingerprint")]
         self.assertEqual(len(order), 1)

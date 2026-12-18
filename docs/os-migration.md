@@ -122,7 +122,9 @@ Wait grammar, registration, validation and readiness (transferred):
   and holder-matching opening rows, never calling an adapter or writing
   diagnostics. Opening and work-order review use the same bounded rows,
   shortening previews before omitting request IDs.
-  `mizu_development.open_pages` projects ready rows and blocked diagnostics,
+  `mizu_development.open_pages` owns the bounded open-page scan (top-k heap,
+  cursor format, row and byte limits from `mizu_development.work_bounds`) and
+  projects ready rows and blocked diagnostics,
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. Opening capture, work-order review and tool reads
   use the same display projection, validating coverage and held-pending

@@ -5,7 +5,8 @@ from types import MappingProxyType
 
 from mizu.prompt_sections import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
-from mizu.work_items import MAX_OPEN_CURSOR_CHARS, MAX_OPEN_PAGE_ROWS, MAX_REVISIONS
+from mizu.work_items import MAX_REVISIONS
+from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
 from .creation import MAX_ORIGIN_CHARS
@@ -73,7 +74,7 @@ STATE_READS = {
                         "treating an empty page as no work. The opening page and this read use the "
                         "same role and wait-liveness rules. Unsafe or malformed ledger data fails "
                         "closed; retry reads live state.",
-                        obj({"limit": {"type": "integer", "minimum": 1, "maximum": MAX_OPEN_PAGE_ROWS}})),
+                        obj({"limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_ROWS}})),
     "work_order_read": ("Inspect the stored work order against your unit's opening generation "
                         "without refreshing that generation or editing the plan. Available with the "
                         "work_order grant regardless of prompt sections. "
@@ -98,14 +99,14 @@ ITEM_TOOLS = {
                         "only that holder transitions it. Blocked age is diagnostic; check "
                         "ready-work liveness. Unsafe data fails closed.",
                         obj({"id": ITEM_ID,
-                             "cursor": text(MAX_OPEN_CURSOR_CHARS),
+                             "cursor": text(MAX_CURSOR_CHARS),
                              "after_rev": {"type": "integer", "minimum": 0,
                                            "maximum": MAX_REVISIONS},
                              "limit": {"type": "integer", "minimum": 1,
-                                       "maximum": MAX_OPEN_PAGE_ROWS},
+                                       "maximum": MAX_PAGE_ROWS},
                              "closed": {"type": "boolean"},
                              "status": {"type": "string", "enum": list(lifecycle.TERMINALS)},
-                             "origin": text(MAX_OPEN_CURSOR_CHARS),
+                             "origin": text(MAX_CURSOR_CHARS),
                              "closed_after": text(64),
                              "closed_before": text(64)})),
     "work_items_create": ("Create self-directed or split-off work without assigning or scheduling "

@@ -265,7 +265,7 @@ class CheckJobSource:
 
 def audit(ledger, *, repair: bool) -> dict:
     """Validate every job record and compare the files' replay with the index."""
-    from .work_items import MAX_OPEN_PAGE_ROWS
+    from mizu_development.work_bounds import MAX_PAGE_ROWS
     files = {row[0]: row for row in ledger.domains["check_jobs"][1].ledger_entries(
         recover=False, advisory=False)}
     snapshot = ledger.snapshot("check_jobs")
@@ -284,6 +284,6 @@ def audit(ledger, *, repair: bool) -> dict:
             "consistent": not corrupt and not divergent and change_consistent,
             "repaired": repaired,
             "completion_changes": len(changes), "completion_change_consistent": change_consistent,
-            "corrupt": [{"id": key, "error": files[key][2] if len(files[key]) != 2 else "wait_json"} for key in corrupt[:MAX_OPEN_PAGE_ROWS]],
+            "corrupt": [{"id": key, "error": files[key][2] if len(files[key]) != 2 else "wait_json"} for key in corrupt[:MAX_PAGE_ROWS]],
             "corrupt_count": len(corrupt),
-            "divergent": divergent[:MAX_OPEN_PAGE_ROWS], "divergent_count": len(divergent)}
+            "divergent": divergent[:MAX_PAGE_ROWS], "divergent_count": len(divergent)}

@@ -807,8 +807,8 @@ class ReadySetChangeTests(Fixture):
                         replace=True)
             tracemalloc.start()
             try:
-                page = store._page_open_impl(cursor=None, limit=limit, readonly=True,
-                                             selection=ReadySelection(store, role_name='worker'))
+                page = open_pages.page(store, cursor=None, limit=limit, readonly=True,
+                                   selection=ReadySelection(store, role_name='worker'))
                 peak = tracemalloc.get_traced_memory()[1]
             finally:
                 tracemalloc.stop()

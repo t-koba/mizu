@@ -2,13 +2,50 @@
 from __future__ import annotations
 
 import datetime as dt
+import heapq
 import time
 
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest, identifier, lock
 
-from . import ready_index, waits, work_rows
+from . import lifecycle, ready_index, waits, work_bounds, work_rows
+from .creation import ITEM_ID
 from .progress import validate_progress
+
+
+def cursor_key(cursor: str | None):
+    if cursor is None:
+        return None
+    if not isinstance(cursor, str) or len(cursor) > work_bounds.MAX_CURSOR_CHARS:
+        raise Denied("Invalid work-item cursor")
+    parts = cursor.split("|")
+    if (len(parts) != 4 or parts[0] != "wi1" or parts[1] not in lifecycle.OPEN_STATUS_ORDER
+            or work_bounds.CURSOR_TIME.fullmatch(parts[2]) is None
+            or ITEM_ID.fullmatch(parts[3]) is None):
+        raise Denied("Invalid work-item cursor")
+    return (lifecycle.OPEN_STATUS_ORDER[parts[1]], int(parts[2]), int(parts[3][3:], 16))
+
+
+def cursor_token(row: dict) -> str:
+    created = work_rows.timestamp_order(row["created_at"])
+    token = f"wi1|{row['status']}|{created}|{row['id']}"
+    if len(token) > work_bounds.MAX_CURSOR_CHARS:
+        raise LimitExceeded("Work-item cursor exceeds character bound")
+    return token
+
+
+class _ReverseKey:
+    """Heap wrapper that keeps the worst (largest) natural key at the root."""
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __lt__(self, other):
+        return self.value > other.value
+
+    def __eq__(self, other):
+        return isinstance(other, _ReverseKey) and self.value == other.value
 
 
 class ReadySelection:
@@ -69,8 +106,58 @@ def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
             writer_roles = store.writer_roles_lookup()
         selection = ReadySelection(store, role_name=role_name, writer_roles=writer_roles,
                                    ci_unreachable=hints)
-        return store._page_open_impl(cursor=None, limit=limit, readonly=False,
-                                     selection=selection)
+        return page(store, cursor=None, limit=limit, readonly=False,
+                    selection=selection)
+
+
+def page(store, *, cursor, limit, readonly: bool,
+         selection=None, order_fingerprint: bool = False):
+    """Scan once under the caller's records lock or a read-only view.
+
+    A selection projects rows before heap admission and finishes the
+    full-scan summary. Only envelopes retaining `cursor` use open rows
+    for pagination.
+    """
+    key = cursor_key(cursor)
+    work_bounds.validate_page_limit(limit)
+    active = store._active_rows(locked=not readonly)
+    selected = []
+    total = 0
+    project = work_rows.open_row if selection is None else selection.project
+    eligible = 0
+    order_sum = 0
+    for entry in active:
+        item, since, view = store._project(entry)
+        if order_fingerprint:
+            leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
+            order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
+        projected = project(item, view)
+        if projected is None:
+            continue
+        total += 1
+        sort_key, row = projected
+        if key is not None and sort_key <= key:
+            continue
+        eligible += 1
+        candidate = (_ReverseKey(sort_key), sort_key, row)
+        if len(selected) < limit:
+            heapq.heappush(selected, candidate)
+        elif sort_key < selected[0][1]:
+            heapq.heapreplace(selected, candidate)
+    rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
+    overflow_count = max(0, eligible - len(rows))
+    more = overflow_count > 0
+    result = {"items": rows, "total": total, "cursor": cursor,
+              "overflow_count": overflow_count, "truncated": more}
+    if selection is not None:
+        result = selection.finish(result)
+    if "cursor" in result:
+        result["next_cursor"] = cursor_token(rows[-1]) if more and rows else None
+    if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
+        raise LimitExceeded("Work-item page exceeds byte bound")
+    if order_fingerprint:
+        return result, digest(canonical(["work-order-inventory-v1", total, f"{order_sum:064x}"]))
+    return result
 
 
 def ready_work_event_signature(store, queue_name: str) -> str | None:
