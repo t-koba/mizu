@@ -93,6 +93,11 @@ class CiRequestTests(PublicationFixture):
         return Context(config, self.project, role, run, self.project.snapshots.get(),
                        self.project.workspace)
 
+    def request_records(self):
+        """Every durable CI request record; a refusal must leave none."""
+        store = CiRequests(self.project.root)
+        return sorted(store.root.glob("*.json")) if store.root.exists() else []
+
     def request(self, ctx, workflows=("ci",), attempt=None):
         args = {"publication_id": self.receipt["publication_id"],
                 "workflows": list(workflows)}
@@ -766,23 +771,29 @@ class CiRequestTests(PublicationFixture):
 
     def test_an_unresolved_dispatch_is_never_retried_blindly(self):
         identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        write_json(CiRequests(self.project.root)._path(identity, "dispatch"), {
+        dispatch = CiRequests(self.project.root)._path(identity, "dispatch")
+        write_json(dispatch, {
             "request_id": identity, "sha": SHA, "workflows": ["ci"], "attempt": 1, "covered": []})
+        recorded = dispatch.read_bytes()
         ctx = self.context(runs())
         with self.assertRaises(Denied):
             self.request(ctx)
         with self.assertRaises(Denied):
             CiRequests(self.project.root).outcome(identity)
+        self.assertEqual(dispatch.read_bytes(), recorded)
+        self.assertEqual(self.request_records(), [dispatch])
 
     def test_the_provider_grant_is_required(self):
         ctx = self.context(runs(), request_grant=False)
         with self.assertRaises(Denied):
             self.request(ctx)
+        self.assertEqual(self.request_records(), [])
 
     def test_an_unpublished_target_is_refused(self):
         ctx = self.context(runs())
         with self.assertRaises(Denied):
             ctx.handle("vcs_request", {"publication_id": "0" * 64, "workflows": ["ci"]})
+        self.assertEqual(self.request_records(), [])
 
     def test_missing_workflow_stays_unknown_and_only_it_is_reconciled(self):
         store = CiRequests(self.project.root)
