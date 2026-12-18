@@ -15,10 +15,18 @@ from mizu.errors import Denied
 from mizu.process import Result
 
 
+def synthetic_uid():
+    """Patch a synthetic POSIX uid where the platform has none.
+
+    These fixtures make no host-manager claim, so a fixed uid is enough and
+    keeps the offline rendering tests running on every platform.
+    """
+    return mock.patch.object(os, 'getuid', return_value=1000, create=True)
+
+
 class SystemdObservationTests(unittest.TestCase):
     def setUp(self):
-        # Synthetic UID on every platform; no host-manager claim.
-        uid = mock.patch.object(os, 'getuid', return_value=1000, create=True)
+        uid = synthetic_uid()
         uid.start()
         self.addCleanup(uid.stop)
         self.run_id = 'a1' * 16
@@ -352,6 +360,9 @@ class SystemdLifecycleTests(unittest.TestCase):
     """Offline request rendering and lifecycle sequencing, not host settlement."""
 
     def setUp(self):
+        uid = synthetic_uid()
+        uid.start()
+        self.addCleanup(uid.stop)
         self.run_id = 'a1' * 16
         self.unit = f'mizu-delegation-{self.run_id}.service'
         self.config = SimpleNamespace(
