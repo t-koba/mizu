@@ -499,6 +499,21 @@ class SystemdLifecycleTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in command.call_args_list],
                          ['stop', 'daemon-reload'])
 
+    def test_stop_clears_a_remembered_failure_marker(self):
+        before = self.observation(load='loaded', active='active', sub='running',
+                                  group=systemd.user_cgroup(self.unit))
+        failed = self.observation(load='not-found', active='failed', sub='failed')
+        after = self.observation()
+        with mock.patch.object(systemd, '_observe',
+                               side_effect=[before, failed, after]), \
+                mock.patch.object(systemd, '_settle', return_value=failed), \
+                mock.patch.object(systemd, '_command', return_value='') as command, \
+                mock.patch.object(systemd, '_remove_unit'):
+            removal = systemd.stop(self.config, self.run_id)
+        self.assertEqual(removal.after.load_state, 'not-found')
+        self.assertEqual([call.args[1] for call in command.call_args_list],
+                         ['stop', 'daemon-reload', 'reset-failed'])
+
     def test_settlement_spends_the_aggregate_bound_not_one_per_command(self):
         class Clock:
             now = 0

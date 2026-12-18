@@ -549,6 +549,12 @@ def stop(config: Config, run_id: str) -> Removal:
     if removed or before.load_state != 'not-found':
         _command(config, 'daemon-reload', env=env)
     after = _observe(config, run_id, env)
+    if after.load_state == 'not-found' and after.active_state == 'failed':
+        # A stopped unit can keep a remembered failed marker while no unit and
+        # no cgroup exist; clearing it yields the exact absent state the proof
+        # needs instead of an unknown one.
+        _command(config, 'reset-failed', unit, env=env)
+        after = _observe(config, run_id, env)
     if (after.load_state != 'not-found' or after.active_state != 'inactive'
             or after.control_group or after.jobs):
         raise Denied('Delegation systemd unit did not settle after stop')
