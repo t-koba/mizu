@@ -28,12 +28,14 @@ class StopClock:
 
 
 class WaitingHoldTests(Fixture):
-    def _run(self, change_at, met=False):
+    def _run(self, change_at, met=False, delivery_at=None):
         """Dispatch once (ending waiting with a far bound), then idle.
 
         ``change_at`` is the fake time at which the watched state changes
         (``None``: never). The waiter stand-in returns ``change`` at that time
         and otherwise sleeps to the deadline, like the real detector.
+        ``delivery_at`` is a one-shot earlier deadline (a queued message
+        becoming due) that ends the wait without a state change.
         """
         config = dataclasses.replace(
             self.config,
@@ -45,6 +47,10 @@ class WaitingHoldTests(Fixture):
         project.control.return_value = {"armed": True}
         dispatched_at = []
         state = {"generation": 0}
+        deliveries = iter(() if delivery_at is None else (delivery_at,))
+
+        def next_delivery(*args, **kwargs):
+            return next(deliveries, None)
 
         def run(*args, **kwargs):
             dispatched_at.append(clock.now)
@@ -73,7 +79,7 @@ class WaitingHoldTests(Fixture):
               patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=False),
               patch("mizu.probes.service_due", return_value=None),
               patch("mizu.probes.next_deadline", return_value=None),
-              patch("mizu.daemon_runtime.queue_facts.next_delivery_at", return_value=None),
+              patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery),
               patch("mizu.daemon_runtime.daemon_wake.fingerprint", side_effect=fingerprint),
               patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=wait),
               patch("mizu.daemon_runtime._wait_already_met", return_value=met),
@@ -100,6 +106,13 @@ class WaitingHoldTests(Fixture):
         # The awaited result landed before the unit finished, so the hold
         # baseline already contains it: no later change will arrive.
         dispatched_at = self._run(change_at=None, met=True)
+        self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
+
+    def test_an_earlier_deadline_after_the_unit_lifts_the_bound(self):
+        # A queued message becomes due ten minutes later without any watched
+        # file changing: the bound is a wake deadline, not a dispatch gate, so
+        # the role runs at its cooldown instead of a day later.
+        dispatched_at = self._run(change_at=None, delivery_at=1030.0)
         self.assertEqual(dispatched_at[:2], [1000.0, 1060.0])
 
     def test_a_change_inside_the_cooldown_waits_for_the_cooldown(self):

@@ -425,6 +425,13 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                                           config_file=config_path,
                                           config_files=input_files,
                                           fallback_poll=fallback_poll)
+                if (reason == "deadline" and deadline is not None
+                        and deadline < ordinary_after):
+                    # An explicit deadline (a due message, a probe, a pause end)
+                    # fired before the unit's bound: the bound is only a wake
+                    # deadline, so it must not gate this dispatch. Cooldown does.
+                    ordinary_after = min(ordinary_after, spacing_after)
+                    hold_fingerprint = None
                 if reason == "change" or reason == "deadline":
                     readiness_memo.clear()
     finally:
