@@ -527,6 +527,36 @@ def _failure_fact(exc) -> dict:
     return {"error_class": type(exc).__name__, "error": str(exc)[:MAX_ERROR_TEXT]}
 
 
+def _health_record(project, role_name):
+    """Read one role's health record and its bounded failure count."""
+    health = read_json(project.root / "health" / f"{role_name}.json", {})
+    if not isinstance(health, dict):
+        health = {}
+    failures = health.get("consecutive_failures", 0)
+    if type(failures) is not int or failures < 0:
+        failures = 0
+    return health, failures
+
+
+def _recorded_capture_cause(health, exc, cause, resolved):
+    """The capture-limit cause that still applies: this unit's or the recorded one."""
+    observed = _capture_cause(exc, cause)
+    if observed:
+        return observed
+    if resolved:
+        return None
+    previous = health.get("capture_limit")
+    return previous if isinstance(previous, str) and previous else None
+
+
+def _write_health(project, role_name, run_id, exc, failures, streak, recorded):
+    """Write the bounded health record shared by failure and missing-finish paths."""
+    write_json(project.root / "health" / f"{role_name}.json",
+               {"consecutive_failures": failures, "consecutive_missing_finish": streak,
+                "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
+                **({"capture_limit": recorded} if recorded else {})})
+
+
 def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None,
                            resolved=False):
     """Advance the consecutive-failure counter once for a terminal failure.
@@ -539,33 +569,15 @@ def _record_health_failure(project, role_name, run_id, exc, reaction, cause=None
     bounded by ``MAX_MISSING_FINISH_STREAK``.
     """
     with contextlib.suppress(OSError, ValueError, TypeError):
-        health = read_json(project.root / "health" / f"{role_name}.json", {})
-        if not isinstance(health, dict):
-            health = {}
-        failures = health.get("consecutive_failures", 0)
-        if type(failures) is not int or failures < 0:
-            failures = 0
+        health, failures = _health_record(project, role_name)
         failures += 1
         if isinstance(exc, MissingFinish):
-            streak = missing_finish_streak(health) + 1
-            streak = min(streak, MAX_MISSING_FINISH_STREAK)
+            streak = min(missing_finish_streak(health) + 1, MAX_MISSING_FINISH_STREAK)
             emit_missing_finish_event(project, role_name, run_id)
         else:
             streak = 0
-        observed = _capture_cause(exc, cause)
-        previous = health.get("capture_limit") if isinstance(health, dict) else None
-        # The cause that still applies: this unit's, or the recorded one while
-        # nothing proved the workspace representable again.
-        if observed:
-            recorded = observed
-        elif resolved:
-            recorded = None
-        else:
-            recorded = previous if isinstance(previous, str) and previous else None
-        write_json(project.root / "health" / f"{role_name}.json",
-                   {"consecutive_failures": failures, "consecutive_missing_finish": streak,
-                    "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
-                    **({"capture_limit": recorded} if recorded else {})})
+        recorded = _recorded_capture_cause(health, exc, cause, resolved)
+        _write_health(project, role_name, run_id, exc, failures, streak, recorded)
         emit_failure_event(project, role_name, run_id, exc)
         apply_failure_reaction(project, role_name, exc, reaction,
                                failures=failures, recorded_cause=recorded)
@@ -581,25 +593,10 @@ def _record_missing_finish_only(project, role_name, run_id, exc, cause=None,
     session still rotates. Failure: never raises.
     """
     with contextlib.suppress(OSError, ValueError, TypeError):
-        health = read_json(project.root / "health" / f"{role_name}.json", {})
-        if not isinstance(health, dict):
-            health = {}
+        health, failures = _health_record(project, role_name)
         streak = min(missing_finish_streak(health) + 1, MAX_MISSING_FINISH_STREAK)
-        failures = health.get("consecutive_failures", 0)
-        if type(failures) is not int or failures < 0:
-            failures = 0
-        observed = _capture_cause(exc, cause)
-        previous = health.get("capture_limit") if isinstance(health, dict) else None
-        if observed:
-            recorded = observed
-        elif resolved:
-            recorded = None
-        else:
-            recorded = previous if isinstance(previous, str) and previous else None
-        write_json(project.root / "health" / f"{role_name}.json",
-                   {"consecutive_failures": failures, "consecutive_missing_finish": streak,
-                    "last_run": run_id, "updated_at": now(), **_failure_fact(exc),
-                    **({"capture_limit": recorded} if recorded else {})})
+        recorded = _recorded_capture_cause(health, exc, cause, resolved)
+        _write_health(project, role_name, run_id, exc, failures, streak, recorded)
         emit_failure_event(project, role_name, run_id, exc)
         emit_missing_finish_event(project, role_name, run_id)
 
