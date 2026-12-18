@@ -1010,31 +1010,40 @@ class QueueStore:
             sync_dir(path.parent)
 
     @contextlib.contextmanager
+    def _index(self, queue: str, filename: str, label: str, *, create: bool):
+        """Open one queue-owned SQLite file under the queue lock, never following links."""
+        path = self.root / self._relative(queue, filename)
+        if not create and not self._present(path):
+            yield None
+            return
+        self._retire_directory(path.parent.parent)
+        self._retire_directory(path.parent)
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                entry = path.with_name(path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
+                    or entry.st_nlink != 1
+                    or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise Denied(f"Unsafe queue {label} path")
+        if create:
+            mkdir(path.parent)
+        mode = "rwc" if create else "rw"
+        uri = path.absolute().as_uri() + f"?mode={mode}"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA synchronous=EXTRA")
+            yield db
+
+    @contextlib.contextmanager
     def _query_index(self, queue: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
         """Open the queue-owned index under the queue lock, never follow links."""
-        path = self.root / self._relative(queue, "query-index.sqlite3")
         try:
-            if not create and not self._present(path):
-                yield None
-                return
-            self._retire_directory(path.parent.parent)
-            self._retire_directory(path.parent)
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                try:
-                    entry = path.with_name(path.name + suffix).lstat()
-                except FileNotFoundError:
-                    continue
-                if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
-                        or entry.st_nlink != 1
-                        or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    raise Denied("Unsafe queue query index path")
-            if create:
-                mkdir(path.parent)
-            mode = "rwc" if create else "rw"
-            uri = path.absolute().as_uri() + f"?mode={mode}"
-            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA synchronous=EXTRA")
+            with self._index(queue, "query-index.sqlite3", "query index", create=create) as db:
+                if db is None:
+                    yield None
+                    return
                 version, = db.execute("PRAGMA user_version").fetchone()
                 if version == 0 and create:
                     with db:
@@ -1042,6 +1051,7 @@ class QueueStore:
                         _QueryKeys(db).create()
                         _QueryKeys(db, live=True).create()
                         db.execute("PRAGMA user_version=3")
+                    path = self.root / self._relative(queue, "query-index.sqlite3")
                     sync_dir(path.parent)
                     sync_dir(path.parent.parent)
                     version = 3
@@ -1123,29 +1133,11 @@ class QueueStore:
     @contextlib.contextmanager
     def _candidate_index(self, queue: str, kind: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
         """Open a queue-owned candidate index under the queue lock."""
-        path = self.root / self._relative(queue, kind + ".sqlite3")
         try:
-            if not create and not self._present(path):
-                yield None
-                return
-            self._retire_directory(path.parent.parent)
-            self._retire_directory(path.parent)
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                try:
-                    entry = path.with_name(path.name + suffix).lstat()
-                except FileNotFoundError:
-                    continue
-                if (suffix in ("-wal", "-shm") or not stat.S_ISREG(entry.st_mode)
-                        or entry.st_nlink != 1
-                        or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    raise Denied("Unsafe queue candidate index path")
-            if create:
-                mkdir(path.parent)
-            mode = "rwc" if create else "rw"
-            uri = path.absolute().as_uri() + f"?mode={mode}"
-            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA synchronous=EXTRA")
+            with self._index(queue, kind + ".sqlite3", "candidate index", create=create) as db:
+                if db is None:
+                    yield None
+                    return
                 version, = db.execute("PRAGMA user_version").fetchone()
                 if version == 0 and create:
                     with db:
@@ -1157,6 +1149,7 @@ class QueueStore:
                         else:
                             _AuthorKeys(db).create()
                         db.execute("PRAGMA user_version=1")
+                    path = self.root / self._relative(queue, kind + ".sqlite3")
                     sync_dir(path.parent)
                     sync_dir(path.parent.parent)
                     version = 1
