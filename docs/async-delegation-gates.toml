@@ -116,7 +116,7 @@ quiescence_required = [
   "MCP/OCI containers bound to the child run",
   "persistent execution containers",
 ]
-quiescence_release_rule = "Keep the reservation through cancellation, supervisor death, and reconciliation. All production handback paths, prepared and post-execution, remain unsupported until Mizu enforces a durable no-new-launch fence, verifies terminal execution and supervisor settlement, and proves the exact process scope empty and every exact owned container absent; caller assertions are not proof and uncertain proof never releases it."
+quiescence_release_rule = "Keep the reservation through cancellation, supervisor death, and reconciliation. The only supported production handback is the prepared, never-bound settlement: a recovering intent - the durable no-new-launch fence for every later bind/claim/finish - whose exact run unit is stopped and settled, whose saved scope is proven empty on cgroup v2, and whose exact saved container name and ID are proven absent in the pinned local Podman store, all revalidated under the lock before the reservation is terminalized as cancelled. It releases nothing for a claimed or bound job. Every other handback path remains unsupported until Mizu verifies terminal execution and supervisor settlement and proves the exact process scope empty and every exact owned container absent; caller assertions are not proof and uncertain proof never releases it."
 
 # Narrow enabled substrate: one in-process child thread in the admitted parent
 # process, with no external scope, worktree or container. Its ledger claim is
@@ -194,13 +194,19 @@ systemd/rootless-Podman commands are not a supported execution substrate.
 Normal execution does not import the binding into Engine.run. Engine/CLI/adapter
 launch integration remains disabled; synchronous delegation is unchanged.
 
-All production handback is fail-closed in Mizu. `delegation_recovery` validates
-the active job/token, terminal execution, saved run/directory/scope/container
-binding and exact caller binding, then refuses. Fence/settlement/query/container
-callbacks are never invoked. Direct `runner_quiescent` and
-`runner_prepared_quiescent` also refuse exact caller assertions without ledger
-mutation. No partial proof is saved. There is NO supported production handback
-backend, including Linux systemd/cgroup v2 plus rootless Podman.
+Production handback is fail-closed in Mizu except for one exact path.
+`delegation_recovery` validates the active job/token, terminal execution, saved
+run/directory/scope/container binding and exact caller binding; for a bound job
+it then refuses, and fence/settlement/query/container callbacks are never
+invoked there. Direct `runner_quiescent` refuses exact caller assertions without
+ledger mutation. `runner_prepared_quiescent` is the single supported path: for a
+never-bound recovering intent only, it performs the ordered settlement above and
+releases; an unpinned intent, a present container or any unknown state still
+refuses with the fence held, and no partial proof is saved. There is no supported
+handback backend for a claimed or bound job, including Linux systemd/cgroup v2
+plus rootless Podman; the live `delegation-recovery-smoke` CI job is the only
+supported-host evidence, and relying on this path requires it green on the
+exact head.
 
 The missing fence is not just an absent kill/remove recipe: `runner_started`
 commits a one-shot claim and returns BEFORE its caller creates/starts external

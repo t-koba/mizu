@@ -1139,9 +1139,9 @@ proves the saved container name and ID absent in the pinned local Podman store,
 revalidates the same intent under the lock and only then terminalizes it as
 `cancelled`. Every unknown or mismatch refuses and keeps the fence, so a retry
 repeats the settlement. It is not the effectful helper contract above and adds no
-model or Engine exposure. Its supported-host evidence is the
-`delegation-recovery-smoke` CI job on Ubuntu 24.04 with a real user manager and
-rootless Podman, which drives the production path; the unit tests mock those host
+model or Engine exposure. Its supported-host evidence is a green run of the
+`delegation-recovery-smoke` CI job on the exact head, on Ubuntu 24.04 with a real
+user manager and rootless Podman, which drives the production path; the unit tests mock those host
 primitives only to pin ordering and refusal behaviour, and a mocked proof is
 never host evidence. The bound handback remains refused and
 `runner_integration_allowed` remains `false`.
