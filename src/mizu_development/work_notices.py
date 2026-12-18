@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
-from mizu_development import notices
-from .errors import Denied
-from .kernel.queues import AckSource, QueueStore
-from .fs import DIGEST, canonical, digest, safe_read, sync_dir, write_json
-from .smoke_refs import record_lock
-from mizu_development.creation import ITEM_ID
+from mizu.errors import Denied
+from mizu.fs import DIGEST, canonical, digest, safe_read, sync_dir, write_json
+from mizu.kernel.queues import AckSource, QueueStore
+from mizu.smoke_refs import record_lock
+
+from . import notices
+from .creation import ITEM_ID
 
 INTENT_NAME = "work-notices-intent.json"
 INTENT_MAX_BYTES = 1024
@@ -27,7 +28,7 @@ def message_id(queue: str, item_id: str, rev: int) -> str:
         raise Denied("Invalid work-notice queue")
     if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-notice item identity")
-    from .work_items import MAX_REVISIONS
+    from mizu.work_items import MAX_REVISIONS
     if type(rev) is not int or not 1 <= rev <= MAX_REVISIONS:
         raise Denied("Invalid work-notice revision")
     return digest(canonical(["work-notice-v1", queue, item_id, rev]))[:32]

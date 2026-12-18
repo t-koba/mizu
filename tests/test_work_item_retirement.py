@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from support import (Fixture, corrupt_history_record, fill_history, forget_ledger, history_message_path,
                      history_record, remove_history_message)
-from mizu import work_notices
+from mizu_development import work_notices
 from mizu_development import lifecycle, open_pages
 from mizu.errors import Denied
 from mizu.fs import canonical, digest

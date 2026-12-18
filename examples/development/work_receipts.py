@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from mizu import work_notices  # noqa: E402
+from mizu_development import work_notices  # noqa: E402
 from mizu_development import notices  # noqa: E402
 from mizu.config import load  # noqa: E402
 from mizu.errors import Denied, MizuError  # noqa: E402

@@ -17,7 +17,7 @@ from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.ledger import Ledger
 from mizu.message_acks import Source
 from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
-from mizu import work_notices as notices
+from mizu_development import work_notices as notices
 from mizu_development import notices as policy
 
 

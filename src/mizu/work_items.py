@@ -30,12 +30,11 @@ import stat
 from pathlib import Path
 
 from mizu_development import (closed_pages, completion, creation, history_fields, lifecycle,
-                              notices, ready_index, waits, work_rows)
+                              notices, ready_index, waits, work_notices, work_rows)
 from mizu_development.open_pages import BlockedSelection
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
-from . import work_notices
 from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded
 from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock,

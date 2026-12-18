@@ -645,7 +645,7 @@ class WaitResolutionTests(Fixture):
             scan.assert_called_once()
 
     def test_restart_completes_interrupted_development_notice(self):
-        from mizu import work_notices
+        from mizu_development import work_notices
         item = self.block()
         self.snapshot()
         with patch.object(self.store, 'current_items') as scan:

@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from support import Fixture, HOLDER_ATTESTATION, ScriptDriver
 from test_work_notices import queues_for
-from mizu import queue_facts, work_notices
+from mizu import queue_facts
+from mizu_development import work_notices
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import write_json

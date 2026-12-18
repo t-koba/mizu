@@ -190,7 +190,7 @@ Work creation, successors and completion evidence (transferred):
 - `mizu_development.notices` selects eligible terminal and held resolution
   heads, validates routes and builds bodies for live changes. The host
   binds queue identities, validates bodies and enforces exact source references
-  and acknowledgements. `src/mizu/work_notices.py` owns live intent recovery,
+  and acknowledgements. `mizu_development.work_notices` owns live intent recovery,
   publication and withdrawal. Unrelated transitions skip notice planning.
 - `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins
   and CI cleanup. The host supplies snapshot and receipt reads,

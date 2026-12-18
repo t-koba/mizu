@@ -245,7 +245,7 @@ class ReceiptTests(Fixture):
         (self.project.workspace / "change.txt").write_text("change")
         self.publish()
         # Reproduce histories written before the notice producer was installed.
-        with patch("mizu.work_notices._plan", return_value=None):
+        with patch("mizu_development.work_notices._plan", return_value=None):
             self.project.prepare_queues("worker")
         return sorted(f"{key}:{self.store.get(key)['wait_resolution']['wait_rev']}" for key in ids)
 

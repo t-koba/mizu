@@ -150,7 +150,7 @@ class Project(ProjectSettings):
                                     effective_verification_projection=self.effective_verification_projection)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
         if not read_only:
-            from . import work_notices
+            from mizu_development import work_notices
             work_notices.recover(self.work_items)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
