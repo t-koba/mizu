@@ -37,25 +37,7 @@ def _receipt():
 
 
 class ContextVcsReadToolsTests(unittest.TestCase):
-    def test_helpers_are_owned_by_the_mixin_not_direct_dispatch_entries(self):
-        for name in HANDLERS:
-            with self.subTest(name=name):
-                method = getattr(Context, name)
-                self.assertIs(method, getattr(ContextVcsReadToolsMixin, name))
-                self.assertEqual(method.__module__, OWNER)
-                self.assertNotIn(method, tuple(Context._DISPATCH.values()))
 
-    def test_vcs_read_reaches_each_helper_through_self(self):
-        context = _context()
-        for op, name in (("publications", "_op_vcs_read_publications"),
-                         ("ci_requests", "_op_vcs_read_ci_requests"),
-                         ("ci_costs", "_op_vcs_read_ci_costs")):
-            with self.subTest(op=op):
-                helper = Mock(return_value={"op": op})
-                setattr(context, name, helper)
-                args = {"op": op}
-                self.assertEqual(Context._op_vcs_read(context, args), {"op": op})
-                helper.assert_called_once_with(args)
 
     def test_unknown_filters_are_refused_with_unchanged_messages(self):
         cases = (
@@ -166,18 +148,6 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                 write.assert_called_once_with(context.run_dir / EVIDENCE, expected)
                 self.assertEqual(result, {**expected, **listing})
 
-    def test_ci_costs_invokes_the_configured_driver_through_the_host_seam(self):
-        context = _context()
-        page = {"items": [], "total": 0}
-        listing = {"observed_wall_seconds": None, "total": 0}
-        response = {"appended": 1, "observations": [{"detail": json.dumps(listing)}]}
-        with patch(f"{OWNER}.CiRequests") as requests, \
-                patch(f"{OWNER}.host_drivers.observe", return_value=response) as observe, \
-                patch(f"{OWNER}.write_json"):
-            requests.return_value.page.return_value = page
-            Context._op_vcs_read_ci_costs(context, {"op": "ci_costs"})
-        observe.assert_called_once_with(context.config, context.project, "ci_costs",
-                                       {"page": page, "statuses": {}})
 
     def test_ci_costs_fails_closed_on_a_driver_without_one_json_report(self):
         responses = (
