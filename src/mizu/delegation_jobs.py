@@ -874,24 +874,23 @@ class DelegationJobs:
             return intent
 
     def runner_prepared_quiescent(self, job_id, token, result, *, config):
-        """Settle a never-bound prepared child, then hand the reservation back.
+        """Settle a never-executed prepared child, then hand the reservation back.
 
         Admissible only for the recovering intent committed by
         ``runner_recover_prepared``: that flag is the durable no-new-launch
         fence for every later bind/claim/finish call, and the exact run
         directory must still be the saved one. Settlement is Mizu-owned and
         ordered: the exact run unit is stopped and settled (pending jobs
-        included), the saved scope is proven empty on cgroup v2, and the exact
-        container name and saved ID are proven absent in the pinned local
-        Podman store (``delegation_podman.absent``). An unpinned intent passes
-        only when no container ID exists and no create could have been issued;
-        a present container is never removed or released here. A job with a
-        saved execution binding is refused before any host work: that is the
-        post-execution handback's state, and its binding identities are not
-        this path's proof. Any unknown
-        state refuses and leaves the fence held, so a retry repeats the
-        idempotent settlement. The reservation is terminalized only after a
-        fresh locked revalidation of the same intent.
+        included), the saved scope is proven empty on cgroup v2, and every saved
+        container identity (the intent's name and ID and, after a lost bind
+        acknowledgement, the binding's names and IDs) is proven absent in the
+        pinned local Podman store (``delegation_podman.absent``). A binding is
+        admissible only when it names the intent's own scope and directory. An
+        unpinned intent passes only when no container ID exists, no create could
+        have been issued and nothing was bound; a present container is never
+        removed or released here. Any unknown state refuses and leaves the fence
+        held, so a retry repeats the idempotent settlement. The reservation is
+        terminalized only after a fresh locked revalidation of the same intent.
         """
         _text(result, MAX_RESULT_BYTES)
         from .delegation_podman import absent
@@ -900,31 +899,39 @@ class DelegationJobs:
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
-            intent = job['intent']
+            intent, bound = job['intent'], job['binding']
             if (intent is None or not intent['recovering'] or intent['claimed']
                     or job['status'] != 'cancel-requested'
-                    or job['execution'] is not None or job['binding'] is not None
-                    or _directory_identity(intent['directory']['path']) != intent['directory']):
+                    or job['execution'] is not None
+                    or _directory_identity(intent['directory']['path']) != intent['directory']
+                    or (bound is not None and (bound['scope'] != intent['scope']
+                                               or bound['directory'] != intent['directory']))):
                 raise Denied('Delegation provisioning settlement is not admissible')
-            saved, run_id = canonical(intent), job['run_id']
+            saved, saved_binding, run_id = canonical(intent), canonical(bound), job['run_id']
             pin = intent['podman_pin']
-            if pin is None and (intent['id'] is not None
+            if pin is None and (intent['id'] is not None or bound is not None
                                 or intent['attempts']['create']['state'] != 'not-issued'):
                 raise Denied('Delegation provisioning container identity is unpinned')
+            identities = [intent['container']['name']]
+            if intent['id'] is not None:
+                identities.append(intent['id'])
+            if bound is not None:
+                identities += [value for record in bound['containers']
+                               for value in (record['name'], record['id'])]
+            identities = list(dict.fromkeys(identities))
         stop(config, run_id)
-        binding = {'run_id': run_id, 'directory': intent['directory'],
-                   'scope': intent['scope'], 'containers': []}
-        if not _scope_empty(binding, query=scope_query(config, run_id),
+        proof = {'run_id': run_id, 'directory': intent['directory'],
+                 'scope': intent['scope'], 'containers': []}
+        if not _scope_empty(proof, query=scope_query(config, run_id),
                             maximum=config.limits.output_bytes):
             raise Denied('Delegation scope is not empty')
-        if pin is not None and not absent(config, pin, [intent['container']['name']]
-                                          + ([intent['id']] if intent['id'] is not None else [])):
+        if pin is not None and not absent(config, pin, identities):
             raise Denied('Delegation provisioning container is present')
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
-            if (canonical(job['intent']) != saved or job['status'] != 'cancel-requested'
-                    or job['execution'] is not None
+            if (canonical(job['intent']) != saved or canonical(job['binding']) != saved_binding
+                    or job['status'] != 'cancel-requested' or job['execution'] is not None
                     or _directory_identity(intent['directory']['path']) != intent['directory']):
                 raise Denied('Delegation provisioning settlement changed')
             self._terminal(state, job, result, 'cancelled')
@@ -1075,23 +1082,54 @@ class DelegationJobs:
             job['execution'] = outcome
             self._save(state)
 
-    def runner_quiescent(self, job_id, token, result, *, cleanup=None):
-        """Refuse handback until Mizu owns fencing and supervisor settlement.
+    def runner_quiescent(self, job_id, token, result, *, config):
+        """Settle a fenced bound child, then hand the reservation back.
 
-        Caller-provided cleanup dictionaries are not OS/lifecycle proof, even
-        with the exact saved binding and every container ID. Validate the active
-        token, terminal execution and directory identity, but never clear the
-        reservation on these assertions. No substrate is currently supported.
-        An interrupted/retried call leaves the same durable reservation held.
+        Admissible only after the durable cancellation fence
+        (``runner_cancel_effects`` committed ``cancel-requested``) for a
+        terminal execution with an exact saved binding, intent and Podman pin;
+        no launch attempt may still be issued. Settlement is Mizu-owned and
+        ordered: the exact run unit is stopped and settled (pending jobs
+        included), the saved scope is proven empty on cgroup v2, and the exact
+        bound container identities are removed in the pinned local Podman
+        store without ``--force`` and proven absent. A still-running container,
+        an unknown proof or changed state refuses and leaves the fence held, so
+        a retry repeats the idempotent settlement. The reservation is
+        terminalized only after a fresh locked revalidation of the same binding
+        and intent.
         """
         _text(result, MAX_RESULT_BYTES)
+        from .delegation_podman import remove
+        from .delegation_scope import _scope_empty
+        from .delegation_systemd import scope_query, stop
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
             if job['execution'] is None:
                 raise Denied('Delegation execution is not terminal')
-            _bound(job)
-            raise Denied('Delegation handback unsupported: no Mizu-owned launch fence and supervisor settlement')
+            binding = _bound(job)
+            intent = job['intent']
+            if (intent is None or job['status'] != 'cancel-requested'
+                    or intent['podman_pin'] is None
+                    or intent['scope'] != binding['scope']
+                    or any(a['state'] == 'issued' for a in intent['attempts'].values())):
+                raise Denied('Delegation settlement is not fenced, pinned or unambiguous')
+            saved, saved_intent, run_id = canonical(binding), canonical(intent), job['run_id']
+            pin, containers = intent['podman_pin'], binding['containers']
+        stop(config, run_id)
+        if not _scope_empty(binding, query=scope_query(config, run_id),
+                            maximum=config.limits.output_bytes):
+            raise Denied('Delegation scope is not empty')
+        if containers and not remove(config, pin, containers):
+            raise Denied('Delegation container is present')
+        with self._locked():
+            state = self._load()
+            job = self._runner(state, job_id, token)
+            if (canonical(job['binding']) != saved or canonical(job['intent']) != saved_intent
+                    or job['status'] != 'cancel-requested' or job['execution'] is None):
+                raise Denied('Delegation settlement state changed')
+            self._terminal(state, job, result, job['execution'])
+            self._save(state)
 
     @staticmethod
     def _terminal(state, job, result, outcome):

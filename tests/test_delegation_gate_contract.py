@@ -355,7 +355,7 @@ class DelegationGateContractTests(Fixture):
         job_id = store.start("worker", "key", request)["id"]
         self.ctx._reservation_view = store.reservation()
         token = self.ctx._reservation_view["token"]
-        cleanup = bind_delegation_fixture(store)
+        bind_delegation_fixture(store)
         for transition in (lambda: None, lambda: store.runner_started(job_id, token, authority_digest='b' * 64),
                            lambda: store.cancel("worker", job_id),
                            lambda: store.runner_finished(job_id, token, "cancelled")):
@@ -364,8 +364,8 @@ class DelegationGateContractTests(Fixture):
             self.assertIn(self.ctx._reservation_view["status"], MATRIX["reserved_statuses"])
             self.assertIsInstance(self.ctx.handle("work_items_read", {}), dict)
             self.assert_refused_without_effects("exec", {})
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            store.runner_quiescent(job_id, token, "Fabricated proof", cleanup=cleanup)
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            store.runner_quiescent(job_id, token, "Fabricated proof", config=self.ctx.config)
         self.assertIsNotNone(store.reservation())
         seed_terminal_delegation_fixture(store, job_id, token, "Seed terminal gate fixture")
         self.ctx._reservation_view = store.reservation()

@@ -47,10 +47,10 @@ class DelegationJobTests(unittest.TestCase):
                                    self.scope(), [], authority_digest='b' * 64)
         return reservation['id'], reservation['token']
 
-    def cleanup(self):
-        binding = self.store.reservation()['binding']
-        return {'binding': binding, 'scope_clean': True,
-                'containers_absent': [c['id'] for c in binding['containers']]}
+    def settlement_config(self):
+        return SimpleNamespace(
+            services=SimpleNamespace(systemd_verify_timeout_seconds=17),
+            limits=SimpleNamespace(output_bytes=8192))
 
     def assert_tombstone(self, tombstone):
         # Seeded terminal state no longer references the binding; retain only the
@@ -164,15 +164,15 @@ class DelegationJobTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.runner_started(*binding, authority_digest='b' * 64)
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*binding, 'Not terminal yet', cleanup=self.cleanup())
+            self.store.runner_quiescent(*binding, 'Not terminal yet', config=self.settlement_config())
         self.store.runner_finished(*binding, 'cancelled')
         self.assertTrue(self.store.status('worker', job_id)['reserved'])
         self.store = jobs.DelegationJobs(self.root)
         self.assertEqual(self.runner(), binding)
         with self.assertRaises(Denied):
             self.start('second')
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*binding, 'No child launched; claimed cleanup', cleanup=self.cleanup())
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*binding, 'No child launched; claimed cleanup', config=self.settlement_config())
         self.assertTrue(self.store.status('worker', job_id)['reserved'])
         with self.assertRaises(Denied):
             self.start('second')
@@ -205,8 +205,8 @@ class DelegationJobTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.result('worker', job_id)
         self.assertTrue(self.store.status('worker', job_id)['reserved'])
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*binding, 'Claimed cleanup', cleanup=self.cleanup())
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*binding, 'Claimed cleanup', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
         with self.assertRaises(Denied):
             self.store.result('worker', job_id)
@@ -220,10 +220,11 @@ class DelegationJobTests(unittest.TestCase):
         for binding in [(job_id, '0' * 64), ('b' * 64, token), (job_id, '../unsafe')]:
             for method, args in [(self.store.runner_started, ()),
                                  (self.store.runner_binding, ()),
-                                 (self.store.runner_finished, ('failed',)),
-                                 (self.store.runner_quiescent, ('evidence',))]:
+                                 (self.store.runner_finished, ('failed',))]:
                 with self.subTest(method=method.__name__, binding=binding), self.assertRaises(Denied):
                     method(*binding, *args)
+            with self.subTest(method='runner_quiescent', binding=binding), self.assertRaises(Denied):
+                self.store.runner_quiescent(*binding, 'evidence', config=self.settlement_config())
         with self.assertRaises(Denied):
             self.store.runner_finished(job_id, token, 'succeeded')
         with self.assertRaises(Denied):
@@ -232,8 +233,8 @@ class DelegationJobTests(unittest.TestCase):
         self.assertEqual(before, self.path.read_bytes())
         self.store.runner_finished(job_id, token, 'failed')
         self.assertIsNotNone(self.store.reservation())
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(job_id, token, 'Launch failed; teardown verified', cleanup=self.cleanup())
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(job_id, token, 'Launch failed; teardown verified', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
 
     def test_result_bound_and_eviction_leave_idempotency_tombstones(self):
@@ -242,7 +243,7 @@ class DelegationJobTests(unittest.TestCase):
         self.store.runner_started(*binding, authority_digest='b' * 64)
         self.store.runner_finished(*binding, 'succeeded')
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*binding, 'é' * (jobs.MAX_RESULT_BYTES // 2 + 1), cleanup=self.cleanup())
+            self.store.runner_quiescent(*binding, 'é' * (jobs.MAX_RESULT_BYTES // 2 + 1), config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
         result = 'é' * (jobs.MAX_RESULT_BYTES // 2)
         seed_terminal_delegation_fixture(self.store, *binding, result)
@@ -578,9 +579,8 @@ class DelegationJobTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.runner_started(*credentials, authority_digest='b' * 64)
         self.store.runner_finished(*credentials, 'cancelled')
-        cleanup = {'binding': binding, 'scope_clean': True, 'containers_absent': []}
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*credentials, 'Claimed no launch', cleanup=cleanup)
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*credentials, 'Claimed no launch', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
 
     def test_missing_binding_and_incomplete_or_mismatched_proofs_keep_reservation(self):
@@ -590,7 +590,7 @@ class DelegationJobTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.store.runner_started(*credentials, authority_digest='b' * 64)
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*credentials, 'Unbound', cleanup={})
+            self.store.runner_quiescent(*credentials, 'Unbound', config=self.settlement_config())
         directory = self.root / 'child'
         directory.mkdir()
         scope = self.scope()
@@ -598,25 +598,15 @@ class DelegationJobTests(unittest.TestCase):
                       {'name': 'two', 'id': 'd' * 64, 'uid': 1000}]
         self.store.runner_bind(*credentials, str(directory), scope, containers, authority_digest='b' * 64)
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*credentials, 'Not terminal', cleanup=self.cleanup())
+            self.store.runner_quiescent(*credentials, 'Not terminal', config=self.settlement_config())
         self.store.runner_finished(*credentials, 'failed')
-        proof = self.cleanup()
-        variants = [proof, None, {}, {**proof, 'scope_clean': 1}, {**proof, 'scope_clean': None},
-                    {**proof, 'containers_absent': ['c' * 64]},
-                    {**proof, 'containers_absent': ['c' * 64, 'c' * 64]},
-                    {**proof, 'extra': True}]
-        bad = copy.deepcopy(proof)
-        bad['binding']['run_id'] = '0' * 32
-        variants.append(bad)
-        bad = copy.deepcopy(proof)
-        bad['binding']['containers'][0]['uid'] = 1000.0
-        variants.append(bad)
         before = self.path.read_bytes()
-        for evidence in variants:
-            with self.subTest(evidence=evidence), self.assertRaises(Denied):
-                self.store.runner_quiescent(*credentials, 'Evidence', cleanup=evidence)
-            self.assertEqual(self.path.read_bytes(), before)
-            self.assertIsNotNone(jobs.DelegationJobs.existing_reservation(self.root))
+        # Execution is terminal, but nothing fenced launches, pinned the store
+        # or named an intent: the reservation stays held.
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*credentials, 'Evidence', config=self.settlement_config())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertIsNotNone(jobs.DelegationJobs.existing_reservation(self.root))
         seed_terminal_delegation_fixture(self.store, *credentials, 'Seed next fixture')
         # Terminal execution without a binding is still held, even if a
         # supervisor supplies an apparently positive but unrelated proof.
@@ -625,7 +615,7 @@ class DelegationJobTests(unittest.TestCase):
         credentials = reservation['id'], reservation['token']
         self.store.runner_finished(*credentials, 'failed')
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*credentials, 'No binding', cleanup=proof)
+            self.store.runner_quiescent(*credentials, 'No binding', config=self.settlement_config())
         with self.assertRaises(Denied):
             self.store.runner_bind(*credentials, str(directory), scope, containers, authority_digest='b' * 64)
         self.assertIsNotNone(self.store.reservation())
@@ -636,22 +626,21 @@ class DelegationJobTests(unittest.TestCase):
         binding = self.store.reservation()['binding']
         directory = Path(binding['directory']['path'])
         self.store.runner_finished(*credentials, 'failed')
-        proof = self.cleanup()
         moved = directory.with_name('moved')
         directory.rename(moved)
         with self.assertRaises(OSError):
-            self.store.runner_quiescent(*credentials, 'Missing', cleanup=proof)
+            self.store.runner_quiescent(*credentials, 'Missing', config=self.settlement_config())
         directory.mkdir()
         with self.assertRaises(Denied):
-            self.store.runner_quiescent(*credentials, 'Replaced', cleanup=proof)
+            self.store.runner_quiescent(*credentials, 'Replaced', config=self.settlement_config())
         with patch.object(jobs, '_directory_identity', side_effect=PermissionError('Unknown')):
             with self.assertRaises(OSError):
-                self.store.runner_quiescent(*credentials, 'Unobservable', cleanup=proof)
+                self.store.runner_quiescent(*credentials, 'Unobservable', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
         directory.rmdir()
         moved.rename(directory)
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*credentials, 'Restored exact directory', cleanup=proof)
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*credentials, 'Restored exact directory', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
 
     def test_malformed_ambiguous_oversized_bindings_and_corruption_fail_closed(self):
@@ -839,25 +828,89 @@ class DelegationJobTests(unittest.TestCase):
             handback()
         self.assertIsNotNone(self.store.reservation())
 
-    def test_bound_intent_is_never_settled_by_prepared_handback(self):
+    def test_bound_intent_settles_only_with_a_pin_and_its_identities_proven(self):
         credentials, intent = self.prepare()
         container = intent['container']
+        pin = {'schema': 1, 'release_authority': False, 'uid': container['uid'], 'nonce': 'a'}
+        self.store.runner_podman_pin(*credentials, pin, authority_digest='b' * 64)
         saved = [{'name': container['name'], 'id': 'd' * 64, 'uid': container['uid']}]
         self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'],
                                saved, authority_digest='b' * 64)
         self.assertTrue(self.store.runner_recover_prepared(*credentials)['recovering'])
-        config = SimpleNamespace(services=SimpleNamespace(systemd_verify_timeout_seconds=17),
-                                 limits=SimpleNamespace(output_bytes=8192))
-        # A bound intent belongs to the refused post-execution path: prepared
-        # settlement runs no host command and keeps the reservation held.
+        config = self.settlement_config()
+        # A lost bind acknowledgement leaves the binding identities to prove too.
+        with (mock.patch('mizu.delegation_systemd.stop'),
+              mock.patch('mizu.delegation_systemd.scope_query', return_value=mock.Mock()),
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=True),
+              mock.patch('mizu.delegation_podman.absent', return_value=True) as podman_absent):
+            self.store.runner_prepared_quiescent(*credentials, 'clean', config=config)
+        podman_absent.assert_called_once_with(config, pin, [container['name'], 'd' * 64])
+        self.assertIsNone(self.store.reservation())
+        self.assertEqual(self.store.status('worker', credentials[0])['execution'], 'cancelled')
+        # Without a store pin the bound ID cannot be proven absent: no host work.
+        credentials, intent = self.prepare('second')
+        container = intent['container']
+        self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'],
+                               [{'name': container['name'], 'id': 'e' * 64,
+                                 'uid': container['uid']}], authority_digest='b' * 64)
+        self.store.runner_recover_prepared(*credentials)
         with (mock.patch('mizu.delegation_systemd.stop') as stop,
               mock.patch('mizu.delegation_systemd.scope_query') as query,
               mock.patch('mizu.delegation_scope._scope_empty') as proof,
               mock.patch('mizu.delegation_podman.absent') as podman_absent):
-            with self.assertRaisesRegex(Denied, 'not admissible'):
+            with self.assertRaisesRegex(Denied, 'unpinned'):
                 self.store.runner_prepared_quiescent(*credentials, 'clean', config=config)
         for unused in (stop, query, proof, podman_absent):
             unused.assert_not_called()
+        self.assertIsNotNone(self.store.reservation())
+
+    def test_fenced_bound_settlement_releases_only_after_exact_proofs(self):
+        credentials, intent = self.prepare()
+        container = intent['container']
+        pin = {'schema': 1, 'release_authority': False, 'uid': container['uid'], 'nonce': 'a'}
+        self.store.runner_podman_pin(*credentials, pin, authority_digest='b' * 64)
+        saved = [{'name': container['name'], 'id': 'd' * 64, 'uid': container['uid']}]
+        self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'],
+                               saved, authority_digest='b' * 64)
+        self.store.runner_started(*credentials, authority_digest='b' * 64)
+        self.store.runner_finished(*credentials, 'failed')
+        config = self.settlement_config()
+        with mock.patch('mizu.delegation_systemd._cancel_stop') as cancel_stop:
+            self.store.runner_cancel_effects(*credentials, config)
+        cancel_stop.assert_called_once()
+        query = mock.Mock()
+        with (mock.patch('mizu.delegation_systemd.stop') as stop,
+              mock.patch('mizu.delegation_systemd.scope_query', return_value=query) as make_query,
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=True) as empty,
+              mock.patch('mizu.delegation_podman.remove', return_value=True) as remove):
+            self.store.runner_quiescent(*credentials, 'Settled', config=config)
+        stop.assert_called_once()
+        make_query.assert_called_once_with(config, stop.call_args.args[1])
+        empty.assert_called_once()
+        remove.assert_called_once_with(config, pin, saved)
+        self.assertIsNone(self.store.reservation())
+        self.assertEqual(self.store.status('worker', credentials[0])['execution'], 'failed')
+        self.assertEqual(self.store.result('worker', credentials[0])['result'], 'Settled')
+
+    def test_bound_settlement_keeps_the_fence_when_the_container_is_present(self):
+        credentials, intent = self.prepare()
+        container = intent['container']
+        pin = {'schema': 1, 'release_authority': False, 'uid': container['uid'], 'nonce': 'a'}
+        self.store.runner_podman_pin(*credentials, pin, authority_digest='b' * 64)
+        saved = [{'name': container['name'], 'id': 'd' * 64, 'uid': container['uid']}]
+        self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'],
+                               saved, authority_digest='b' * 64)
+        self.store.runner_started(*credentials, authority_digest='b' * 64)
+        self.store.runner_finished(*credentials, 'failed')
+        config = self.settlement_config()
+        with mock.patch('mizu.delegation_systemd._cancel_stop'):
+            self.store.runner_cancel_effects(*credentials, config)
+        with (mock.patch('mizu.delegation_systemd.stop'),
+              mock.patch('mizu.delegation_systemd.scope_query'),
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=True),
+              mock.patch('mizu.delegation_podman.remove', return_value=False),
+              self.assertRaisesRegex(Denied, 'container is present')):
+            self.store.runner_quiescent(*credentials, 'Present', config=config)
         self.assertIsNotNone(self.store.reservation())
 
     @unittest.skipUnless(hasattr(os, 'getuid'), 'User-manager binding requires a POSIX uid')
@@ -949,8 +1002,8 @@ class DelegationJobTests(unittest.TestCase):
             self.store.runner_recover_prepared(*credentials)
         self.assertIsNotNone(self.store.reservation())
         self.store.runner_finished(*credentials, 'cancelled')
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*credentials, 'Claimed teardown', cleanup=self.cleanup())
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*credentials, 'Claimed teardown', config=self.settlement_config())
         self.assertIsNotNone(self.store.reservation())
 
 

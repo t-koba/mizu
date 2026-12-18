@@ -290,6 +290,57 @@ def absent(config: Config, pin: dict, identities) -> bool:
     return _absent(config, identities)
 
 
+def remove(config: Config, pin: dict, records) -> bool:
+    """Remove exactly the saved container identities, then prove their absence.
+
+    The pin is revalidated before any query, so the store is the observed one,
+    and the caller must hold a durable no-new-launch fence plus an exact
+    empty-scope proof: this is cleanup, never release authority. Each record is
+    one exact {name, id, uid} binding; a container is removed only when both
+    selectors exist together and an inspect under each reports exactly the
+    saved ID and name for this process uid. Removal is one bounded local ``rm``
+    without ``--force``, so a container that still has processes is refused
+    instead of being killed; any mismatch, unknown result or failed command
+    raises Denied and removes nothing further. True means every saved name and
+    ID is absent afterwards, never a partial True.
+    """
+    revalidate(config, pin)
+    if not isinstance(records, (list, tuple)) or not 1 <= len(records) <= 8:
+        raise Denied('Malformed delegation Podman container identities')
+    seen, saved = set(), []
+    for record in records:
+        if (type(record) is not dict or set(record) != {'name', 'id', 'uid'}
+                or type(record['uid']) is not int or record['uid'] < 0):
+            raise Denied('Malformed delegation Podman container identities')
+        name, identity = record['name'], record['id']
+        _text(name)
+        if re.fullmatch(r'[0-9a-f]{64}', identity) is None:
+            raise Denied('Malformed delegation Podman container identities')
+        for value in (name, identity):
+            if value in seen:
+                raise Denied('Duplicate delegation Podman identity')
+            seen.add(value)
+        saved.append({'name': name, 'id': identity, 'uid': record['uid']})
+    for record in saved:
+        name, identity = record['name'], record['id']
+        if record['uid'] != os.getuid():
+            raise Denied('Delegation Podman container user mismatch')
+        by_name = _local(config, 'container', 'exists', name, codes=(0, 1)).exit_code == 0
+        by_id = _local(config, 'container', 'exists', identity, codes=(0, 1)).exit_code == 0
+        if by_name != by_id:
+            raise Denied('Delegation Podman container identity is inconsistent')
+        if not by_name:
+            continue
+        for selector in (name, identity):
+            found = _local(config, 'inspect', '--format', '{{.Id}} {{.Name}}',
+                           selector).stdout.split()
+            if found not in ([identity, name], [identity, '/' + name]):
+                raise Denied('Delegation Podman container identity mismatch')
+        _local(config, 'rm', identity)
+    return _absent(config, [record['name'] for record in saved]
+                   + [record['id'] for record in saved])
+
+
 def _absent(config, identities):
     for identity in identities:
         if _local(config, 'container', 'exists', identity, codes=(0, 1)).exit_code == 0:

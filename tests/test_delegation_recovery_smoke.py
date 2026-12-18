@@ -406,6 +406,13 @@ def recover(path):
     # Validate terminal execution before any host query or cleanup action.
     if reservation['execution'] is None:
         raise Denied('Delegation execution is not terminal')
+    if reservation['status'] == 'cancel-requested':
+        # The durable launch fence is committed, so the product owns the whole
+        # settlement (stop, empty scope, pinned-store removal, locked release).
+        # The fixture supplies no cleanup proof and seeds no terminal state.
+        store.runner_quiescent(*credentials, 'Live bounded child settled',
+                               config=trusted_config())
+        return
     def query(unit):
         # All systemd preflight/settle failures are scope-proof failures: the
         # fixture's try/finally still attempts every saved OCI cleanup, but
@@ -443,7 +450,7 @@ def recover(path):
     try:
         _recover_quiescent(store, *credentials, 'Synthetic cleanup', binding=binding)
     except Denied as error:
-        if 'handback unsupported' not in str(error):
+        if 'fenced product settlement' not in str(error):
             raise
     else:
         raise AssertionError('Unsupported product handback accepted')
@@ -535,8 +542,9 @@ def live(path):
     if intent_candidates(container):
         raise RuntimeError('pre-binding marker absence unproven')
     print('Synthetic pre-binding fixture cleanup observed; product handback released the reservation.')
-    # Phase 2: physical bound cleanup and product handback refusal, then a
-    # terminal test-state seed. This is not supported product recovery.
+    # Phase 2: a real bound child (unit, setsid descendant, started container)
+    # is fenced and settled by the product handback: stop, empty scope, exact
+    # pinned-store removal and locked release. No terminal state is seeded.
     store, reservation, directory = create_job(path, key='smoke-bound')
     credentials = reservation['id'], reservation['token']
     name = 'mizu-delegation-' + reservation['run_id']
@@ -583,6 +591,12 @@ def live(path):
         store.runner_finished(*credentials, 'failed')
         if ledger(path).reservation() is None:
             raise RuntimeError('terminal execution released reservation prematurely')
+        # The fixture's payload has no reason to keep running; a started
+        # container must be stopped before an unforced `rm` can remove it.
+        command('podman', 'stop', cid, codes=(0, 1))
+        # Commit the durable launch fence, then let a separate process settle
+        # through the product's own handback.
+        store.runner_cancel_effects(*credentials, trusted_config())
     finally:
         # Separate process uses ONLY the actual durable job ledger. CI repeats
         # recovery in always() if the controller dies. Unsettled execution or
@@ -592,7 +606,9 @@ def live(path):
                 seconds=75, diagnostic_bytes=COMMAND_DIAGNOSTIC_BYTES_MAX)
     if ledger(path).reservation() is not None:
         raise RuntimeError('recovery did not release the synthetic reservation')
-    print('Synthetic cleanup observed; product handback refused; terminal TEST state seeded.')
+    if container_exists(cid):
+        raise RuntimeError('bound container absence unproven after settlement')
+    print('Synthetic bound fixture settled by the product handback.')
 
 
 class RecoveryReservationTests(unittest.TestCase):
@@ -845,7 +861,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 self.assertIsNone(store.reservation())
                 self.assertEqual(query.call_count, 3)
                 for call in query.call_args_list:
-                    self.assertEqual(call.args[:4], ('systemctl', '--user', 'show', binding['scope']['unit']))
+                    self.assertEqual(call.args[:4], ('systemctl', '--user', 'show', '--all'))
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_product_recovery_rejects_identity_drift_before_any_effects(self):
@@ -862,7 +878,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 binding = copy.deepcopy(reservation['binding'])
                 job_id, token = reservation['id'], reservation['token']
                 result = 'Recovery evidence'
-                expected = 'handback unsupported'
+                expected = 'fenced product settlement'
                 if case == 'inactive':
                     seed_terminal_delegation_fixture(store, job_id, token, result)
                 elif case == 'job':
@@ -942,7 +958,7 @@ class RecoveryReservationTests(unittest.TestCase):
                         before = (store.root / 'state.json').read_bytes()
                         self.assertFalse(marker.exists())
                         if phase == 'claimed':
-                            with self.assertRaisesRegex(Denied, 'handback unsupported'):
+                            with self.assertRaisesRegex(Denied, 'fenced product settlement'):
                                 _recover_quiescent(store, *credentials, 'Evidence',
                                                    binding=store.runner_binding(*credentials))
                         else:
@@ -977,7 +993,7 @@ class RecoveryReservationTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     _recover_quiescent(store, saved['id'], saved['token'], 'Evidence', binding=saved['binding'])
             reopened = ledger(path)
-            with self.assertRaisesRegex(Denied, 'handback unsupported'):
+            with self.assertRaisesRegex(Denied, 'fenced product settlement'):
                 _recover_quiescent(reopened, saved['id'], saved['token'], 'Evidence', binding=saved['binding'])
             self.assertEqual(reopened.reservation(), saved)
             self.assertEqual((store.root / 'state.json').read_bytes(), before)

@@ -1093,10 +1093,11 @@ output refuses the result and retains the durable fence/reservation.
 Lock acquisition failure retains the reservation without permission to stop
 ahead of admitted work. Even successful stop with matching diagnostic pins does
 not establish creator settlement, job settlement, cgroup emptiness or Podman
-absence. The bound product handback path remains unconditionally refusing; the
-prepared path settles only a never-bound recovering intent, through the exact
-unit stop, the cgroup-v2 empty-scope proof and the pinned-store container
-absence proof.
+absence. The bound product handback settles only a fenced job through the exact
+unit stop, the cgroup-v2 empty-scope proof, exact-identity removal without
+`--force` and the pinned-store container absence proof; the prepared path
+settles a never-executed recovering intent through the same unit stop and scope
+proof plus container absence for every saved identity.
 
 Consequence: the full backend above remains a design gate, not a supported
 backend. Cross-process tests exercise ordered admission/cancel serialization,
@@ -1132,16 +1133,19 @@ supported Linux user manager. The current sandbox preflight found cgroup v2 but
 no `systemctl` or `podman`; runtime guarantees remain unverified and
 `runner_integration_allowed` remains `false`.
 
-Prepared settlement is a separate, in-process decision recorded here: for a
-never-bound intent fenced by `runner_recover_prepared`, `runner_prepared_quiescent`
-stops and settles the exact run unit, proves the saved scope empty on cgroup v2,
-proves the saved container name and ID absent in the pinned local Podman store,
-revalidates the same intent under the lock and only then terminalizes it as
-`cancelled`. Every unknown or mismatch refuses and keeps the fence, so a retry
-repeats the settlement. It is not the effectful helper contract above and adds no
-model or Engine exposure. Its supported-host evidence is a green run of the
-`delegation-recovery-smoke` CI job on the exact head, on Ubuntu 24.04 with a real
-user manager and rootless Podman, which drives the production path; the unit tests mock those host
-primitives only to pin ordering and refusal behaviour, and a mocked proof is
-never host evidence. The bound handback remains refused and
-`runner_integration_allowed` remains `false`.
+Product handback is a separate, in-process decision recorded here. Both
+settlements are Mizu-owned, ordered and locked:
+`runner_prepared_quiescent` for a never-executed intent fenced by
+`runner_recover_prepared` (exact unit stop, cgroup-v2 empty scope, pinned-store
+absence of every saved container identity), and `runner_quiescent` for a bound
+job after the durable cancellation fence with a terminal execution, exact
+binding and pinned intent (the same stop and scope proof, then exact-identity
+removal without `--force` and absence proof). Each revalidates the same intent or
+binding under the lock and only then terminalizes. Every unknown or mismatch
+refuses and keeps the fence, so a retry repeats the settlement. Neither is the
+effectful helper contract above and neither adds model or Engine exposure. Their
+supported-host evidence is a green run of the `delegation-recovery-smoke` CI job
+on the exact head, on Ubuntu 24.04 with a real user manager and rootless Podman,
+which drives the production paths for both phases; the unit tests mock those
+host primitives only to pin ordering and refusal behaviour, and a mocked proof is
+never host evidence. `runner_integration_allowed` remains `false`.

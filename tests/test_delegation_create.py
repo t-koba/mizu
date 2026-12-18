@@ -382,5 +382,5 @@ class CreateAdapterTests(unittest.TestCase):
                                authority_digest='b' * 64)
         self.store.runner_started(*self.credentials, authority_digest='b' * 64)
         self.store.runner_finished(*self.credentials, 'failed')
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_quiescent(*self.credentials, 'Evidence')
+        with self.assertRaisesRegex(Denied, 'settlement is not fenced'):
+            self.store.runner_quiescent(*self.credentials, 'Evidence', config=self.config)

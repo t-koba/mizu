@@ -116,7 +116,7 @@ quiescence_required = [
   "MCP/OCI containers bound to the child run",
   "persistent execution containers",
 ]
-quiescence_release_rule = "Keep the reservation through cancellation, supervisor death, and reconciliation. The only supported production handback is the prepared, never-bound settlement: a recovering intent - the durable no-new-launch fence for every later bind/claim/finish - whose exact run unit is stopped and settled, whose saved scope is proven empty on cgroup v2, and whose exact saved container name and ID are proven absent in the pinned local Podman store, all revalidated under the lock before the reservation is terminalized as cancelled. It releases nothing for a claimed or bound job. Every other handback path remains unsupported until Mizu verifies terminal execution and supervisor settlement and proves the exact process scope empty and every exact owned container absent; caller assertions are not proof and uncertain proof never releases it."
+quiescence_release_rule = "Keep the reservation through cancellation, supervisor death, and reconciliation. Mizu releases only through its own ordered settlements, each revalidated under the lock before the reservation is terminalized. Prepared: a recovering intent - the durable no-new-launch fence for every later bind/claim/finish - whose exact run unit is stopped and settled, whose saved scope is proven empty on cgroup v2, and whose saved container name and ID (plus any binding names and IDs) are proven absent in the pinned local Podman store. Bound: after the durable cancellation fence (cancel-requested committed and no launch attempt issued), a terminal execution with an exact saved binding and pinned intent, where the exact run unit is stopped and settled, the saved scope is proven empty, and the exact bound container identities are removed without --force and proven absent. Caller assertions are not proof and uncertain proof never releases it."
 
 # Narrow enabled substrate: one in-process child thread in the admitted parent
 # process, with no external scope, worktree or container. Its ledger claim is
@@ -131,7 +131,7 @@ inprocess_async = "Opt-in mizu_delegate async_mode=true plus mizu_delegate_join 
 # Inventory gaps that must be closed before runner integration or a pilot.
 not_yet_proven = [
   "Engine.run binds a scoped parent gate and the admitted handoff binds resolved child configuration in the immutable queued request; actual runner integration with supervisor-only directory/resources remains absent.",
-  "Driver quiescence only observes the direct process and reader threads. No execution substrate has a Mizu-owned launch fence and supervisor-settlement proof; private post-execution handback refuses rather than trusting host callbacks or cleanup booleans, and only the documented prepared, never-bound settlement releases. Production descendant/container recovery remains absent.",
+  "Driver quiescence only observes the direct process and reader threads. The bound handback settles only after the durable cancellation fence; an unmediated external launch outside the ledger is not fenced, and private recovery still refuses host callbacks or cleanup booleans rather than trusting them. Production runner integration remains absent.",
   "External MCP names are recorded in run configuration, but crash-time server/container reconciliation is absent.",
   "Admitted-parent lease handoff has a model-visible start/join and one in-process child path; external runner integration, supervisor-only directory/resources and descendant/container recovery remain absent.",
 ]
@@ -194,20 +194,21 @@ systemd/rootless-Podman commands are not a supported execution substrate.
 Normal execution does not import the binding into Engine.run. Engine/CLI/adapter
 launch integration remains disabled; synchronous delegation is unchanged.
 
-Production handback is fail-closed in Mizu except for one exact path.
-`delegation_recovery` validates the active job/token, terminal execution, saved
-run/directory/scope/container binding and exact caller binding; for a bound job
-it then refuses, and fence/settlement/query/container callbacks are never
-invoked there. Direct `runner_quiescent` refuses exact caller assertions without
-ledger mutation. `runner_prepared_quiescent` is the single supported path: for a
-never-bound recovering intent only, it performs the ordered settlement above and
-releases; an unpinned intent, a present container or any unknown state still
-refuses with the fence held, and no partial proof is saved. A present container is
-never removed by Mizu - even with an exact identity, removal could destroy a process
-outside the settled unit - so after establishing that nothing of the child runs in it,
-an operator removes it outside Mizu and a later attempt proves absence. There is no supported
-handback backend for a claimed or bound job, including Linux systemd/cgroup v2
-plus rootless Podman; the live `delegation-recovery-smoke` CI job is the only
+Production handback is fail-closed in Mizu: only the product's own ordered
+settlements release a reservation, never caller assertions. `delegation_recovery`
+validates the active job/token, terminal execution, saved
+run/directory/scope/container binding and exact caller binding; it never settles,
+and fence/settlement/query/container callbacks are never invoked there.
+`runner_quiescent` settles a bound job only after the durable cancellation fence:
+it stops and settles the exact run unit, proves the saved scope empty, removes
+exactly the bound container identities without `--force` and proves them absent
+in the pinned store, then revalidates the same binding and intent under the lock.
+A running container, unpinned intent, issued launch attempt, mismatched identity
+or unknown state refuses with the fence held and no partial proof saved; an
+unforced `rm` cannot destroy a container that still has processes.
+`runner_prepared_quiescent` does the same for a never-executed recovering intent
+whose container is proven absent, including any binding left by a lost bind
+acknowledgement. The live `delegation-recovery-smoke` CI job is the only
 supported-host evidence, and relying on this path requires it green on the
 exact head.
 
