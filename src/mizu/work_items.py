@@ -710,29 +710,32 @@ class WorkItems:
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)
 
-    def validated_history_heads(self, *, limit):
-        """Yield current heads from complete, validated history under queue lock."""
+    def validated_live_heads(self, *, limit):
+        """Yield validated nonterminal heads from complete history under queue lock."""
         path = self.root / "locks" / "queues.lock"
         if not can_reuse_lock(path):
             raise Denied("Work-item history scan requires the owned queue lock")
         if type(limit) is not int or limit < 1:
             raise Denied("Work-item history scan limit must be positive")
-        inventory = history_inventory(self.root, self.queues, name_limit=limit)
-        if sum(len(revisions) for revisions in inventory.values()) > limit:
-            raise LimitExceeded("Work-item history revision scan exceeded its bound")
+        statuses = tuple(status for status in lifecycle.STATUSES
+                         if status not in lifecycle.TERMINALS)
+        candidates = self.current_items(statuses=statuses)
+        if len(candidates) > limit:
+            raise LimitExceeded("Work-item history scan exceeded its live-item bound")
+        # The inventory name bound counts every retained history row (one item
+        # may hold MAX_REVISIONS + 1), not only live heads, so omit it.
+        inventory = history_inventory(self.root, self.queues, name_limit=None)
         with self._ledger.read("items", locked=False) as db:
             indexed = {row[0] for row in _rows(db, "SELECT id FROM items")}
         if indexed != set(inventory):
             raise Denied("Work-item history inventory does not match its index")
-        for item_id in sorted(inventory):
+        for item in candidates:
+            item_id = item["id"]
             revisions = self._history_revisions_locked(item_id)
-            current = None
-            for record in self._iter_chain(item_id, history_revisions=revisions,
-                                           verify_snapshots=False):
-                current = record
-            if current is None:
-                raise Denied("Work-item history has no current head")
-            yield current
+            head = self._current_hold(item_id, history_revisions=revisions,
+                                      verify_snapshots=False)[0]
+            if head["status"] in lifecycle.OPEN_STATUS_ORDER:
+                yield head
 
     def audit(self, *, repair: bool = False) -> dict:
         """Replay every chain strictly and compare it with the index.

@@ -38,11 +38,11 @@ class RetirementTests(Fixture):
                                      reason=kwargs.pop("reason", "Retire exhausted tracking; not completion"),
                                      **kwargs)
 
-    def exhaust(self, *, blocked=False, smoke_refs=None, revisions=None):
+    def exhaust(self, *, blocked=False, smoke_refs=None, source_refs=None, revisions=None):
         if revisions is None:
             revisions = MAX_REVISIONS
         # Bulk-write valid ordinary history, then exercise the selected final CAS.
-        first = self.change("doing", expected_rev=1, smoke_refs=smoke_refs)
+        first = self.change("doing", expected_rev=1, smoke_refs=smoke_refs, source_refs=source_refs)
         if smoke_refs:
             self.assertEqual(first["smoke_refs"], smoke_refs)
         snapshot = self.project.snapshots.get()
@@ -379,3 +379,14 @@ class RetirementTests(Fixture):
         self.store.transition(other["id"], expected_rev=1, status="dropped",
                               actor="worker", reason="Not needed")
         self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
+
+    def test_retired_exhausted_item_releases_source_refs_like_dropped(self):
+        from mizu import storage_runs
+        address = f"{'a' * 32}:{'b' * 64}"
+        self.exhaust(source_refs=[address])
+        self.assertEqual(self.last["source_refs"], [address])
+        # A small owner cap must not count the item's retained revision rows.
+        with patch.object(storage_runs, "MAX_ENTRIES", 8):
+            self.assertIn(address, storage_runs._live_source_refs(self.project))
+        self.change()
+        self.assertNotIn(address, storage_runs._live_source_refs(self.project))

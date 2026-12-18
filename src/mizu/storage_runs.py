@@ -217,12 +217,11 @@ def _live_source_refs_locked(project):
             if scanned > MAX_ENTRIES:
                 raise LimitExceeded("Source reference owner scan bound exceeded")
             add(declaration.source_references(body))
-    for head in project.work_items.validated_history_heads(limit=MAX_ENTRIES):
-        if head["status"] in ("open", "doing", "blocked"):
-            scanned += 1
-            if scanned > MAX_ENTRIES:
-                raise LimitExceeded("Source reference owner scan bound exceeded")
-            add(head.get("source_refs", ()))
+    for head in project.work_items.validated_live_heads(limit=MAX_ENTRIES):
+        scanned += 1
+        if scanned > MAX_ENTRIES:
+            raise LimitExceeded("Source reference owner scan bound exceeded")
+        add(head.get("source_refs", ()))
     return refs
 
 
