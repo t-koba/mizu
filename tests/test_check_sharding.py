@@ -61,7 +61,7 @@ class TestIdShardTests(unittest.TestCase):
         # Discovery only: running these thousands of cases would be a full gate.
         loader = CHILD.ShardLoader()
         suite = loader.discover(str(ROOT / 'tests'))
-        self.assertEqual(loader.errors, [])
+        self.assertEqual(loader.errors, [], '\n'.join(loader.errors))
         cases = list(CHILD.test_cases(suite))
         ids = [CHILD.stable_test_id(test) for test in cases]
         canons = [CHILD.canonical_case_identity(test) for test in cases]
