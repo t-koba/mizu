@@ -246,7 +246,7 @@ class SystemdObservationTests(unittest.TestCase):
         with mock.patch('mizu.process.run', return_value=observed) as run:
             self.assertIs(systemd.scope_query(self.config, run_id)(unit), observed)
         self.assertEqual(run.call_args, mock.call(
-            ['systemctl', '--user', '--no-pager', 'show',
+            ['systemctl', '--user', '--no-pager', 'show', '--all',
              '--property=LoadState,ActiveState,ControlGroup', unit],
             timeout=17, maximum=2048, env=systemd._environment()))
         for wrong in ('mizu-delegation-' + 'b' * 32 + '.service', unit + 'x'):

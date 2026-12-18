@@ -582,7 +582,7 @@ def scope_query(config: Config, run_id: str):
             raise Denied('Delegation systemd command bounds required')
         try:
             return process.run(
-                ['systemctl', '--user', '--no-pager', 'show',
+                ['systemctl', '--user', '--no-pager', 'show', '--all',
                  '--property=LoadState,ActiveState,ControlGroup', unit],
                 timeout=timeout, maximum=maximum, env=_environment())
         except OSError as exc:
