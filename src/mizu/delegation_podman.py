@@ -19,11 +19,13 @@ size/mtime/ctime; directory identities deliberately omit those mutable fields so
 ordinary store activity does not invalidate a pin. Graph options support the
 Podman string/string-map wire forms; unknown forms fail closed.
 
-One info read uses sandbox.cleanup_timeout_seconds and limits.output_bytes;
-there are no retries, cancellation, cleanup, launch, grants or release operations.
-Filesystem observations are not atomic with execution, and neither a matching
-pin nor a successful local info command proves fencing, namespace absence or
-settlement. This adapter is NOT supported-host lifecycle proof.
+Each info or container-existence read uses sandbox.cleanup_timeout_seconds and
+limits.output_bytes; there are no retries, cancellation, cleanup, launch,
+grants or release operations. The absence query is a read-only local query,
+not a release or settlement proof. Filesystem observations are not atomic with
+execution, and neither a matching pin nor a successful local command proves
+fencing, namespace absence or settlement. This adapter is NOT supported-host
+lifecycle proof.
 """
 import hashlib
 import json
@@ -245,3 +247,40 @@ def revalidate(config: Config, pin: dict) -> dict:
         return current
     except (ValueError, TypeError, RecursionError) as exc:
         raise Denied('Malformed delegation Podman identity pin') from exc
+
+
+def absent(config: Config, pin: dict, identities) -> bool:
+    """Prove point-in-time absence of every exact identity in the pinned local store.
+
+    Each identity is one read-only local `container exists` query bounded by
+    sandbox.cleanup_timeout_seconds and limits.output_bytes. The pin is
+    caller-held observation data, not an attestation: this result is never
+    fence or release authority, and the caller must hold a durable
+    no-new-launch fence. Unknown or unobservable state raises Denied, and no
+    partial True is evidence. The only evidence is per-identity exit codes
+    (0 present, 1 absent).
+    """
+    revalidate(config, pin)
+    if not isinstance(identities, (list, tuple)) or not 1 <= len(identities) <= 8:
+        raise Denied('Malformed delegation Podman identities')
+    seen = set()
+    for identity in identities:
+        _text(identity)
+        if identity in seen:
+            raise Denied('Duplicate delegation Podman identity')
+        seen.add(identity)
+    maximum = config.limits.output_bytes
+    for identity in identities:
+        argv = [*runtime_base(config), '--remote=false', 'container', 'exists', identity]
+        result = process.run(argv, timeout=config.sandbox.cleanup_timeout_seconds,
+                             maximum=maximum, env=runtime_env(config))
+        if (result.reason != 'exited' or type(result.exit_code) is not int
+                or result.survivors or result.stderr != ''
+                or not isinstance(result.stdout, str)
+                or len(result.stdout.encode('utf-8')) + len(result.stderr.encode('utf-8')) > maximum):
+            raise Denied('Unobservable delegation Podman container state')
+        if result.exit_code == 0:
+            return False
+        if result.exit_code != 1:
+            raise Denied('Unobservable delegation Podman container state')
+    return True

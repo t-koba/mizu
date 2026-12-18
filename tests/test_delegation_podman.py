@@ -357,5 +357,65 @@ class PodmanIdentityTests(unittest.TestCase):
                 self.revalidate(invalid)
 
 
+class PodmanAbsenceTests(unittest.TestCase):
+    def setUp(self):
+        self.config = SimpleNamespace(
+            sandbox=SimpleNamespace(executable='podman', namespace_helper=(), mode='rootless',
+                                    cleanup_timeout_seconds=17),
+            limits=SimpleNamespace(output_bytes=4096))
+        self.pin = {'sentinel': 'pin'}
+        patcher = mock.patch('mizu.delegation_podman.revalidate', return_value=self.pin)
+        self.revalidate = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def result(self, exit_code=1, **changes):
+        return replace(Result(exit_code, '', '', 'exited', 0), **changes)
+
+    def test_all_absent_returns_true_with_one_exact_bounded_query_per_identity(self):
+        identities = ['a' * 64, 'b' * 64, 'third']
+        with mock.patch('mizu.process.run', return_value=self.result()) as run:
+            self.assertTrue(podman.absent(self.config, self.pin, identities))
+        self.revalidate.assert_called_once_with(self.config, self.pin)
+        self.assertEqual(run.call_args_list, [
+            mock.call([*runtime_base(self.config), '--remote=false', 'container', 'exists', identity],
+                      timeout=17, maximum=4096, env=runtime_env(self.config))
+            for identity in identities])
+
+    def test_present_identity_returns_false_and_stops_before_later_identities(self):
+        with mock.patch('mizu.process.run',
+                        side_effect=[self.result(1), self.result(0), self.result(1)]) as run:
+            self.assertFalse(podman.absent(self.config, self.pin, ['first', 'second', 'third']))
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[-1].args[0][-1], 'second')
+
+    def test_unobservable_results_raise_denied(self):
+        cases = [self.result(125), self.result(True), self.result(None),
+                 self.result(1, reason='timeout'), self.result(1, reason='output_limit'),
+                 self.result(1, stderr='warning'), self.result(1, survivors=('mizu-output',)),
+                 self.result(1, stdout='x' * 4097)]
+        for result in cases:
+            with self.subTest(result=result), mock.patch('mizu.process.run', return_value=result):
+                with self.assertRaises(Denied):
+                    podman.absent(self.config, self.pin, ['identity'])
+
+    def test_invalid_identities_refuse_before_any_query(self):
+        cases = [(), [], ['same', 'same'], [f'identity-{index}' for index in range(9)],
+                 ['identity', 7], ['identity', 'multi\nline'], ['identity', ''],
+                 ['identity', ' '], 'identity']
+        with mock.patch('mizu.process.run') as run:
+            for identities in cases:
+                with self.subTest(identities=identities):
+                    with self.assertRaises(Denied):
+                        podman.absent(self.config, self.pin, identities)
+            run.assert_not_called()
+
+    def test_revalidation_failure_propagates_without_any_query(self):
+        with mock.patch('mizu.delegation_podman.revalidate', side_effect=Denied('fixture')), \
+                mock.patch('mizu.process.run') as run:
+            with self.assertRaises(Denied):
+                podman.absent(self.config, self.pin, ['identity'])
+            run.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
