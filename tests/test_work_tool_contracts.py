@@ -31,6 +31,12 @@ class WorkToolContracts(Fixture):
             self.file.write_text(text + '\n[work_tools.work_items_read]\n' + bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
                 load(self.file)
+        for bad in ('enums.wait.kind = []', 'enums.wait.kind = ["bogus"]',
+                    'enums.wait.bogus = ["ci"]', 'enums.kind = ["ci"]',
+                    'enums.wait.subject.type = ["bogus"]'):
+            self.file.write_text(text + '\n[work_tools.work_items_transition]\n' + bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
+                load(self.file)
 
     def test_listing_and_calls(self):
         self.file.write_text(self.file.read_text() + '''
@@ -40,6 +46,8 @@ optional = ["scope"]
 required = ["scope"]
 [work_tools.work_items_read]
 enums.status = ["done"]
+[work_tools.work_items_transition]
+enums.wait.kind = ["ci"]
 ''')
         self.config = load(self.file)
         self.project = Project(self.config, self.project.name)
@@ -61,6 +69,12 @@ enums.status = ["done"]
                 with self.assertRaisesRegex(Denied, 'Invalid fields'):
                     call('work_items_create', args)
         self.assertTrue(ctx.handle('work_items_create', dict(seed, scope='test'))['created'])
+        kinds = (tools['work_items_transition']['inputSchema']['properties']['wait']
+                 ['properties']['kind']['enum'])
+        self.assertEqual(kinds, ['ci'])
+        kinds.append('object_resolved')  # A listing cannot mutate the loaded contract.
+        self.assertEqual((DEFINITIONS['work_items_transition'][1]['properties']['wait']
+                          ['properties']['kind']['enum'])[:1], ['code_change'])
 
     def test_direct_calls_check_grants_contract_and_history(self):
         ctx = self.context()

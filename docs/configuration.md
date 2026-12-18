@@ -2618,7 +2618,9 @@ Use operation names without `mizu_`: `ready_work_read`, `work_order_read`,
 (nonblank, 1–1024 characters, no controls); `tool_effects` still appends.
 `optional` selects shipped optional fields to retain (default all), `required`
 promotes retained ungated fields, and `enums` selects nonempty subsets of
-retained top-level enums. Lists must be distinct. Unknown keys, widening and
+retained enums by dotted property path, including nested paths such as
+`enums.wait.kind` on `work_items_transition`. Lists must be distinct.
+Unknown keys, widening and
 invalid source bindings fail load. Listings and calls share the narrowed
 schema. Calls reject source or contract mismatches before accessing work;
 `work_order_read` and `work_order_migrate` skip the history-queue requirement

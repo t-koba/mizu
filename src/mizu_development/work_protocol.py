@@ -277,12 +277,40 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
         extra = subset(spec.get("required", []), optional.difference(hidden), path + ".required")
         kept = {k: v for k, v in fields.items() if k in required or k in optional}
         enums = spec.get("enums", {})
-        keys(enums, {k for k, v in kept.items() if "enum" in v}, path + ".enums")
-        for field, values in enums.items():
-            choices = subset(values, kept[field]["enum"], f"{path}.enums.{field}")
+
+        def enum_nodes(nodes, prefix=""):
+            found = {}
+            for key, value in nodes.items():
+                dotted = prefix + key
+                if "enum" in value:
+                    found[dotted] = value["enum"]
+                found.update(enum_nodes(value.get("properties", {}), dotted + "."))
+            return found
+
+        allowed_enums = enum_nodes(kept)
+
+        def flatten(node, prefix=""):
+            flat = {}
+            for key, value in node.items():
+                dotted = prefix + key
+                if isinstance(value, dict):
+                    flat.update(flatten(value, dotted + "."))
+                else:
+                    flat[dotted] = value
+            return flat
+
+        enums = flatten(enums)
+        keys(enums, set(allowed_enums), path + ".enums")
+        for field_path, values in enums.items():
+            choices = subset(values, allowed_enums[field_path], f"{path}.enums.{field_path}")
             if not choices:
-                raise ConfigError(f"{path}.enums.{field} cannot be empty")
-            kept[field] = dict(kept[field], enum=choices)
+                raise ConfigError(f"{path}.enums.{field_path} cannot be empty")
+            parts = field_path.split(".")
+            node = kept
+            for part in parts[:-1]:
+                node[part] = dict(node[part], properties=dict(node[part].get("properties", {})))
+                node = node[part]["properties"]
+            node[parts[-1]] = dict(node[parts[-1]], enum=choices)
         schema = dict(base, properties=kept, required=required + extra)
         result.append((name, help_text, json.dumps(schema)))
     return tuple(result)
