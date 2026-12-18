@@ -521,7 +521,8 @@ def live(path):
     # Simulated crash before runner_bind/runner_started: no binding or claim.
     if ledger(path).reservation()['id'] != reservation['id']:
         raise RuntimeError('pre-binding ledger identity mismatch')
-    command(sys.executable, str(Path(__file__).resolve()), '--recover', str(path), seconds=75)
+    command(sys.executable, str(Path(__file__).resolve()), '--recover', str(path),
+            seconds=75, diagnostic_bytes=COMMAND_DIAGNOSTIC_BYTES_MAX)
     if ledger(path).reservation() is not None:
         raise RuntimeError('pre-binding recovery did not release the synthetic reservation')
     if store.status('worker', reservation['id'])['execution'] != 'cancelled':
@@ -584,7 +585,8 @@ def live(path):
         # recovery in always() if the controller dies. Unsettled execution or
         # unknown evidence retains the hold; a prepared fixture needs its own
         # positive prelaunch and absence proofs.
-        command(sys.executable, str(Path(__file__).resolve()), '--recover', str(path), seconds=75)
+        command(sys.executable, str(Path(__file__).resolve()), '--recover', str(path),
+                seconds=75, diagnostic_bytes=COMMAND_DIAGNOSTIC_BYTES_MAX)
     if ledger(path).reservation() is not None:
         raise RuntimeError('recovery did not release the synthetic reservation')
     print('Synthetic cleanup observed; product handback refused; terminal TEST state seeded.')
