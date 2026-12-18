@@ -3516,9 +3516,14 @@ External publication requires recorded human approval (AGENTS.md: "no external p
 
 ## VCS CI requests (exact publication)
 
-`vcs_request` takes `publication_id`, 1–8 distinct workflow names, and an
-optional integer `attempt` (default 1). The role needs `vcs_request` and the
-operator must enable `[vcs].request_grant`. The adapter receives:
+`vcs_request` takes exactly one publication locator, 1–8 distinct workflow
+names, and an optional integer `attempt` (default 1). The locator is either
+`publication_id` or `snapshot_id`: the snapshot locator resolves through the
+retained publication receipts and is refused when no receipt or more than one
+carries that code digest, or when the bounded scan stopped before deciding;
+passing both locators, or neither, is also refused. The role needs
+`vcs_request` and the operator must enable `[vcs].request_grant`. The adapter
+receives:
 
 ```json
 {"op":"request_runs","publication_id":"…","sha":"…","workflows":[{"workflow":"unit","request_id":"…","attempt":1}]}
