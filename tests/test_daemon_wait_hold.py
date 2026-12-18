@@ -79,28 +79,30 @@ class WaitingHoldTests(Fixture):
             stop.wait(max(0.0, target - clock.now))
             return "stop" if stop.is_set() else "deadline"
 
-        with (patch("mizu.runtime.threading.Event", return_value=clock),
-              patch("mizu.runtime.signal.signal"),
-              patch("mizu.daemon_runtime.lock", return_value=nullcontext()),
-              patch("mizu.daemon_runtime.load", return_value=config),
-              patch("mizu.daemon_runtime.Project", return_value=project),
-              patch("mizu.runtime.editor.ingest"),
-              patch("mizu.daemon_runtime.should_run", return_value=True),
-              patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=vcs_poll),
-              patch("mizu.daemon_runtime.recorded_finish_effects",
-                    return_value={"waiting": False}),
-              patch("mizu.daemon_runtime.vcs_poll_interval", return_value=300.0),
-              patch("mizu.daemon_runtime.vcs_poll_proposals_enabled", return_value=False),
-              patch("mizu.probes.service_due", return_value=None),
-              patch("mizu.probes.next_deadline", return_value=None),
-              patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery),
-              patch("mizu.daemon_runtime.daemon_wake.fingerprint", side_effect=fingerprint),
-              patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=wait),
-              patch("mizu.daemon_runtime._wait_already_met", return_value=met),
-              patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now),
-              patch("mizu.runtime.time.time", side_effect=lambda: clock.now),
-              patch("mizu.runtime.Engine") as engine,
-              patch("builtins.print")):
+        with contextlib.ExitStack() as stack:
+            enter = stack.enter_context
+            enter(patch("mizu.runtime.threading.Event", return_value=clock))
+            enter(patch("mizu.runtime.signal.signal"))
+            enter(patch("mizu.daemon_runtime.lock", return_value=nullcontext()))
+            enter(patch("mizu.daemon_runtime.load", return_value=config))
+            enter(patch("mizu.daemon_runtime.Project", return_value=project))
+            enter(patch("mizu.runtime.editor.ingest"))
+            enter(patch("mizu.daemon_runtime.should_run", return_value=True))
+            enter(patch("mizu.daemon_runtime.vcs_poll_enabled", return_value=vcs_poll))
+            enter(patch("mizu.daemon_runtime.recorded_finish_effects",
+                        return_value={"waiting": False}))
+            enter(patch("mizu.daemon_runtime.vcs_poll_interval", return_value=300.0))
+            enter(patch("mizu.daemon_runtime.vcs_poll_proposals_enabled", return_value=False))
+            enter(patch("mizu.probes.service_due", return_value=None))
+            enter(patch("mizu.probes.next_deadline", return_value=None))
+            enter(patch("mizu.daemon_runtime.queue_facts.next_delivery_at", side_effect=next_delivery))
+            enter(patch("mizu.daemon_runtime.daemon_wake.fingerprint", side_effect=fingerprint))
+            enter(patch("mizu.daemon_runtime.daemon_wake.wait", side_effect=wait))
+            enter(patch("mizu.daemon_runtime._wait_already_met", return_value=met))
+            enter(patch("mizu.runtime.time.monotonic", side_effect=lambda: clock.now))
+            enter(patch("mizu.runtime.time.time", side_effect=lambda: clock.now))
+            engine = enter(patch("mizu.runtime.Engine"))
+            enter(patch("builtins.print"))
             engine.return_value.run.side_effect = run
             daemon(config, "sample", "worker")
         return dispatched_at
