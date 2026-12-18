@@ -38,6 +38,28 @@ class WorkToolContracts(Fixture):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
                 load(self.file)
 
+    def test_history_queue_must_stay_durable_and_append_only(self):
+        text = self.file.read_text()
+        start = text.index('[queues.work_history]')
+        end = text.index('[queues.work_history.schema]')
+        block = text[start:end]
+        variants = {
+            'aging': block.replace('retain_days = 0', 'retain_days = 30'),
+            'retain_last': block + 'retain_last = 2\n',
+            'removal': block.replace('remove = []', 'remove = ["operator"]'),
+            'replacement': block.replace('replace = []', 'replace = ["author"]'),
+            'expiry': block + 'expire_unread = true\n',
+            'extra writer': block.replace('write = ["host"]', 'write = ["host", "operator"]'),
+        }
+        try:
+            for name, bad in variants.items():
+                with self.subTest(name=name):
+                    self.file.write_text(text[:start] + bad + text[end:])
+                    with self.assertRaisesRegex(ConfigError, 'work_history'):
+                        load(self.file)
+        finally:
+            self.file.write_text(text)
+
     def test_listing_and_calls(self):
         self.file.write_text(self.file.read_text() + '''
 [work_tools.work_items_create]

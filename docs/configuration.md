@@ -2628,8 +2628,11 @@ promotes retained ungated fields, and `enums` selects nonempty subsets of
 retained enums by dotted property path, including nested paths such as
 `enums.wait.kind` on `work_items_transition`. Lists must be distinct.
 Unknown keys, widening and
-invalid source bindings fail load. Listings and calls share the narrowed
-schema. Calls reject source or contract mismatches before accessing work;
+invalid source bindings fail load. The `work_history` declaration must stay
+host-written, durable and append-only: `write = ["host"]` with no
+`retain_days`, `retain_last`, `remove`, `replace` or `expire_unread`, because
+it holds the immutable seed and every revision of every work item. Listings and
+calls share the narrowed schema. Calls reject source or contract mismatches before accessing work;
 `work_order_read` and `work_order_migrate` skip the history-queue requirement
 only when no history is declared anywhere; if it is declared, the source must
 still match exactly. `work_order` writes always require the declared history.
