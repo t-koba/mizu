@@ -29,6 +29,7 @@ if str(ROOT / 'src') not in sys.path:
 from mizu.delegation_jobs import DelegationJobs, user_cgroup
 from support import seed_terminal_delegation_fixture
 from mizu.delegation_create import CREATE_LABEL, create_argv
+from mizu import delegation_systemd
 from mizu.delegation_recovery import _recover_quiescent
 from mizu.delegation_scope import _scope_empty
 from mizu.errors import Denied
@@ -42,8 +43,9 @@ assert MARKER == CREATE_LABEL, 'recovery label is Mizu-owned, not fixture-owned'
 def trusted_config():
     """Trusted operator-policy defaults for the synthetic create, no literals."""
     from types import SimpleNamespace
-    from mizu.config import Limits, Sandbox
-    return SimpleNamespace(sandbox=Sandbox(), limits=Limits())
+    from mizu.config import Limits, Sandbox, ServiceSettings
+    return SimpleNamespace(sandbox=Sandbox(), limits=Limits(),
+                           services=ServiceSettings(systemd_stop_timeout_seconds=5))
 
 
 def create_spec(container):
@@ -419,8 +421,7 @@ def recover(path):
         if fields['LoadState'] == 'loaded':
             command('systemctl', '--user', 'kill', '--kill-whom=all',
                     '--signal=SIGKILL', scope['unit'], codes=(0, 1))
-            command('systemctl', '--user', 'stop', scope['unit'])
-            command('systemctl', '--user', 'reset-failed', scope['unit'], codes=(0, 1))
+            delegation_systemd.stop(trusted_config(), reservation['run_id'])
         return scope_query(unit)
 
     # Synthetic host cleanup remains test-only, NOT the product handback path.
@@ -542,16 +543,12 @@ def live(path):
     try:
         cid = provision(store, reservation, directory, scope)
         store.runner_started(*credentials, authority_digest='b' * 64)  # durable identities AND claim precede execution
-        command('systemd-run', '--user', '--unit=' + scope['unit'],
-                '--slice=app.slice', '--service-type=exec',
-                '--property=WorkingDirectory=/',
-                '--property=ExitType=cgroup', '--property=KillMode=control-group',
-                '--property=TasksMax=8', '--property=CPUQuota=10%',
-                '--property=MemoryMax=64M', '--property=RuntimeMaxSec=120',
-                '--property=TimeoutStopSec=5', '--property=StandardOutput=null',
-                '--property=StandardError=null', '--property=NoNewPrivileges=yes',
-                sys.executable, str(Path(__file__).resolve()),
-                '--supervise', str(path))
+        launch = delegation_systemd.start(trusted_config(), delegation_systemd.LaunchRequest(
+            run_id=reservation['run_id'],
+            argv=(sys.executable, str(Path(__file__).resolve()), '--supervise', str(path)),
+            tasks_max=8, cpu_quota_percent=10, memory_max_mb=64, runtime_max_seconds=120))
+        if launch.unit != scope['unit'] or launch.settled.active_state != 'active':
+            raise RuntimeError('production unit lifecycle identity mismatch')
         ready_path = directory / 'ready.json'
         deadline = time.monotonic() + 5
         while not ready_path.is_file() and time.monotonic() < deadline:

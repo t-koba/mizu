@@ -19,12 +19,19 @@ for lifecycle settlement.
 A successful, exactly empty list-jobs stdout is the explicit empty response with
 --no-legend; whitespace, diagnostics and incomplete reads are not an empty queue.
 Even an empty queue is only a point-in-time observation, never quiescence proof.
+
+``start`` and ``stop`` own the complete lifecycle of the same derived unit: the
+unit file is production-rendered from a validated structured request at the
+pinned per-run path, then written create-only, started, settled by repeated
+observation, stopped, removed and re-observed. No caller supplies unit text, a
+path or a unit name. Neither result is a no-new-launch fence or a release proof.
 """
 from dataclasses import dataclass, field
 import os
 import re
 import stat
 import sys
+import time
 
 from . import process
 from .config import Config
@@ -291,3 +298,220 @@ def _cancel_stop(config: Config, run_id: str) -> Cancellation:
     if before.manager != after.manager:
         raise Denied('Changed delegation systemd manager during stop')
     return Cancellation(before, after)
+
+
+#: Unquoted systemd words this renderer accepts; '%' is refused because systemd
+#: expands specifiers even inside ExecStart and WorkingDirectory.
+_SAFE_WORD = re.compile(r'[A-Za-z0-9_@+=:,./-]{1,4096}')
+_SAFE_PATH = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-')
+
+
+@dataclass(frozen=True)
+class LaunchRequest:
+    """Exact structured description of one user unit, validated before use."""
+    run_id: str
+    argv: tuple[str, ...]
+    working_directory: str = '/'
+    tasks_max: int = 8
+    cpu_quota_percent: int = 10
+    memory_max_mb: int = 64
+    runtime_max_seconds: int = 120
+
+
+@dataclass(frozen=True)
+class Launch:
+    request: LaunchRequest
+    unit: str
+    file: str
+    before: Observation
+    settled: Observation
+    release_authority: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class Removal:
+    before: Observation
+    after: Observation
+    release_authority: bool = field(default=False, init=False)
+
+
+def _request(request) -> LaunchRequest:
+    """Refuse anything that is not an exact, bounded, injection-free request."""
+    if not isinstance(request, LaunchRequest):
+        raise Denied('Invalid delegation systemd launch request')
+    if not isinstance(request.run_id, str) or re.fullmatch(r'[0-9a-f]{32}', request.run_id) is None:
+        raise Denied('Invalid delegation systemd run identity')
+    argv = request.argv
+    if not isinstance(argv, tuple) or not argv or len(argv) > 64:
+        raise Denied('Invalid delegation systemd command')
+    for value in argv:
+        if not isinstance(value, str) or _SAFE_WORD.fullmatch(value) is None:
+            raise Denied('Unsafe delegation systemd command')
+    if not argv[0].startswith('/'):
+        raise Denied('Delegation systemd command must be absolute')
+    directory = request.working_directory
+    parts = [] if directory == '/' else (directory[1:].split('/') if isinstance(directory, str)
+                                        and directory.startswith('/') else ('.',))
+    if (not isinstance(directory, str) or not directory.startswith('/') or not directory.isascii()
+            or any(part in ('', '.', '..') for part in parts)
+            or any(c not in _SAFE_PATH for c in directory)):
+        raise Denied('Unsafe delegation systemd working directory')
+    for value, low, high in ((request.tasks_max, 1, 4096),
+                            (request.cpu_quota_percent, 1, 10000),
+                            (request.memory_max_mb, 1, 1048576),
+                            (request.runtime_max_seconds, 1, 86400)):
+        if type(value) is not int or not low <= value <= high:
+            raise Denied('Delegation systemd launch bound required')
+    return request
+
+
+def unit_file(env, run_id: str) -> str:
+    """Pinned unit-file path under the current user manager's config directory."""
+    if not isinstance(run_id, str) or re.fullmatch(r'[0-9a-f]{32}', run_id) is None:
+        raise Denied('Invalid delegation systemd run identity')
+    home = env.get('HOME')
+    base = env.get('XDG_CONFIG_HOME') or (home + '/.config' if home else '')
+    if (not base.startswith('/') or not base.isascii()
+            or any(part in ('', '.', '..') for part in base[1:].split('/'))
+            or any(c not in _SAFE_PATH for c in base)):
+        raise Denied('Unsafe delegation systemd config path')
+    return base + '/systemd/user/mizu-delegation-' + run_id + '.service'
+
+
+def _unit_text(request: LaunchRequest, stop_timeout: int) -> str:
+    """Render the one unit shape; no [Install] section means nothing enables it."""
+    if type(stop_timeout) is not int or stop_timeout <= 0:
+        raise Denied('Delegation systemd stop bound required')
+    return '\n'.join((
+        '[Unit]',
+        'Description=Mizu delegation ' + request.run_id,
+        '',
+        '[Service]',
+        'Type=exec',
+        'Slice=app.slice',
+        'WorkingDirectory=' + request.working_directory,
+        'ExecStart=' + ' '.join(request.argv),
+        'ExitType=cgroup',
+        'KillMode=control-group',
+        'TasksMax=' + str(request.tasks_max),
+        'CPUQuota=' + str(request.cpu_quota_percent) + '%',
+        'MemoryMax=' + str(request.memory_max_mb) + 'M',
+        'RuntimeMaxSec=' + str(request.runtime_max_seconds),
+        'TimeoutStopSec=' + str(stop_timeout),
+        'StandardOutput=null',
+        'StandardError=null',
+        'NoNewPrivileges=yes',
+        '',
+    ))
+
+
+def _write_unit(path: str, text: str) -> None:
+    """Create the pinned unit file once; an existing entry is never replaced."""
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        raise Denied('Unavailable delegation systemd unit file') from exc
+    try:
+        data = text.encode('ascii')
+        written = 0
+        while written < len(data):
+            count = os.write(fd, data[written:])
+            if count <= 0:
+                raise Denied('Incomplete delegation systemd unit file')
+            written += count
+        os.fsync(fd)
+    except OSError as exc:
+        raise Denied('Unavailable delegation systemd unit file') from exc
+    finally:
+        os.close(fd)
+
+
+def _remove_unit(path: str) -> None:
+    """Unlink only the pinned regular file this uid owns, never a link."""
+    try:
+        entry = os.lstat(path)
+        if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
+            raise Denied('Unsafe delegation systemd unit file')
+        os.unlink(path)
+    except FileNotFoundError as exc:
+        raise Denied('Delegation systemd unit file is absent') from exc
+    except OSError as exc:
+        raise Denied('Unavailable delegation systemd unit file') from exc
+
+
+def _settle(config: Config, env, run_id: str, settled, what: str) -> Observation:
+    """Re-observe one exact unit until ``settled`` or the configured bound."""
+    deadline = time.monotonic() + config.services.systemd_verify_timeout_seconds
+    while True:
+        observation = _observe(config, run_id, env)
+        if settled(observation):
+            return observation
+        if time.monotonic() >= deadline:
+            raise Denied('Unsettled delegation systemd ' + what)
+        time.sleep(0.1)
+
+
+def start(config: Config, request: LaunchRequest) -> Launch:
+    """Own writing, starting and settling one exact user unit.
+
+    A failed start attempts a bounded stop and unit-file removal, then
+    re-raises; it never reports the cleanup it could not prove. The returned
+    observations are point-in-time and carry no release authority.
+    """
+    env = _environment()
+    request = _request(request)
+    unit = f'mizu-delegation-{request.run_id}.service'
+    path = unit_file(env, request.run_id)
+    before = _observe(config, request.run_id, env)
+    if (before.load_state != 'not-found' or before.active_state != 'inactive'
+            or before.sub_state != 'dead' or before.control_group or before.jobs):
+        raise Denied('Delegation systemd unit is not unused')
+    _write_unit(path, _unit_text(request, config.services.systemd_stop_timeout_seconds))
+    try:
+        _command(config, 'daemon-reload', env=env)
+        _command(config, 'start', unit, env=env)
+        settled = _settle(config, env, request.run_id,
+                          lambda observation: not observation.jobs
+                          and observation.active_state == 'active',
+                          'start settlement')
+    except BaseException:
+        try:
+            _command(config, 'stop', unit, env=env)
+        except Denied:
+            pass
+        try:
+            _remove_unit(path)
+        except Denied:
+            pass
+        raise
+    return Launch(request, unit, path, before, settled)
+
+
+def stop(config: Config, run_id: str) -> Removal:
+    """Stop, remove and re-observe one exact derived unit.
+
+    No [Install] section is ever rendered, so there is no enablement to undo;
+    unlinking the pinned file and reloading the manager is the exact inverse of
+    ``start``. The result is point-in-time and carries no release authority.
+    """
+    env = _environment()
+    if not isinstance(run_id, str) or re.fullmatch(r'[0-9a-f]{32}', run_id) is None:
+        raise Denied('Invalid delegation systemd run identity')
+    unit = f'mizu-delegation-{run_id}.service'
+    path = unit_file(env, run_id)
+    before = _observe(config, run_id, env)
+    if before.load_state == 'not-found':
+        raise Denied('Delegation systemd unit is absent')
+    _command(config, 'stop', unit, env=env)
+    _settle(config, env, run_id,
+            lambda observation: not observation.jobs
+            and observation.active_state in ('inactive', 'failed')
+            and not observation.control_group, 'stop settlement')
+    _remove_unit(path)
+    _command(config, 'daemon-reload', env=env)
+    after = _observe(config, run_id, env)
+    if (after.load_state != 'not-found' or after.active_state != 'inactive'
+            or after.sub_state != 'dead' or after.control_group or after.jobs):
+        raise Denied('Unproven delegation systemd removal')
+    return Removal(before, after)

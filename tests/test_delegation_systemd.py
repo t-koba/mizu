@@ -346,3 +346,119 @@ class EndpointParsingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SystemdLifecycleTests(unittest.TestCase):
+    """Offline request rendering and lifecycle sequencing, not host settlement."""
+
+    def setUp(self):
+        self.run_id = 'a1' * 16
+        self.unit = f'mizu-delegation-{self.run_id}.service'
+        self.config = SimpleNamespace(
+            services=SimpleNamespace(systemd_verify_timeout_seconds=17,
+                                      systemd_stop_timeout_seconds=5),
+            limits=SimpleNamespace(output_bytes=2048))
+        self.manager = systemd.ManagerPin(os.getuid(), '11111111-2222-3333-4444-555555555555',
+                                          '/fixture/bus', (), '255', ':1.1')
+        patcher = mock.patch.object(systemd, '_environment',
+                                    return_value={'XDG_CONFIG_HOME': '/fixture/config'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def observation(self, *, load='not-found', active='inactive', sub='dead', group='', jobs=()):
+        return systemd.Observation(self.unit, self.manager, load, active, sub, group, '', jobs)
+
+    def request(self, **changes):
+        return systemd.LaunchRequest(run_id=self.run_id, argv=('/usr/bin/sleep', '1'), **changes)
+
+    def test_launch_request_refuses_unsafe_or_unbounded_input(self):
+        cases = (systemd.LaunchRequest(self.run_id, ('/usr/bin/f%i',)),
+                 systemd.LaunchRequest(self.run_id, ('usr/bin/sleep',)),
+                 systemd.LaunchRequest(self.run_id, ()),
+                 systemd.LaunchRequest(self.run_id, ('/usr/bin/sleep', 'a b')),
+                 systemd.LaunchRequest(self.run_id, ('/usr/bin/sleep',),
+                                       working_directory='relative'),
+                 systemd.LaunchRequest(self.run_id, ('/usr/bin/sleep',), tasks_max=0),
+                 systemd.LaunchRequest(self.run_id, ('/usr/bin/sleep',),
+                                       runtime_max_seconds=True))
+        for request in cases:
+            with self.subTest(request=request), mock.patch('mizu.process.run') as run:
+                with self.assertRaises(Denied):
+                    systemd.start(self.config, request)
+                run.assert_not_called()
+
+    def test_unit_file_is_pinned_under_the_user_manager_config(self):
+        self.assertEqual(systemd.unit_file({'XDG_CONFIG_HOME': '/fixture/config'}, self.run_id),
+                         '/fixture/config/systemd/user/' + self.unit)
+        self.assertEqual(systemd.unit_file({'HOME': '/home/fixture'}, self.run_id),
+                         '/home/fixture/.config/systemd/user/' + self.unit)
+        for env in ({}, {'HOME': 'relative'}, {'XDG_CONFIG_HOME': '/a/../b'}):
+            with self.subTest(env=env), self.assertRaises(Denied):
+                systemd.unit_file(env, self.run_id)
+
+    def test_unit_text_is_exact_bounded_and_never_enabled(self):
+        text = systemd._unit_text(self.request(), 5)
+        self.assertEqual(text, '\n'.join((
+            '[Unit]', 'Description=Mizu delegation ' + self.run_id, '',
+            '[Service]', 'Type=exec', 'Slice=app.slice', 'WorkingDirectory=/',
+            'ExecStart=/usr/bin/sleep 1', 'ExitType=cgroup', 'KillMode=control-group',
+            'TasksMax=8', 'CPUQuota=10%', 'MemoryMax=64M', 'RuntimeMaxSec=120',
+            'TimeoutStopSec=5', 'StandardOutput=null', 'StandardError=null',
+            'NoNewPrivileges=yes', '')))
+        self.assertNotIn('[Install]', text)
+        with self.assertRaises(Denied):
+            systemd._unit_text(self.request(), 0)
+
+    def test_start_refuses_a_used_unit_before_writing(self):
+        used = self.observation(load='loaded', active='active', sub='running',
+                                group=systemd.user_cgroup(self.unit))
+        with mock.patch.object(systemd, '_observe', return_value=used), \
+                mock.patch.object(systemd, '_write_unit') as write:
+            with self.assertRaises(Denied):
+                systemd.start(self.config, self.request())
+        write.assert_not_called()
+
+    def test_start_writes_starts_and_settles_without_release_authority(self):
+        before = self.observation()
+        settled = self.observation(load='loaded', active='active', sub='running',
+                                   group=systemd.user_cgroup(self.unit))
+        with mock.patch.object(systemd, '_observe', return_value=before), \
+                mock.patch.object(systemd, '_write_unit') as write, \
+                mock.patch.object(systemd, '_settle', return_value=settled), \
+                mock.patch.object(systemd, '_command', return_value='') as command:
+            launch = systemd.start(self.config, self.request())
+        self.assertFalse(launch.release_authority)
+        self.assertEqual(launch.unit, self.unit)
+        self.assertEqual(write.call_args.args[0],
+                         '/fixture/config/systemd/user/' + self.unit)
+        self.assertEqual([call.args[1] for call in command.call_args_list],
+                         ['daemon-reload', 'start'])
+
+    def test_start_failure_stops_and_removes_then_reraises(self):
+        with mock.patch.object(systemd, '_observe', return_value=self.observation()), \
+                mock.patch.object(systemd, '_write_unit'), \
+                mock.patch.object(systemd, '_remove_unit') as remove, \
+                mock.patch.object(systemd, '_command',
+                                  side_effect=[Denied('unobservable'), '', '']):
+            with self.assertRaisesRegex(Denied, 'unobservable'):
+                systemd.start(self.config, self.request())
+        remove.assert_called_once_with('/fixture/config/systemd/user/' + self.unit)
+
+    def test_stop_stops_reloads_removes_and_reobserves(self):
+        before = self.observation(load='loaded', active='active', sub='running',
+                                  group=systemd.user_cgroup(self.unit))
+        after = self.observation()
+        with mock.patch.object(systemd, '_observe', side_effect=[before, after]), \
+                mock.patch.object(systemd, '_settle', return_value=after), \
+                mock.patch.object(systemd, '_command', return_value='') as command, \
+                mock.patch.object(systemd, '_remove_unit') as remove:
+            removal = systemd.stop(self.config, self.run_id)
+        self.assertFalse(removal.release_authority)
+        self.assertEqual([call.args[1] for call in command.call_args_list],
+                         ['stop', 'daemon-reload'])
+        remove.assert_called_once_with('/fixture/config/systemd/user/' + self.unit)
+        with mock.patch.object(systemd, '_observe', return_value=self.observation()), \
+                mock.patch.object(systemd, '_command') as command:
+            with self.assertRaises(Denied):
+                systemd.stop(self.config, self.run_id)
+        command.assert_not_called()
