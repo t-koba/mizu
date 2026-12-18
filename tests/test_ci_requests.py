@@ -129,15 +129,15 @@ class CiRequestTests(PublicationFixture):
         batch = request_id(pub, SHA, names)
         refusal = {"outcome": "not_dispatched", "reason_code": "provider_rejected"}
         self.request(self.context(refusal))
-        # The earlier aggregate adapter used the batch key for both names.
-        # Neither action can be relabelled as a second attempt.
+        # Neither the singleton nor a grouped member can be relabelled as a
+        # second attempt.
         members = {}
         for name in names:
             key = request_id(pub, SHA, [name])
             identity = digest(canonical({"batch": batch, "singleton": key}))
             members[name] = identity
             store.mark_dispatch(identity, dict(marker, request_id=identity, workflows=[name],
-                                               batch_id=batch, batch_workflows=names, provider_request_id=batch))
+                                               batch_id=batch, batch_workflows=names))
         expected = {single, *members.values()}
         self.assertEqual({row["request_id"] for row in store.page()["items"]}, expected)
         self.assertEqual(set(store.exact_request_state(pub, SHA)["request_ids"]), expected)
@@ -161,11 +161,11 @@ class CiRequestTests(PublicationFixture):
         invoke.assert_not_called()
         with patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
             replay = self.request(self.context(refusal), names)
-        self.assertEqual([call.args[1]["op"] for call in invoke.call_args_list], ["reconcile_runs"] * 2)
-        self.assertEqual([call.args[1]["workflows"] for call in invoke.call_args_list],
-                         [[{"workflow": name, "request_id": batch, "attempt": 1}] for name in names])
+        self.assertEqual([call.args[1]["op"] for call in invoke.call_args_list], ["reconcile_runs"])
+        self.assertEqual(invoke.call_args.args[1]["workflows"],
+                         [{"workflow": name, "request_id": members[name], "attempt": 1} for name in names])
         self.assertEqual([row["request_id"] for row in replay["outcomes"]], list(members.values()))
-        self.assertEqual(store.outcome(members["ci"])["provider_request_id"], batch)
+        self.assertEqual(store.outcome(members["ci"])["outcome"], "not_dispatched")
         # A single spending action still blocks retry, even with a clean peer.
         path = store._path(members["ci"], "request")
         clean = read_json(path)
@@ -178,82 +178,66 @@ class CiRequestTests(PublicationFixture):
         write_json(path, clean)
         self.assertFalse(self.request(self.context(runs()), attempt=2)["replayed"])
 
-    def test_grouped_subset_reconciles_under_original_singleton_wire_key(self):
+    def test_grouped_subset_reconciles_under_member_identity(self):
         pub = self.receipt["publication_id"]
         store = CiRequests(self.project.root)
         batch = request_id(pub, SHA, ["ci", "lint"])
         for name in ("ci", "lint"):
-            wire = request_id(pub, SHA, [name])
-            identity = ci_requests.member_id(wire, batch)
+            key = request_id(pub, SHA, [name])
+            identity = ci_requests.member_id(key, batch)
             marker = {**ci_binding(identity, pub), "sha": SHA,
                       "workflows": [name], "batch_id": batch, "batch_workflows": ["ci", "lint"],
                       "attempt": 1, "covered": [], "dispatched_at": "2026-10-20T00:00:00+00:00"}
             with self.assertRaisesRegex(Denied, "Invalid CI dispatch marker"):
-                store.mark_dispatch(wire, dict(marker, request_id=wire))
-            store.mark_dispatch(identity, dict(marker, provider_request_id=wire))
+                store.mark_dispatch(key, dict(marker, request_id=key))
+            store.mark_dispatch(identity, marker)
         with patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
             result = self.request(self.context(runs(workflow="lint")), ["lint"])
         self.assertTrue(result["replayed"])
         self.assertEqual(invoke.call_args.args[1]["op"], "reconcile_runs")
-        self.assertEqual(invoke.call_args.args[1]["workflows"][0]["request_id"], wire)
+        self.assertEqual(invoke.call_args.args[1]["workflows"][0]["request_id"], identity)
         self.assertEqual(result["outcomes"][0]["request_id"], identity)
         self.assertEqual(store.outcome(identity)["runs"], result["runs"])
-        self.assertIsNone(store.dispatched(wire))
+        self.assertIsNone(store.dispatched(key))
 
-    def test_rekeyed_singleton_reconciles_only_under_dispatch_identity(self):
+    def test_superseded_provider_records_fail_closed(self):
         original = "f" * 64
-        wire = request_id(original, SHA, ["ci"])
-        store, identity, marker = self.pending_marker(provider_publication_id=original,
-                                                      provider_request_id=wire)
-        with self.assertRaisesRegex(Denied, "Invalid CI dispatch marker"):
-            store.mark_workflows([marker])
-        for invalid in (dict(provider_publication_id="bad"), dict(provider_request_id=identity),
-                        dict(provider_request_id=request_id(original, SHA, ["ci"], 2)),
-                        dict(batch_workflows=["ci"])):
-            self.assertIsNone(_unresolved_summary({**marker, **invalid}, identity))
-        refusal = {"outcome": "not_dispatched", "reason_code": "provider_rejected"}
-        with patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
-            replay = self.request(self.context(refusal))
-        invoke.assert_called_once()
-        query = invoke.call_args.args[1]
-        self.assertEqual((query["op"], query["publication_id"], query["workflows"][0]["request_id"]),
-                         ("reconcile_runs", original, wire))
-        self.assertEqual(replay["request_id"], identity)
-        outcome = store.outcome(identity)
-        self.assertEqual(outcome.pop("provider_publication_id"), original)
-        write_json(store._path(identity, "request"), outcome)
-        self.assertTrue(store.prior_spend_possible(marker["publication_id"], SHA, "ci", 2))
-
-    def test_rekeyed_group_binds_both_batches_and_rejects_ambiguous_wire_key(self):
-        pub, original = self.receipt["publication_id"], "f" * 64
-        single = request_id(original, SHA, ["ci"])
-        store, _, marker = self.pending_marker(provider_publication_id=original,
-                                               provider_request_id=single)
+        pub = self.receipt["publication_id"]
+        store, identity, marker = self.pending_marker()
+        old_singleton = {**marker, "provider_publication_id": original,
+                         "provider_request_id": request_id(original, SHA, ["ci"])}
+        self.assertIsNone(_unresolved_summary(old_singleton, identity))
+        marker_path = store._path(identity, "dispatch")
+        marker_path.write_text(json.dumps(old_singleton), encoding="utf-8")
+        with patch("mizu.vcs.invoke") as invoke:
+            with self.assertRaisesRegex(Denied, "Invalid indexed CI dispatch marker"):
+                self.request(self.context({}))
+            invoke.assert_not_called()
+        for read in (lambda: store.dispatched(identity),
+                     lambda: store.attempt_records(identity)):
+            with self.assertRaisesRegex(Denied, "Invalid CI dispatch marker"):
+                read()
         names = ["ci", "lint"]
         batch = request_id(pub, SHA, names)
-        sent_batch = request_id(original, SHA, names)
-        for name in names:
-            identity = ci_requests.member_id(request_id(pub, SHA, [name]), batch)
-            key = request_id(original, SHA, [name])
-            wire = single if name == "ci" else ci_requests.member_id(key, sent_batch)
-            member = dict(marker, request_id=identity, workflows=[name], batch_id=batch,
-                          batch_workflows=names, provider_request_id=wire)
-            self.assertIsNotNone(_unresolved_summary(dict(member, provider_request_id=sent_batch), identity))
-            for invalid in (dict(batch_workflows=[name, "other"]), dict(batch_workflows=None),
-                            dict(provider_request_id=batch), dict(provider_request_id="0" * 64)):
-                self.assertIsNone(_unresolved_summary({**member, **invalid}, identity))
-            store.mark_dispatch(identity, member)
-        with patch("mizu.vcs.invoke") as invoke:
-            with self.assertRaisesRegex(Denied, "Ambiguous"):
-                self.request(self.context({}), names)
-            with self.assertRaisesRegex(Denied, "preceding"):
-                self.request(self.context({}), attempt=2)
-            invoke.assert_not_called()
-        with patch("mizu.vcs.invoke", wraps=vcs.invoke) as invoke:
-            replay = self.request(self.context(runs(workflow="lint")), ["lint"])
-        self.assertEqual(invoke.call_args.args[1]["workflows"][0]["request_id"], wire)
-        self.assertEqual(replay["outcomes"][0]["request_id"], identity)
-        self.assertEqual(store.outcome(identity)["batch_workflows"], names)
+        lint_id = ci_requests.member_id(request_id(pub, SHA, ["lint"]), batch)
+        grouped = {**ci_binding(lint_id, pub), "sha": SHA, "workflows": ["lint"],
+                   "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1,
+                   "covered": [], "batch_id": batch, "batch_workflows": names,
+                   "provider_publication_id": original,
+                   "provider_request_id": ci_requests.member_id(
+                       request_id(original, SHA, ["lint"]),
+                       request_id(original, SHA, names))}
+        self.assertIsNone(_unresolved_summary(grouped, lint_id))
+        with self.assertRaisesRegex(Denied, "Invalid CI dispatch marker"):
+            store.mark_dispatch(lint_id, grouped)
+        outcome = {**{key: value for key, value in marker.items() if key != "dispatched_at"},
+                   "requested_at": "2026-10-20T00:00:00+00:00", "runs": [],
+                   "outcome": "not_dispatched", "reason_code": "provider_rejected",
+                   "provider_publication_id": original, "provider_request_id": identity}
+        marker_path.write_text(json.dumps(marker), encoding="utf-8")
+        write_json(store._path(identity, "request"), outcome)
+        with self.assertRaisesRegex(Denied, "Invalid or unbound CI request outcome"):
+            store.outcome(identity)
 
     def test_missing_or_invalid_proof_blocks_dispatch_and_reconciliation(self):
         store, identity, _ = self.pending_marker()
@@ -1203,12 +1187,15 @@ class CiRequestTests(PublicationFixture):
         journal_path.write_bytes(good)
         journal = read_json(journal_path)
         damaged = [{k: v for k, v in marker_lint.items() if k != field}
-                   for field in ("attempt", "covered", "provider_publication_id",
-                                 "provider_request_id", "batch_workflows")]
+                   for field in ("attempt", "covered", "batch_id", "batch_workflows")]
         for marker in damaged:
             self.assertIsNone(_unresolved_summary(marker, lint_id))
-        # Valid historical wire keys cannot override the live member key.
-        for invalid in [*damaged, dict(marker_lint, provider_request_id=batch)]:
+        # Records carrying the old provider fields are unknown fields, not a
+        # binding that can override the live member identity.
+        old_form = dict(marker_lint, provider_publication_id=publication,
+                        provider_request_id=batch)
+        self.assertIsNone(_unresolved_summary(old_form, lint_id))
+        for invalid in [*damaged, old_form]:
             write_json(journal_path, {**journal, "markers": [marker_ci, invalid]})
             with patch("mizu.vcs.invoke") as adapter:
                 with self.assertRaisesRegex(Denied, "reservation journal"):

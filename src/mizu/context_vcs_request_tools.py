@@ -26,23 +26,9 @@ def _replay_owner(rows, sha, workflows, attempt, batch):
     return candidates[0]
 
 
-def _reconcile(settings, sha, pending, rows, cancel):
+def _reconcile(settings, publication, sha, pending, cancel):
     """Query actual provider keys; return results under durable ledger IDs."""
-    # A replay has one owner; the index binds all its members to one origin.
-    publication = rows[pending[0]["request_id"]]["provider_publication"]
-    wire, identities = [], {}
-    for call in pending:
-        name, identity = call["workflow"], call["request_id"]
-        key = rows[identity]["provider"]
-        if sum(row["provider"] == key and name in row["workflows"] for row in rows.values()) != 1:
-            raise Denied("Ambiguous CI provider identity")
-        wire.append({**call, "request_id": key})
-        identities[name] = identity
-    # Historical aggregate keys can repeat; each query requires distinct IDs.
-    groups = [wire] if len({item["request_id"] for item in wire}) == len(wire) else [[item] for item in wire]
-    for group in groups:
-        for row in _vcs.reconcile_runs_via(settings, publication, sha, group, cancel=cancel):
-            yield {**row, "request_id": identities[row["workflow"]]}
+    yield from _vcs.reconcile_runs_via(settings, publication, sha, pending, cancel=cancel)
 
 
 class ContextVcsRequestToolsMixin:
@@ -110,7 +96,6 @@ class ContextVcsRequestToolsMixin:
                     requests.require_all_prior_not_dispatched(
                         publication, sha, workflow, attempt, rows=rows)
                 marker = {"request_id": identity, "publication_id": publication, "sha": sha,
-                          "provider_request_id": identity, "provider_publication_id": publication,
                           "workflows": [workflow], "dispatched_at": dispatched_at, "attempt": attempt,
                           "covered": covered_records}
                 if len(calls) > 1:
@@ -124,8 +109,8 @@ class ContextVcsRequestToolsMixin:
             if requests.pending_batch(publication) == owner:
                 raise Denied("A CI workflow reservation is still pending")
             pending = [call for call in calls if records[call["request_id"]] is None]
-            response = (_reconcile(self.config.vcs, sha, pending, rows, self.tools_cancelled)
-                        if pending else [])
+            response = (_reconcile(self.config.vcs, publication, sha, pending,
+                                   self.tools_cancelled) if pending else [])
         else:
             markers = _build_template()
             self._coverage_state(covered, owner, register=False)

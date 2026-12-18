@@ -624,25 +624,24 @@ actual workflow set and `K` for `[workflow]` at the **same** attempt.
   `batch_id: B` and `batch_workflows: W` (complete sorted set, not just
   unresolved names). Never merge separate actions at the same attempt or
   overwrite a standalone action.
-* Rewrite **every** existing marker and outcome, even for unchanged receipts,
-  with the original dispatch digest as `provider_publication_id` and the
-  exact sent key as `provider_request_id`. Verify against dispatch evidence,
-  not filenames. Recompute the sent key using that original digest instead
-  of `P`: standalone `K`, grouped `K`, `B` or `M`. Keep the original
-  provenance across further rekeys. Stop on missing evidence, disagreement,
-  ambiguous correlations or records exceeding the bounds.
+* Rewrite existing markers and outcomes to the current record schema only
+  when they are provably bound to the current receipt `P` and their sent key
+  is the ledger `request_id` (`K` or `M`). Verify against dispatch evidence,
+  not filenames. Records written under a superseded publication identity fail
+  closed; do not translate them — re-dispatch them under the current receipt.
+  Stop on missing evidence, disagreement or records exceeding the bounds.
 * Preserve exact publication, SHA, attempt, timestamps, full wait coverage,
   spend risk and provider run IDs. Write a terminal record only for a proven
   run or positive no-dispatch result for that member. Keep unresolved members
   as markers only. Elapsed time and missing results cannot establish no spend.
 * Preserve verified completed-run conclusions, recomputing each `terminal.binding`
-  as `H([outcome_without_terminal, conclusion])` after rekeying. Rebuild
+  as `H([outcome_without_terminal, conclusion])` after rewriting. Rebuild
   `seek/active/<P>.<B>` (JSON `null`) for every batch with runs still awaiting
   completion or author delivery. Never infer run success from check rows.
 * Preserve any verified pre-call `seek/<P>.reserve.json` and its written
   prefix together, with the complete marker set bound to the same batch and
-  explicit provider IDs equal to `P` and the ledger `request_id` (`K` or
-  `M`) on each marker. Never fabricate or delete a pending reservation.
+  each marker's `request_id` equal to its ledger ID (`K` or `M`). Never
+  fabricate or delete a pending reservation.
 * Leave only singleton dispatch and terminal files beside `seek/`. Rebuild
   `seek/<P>.json` for each retained receipt with `version: 2`, `publication_id`,
   `entries` and `entries_digest: H(entries)`. Include every marker and any

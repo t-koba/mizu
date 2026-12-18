@@ -349,8 +349,7 @@ def set_project_target(fixture, target):
 
 def ci_binding(identity, publication):
     """Ledger and wire IDs for a newly dispatched CI action."""
-    return {"request_id": identity, "publication_id": publication,
-            "provider_request_id": identity, "provider_publication_id": publication}
+    return {"request_id": identity, "publication_id": publication}
 
 
 class Fixture(unittest.TestCase):

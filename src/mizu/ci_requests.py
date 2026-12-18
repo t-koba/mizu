@@ -399,9 +399,7 @@ class CiRequests:
             identity = marker.get("request_id")
             if len(canonical(marker)) > RECORD_BYTES:
                 raise LimitExceeded(f"CI dispatch record exceeds {RECORD_BYTES} bytes")
-            if (_unresolved_summary(marker, identity) is None
-                    or marker["provider_publication_id"] != marker["publication_id"]
-                    or marker["provider_request_id"] != identity):
+            if _unresolved_summary(marker, identity) is None:
                 raise Denied("Invalid CI dispatch marker")
             binding = marker["publication_id"], marker["sha"], marker["attempt"]
             if not names:
@@ -735,7 +733,7 @@ class CiRequests:
         retiring, invalid = self._seek_pending_read()
         if invalid or (retiring and publication in retiring):
             raise Denied("Invalid CI request seek index")
-        rows, origins = {}, {}
+        rows = {}
         for identity, date in self.require_proof(publication):
             marker = self._read(identity, "dispatch")
             if marker is None and journal is not None:
@@ -744,11 +742,6 @@ class CiRequests:
             if row is None or row["publication_id"] != publication or row["date"] != date:
                 raise Denied("Invalid indexed CI dispatch marker; cannot verify preceding attempts")
             row["owner"] = marker.get("batch_id", identity)
-            origin = marker["provider_publication_id"]
-            if origins.setdefault(row["owner"], origin) != origin:
-                raise Denied("Ambiguous CI provider publication")
-            row["provider_publication"] = origin
-            row["provider"] = marker["provider_request_id"]
             rows[identity] = row
         return rows
 
@@ -1250,30 +1243,26 @@ class CiRequests:
         return rows, scan_stopped
 
 
-_CORRELATION = {"batch_id", "provider_request_id", "provider_publication_id", "batch_workflows"}
+_CORRELATION = {"batch_id", "batch_workflows"}
 
 
 def _valid_provider(record, singleton, batch):
-    """Bind the sent key to the same action, even across a receipt rekey."""
-    original = record.get("provider_publication_id")
-    if not isinstance(original, str) or not _HEX64.fullmatch(original):
-        return False
+    """Bind the stored identity to the exact action and batch it names."""
     sha, attempt = record["sha"], record["attempt"]
     workflow, = record["workflows"]
-    key = request_id(original, sha, [workflow], attempt)
-    sent = record.get("provider_request_id")
+    key = request_id(record["publication_id"], sha, [workflow], attempt)
     if batch == singleton:
-        return "batch_workflows" not in record and sent == key
+        return ("batch_id" not in record and "batch_workflows" not in record
+                and record["request_id"] == key)
     names = record.get("batch_workflows")
     try:
         validate_ci_request(sha, names)
     except Denied:
         return False
-    if (workflow not in names or names != sorted(names)
-            or request_id(record["publication_id"], sha, names, attempt) != batch):
-        return False
-    original_batch = request_id(original, sha, names, attempt)
-    return sent in (key, original_batch, member_id(key, original_batch))
+    return (record.get("batch_id") == batch and workflow in names
+            and names == sorted(names)
+            and request_id(record["publication_id"], sha, names, attempt) == batch
+            and record["request_id"] == member_id(key, batch))
 
 
 def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:

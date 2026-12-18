@@ -3554,21 +3554,21 @@ for ledger and risk handling.
 
 Under `evidence/ci-requests/`, `<request_id>.dispatch.json` stores
 `request_id`, `publication_id`, `sha`, singleton `workflows`, `attempt`,
-`dispatched_at`, `covered` (`[]` for none), `provider_publication_id`
-(the lowercase 64-hex publication ID at dispatch) and `provider_request_id`
-(the exact provider key). Only grouped members carry `batch_id` and
-`batch_workflows`; both are required for every member. The complete sorted
-workflow set must include this member, satisfy the request bounds and yield
-`batch_id` under the current receipt. With the dispatch publication ID and
-unchanged SHA and attempt, the provider key must recompute as the singleton
-key or, for groups only, the batch or member key for that same set.
+`dispatched_at` and `covered` (`[]` for none). Only grouped members carry
+`batch_id` and `batch_workflows`; both are required for every member. The
+complete sorted workflow set must include this member, satisfy the request
+bounds and yield `batch_id` under the publication ID in the record. A
+standalone record has no batch fields and its `request_id` must recompute as
+the singleton key; a grouped member's `request_id` must recompute as the
+member key for its `batch_id` and `batch_workflows`.
 
-These fields are not role inputs. Fresh and recovered reservations require
-the current publication ID and the exact ledger request ID (singleton or
-member) as provider IDs. Stored evidence has no implicit provider IDs.
-Reconciliation sends the dispatch publication ID and original key, splitting
-shared batch keys into separate queries and refusing ambiguous same-workflow
-correlations. Tool results and ledger references use current durable IDs.
+These fields are not role inputs. Fresh and recovered reservations send the
+current publication ID and the exact ledger request ID (singleton or
+member). Records carrying unknown fields, including fields from a superseded
+record form, fail validation. Records written under a superseded publication
+identity fail closed and are re-dispatched rather than translated.
+Reconciliation queries the publication and ledger request ID named by the
+record. Tool results and ledger references use current durable IDs.
 
 Preserve any historical `possibly_duplicate_spend` flag (default
 false). The pre-call journal is `seek/<publication_id>.reserve.json`.
