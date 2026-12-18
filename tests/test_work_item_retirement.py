@@ -340,14 +340,19 @@ class RetirementTests(Fixture):
             self.store.get(self.item_id)
 
     def test_retired_exhausted_item_releases_smoke_pins_like_dropped(self):
-        from mizu import smoke_retention
+        from mizu import smoke_retention, storage_runs
         from mizu.fs import now
         smoke_id = "a" * 32
+        address = f"{'a' * 32}:{'b' * 64}"
         data = self.project.config.data
         smoke_retention.publish(data, smoke_id, {"status": "pass", "time": now(),
                                                  "result": {"synthetic": True}}, None)
-        self.exhaust(smoke_refs=[smoke_id])
+        self.exhaust(smoke_refs=[smoke_id], source_refs=[address])
         self.assertEqual(self.last["smoke_refs"], [smoke_id])
+        self.assertEqual(self.last["source_refs"], [address])
+        # A small owner cap must not count the item's retained revision rows.
+        with patch.object(storage_runs, "MAX_ENTRIES", 8):
+            self.assertIn(address, storage_runs._live_source_refs(self.project))
         # The live exhausted item pins its refs through the read-only inventory.
         self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
         # The read-only inventory performs no recovery or writes.
@@ -372,21 +377,14 @@ class RetirementTests(Fixture):
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
         self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
+        self.assertNotIn(address, storage_runs._live_source_refs(self.project))
         # An ordinary dropped item carrying the same refs releases identically.
         other = self.store.create(idempotency_key="ordinary-pin", title="Ordinary",
-                                  actor="worker", smoke_refs=[smoke_id])["record"]["work_item"]
+                                  actor="worker", smoke_refs=[smoke_id],
+                                  source_refs=[address])["record"]["work_item"]
         self.assertIn(smoke_id, smoke_retention.run(data)["pinned"])
+        self.assertIn(address, storage_runs._live_source_refs(self.project))
         self.store.transition(other["id"], expected_rev=1, status="dropped",
                               actor="worker", reason="Not needed")
         self.assertNotIn(smoke_id, smoke_retention.run(data)["pinned"])
-
-    def test_retired_exhausted_item_releases_source_refs_like_dropped(self):
-        from mizu import storage_runs
-        address = f"{'a' * 32}:{'b' * 64}"
-        self.exhaust(source_refs=[address])
-        self.assertEqual(self.last["source_refs"], [address])
-        # A small owner cap must not count the item's retained revision rows.
-        with patch.object(storage_runs, "MAX_ENTRIES", 8):
-            self.assertIn(address, storage_runs._live_source_refs(self.project))
-        self.change()
         self.assertNotIn(address, storage_runs._live_source_refs(self.project))

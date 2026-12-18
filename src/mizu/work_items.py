@@ -711,7 +711,15 @@ class WorkItems:
         return self._iter_chain(item_id, retirement=retirement)
 
     def validated_live_heads(self, *, limit):
-        """Yield validated nonterminal heads from complete history under queue lock."""
+        """Yield validated nonterminal heads under queue lock.
+
+        Completeness is accounted per indexed item: each chain walk is
+        bounded by MAX_REVISIONS pointer steps and reads no record bodies
+        for terminal items, and the summed chain lengths must equal the
+        retained history head, so an index omission still fails closed
+        without resolving every retained row. Candidate heads additionally
+        replay their full validated chains.
+        """
         path = self.root / "locks" / "queues.lock"
         if not can_reuse_lock(path):
             raise Denied("Work-item history scan requires the owned queue lock")
@@ -722,17 +730,29 @@ class WorkItems:
         candidates = self.current_items(statuses=statuses)
         if len(candidates) > limit:
             raise LimitExceeded("Work-item history scan exceeded its live-item bound")
-        # The inventory name bound counts every retained history row (one item
-        # may hold MAX_REVISIONS + 1), not only live heads, so omit it.
-        inventory = history_inventory(self.root, self.queues, name_limit=None)
+        store = QueueStore(self.root, self.queues)
+        head_rows, prefix = store._history(HISTORY_QUEUE) or (0, 0)
+        if prefix:
+            raise Denied("Work history cannot be pruned")
         with self._ledger.read("items", locked=False) as db:
-            indexed = {row[0] for row in _rows(db, "SELECT id FROM items")}
-        if indexed != set(inventory):
+            indexed = [row[0] for row in _rows(db, "SELECT id FROM items")]
+        live = {item["id"] for item in candidates}
+        accounted = 0
+        revisions_by_id = {}
+        for item_id in indexed:
+            revisions = self._history_revisions_locked(item_id)
+            if revisions is None:
+                raise Denied("Work-item history inventory does not match its index")
+            accounted += len(revisions) + 1
+            if _pointer(store, history_id(item_id, HISTORY_RETIREMENT_ORDINAL)) is not None:
+                accounted += 1
+            if item_id in live:
+                revisions_by_id[item_id] = revisions
+        if accounted != head_rows:
             raise Denied("Work-item history inventory does not match its index")
         for item in candidates:
             item_id = item["id"]
-            revisions = self._history_revisions_locked(item_id)
-            head = self._current_hold(item_id, history_revisions=revisions,
+            head = self._current_hold(item_id, history_revisions=revisions_by_id[item_id],
                                       verify_snapshots=False)[0]
             if head["status"] in lifecycle.OPEN_STATUS_ORDER:
                 yield head
