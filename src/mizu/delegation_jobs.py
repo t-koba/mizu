@@ -873,34 +873,59 @@ class DelegationJobs:
             self._save(state)
             return intent
 
-    def runner_prepared_quiescent(self, job_id, token, result, *, cleanup):
-        """Refuse handback until Mizu owns fencing and supervisor settlement.
+    def runner_prepared_quiescent(self, job_id, token, result, *, config):
+        """Settle a never-bound prepared child, then hand the reservation back.
 
-        Caller-provided cleanup dictionaries are not OS/lifecycle proof, even
-        with the exact persisted recovering intent, saved container ID and
-        positive scope/container booleans. Validate the active token, exact
-        persisted recovering intent, container ID and directory identity, but
-        never clear the reservation on these assertions. No substrate is
-        currently supported. An interrupted/retried call leaves the same
-        durable reservation held. `runner_recover_prepared` remains the durable
-        fence against bind/claim/finish.
+        Admissible only for the recovering intent committed by
+        ``runner_recover_prepared``: that flag is the durable no-new-launch
+        fence for every later bind/claim/finish call, and the exact run
+        directory must still be the saved one. Settlement is Mizu-owned and
+        ordered: the exact run unit is stopped and settled (pending jobs
+        included), the saved scope is proven empty on cgroup v2, and the exact
+        container name and saved ID are proven absent in the pinned local
+        Podman store (``delegation_podman.absent``). An unpinned intent passes
+        only when no container ID exists and no create could have been issued;
+        a present container is never removed or released here. Any unknown
+        state refuses and leaves the fence held, so a retry repeats the
+        idempotent settlement. The reservation is terminalized only after a
+        fresh locked revalidation of the same intent.
         """
         _text(result, MAX_RESULT_BYTES)
+        from .delegation_podman import absent
+        from .delegation_scope import _scope_empty
+        from .delegation_systemd import scope_query, stop
         with self._locked():
             state = self._load()
             job = self._runner(state, job_id, token)
             intent = job['intent']
-            if (intent is None or not intent['recovering'] or intent['id'] is None
-                    or intent['claimed'] or job['status'] != 'cancel-requested'
+            if (intent is None or not intent['recovering'] or intent['claimed']
+                    or job['status'] != 'cancel-requested'
                     or job['execution'] is not None
-                    or _directory_identity(intent['directory']['path']) != intent['directory']
-                    or type(cleanup) is not dict
-                    or set(cleanup) != {'intent', 'scope_unstarted', 'container_absent'}
-                    or canonical(cleanup['intent']) != canonical(intent)
-                    or cleanup['container_absent'] != intent['id']
-                    or cleanup['scope_unstarted'] is not True):
-                raise Denied('Delegation provisioning cleanup proof missing or mismatched')
-            raise Denied('Delegation handback unsupported: no Mizu-owned launch fence and supervisor settlement')
+                    or _directory_identity(intent['directory']['path']) != intent['directory']):
+                raise Denied('Delegation provisioning settlement is not admissible')
+            saved, run_id = canonical(intent), job['run_id']
+            pin = intent['podman_pin']
+            if pin is None and (intent['id'] is not None
+                                or intent['attempts']['create']['state'] != 'not-issued'):
+                raise Denied('Delegation provisioning container identity is unpinned')
+        stop(config, run_id)
+        binding = {'run_id': run_id, 'directory': intent['directory'],
+                   'scope': intent['scope'], 'containers': []}
+        if not _scope_empty(binding, query=scope_query(config, run_id),
+                            maximum=config.limits.output_bytes):
+            raise Denied('Delegation scope is not empty')
+        if pin is not None and not absent(config, pin, [intent['container']['name']]
+                                          + ([intent['id']] if intent['id'] is not None else [])):
+            raise Denied('Delegation provisioning container is present')
+        with self._locked():
+            state = self._load()
+            job = self._runner(state, job_id, token)
+            if (canonical(job['intent']) != saved or job['status'] != 'cancel-requested'
+                    or job['execution'] is not None
+                    or _directory_identity(intent['directory']['path']) != intent['directory']):
+                raise Denied('Delegation provisioning settlement changed')
+            self._terminal(state, job, result, 'cancelled')
+            self._save(state)
 
     def runner_bind(self, job_id, token, run_directory, scope, containers, *, authority_digest=None):
         """Persist exact execution identities before launch; never launch or discover.

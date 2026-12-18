@@ -268,11 +268,12 @@ def seed_terminal_delegation_fixture(store, job_id, token, result):
     """Seed terminal ledger state, NOT a supported handback or cleanup proof.
 
     Only tests use this to exercise terminal reads, retention and access gates;
-    production runner_quiescent and runner_prepared_quiescent must refuse even
-    fabricated positive evidence. For a fenced prepared recovery (recovering
-    intent, cancel-requested, no execution) the TEST seed records a failed
-    outcome; for post-execution it retains the reported execution outcome.
-    The TEST seed is explicit test-only state, never product handback evidence.
+    the bound runner_quiescent must still refuse even fabricated positive
+    evidence (the prepared handback settles through the product instead). For a
+    fenced prepared recovery (recovering intent, cancel-requested, no execution)
+    the TEST seed records a failed outcome; for post-execution it retains the
+    reported execution outcome. The TEST seed is explicit test-only state, never
+    product handback evidence.
     """
     from mizu.delegation_jobs import MAX_RESULT_BYTES, _text
     _text(result, MAX_RESULT_BYTES)

@@ -1092,7 +1092,10 @@ output refuses the result and retains the durable fence/reservation.
 Lock acquisition failure retains the reservation without permission to stop
 ahead of admitted work. Even successful stop with matching diagnostic pins does
 not establish creator settlement, job settlement, cgroup emptiness or Podman
-absence. Both product handback paths remain unconditionally refusing.
+absence. The bound product handback path remains unconditionally refusing; the
+prepared path settles only a never-bound recovering intent, through the exact
+unit stop, the cgroup-v2 empty-scope proof and the pinned-store container
+absence proof.
 
 Consequence: the full backend above remains a design gate, not a supported
 backend. Cross-process tests exercise ordered admission/cancel serialization,

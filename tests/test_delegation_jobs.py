@@ -8,7 +8,9 @@ import copy
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 from support import seed_terminal_delegation_fixture
@@ -744,8 +746,8 @@ class DelegationJobTests(unittest.TestCase):
             self.path.parent.unlink()
             alternate.rename(self.path.parent)
 
-    def prepare(self):
-        job_id = self.start()
+    def prepare(self, key='first'):
+        job_id = self.start(key)
         reservation = self.store.reservation()
         directory = self.root / reservation['run_id']
         directory.mkdir()
@@ -779,44 +781,63 @@ class DelegationJobTests(unittest.TestCase):
             self.store.reservation()
         self.path.write_bytes(raw)
 
-    def test_prepared_recovery_fences_bind_claim_and_requires_exact_cleanup(self):
+    def test_prepared_recovery_fences_bind_claim_and_settles_exact_state(self):
         credentials, intent = self.prepare()
         container = intent['container']
+        config = SimpleNamespace(services=SimpleNamespace(systemd_verify_timeout_seconds=17),
+                                 limits=SimpleNamespace(output_bytes=8192))
         saved = [{'name': container['name'], 'id': 'd' * 64, 'uid': container['uid']}]
         def bind():
             return self.store.runner_bind(*credentials, intent['directory']['path'], intent['scope'], saved, authority_digest='b' * 64)
+        def handback():
+            return self.store.runner_prepared_quiescent(*credentials, 'clean', config=config)
+        # Handback before the recovery fence is inadmissible.
+        with mock.patch('mizu.delegation_systemd.stop') as stop, self.assertRaises(Denied):
+            handback()
+        stop.assert_not_called()
         fenced = self.store.runner_recover_prepared(*credentials)
         self.assertTrue(fenced['recovering'])
         self.assertFalse(fenced['claimed'])
         self.assertEqual(self.store.runner_recover_prepared(*credentials), fenced)
         for operation in (bind, lambda: self.store.runner_started(*credentials, authority_digest='b' * 64),
-                          lambda: self.store.runner_finished(*credentials, 'failed'),
-                          lambda: self.store.runner_prepared_quiescent(*credentials, 'clean', cleanup={})):
-            with self.assertRaises(Denied):
-                operation()
-        fenced = self.store.runner_recover_prepared(*credentials, container_id='d' * 64)
-        proof = {'intent': fenced, 'scope_unstarted': True, 'container_absent': 'd' * 64}
-        for wrong in ({}, {**proof, 'scope_unstarted': 1}, {**proof, 'container_absent': 'e' * 64},
-                      {**proof, 'intent': intent},
-                      {**proof, 'intent': {**fenced, 'claimed': 0}}):
-            with self.assertRaises(Denied):
-                self.store.runner_prepared_quiescent(*credentials, 'clean', cleanup=wrong)
-        with self.assertRaises(Denied):
-            self.store.runner_recover_prepared(*credentials, container_id='e' * 64)
-        # Even exact fabricated cleanup assertions cannot authorize product handback.
-        before = self.path.read_bytes()
-        saved_reservation = self.store.reservation()
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_prepared_quiescent(*credentials, 'clean', cleanup=proof)
-        self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(self.store.reservation(), saved_reservation)
-        self.assertIsNotNone(self.store.reservation())
-        # The durable fence remains: bind/claim/finish still refuse without clearing.
-        for operation in (bind, lambda: self.store.runner_started(*credentials, authority_digest='b' * 64),
                           lambda: self.store.runner_finished(*credentials, 'failed')):
             with self.assertRaises(Denied):
                 operation()
-        self.assertEqual(self.path.read_bytes(), before)
+        # Every unknown or nonempty settlement proof retains the durable fence.
+        query = mock.Mock()
+        with (mock.patch('mizu.delegation_systemd.stop') as stop,
+              mock.patch('mizu.delegation_systemd.scope_query', return_value=query) as make_query,
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=False)):
+            with self.assertRaisesRegex(Denied, 'scope is not empty'):
+                handback()
+            stop.assert_called_once_with(config, self.store.reservation()['run_id'])
+            make_query.assert_called_once_with(config, self.store.reservation()['run_id'])
+        self.assertIsNotNone(self.store.reservation())
+        # An unpinned, never-created intent settles without a Podman query.
+        with (mock.patch('mizu.delegation_systemd.stop') as stop,
+              mock.patch('mizu.delegation_systemd.scope_query', return_value=query),
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=True) as proof,
+              mock.patch('mizu.delegation_podman.absent') as podman_absent):
+            handback()
+        podman_absent.assert_not_called()
+        stop.assert_called_once()
+        proof.assert_called_once()
+        self.assertIsNone(self.store.reservation())
+        self.assertEqual(self.store.status('worker', credentials[0])['execution'], 'cancelled')
+        with self.assertRaises(Denied):
+            handback()
+        # A second prepared child with a saved ID but no store pin cannot prove
+        # container absence, so the reservation stays held.
+        credentials, _intent = self.prepare('second')
+        self.store.runner_recover_prepared(*credentials, container_id='d' * 64)
+        with self.assertRaises(Denied):
+            self.store.runner_recover_prepared(*credentials, container_id='e' * 64)
+        with (mock.patch('mizu.delegation_systemd.stop'),
+              mock.patch('mizu.delegation_systemd.scope_query', return_value=query),
+              mock.patch('mizu.delegation_scope._scope_empty', return_value=True),
+              self.assertRaisesRegex(Denied, 'unpinned')):
+            handback()
+        self.assertIsNotNone(self.store.reservation())
 
     @unittest.skipUnless(hasattr(os, 'getuid'), 'User-manager binding requires a POSIX uid')
     def test_intent_accepts_any_bounded_safe_name_but_pins_marker(self):

@@ -4,6 +4,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -173,9 +174,13 @@ class DelegationFenceTests(unittest.TestCase):
         self.store.cancel('worker', self.job_id)
         self.store.runner_recover_prepared(*self.credentials, container_id='d' * 64)
         intent = self.store.reservation()['intent']
-        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-            self.store.runner_prepared_quiescent(*self.credentials, 'not proof', cleanup={
-                'intent': intent, 'scope_unstarted': True, 'container_absent': 'd' * 64})
+        # The issued create has no known result and the intent has no store
+        # pin, so container absence is unprovable: refuse before host work.
+        with mock.patch('mizu.delegation_systemd.stop') as stop, \
+                self.assertRaisesRegex(Denied, 'identity is unpinned'):
+            self.store.runner_prepared_quiescent(*self.credentials, 'not proof',
+                                                 config=SimpleNamespace())
+        stop.assert_not_called()
         self.assertIsNotNone(DelegationJobs(self.root).reservation())
 
     def test_results_exact_intent_authority_execution_and_no_retry(self):

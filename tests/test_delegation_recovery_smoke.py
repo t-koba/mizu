@@ -379,20 +379,11 @@ def recover_prepared(store, credentials):
     absent_id = not container_exists(cid)
     if not absent_name or not absent_id or intent_candidates(container):
         raise RuntimeError('provisioning container absence unproven')
-    # Test-only physical cleanup succeeded, but caller assertions cannot authorize
-    # product handback. Assert the product method refuses even with exact
-    # fabricated evidence, then seed terminal TEST state explicitly. The seed is
-    # test-only ledger state, not product handback evidence.
-    try:
-        store.runner_prepared_quiescent(*credentials, 'Synthetic prelaunch fixture cleanup verified',
-                                       cleanup={'intent': intent, 'scope_unstarted': True,
-                                                'container_absent': cid})
-    except Denied as error:
-        if 'handback unsupported' not in str(error):
-            raise
-    else:
-        raise AssertionError('Unsupported product handback accepted')
-    seed_terminal_delegation_fixture(store, *credentials, 'Synthetic prelaunch cleanup; seeded terminal TEST fixture')
+    # Test-only physical cleanup preceded this call. The product itself now
+    # settles the exact unit and scope, proves the container absent in the
+    # pinned store and releases the reservation; no terminal state is seeded.
+    store.runner_prepared_quiescent(*credentials, 'Synthetic prelaunch cleanup verified',
+                                    config=trusted_config())
 
 
 def recover(path):
@@ -533,13 +524,13 @@ def live(path):
     command(sys.executable, str(Path(__file__).resolve()), '--recover', str(path), seconds=75)
     if ledger(path).reservation() is not None:
         raise RuntimeError('pre-binding recovery did not release the synthetic reservation')
-    if store.status('worker', reservation['id'])['execution'] != 'failed':
+    if store.status('worker', reservation['id'])['execution'] != 'cancelled':
         raise RuntimeError('pre-binding terminal outcome missing')
     if container_exists(container['name']) or container_exists(cid_prepared):
         raise RuntimeError('pre-binding container absence unproven')
     if intent_candidates(container):
         raise RuntimeError('pre-binding marker absence unproven')
-    print('Synthetic pre-binding fixture cleanup observed; product handback refused; terminal TEST state seeded.')
+    print('Synthetic pre-binding fixture cleanup observed; product handback released the reservation.')
     # Phase 2: physical bound cleanup and product handback refusal, then a
     # terminal test-state seed. This is not supported product recovery.
     store, reservation, directory = create_job(path, key='smoke-bound')
@@ -945,13 +936,19 @@ class RecoveryReservationTests(unittest.TestCase):
                         store = ledger(path)  # fence/report survives reopening
                         before = (store.root / 'state.json').read_bytes()
                         self.assertFalse(marker.exists())
-                        with self.assertRaisesRegex(Denied, 'handback unsupported'):
-                            if phase == 'claimed':
+                        if phase == 'claimed':
+                            with self.assertRaisesRegex(Denied, 'handback unsupported'):
                                 _recover_quiescent(store, *credentials, 'Evidence',
                                                    binding=store.runner_binding(*credentials))
-                            else:
-                                store.runner_prepared_quiescent(*credentials, 'Evidence', cleanup={
-                                    'intent': intent, 'scope_unstarted': True, 'container_absent': 'd' * 64})
+                        else:
+                            # The saved ID has no store pin, so container
+                            # absence is unprovable and the durable fence keeps
+                            # the reservation; the late launch still completes.
+                            with (mock.patch('mizu.delegation_systemd.stop') as stop,
+                                  self.assertRaisesRegex(Denied, 'identity is unpinned')):
+                                store.runner_prepared_quiescent(
+                                    *credentials, 'Evidence', config=trusted_config())
+                            stop.assert_not_called()
                         for action in (
                                 lambda: store.runner_started(*credentials, authority_digest='b' * 64),
                                 lambda: store.start('worker', 'another', saved['request'])):
@@ -1104,6 +1101,8 @@ class RecoveryReservationTests(unittest.TestCase):
         scope = {'unit': name + '.service', 'cgroup': user_cgroup(name + '.service')}
         if prepared:
             store.runner_prepare(*credentials, str(directory), scope, container)
+            store.runner_podman_pin(*credentials, {**mock_pin(), 'uid': container['uid']},
+                                    authority_digest='b' * 64)
         cid = 'b' * 64
         # Mocked inspection reflects the Mizu-owned argv, never the decoy.
         _cfg, _spec = trusted_config(), create_spec(container)
@@ -1228,15 +1227,21 @@ class RecoveryReservationTests(unittest.TestCase):
                 self.assertIsNotNone(_current['podman_pin'])
                 self.assertEqual(_canonical2(_current['podman_pin']), _canonical2(_pin))
                 self.assertEqual(store.reservation()['binding'] is not None, failure == 'after')
+                def scope_empty(binding, *, query=None, maximum=None):
+                    return query is not None  # only the settlement's exact proof is mocked empty
                 with (mock.patch.object(module, 'require_host'),
                       mock.patch.object(module, 'unit_state', return_value={
                           'LoadState': 'not-found', 'ActiveState': 'inactive', 'ControlGroup': ''}),
+                      mock.patch('mizu.delegation_systemd.stop'),
+                      mock.patch('mizu.delegation_systemd.scope_query', return_value=mock.Mock()),
+                      mock.patch('mizu.delegation_scope._scope_empty', side_effect=scope_empty),
+                      mock.patch('mizu.delegation_podman.absent', return_value=True),
                       mock.patch.object(module, 'command', side_effect=invoke) as commands):
                     recover(path)
                     recover(path)
                     self.assertEqual(sum(c.args[:2] == ('podman', 'rm') for c in commands.call_args_list), 1)
                 self.assertIsNone(store.reservation())
-                self.assertEqual(store.status('worker', credentials[0])['execution'], 'failed')
+                self.assertEqual(store.status('worker', credentials[0])['execution'], 'cancelled')
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
     def test_provision_verifies_singleton_identity_before_bind(self):
@@ -1409,10 +1414,14 @@ class RecoveryReservationTests(unittest.TestCase):
                 self.assertIsNotNone(store.reservation())
 
     @unittest.skipUnless(os.name == 'posix', 'private POSIX job ledger')
-    def test_prepared_removal_and_cleanup_write_uncertainty_are_retryable(self):
+    def test_prepared_settlement_uncertainty_retains_and_retry_releases(self):
+        # The product settlement is ordered and retry-safe: an uncertain ID
+        # write, a present container, an uncertain absence proof or a lost
+        # terminal acknowledgement never releases the reservation early, and a
+        # retry settles it exactly once.
         module = sys.modules[__name__]
-        for failure in ('id-before', 'id-after', 'remove', 'proof', 'name-survivor',
-                        'id-survivor', 'marker-survivor', 'seal-after'):
+        for failure in ('id-before', 'id-after', 'container-present',
+                        'proof-uncertain', 'seal-after'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp).resolve() / 'state.json'
                 store, credentials, runtime, invoke = self.prepared_fixture(path)
@@ -1420,42 +1429,41 @@ class RecoveryReservationTests(unittest.TestCase):
                 def save(instance, state):
                     active = state['active']
                     candidate = state['jobs'][credentials[0]]['intent']
-                    if failure in ('id-before', 'id-after') and candidate is not None and candidate['id'] is not None:
+                    if (failure in ('id-before', 'id-after')
+                            and candidate is not None and candidate['id'] is not None):
                         if failure == 'id-after':
                             real_save(instance, state)
                         raise OSError('injected ID write uncertainty')
                     real_save(instance, state)
                     if failure == 'seal-after' and active is None:
                         raise OSError('injected seal acknowledgement loss')
-                def interrupted(*argv, **kwargs):
-                    result = invoke(*argv, **kwargs)
-                    if failure == 'remove' and argv[:2] == ('podman', 'rm'):
-                        raise OSError('injected removal acknowledgement loss')
-                    if failure == 'proof' and argv[:3] == ('podman', 'container', 'exists'):
-                        raise OSError('injected absence uncertainty')
-                    if argv[:3] == ('podman', 'container', 'exists'):
-                        if ((failure == 'id-survivor' and argv[-1] == 'b' * 64)
-                                or (failure == 'name-survivor' and argv[-1] != 'b' * 64)):
-                            return mock.Mock(exit_code=0)
-                    if (failure == 'marker-survivor' and not runtime['name']
-                            and argv[:2] == ('podman', 'ps')
-                            and argv[argv.index('--filter') + 1].startswith('label=')):
-                        return mock.Mock(stdout='b' * 64)
-                    return result
+                def scope_empty(binding, *, query=None, maximum=None):
+                    if query is None:
+                        return False  # prelaunch scope: the test-only removal still runs
+                    if failure == 'proof-uncertain':
+                        raise Denied('injected absence uncertainty')
+                    return True
                 with (mock.patch.object(module, 'require_host'),
                       mock.patch.object(module, 'unit_state', return_value={
                           'LoadState': 'not-found', 'ActiveState': 'inactive', 'ControlGroup': ''}),
+                      mock.patch.object(module, 'command', side_effect=invoke),
                       mock.patch.object(DelegationJobs, '_save', new=save),
-                      mock.patch.object(module, 'command', side_effect=interrupted) as commands):
-                    with self.assertRaises((OSError, RuntimeError)):
+                      mock.patch('mizu.delegation_systemd.stop'),
+                      mock.patch('mizu.delegation_systemd.scope_query', return_value=mock.Mock()),
+                      mock.patch('mizu.delegation_scope._scope_empty', side_effect=scope_empty),
+                      mock.patch('mizu.delegation_podman.absent',
+                                 side_effect=lambda *args: failure != 'container-present')):
+                    with self.assertRaises((OSError, Denied)):
                         recover(path)
-                    if failure in ('id-before', 'id-after'):
-                        self.assertFalse(any(c.args[:2] == ('podman', 'rm') for c in commands.call_args_list))
                 self.assertEqual(store.reservation() is None, failure == 'seal-after')
                 with (mock.patch.object(module, 'require_host'),
                       mock.patch.object(module, 'unit_state', return_value={
                           'LoadState': 'not-found', 'ActiveState': 'inactive', 'ControlGroup': ''}),
-                      mock.patch.object(module, 'command', side_effect=invoke)):
+                      mock.patch.object(module, 'command', side_effect=invoke),
+                      mock.patch('mizu.delegation_systemd.stop'),
+                      mock.patch('mizu.delegation_systemd.scope_query', return_value=mock.Mock()),
+                      mock.patch('mizu.delegation_scope._scope_empty', return_value=True),
+                      mock.patch('mizu.delegation_podman.absent', return_value=True)):
                     recover(path)
                     recover(path)
                 self.assertIsNone(store.reservation())

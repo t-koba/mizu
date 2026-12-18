@@ -559,9 +559,11 @@ The fixture persists exact unit/cgroup and rootless-Podman name/ID/UID identitie
 in the private delegation ledger. It kills the synthetic supervisor, observes
 its surviving `setsid` descendant, and invokes a separate `--recover` process;
 an `always()` step retries cleanup. Bounded host recipes still live in this
-fixture. They observe exact scope/container cleanup, verify that product
-handback refuses, then explicitly seed terminal TEST state via a test helper.
-That seed is not Mizu-proven handback, a supported backend, or general quiescence.
+fixture. They observe exact scope/container cleanup; the prepared path then
+hands the reservation back through the product's own settlement, while the
+bound path verifies that product handback still refuses and explicitly seeds
+terminal TEST state via a test helper. That seed is not Mizu-proven handback, a
+supported backend, or general quiescence.
 Unknown, mismatched or partial evidence fails the smoke rather than seeding it.
 
 Offline tests also pause a disposable file-writing child until after recovery
