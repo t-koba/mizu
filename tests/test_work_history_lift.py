@@ -74,7 +74,9 @@ class LiftTests(support.Fixture):
     def test_only_exact_optional_additions(self):
         decl = _HISTORY_MAX_DECL
         fields = decl.fields
-        for change in ({"write": ("worker",)}, {"retain_days": 1}, {"query_indexes": ("status",)},
+        for change in ({"write": ("worker",)}, {"retain_days": 1}, {"retain_last": 1},
+                       {"remove": ("operator",)}, {"replace": ("author",)}, {"expire_unread": True},
+                       {"query_indexes": ("status",)},
                        {"fields": history_fields.SUPPORTED}, {"fields": {**fields, "other": fields["actor"]}},
                        {"fields": {**fields, "status": replace(fields["status"], required=True)}},
                        {"fields": {**fields, "actor": replace(fields["actor"], max=64)}},
