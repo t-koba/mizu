@@ -430,7 +430,7 @@ for cycle in range({rounds}):
             "page_open": self.store.page_open, "page_open_readonly": self.store.page_open_readonly,
             "page_ready": lambda: open_pages.page_ready(self.store), "page_open_for_order": self.store.page_open_for_order,
             "page_closed_readonly": self.store.page_closed_readonly,
-            "open_state_readonly": self.store.open_state_readonly,
+            "blocked_state": lambda: open_pages.blocked_state(self.store),
             "count_open": self.store.count_open, "count_open_readonly": self.store.count_open_readonly,
             "get": lambda: self.store.get(item["id"]), "current": lambda: self.store.current(item["id"]),
             "current_items": self.store.current_items, "projection": lambda: self.store.projection(item["id"]),

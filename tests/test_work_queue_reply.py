@@ -120,7 +120,7 @@ class QueueReplyTests(Fixture):
             return {p: p.stat().st_mtime_ns for p in base.rglob("*")}
 
         before = files()
-        self.assertTrue(self.store.open_state_readonly()["blocked_work"]["coverage_complete"])
+        self.assertTrue(open_pages.blocked_state(self.store)["blocked_work"]["coverage_complete"])
         self.assertEqual(files(), before)
         self.assertFalse(self.q.delivered("questions", reply["seq"], "role:worker"))
         self.assertEqual(self.store.get(self.item["id"])["status"], "blocked")

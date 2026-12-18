@@ -315,7 +315,7 @@ class CiWaitTests(CiWaitFixture):
                 page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual(page["total"], 0)
                 self.assertEqual(page["unknown_blocked"], 1)
-                self.assertEqual(self.store.blocked_liveness_readonly()["items"][0]["state"], "unknown")
+                self.assertEqual(open_pages.blocked_liveness(self.store)["items"][0]["state"], "unknown")
                 self.assertFalse(page["coverage_complete"])
         path.write_text("not JSON")
         self.assertEqual(open_pages.page_ready(self.store)["total"], 0)
@@ -1858,7 +1858,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(item["wait"]["snapshot_id"], child["id"])
         with clock(10**9):
             self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
-            live = self.store.blocked_liveness_readonly()["items"][0]
+            live = open_pages.blocked_liveness(self.store)["items"][0]
             self.assertEqual((live["state"], live["reason"]), ("pending", "terminal_evidence_absent"))
             self.assertEqual(live["blocked_age_seconds"], 10**9)
             self.assertNotIn("outcome", live)  # No receipt/dispatch is not a remote CI failure.
@@ -1868,7 +1868,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             with patch("mizu.ci_waits.terminal_evidence", side_effect=Denied("corrupt exact receipt")):
                 page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual((page["total"], page["unknown_blocked"]), (0, 1))
-                live = self.store.blocked_liveness_readonly()["items"][0]
+                live = open_pages.blocked_liveness(self.store)["items"][0]
                 self.assertEqual((live["state"], live["blocked_age_seconds"]), ("unknown", 10**9))
         self.assertEqual(self.store.get(item["id"]), item)
 
@@ -3014,7 +3014,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             _, reader = self.poll(reader=reader)
             reader.assert_called_once()
             self.assert_readiness(items, True)
-            blocked = self.store.blocked_liveness_readonly()
+            blocked = open_pages.blocked_liveness(self.store)
             self.assertEqual(blocked["counts"]["pending"], 2)
             self.assertEqual({row["id"] for row in blocked["items"]}, {item["id"] for item in items})
             self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)

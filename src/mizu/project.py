@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from mizu_development import consumers, published_waits, wait_resolutions
+from mizu_development import consumers, open_pages, published_waits, wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, strings,
                      wait_ci_request_roles, wait_writer_roles)
@@ -326,8 +326,8 @@ class Project(ProjectSettings):
                                  "coverage_complete": False, "diagnostic": "native_frozen"},
                 "work_order": {"status": "unavailable", "rev": None, "generation": None}}
         else:
-            open_state = self.work_items.open_state_readonly(
-                writer_roles=wait_writer_roles(self.config, self.roles))
+            open_state = open_pages.blocked_state(
+                self.work_items, writer_roles=wait_writer_roles(self.config, self.roles))
             work_status = {"blocked_work": open_state["blocked_work"], "work_order": self.work_order_status()}
         try:
             scoped_pauses = [

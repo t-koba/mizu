@@ -55,7 +55,7 @@ class ReadyWorkTests(Fixture):
             ready = open_pages.page_ready(store, role_name='worker')
             observe.assert_called_once()
             observe.reset_mock()
-            diagnostic = store.blocked_liveness_readonly()
+            diagnostic = open_pages.blocked_liveness(store)
             observe.assert_called_once()
             self.assertEqual(diagnostic['counts']['pending'], 1)
             observe.reset_mock()
@@ -66,7 +66,7 @@ class ReadyWorkTests(Fixture):
             self.assertEqual(page['items'][0]['id'], item['id'])
         self.assertNotIn('wait_liveness', plain['items'][0])
         self.item('second', 'blocked', {'kind': 'code_change'})
-        diagnostic = store.blocked_liveness_readonly(limit=1)
+        diagnostic = open_pages.blocked_liveness(store, limit=1)
         self.assertTrue(diagnostic['truncated'])
         self.assertNotIn('next_cursor', diagnostic)
         self.assertEqual(open_pages.page_ready(store, limit=1, role_name='worker')['next_cursor'],

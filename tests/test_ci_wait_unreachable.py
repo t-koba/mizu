@@ -85,7 +85,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
                      return_value={"answer": answer, "reason": reason})
 
     def live(self, item_id=None):
-        rows = self.store.blocked_liveness_readonly()["items"]
+        rows = open_pages.blocked_liveness(self.store)["items"]
         if item_id is None:
             return rows[0]
         row = next((r for r in rows if r["id"] == item_id), None)
@@ -387,7 +387,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
                     opened = self.store.transition(item["id"], expected_rev=2, status="open", actor="worker")
                 self.assertEqual(opened["status"], "open")
                 self.assertEqual(query.call_count, 1)
-                blocked_ids = [row["id"] for row in self.store.blocked_liveness_readonly()["items"]]
+                blocked_ids = [row["id"] for row in open_pages.blocked_liveness(self.store)["items"]]
                 self.assertNotIn(item["id"], blocked_ids)
 
     def test_holder_reopens_with_a_reason_and_cannot_renew_without_it(self):
@@ -397,7 +397,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
             opened = self.store.transition(self.item["id"], expected_rev=2, status="open", actor="worker",
                                            reason="Pinned commit is no longer a branch head")
         self.assertEqual(opened["status"], "open")
-        self.assertEqual(self.store.blocked_liveness_readonly()["total"], 0)
+        self.assertEqual(open_pages.blocked_liveness(self.store)["total"], 0)
 
     def test_publication_ci_wait_uses_the_same_adapter_answer(self):
         self.config.vcs["ci_branch"] = "published"

@@ -59,7 +59,10 @@ class WorkItemTests(Fixture):
         return (self.store.count_open, self.store.count_open_readonly,
                 self.store.page_open, self.store.page_open_readonly,
                 lambda: open_pages.page_ready(self.store),
-                self.store.blocked_liveness_readonly, self.store.page_open_for_order)
+                self.blocked_liveness, self.store.page_open_for_order)
+
+    def blocked_liveness(self):
+        return open_pages.blocked_liveness(self.store)
 
     def test_nonterminal_revision_bumps_watched_directory_mtime(self):
         watched = self.project.root / "queues" / "work_history" / "messages"
@@ -139,7 +142,7 @@ class WorkItemTests(Fixture):
             corrupt_history_record(self.project, self.item_id, 3, record=corrupt)
             for reader in self.status_readers():
                 with self.subTest(corruption=index, reader=reader.__name__):
-                    if reader == self.store.blocked_liveness_readonly:
+                    if reader == self.blocked_liveness:
                         result = reader()
                         self.assertEqual(result["diagnostic"], "unreadable")
                         self.assertIsNone(result["total"])

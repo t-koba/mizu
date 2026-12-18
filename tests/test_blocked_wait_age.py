@@ -51,7 +51,7 @@ class BlockedWaitAgeTests(Fixture):
             # in the unscoped ready read.
             self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
         with clock(10**9):
-            live = self.store.blocked_liveness_readonly()["items"][0]
+            live = open_pages.blocked_liveness(self.store)["items"][0]
             self.assertEqual((live["state"], live["reason"]), ("pending", "condition_pending"))
             self.assertEqual(live["blocked_age_seconds"], 10**9)
             row, = open_pages.page_ready(self.store, role_name="worker")["items"]
@@ -102,7 +102,7 @@ class BlockedWaitAgeTests(Fixture):
             self.assertEqual(row["blocked_age_seconds"], 0)
         with clock(10**9):
             self.assertEqual(self.store.get(item["id"])["status"], "blocked")
-            state = self.store.blocked_liveness_readonly()["items"][0]
+            state = open_pages.blocked_liveness(self.store)["items"][0]
             self.assertEqual((state["state"], state["blocked_age_seconds"]), ("pending", 10**9))
 
     def test_ancient_pending_status_full_delta_prompts_and_readonly_pages_do_not_write(self):
@@ -149,14 +149,14 @@ class BlockedWaitAgeTests(Fixture):
         corrupt_history_record(self.project, item["id"], item["rev"], record={**item, "blocked_since": item["updated_at"]})
         with self.assertRaises(Denied):
             self.store.get(item["id"])
-        self.assertFalse(self.store.blocked_liveness_readonly()["coverage_complete"])
+        self.assertFalse(open_pages.blocked_liveness(self.store)["coverage_complete"])
 
     def test_ancient_unknown_wait_stays_blocked_without_forcing_reopen(self):
         with clock(0) as start:
             item = self.block()
         dependency = external_wait(self.project)
         with clock(10**9), patch.object(self.store.snapshots, "get", return_value={}):
-            live = next(row for row in self.store.blocked_liveness_readonly()["items"] if row["id"] == item["id"])
+            live = next(row for row in open_pages.blocked_liveness(self.store)["items"] if row["id"] == item["id"])
             self.assertEqual(live["state"], "unknown")
             self.assertEqual(live["blocked_age_seconds"], 10**9)
             page = open_pages.page_ready(self.store, role_name="worker")

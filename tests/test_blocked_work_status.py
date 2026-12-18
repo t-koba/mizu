@@ -14,7 +14,7 @@ class BlockedWorkStatusTests(Fixture):
         return store.transition(item["id"], expected_rev=1, status="blocked", actor="worker")
 
     def view(self):
-        return self.project.work_items.blocked_liveness_readonly()
+        return open_pages.blocked_liveness(self.project.work_items)
 
     def test_absence_is_actionable_without_implicit_transition(self):
         store = self.project.work_items

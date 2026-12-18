@@ -984,52 +984,6 @@ class WorkItems:
         """
         return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
 
-    def blocked_liveness_readonly(self, *, limit=25) -> dict:
-        """Bounded diagnostic only; unknown inventory never becomes a zero.
-
-        Uses the open-page row/byte limits and read-only scan (no lock,
-        recovery or writes). Counts cover the full seeded scan, even when
-        rows truncate. Problem/actionable rows precede pending/receipt-bound rows,
-        with ledger order within each group. Unknown
-        observations invalidate counts/total; malformed or unsafe inventory
-        invalidates the whole view.
-        The ledger, not this live projection, remains authoritative.
-        """
-        work_bounds.validate_page_limit(limit)
-        try:
-            selection = open_pages.BlockedSelection(self)
-            return open_pages.page(self, cursor=None, limit=limit, readonly=True,
-                                        selection=selection)
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-            return {"items": [], "total": None, "counts": None, "overflow_count": None,
-                    "truncated": None,
-                    "coverage_complete": False, "diagnostic": "unreadable"}
-
-    def open_state_readonly(self, *, limit=25, writer_roles=None) -> dict:
-        """Return the seeded open count and blocked liveness from one scan.
-
-        The caller gets the same fail-closed diagnostic shape as
-        :meth:`blocked_liveness_readonly` and an ``open_count`` derived from the
-        same validated projections. Optional configured writer names annotate the
-        ``self_resolvable`` witness on still-blocked rows without changing
-        their liveness states, status, wait diagnostics or ordering.
-        A read error reports both as unavailable;
-        it never falls back to a zero or an unvalidated cache.
-        """
-        work_bounds.validate_page_limit(limit)
-        try:
-            selection = open_pages.BlockedSelection(self, writer_roles=writer_roles,
-                                         include_open_count=True)
-            blocked = open_pages.page(self, cursor=None, limit=limit, readonly=True,
-                                           selection=selection)
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-            return {"open_count": None,
-                    "blocked_work": {"items": [], "total": None, "counts": None,
-                                     "overflow_count": None, "truncated": None,
-                                     "coverage_complete": False, "diagnostic": "unreadable"}}
-        open_count = blocked.pop("open_count")
-        return {"open_count": open_count, "blocked_work": blocked}
-
     def reopen(self, item_id: str, *, expected_rev, reason, actor) -> dict:
         """Append an audited completion challenge; caller authenticates/authorizes actor.
 

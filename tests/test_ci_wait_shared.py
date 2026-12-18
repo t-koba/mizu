@@ -633,7 +633,7 @@ class PublicationNoticeTests(CiWaitFixture):
         return ci_waits.pending(self.store, "worker")
 
     def liveness(self):
-        return self.store.blocked_liveness_readonly()["items"][0]
+        return open_pages.blocked_liveness(self.store)["items"][0]
 
     def test_request_only_publication_wakes_once_and_does_not_close_the_wait(self):
         self.configure(request_grant=True)

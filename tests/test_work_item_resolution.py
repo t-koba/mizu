@@ -940,7 +940,7 @@ class WaitResolutionTests(Fixture):
         for failure in (Denied('Unavailable'), {'code_digest': 'e' * 64}):
             with patch.object(self.project.snapshots, 'get', side_effect=[failure, failure]):
                 self.assertEqual(self.reconcile(), 0)
-                live = self.store.blocked_liveness_readonly()['items'][0]
+                live = open_pages.blocked_liveness(self.store)['items'][0]
                 self.assertEqual((live['state'], live['reason']), ('unknown', 'snapshot_unavailable'))
         self.assertEqual(self.store.get(item['id']), item)
         snapshot = self.snapshot()
