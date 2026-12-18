@@ -5,7 +5,8 @@ from mizu_development import lifecycle, open_pages
 from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
 from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
-from mizu import object_waits, storage
+from mizu import storage
+from mizu_development import object_waits
 from mizu.config import completion_evidence_policy, CAPABILITIES
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, digest

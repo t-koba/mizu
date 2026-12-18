@@ -2,9 +2,9 @@
 from contextvars import ContextVar
 from contextlib import contextmanager
 
-from mizu_development import waits
-from .errors import Denied
-from .fs import canonical, digest, identifier
+from . import waits
+from mizu.errors import Denied
+from mizu.fs import canonical, digest, identifier
 
 # Per-call recursion guard, not retained state. Uncertain/corrupt graphs fail closed.
 _reading = ContextVar('object_wait_targets', default=frozenset())
@@ -66,7 +66,7 @@ def require_acyclic(store, waiter, subject):
 
 
 def work_item_state(store, subject):
-    from .work_items import _rows
+    from mizu.work_items import _rows
     # A complete ledger plus no on-disk history establishes absence. A known
     # identity whose history cannot be replayed is unknown, not missing.
     with store._ledger.read('items', locked=True) as db:
@@ -97,7 +97,7 @@ def observe(store, wait, item):
 
 def validate(store, wait, holder, proof):
     """Replay the selected immutable revision, not the current status."""
-    from .fs import DIGEST
+    from mizu.fs import DIGEST
     subject = subject_of(wait)
     if (subject is None or type(proof) is not dict
             or set(proof) != {'event', 'digest', 'rev', 'state'}
@@ -111,7 +111,7 @@ def validate(store, wait, holder, proof):
         raise Denied('Work-item resolution identity/state mismatch')
     # Stop at the selected immutable revision: later dropped-to-done
     # corrections neither revoke nor replace the old terminal proof.
-    from .work_items import MAX_REVISIONS
+    from mizu.work_items import MAX_REVISIONS
     record = None
     with reading(subject['id']):
         for candidate in store.history(subject['id']):

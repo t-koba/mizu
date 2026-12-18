@@ -5,7 +5,7 @@ from unittest.mock import patch
 from support import Fixture, bind_delivery, history_message_path
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
-from mizu import object_waits
+from mizu_development import object_waits
 from mizu_development import wait_resolutions as resolutions
 from mizu_development.waits import liveness
 

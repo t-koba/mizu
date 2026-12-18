@@ -96,7 +96,7 @@ def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=
         result = (published_waits.stored(raw) if stored else published_waits.register(
             raw, settings=store.wait_settings(), snapshots=store.snapshots))
     elif kind == "object_resolved":
-        from mizu import object_waits
+        from . import object_waits
         result = object_waits.normalize(raw)
         if not stored:
             object_waits.require_acyclic(store, item_id, result["subject"])
@@ -247,7 +247,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             return {**result("terminal", "receipt_route_terminal"), "outcome": envelope["payload"]["state"],
                     "evidence": {"record_digest": computed or digest(canonical(envelope))}}
         if kind == "object_resolved":
-            from mizu.object_waits import work_item_state
+            from .object_waits import work_item_state
             state, reason = work_item_state(store, wait["subject"])
             return result(state, reason)
         if kind == queue_reply_waits.KIND:

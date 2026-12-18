@@ -70,6 +70,10 @@ Wait grammar, registration, validation and readiness (transferred):
   subscription format table (`code_change` and opt-in `snapshot_identity`);
   `waits` delegates snapshot registration and witnesses to `published_waits`, with
   proof and replay using the recorded binding independently of current flags.
+  Object waits on work items are owned by the same shipped policy
+  (`mizu_development.object_waits`): it normalizes the exact subject, checks
+  dependency cycles and replays terminal proofs against the recorded revision;
+  the kernel keeps only the work-item store it queries.
   Fresh waits are registered by one `waits.register` call (smoke pins,
   VCS polling gates, receipt/snapshot pinning, subscription check and
   object cycle check); stored waits by one `waits.stored` call (receipt,
