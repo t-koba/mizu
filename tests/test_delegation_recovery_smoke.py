@@ -206,9 +206,13 @@ def unit_state(record):
 
 
 def scope_query(unit):
-    return command(
+    result = command(
         'systemctl', '--user', 'show', unit,
         '--property=LoadState,ActiveState,ControlGroup', codes=(0, 1))
+    # The CI substrate is the only live systemd host, so a refused scope proof
+    # must say what it observed; these fields hold no private data.
+    print('scope query:', result.exit_code, ' '.join(result.stdout.split()))
+    return result
 
 
 def container_exists(identity):
