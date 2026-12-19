@@ -926,6 +926,108 @@ def ci_reachable(settings: dict, sha: str) -> dict:
     return parse_ci_reachability(data, sha=sha)
 
 
+def _read_changes(settings: dict, params: dict, *, cancel) -> dict:
+    if settings.get("change_stream_enabled") is not True:
+        raise Denied("VCS changes are disabled")
+    if set(params) - {"cursor", "limit"}:
+        raise Denied("Invalid VCS changes parameters")
+    limit = params.get("limit", MAX_CHANGED_SUBJECTS)
+    if type(limit) is not int or not 1 <= limit <= MAX_CHANGED_SUBJECTS:
+        raise Denied("Invalid VCS changes row limit")
+    request = {"op": "changes", "limit": limit}
+    cursor = None
+    if "cursor" in params:
+        request["cursor"] = cursor = check_artifacts_cursor(params["cursor"])
+    page = parse_changes(invoke(settings, request, cancel=cancel), cursor=cursor, limit=limit)
+    return {"op": "changes", **page, "trust": "external-untrusted"}
+
+
+def _read_acquire(settings: dict, params: dict, *, cancel) -> dict:
+    # Exact-revision acquisition: the adapter materializes the
+    # (id, sha, scope) content named here and echoes the bound
+    # revisions plus the content digest. A moved head fails closed
+    # here (echo mismatch), so the caller re-observes proposals and
+    # retries with the fresh sha; a moved base fails the same way,
+    # so the caller re-acquires at the fresh base revision.
+    # Identical repeats re-acquire identical content.
+    proposal_id = params.get("id")
+    if (not isinstance(proposal_id, str) or not proposal_id or len(proposal_id) > 128):
+        raise Denied("Invalid VCS proposal id for acquisition")
+    _reject_terminal_controls(proposal_id, "Invalid VCS proposal id for acquisition")
+    acquire_sha = params.get("sha")
+    if not isinstance(acquire_sha, str) or not _SHA.fullmatch(acquire_sha):
+        raise Denied("Invalid VCS sha for acquisition")
+    scope = params.get("scope")
+    if scope not in ACQUIRE_SCOPES:
+        raise Denied("Acquisition needs an explicit content scope")
+    base_sha = params.get("base_sha")
+    if scope == "head":
+        if base_sha is not None:
+            raise Denied("Head acquisition binds no base revision")
+    elif base_sha is not None and (not isinstance(base_sha, str) or not _SHA.fullmatch(base_sha)):
+        raise Denied("Invalid VCS base sha for acquisition")
+    request = {"op": "acquire", "id": proposal_id, "sha": acquire_sha, "scope": scope}
+    if base_sha is not None:
+        request["base_sha"] = base_sha
+    acquired = parse_acquired(invoke(settings, request, cancel=cancel), scope=scope, base_sha=base_sha)
+    if acquired["id"] != proposal_id or acquired["sha"] != acquire_sha:
+        raise Denied("Acquired content must match the requested proposal revision")
+    if acquired["digest"] != acquire_digest(acquired["content"]):
+        raise Denied("Acquired content digest mismatch")
+    return {"op": "acquire", "id": proposal_id, "sha": acquire_sha,
+            "scope": scope, "base_sha": acquired["base_sha"],
+            "digest": acquired["digest"], "content": acquired["content"],
+            "trust": "external-untrusted"}
+
+
+def _read_artifacts(settings: dict, params: dict, *, cancel) -> dict:
+    if set(params) - {"branch", "sha", "limit", "cursor"}:
+        raise Denied("Invalid VCS artifact listing parameters")
+    if "offset" in params:
+        raise Denied("offset is not valid for artifact listings")
+    limit = params.get("limit", MAX_ARTIFACTS)
+    if type(limit) is not int or not 1 <= limit <= MAX_ARTIFACTS:
+        raise Denied("Invalid VCS artifacts row limit")
+    branch = params.get("branch")
+    check_branch(branch)
+    sha = params.get("sha")
+    if sha is not None and (not isinstance(sha, str) or not _SHA.fullmatch(sha)):
+        raise Denied("Invalid VCS sha filter")
+    request = {"op": "artifacts", "branch": branch}
+    if sha is not None:
+        request["sha"] = sha
+    request["limit"] = limit
+    if "cursor" in params:
+        request["cursor"] = check_artifacts_cursor(params["cursor"])
+    page = parse_artifacts(invoke(settings, request, cancel=cancel),
+                           branch=branch, sha=sha, limit=limit)
+    out = {"op": "artifacts", "branch": branch, **page, "trust": "external-untrusted"}
+    if sha is not None:
+        out["sha"] = sha
+    return out
+
+
+def _read_artifact(settings: dict, params: dict, *, cancel) -> dict:
+    branch = params.get("branch")
+    check_branch(branch)
+    name = params.get("artifact")
+    check_artifact_name(name)
+    sha = params.get("sha")
+    if sha is not None and (not isinstance(sha, str) or not _SHA.fullmatch(sha)):
+        raise Denied("Invalid VCS sha filter")
+    request = {"op": "artifact", "branch": branch, "artifact": name}
+    if sha is not None:
+        request["sha"] = sha
+    byte_range = check_artifact_range(params, settings)
+    request.update(byte_range)
+    got = parse_artifact(invoke(settings, request, cancel=cancel),
+                         name=name, settings=settings, **byte_range)
+    out = {"op": "artifact", "branch": branch, **got, "trust": "external-untrusted"}
+    if sha is not None:
+        out["sha"] = sha
+    return out
+
+
 def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
              preserve_status_rows: bool = False, defer_run_validation: bool = False) -> dict:
     """Invoke a read-only adapter operation from ``READ_OPS``.
@@ -978,102 +1080,13 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     if "check" in params and op != "log":
         raise Denied("check is only valid for log reads")
     if op == "changes":
-        if settings.get("change_stream_enabled") is not True:
-            raise Denied("VCS changes are disabled")
-        if set(params) - {"cursor", "limit"}:
-            raise Denied("Invalid VCS changes parameters")
-        limit = params.get("limit", MAX_CHANGED_SUBJECTS)
-        if type(limit) is not int or not 1 <= limit <= MAX_CHANGED_SUBJECTS:
-            raise Denied("Invalid VCS changes row limit")
-        request = {"op": op, "limit": limit}
-        cursor = None
-        if "cursor" in params:
-            request["cursor"] = cursor = check_artifacts_cursor(params["cursor"])
-        page = parse_changes(invoke(settings, request, cancel=cancel), cursor=cursor, limit=limit)
-        return {"op": op, **page, "trust": "external-untrusted"}
+        return _read_changes(settings, params, cancel=cancel)
     if op == "acquire":
-        # Exact-revision acquisition: the adapter materializes the
-        # (id, sha, scope) content named here and echoes the bound
-        # revisions plus the content digest. A moved head fails closed
-        # here (echo mismatch), so the caller re-observes proposals and
-        # retries with the fresh sha; a moved base fails the same way,
-        # so the caller re-acquires at the fresh base revision.
-        # Identical repeats re-acquire identical content.
-        proposal_id = params.get("id")
-        if (not isinstance(proposal_id, str) or not proposal_id or len(proposal_id) > 128):
-            raise Denied("Invalid VCS proposal id for acquisition")
-        _reject_terminal_controls(proposal_id, "Invalid VCS proposal id for acquisition")
-        acquire_sha = params.get("sha")
-        if not isinstance(acquire_sha, str) or not _SHA.fullmatch(acquire_sha):
-            raise Denied("Invalid VCS sha for acquisition")
-        scope = params.get("scope")
-        if scope not in ACQUIRE_SCOPES:
-            raise Denied("Acquisition needs an explicit content scope")
-        base_sha = params.get("base_sha")
-        if scope == "head":
-            if base_sha is not None:
-                raise Denied("Head acquisition binds no base revision")
-        elif base_sha is not None and (not isinstance(base_sha, str) or not _SHA.fullmatch(base_sha)):
-            raise Denied("Invalid VCS base sha for acquisition")
-        request = {"op": op, "id": proposal_id, "sha": acquire_sha, "scope": scope}
-        if base_sha is not None:
-            request["base_sha"] = base_sha
-        acquired = parse_acquired(invoke(settings, request, cancel=cancel), scope=scope, base_sha=base_sha)
-        if acquired["id"] != proposal_id or acquired["sha"] != acquire_sha:
-            raise Denied("Acquired content must match the requested proposal revision")
-        if acquired["digest"] != acquire_digest(acquired["content"]):
-            raise Denied("Acquired content digest mismatch")
-        return {"op": op, "id": proposal_id, "sha": acquire_sha,
-                "scope": scope, "base_sha": acquired["base_sha"],
-                "digest": acquired["digest"], "content": acquired["content"],
-                "trust": "external-untrusted"}
+        return _read_acquire(settings, params, cancel=cancel)
     if op == "artifacts":
-        # Stateless page forwarding: the adapter owns inventory/cursor validity.
-        if set(params) - {"branch", "sha", "limit", "cursor"}:
-            raise Denied("Invalid VCS artifact listing parameters")
-        if "offset" in params:
-            raise Denied("offset is not valid for artifact listings")
-        limit = params.get("limit", MAX_ARTIFACTS)
-        if type(limit) is not int or not 1 <= limit <= MAX_ARTIFACTS:
-            raise Denied("Invalid VCS artifacts row limit")
-        branch = params.get("branch")
-        check_branch(branch)
-        sha = params.get("sha")
-        if sha is not None and (not isinstance(sha, str) or not _SHA.fullmatch(sha)):
-            raise Denied("Invalid VCS sha filter")
-        request = {"op": op, "branch": branch}
-        if sha is not None:
-            request["sha"] = sha
-        request["limit"] = limit
-        if "cursor" in params:
-            request["cursor"] = check_artifacts_cursor(params["cursor"])
-        page = parse_artifacts(invoke(settings, request, cancel=cancel),
-                               branch=branch, sha=sha, limit=limit)
-        out = {"op": op, "branch": branch, **page, "trust": "external-untrusted"}
-        if sha is not None:
-            out["sha"] = sha
-        return out
+        return _read_artifacts(settings, params, cancel=cancel)
     if op == "artifact":
-        # Read one file or byte page; partial whole-file hashes remain
-        # adapter assertions until the caller verifies assembled bytes.
-        branch = params.get("branch")
-        check_branch(branch)
-        name = params.get("artifact")
-        check_artifact_name(name)
-        sha = params.get("sha")
-        if sha is not None and (not isinstance(sha, str) or not _SHA.fullmatch(sha)):
-            raise Denied("Invalid VCS sha filter")
-        request = {"op": op, "branch": branch, "artifact": name}
-        if sha is not None:
-            request["sha"] = sha
-        byte_range = check_artifact_range(params, settings)
-        request.update(byte_range)
-        got = parse_artifact(invoke(settings, request, cancel=cancel),
-                             name=name, settings=settings, **byte_range)
-        out = {"op": op, "branch": branch, **got, "trust": "external-untrusted"}
-        if sha is not None:
-            out["sha"] = sha
-        return out
+        return _read_artifact(settings, params, cancel=cancel)
     branch = params.get("branch")
     request = {"op": op}
     if op == "proposals":
