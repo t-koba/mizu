@@ -950,6 +950,18 @@ class QueueStore:
             raise Denied("Corrupt queue query generation")
         return stored["incarnation"], stored["generation"]
 
+    def _query_generation_record(self, queue: str) -> tuple[str, int] | None:
+        """Read and validate one query-generation record, or None when absent."""
+        stored = self._retention_json(self._relative(queue, "query-generation.json"),
+                                      "Corrupt queue query generation")
+        return None if stored is None else self._query_generation_state(stored)
+
+    def _store_query_generation(self, queue: str, incarnation: str, generation: int) -> str:
+        """Write one query-generation record and return its token."""
+        atomic_write(self._query_generation_path(queue),
+                     canonical({"incarnation": incarnation, "generation": generation}))
+        return f"{incarnation}:{generation}"
+
     def _query_generation(self, queue: str, *, create: bool = True) -> str:
         """Durable content-mutation token for bounded queue queries.
 
@@ -965,16 +977,12 @@ class QueueStore:
         incarnation at counter zero so deletion cannot repeat a previously
         issued revision; corrupt state fails closed rather than resetting.
         """
-        name = self._relative(queue, "query-generation.json")
-        stored = self._retention_json(name, "Corrupt queue query generation")
-        if stored is None:
+        state = self._query_generation_record(queue)
+        if state is None:
             if not create:
                 return ""
-            incarnation = secrets.token_hex(16)
-            atomic_write(self._query_generation_path(queue),
-                         canonical({"incarnation": incarnation, "generation": 0}))
-            return f"{incarnation}:0"
-        incarnation, generation = self._query_generation_state(stored)
+            return self._store_query_generation(queue, secrets.token_hex(16), 0)
+        incarnation, generation = state
         return f"{incarnation}:{generation}"
 
     def _bump_query_generation(self, queue: str) -> str:
@@ -990,20 +998,13 @@ class QueueStore:
         """
         if queue not in self.queues:
             return f"{'0' * 32}:0"
-        name = self._relative(queue, "query-generation.json")
-        stored = self._retention_json(name, "Corrupt queue query generation")
-        if stored is None:
-            incarnation = secrets.token_hex(16)
-            atomic_write(self._query_generation_path(queue),
-                         canonical({"incarnation": incarnation, "generation": 1}))
-            return f"{incarnation}:1"
-        incarnation, generation = self._query_generation_state(stored)
+        state = self._query_generation_record(queue)
+        if state is None:
+            return self._store_query_generation(queue, secrets.token_hex(16), 1)
+        incarnation, generation = state
         if generation >= INTEGER_LIMIT:
             raise Denied("Queue query generation exhausted")
-        following = generation + 1
-        atomic_write(self._query_generation_path(queue),
-                     canonical({"incarnation": incarnation, "generation": following}))
-        return f"{incarnation}:{following}"
+        return self._store_query_generation(queue, incarnation, generation + 1)
 
     def _invalidate_query_key(self, queue: str) -> None:
         """Retire issued continuations before changing joined views.
