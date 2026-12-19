@@ -208,6 +208,15 @@ def _bound(value: Any, where: str, low: int, high: int) -> int:
     return value
 
 
+def _delivery_unit(unit: Any, *, optional: bool = False) -> None:
+    """Validate one delivery unit: a bounded string without NUL bytes."""
+    if optional and unit is None:
+        return
+    if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
+            or "\x00" in unit):
+        raise Denied("delivery unit must be a bounded string")
+
+
 @dataclasses.dataclass(frozen=True)
 class QueueField:
     name: str
@@ -925,6 +934,16 @@ class QueueStore:
     def _query_fence_key_path(self, queue: str) -> Path:
         return self.root / self._relative(queue, "query-fence-key.json")
 
+    def _query_generation_state(self, stored: Mapping) -> tuple[str, int]:
+        """Validate the incarnation and counter of one query-generation record."""
+        if (set(stored) != {"incarnation", "generation"}
+                or not isinstance(stored["incarnation"], str)
+                or _ID.fullmatch(stored["incarnation"]) is None
+                or type(stored["generation"]) is not int
+                or not 0 <= stored["generation"] <= INTEGER_LIMIT):
+            raise Denied("Corrupt queue query generation")
+        return stored["incarnation"], stored["generation"]
+
     def _query_generation(self, queue: str, *, create: bool = True) -> str:
         """Durable content-mutation token for bounded queue queries.
 
@@ -949,13 +968,8 @@ class QueueStore:
             atomic_write(self._query_generation_path(queue),
                          canonical({"incarnation": incarnation, "generation": 0}))
             return f"{incarnation}:0"
-        if (set(stored) != {"incarnation", "generation"}
-                or not isinstance(stored["incarnation"], str)
-                or _ID.fullmatch(stored["incarnation"]) is None
-                or type(stored["generation"]) is not int
-                or not 0 <= stored["generation"] <= INTEGER_LIMIT):
-            raise Denied("Corrupt queue query generation")
-        return f"{stored['incarnation']}:{stored['generation']}"
+        incarnation, generation = self._query_generation_state(stored)
+        return f"{incarnation}:{generation}"
 
     def _bump_query_generation(self, queue: str) -> str:
         """Advance the content token before a retroactive mutation.
@@ -977,19 +991,13 @@ class QueueStore:
             atomic_write(self._query_generation_path(queue),
                          canonical({"incarnation": incarnation, "generation": 1}))
             return f"{incarnation}:1"
-        if (set(stored) != {"incarnation", "generation"}
-                or not isinstance(stored["incarnation"], str)
-                or _ID.fullmatch(stored["incarnation"]) is None
-                or type(stored["generation"]) is not int
-                or not 0 <= stored["generation"] <= INTEGER_LIMIT):
-            raise Denied("Corrupt queue query generation")
-        generation = stored["generation"]
+        incarnation, generation = self._query_generation_state(stored)
         if generation >= INTEGER_LIMIT:
             raise Denied("Queue query generation exhausted")
         following = generation + 1
         atomic_write(self._query_generation_path(queue),
-                     canonical({"incarnation": stored["incarnation"], "generation": following}))
-        return f"{stored['incarnation']}:{following}"
+                     canonical({"incarnation": incarnation, "generation": following}))
+        return f"{incarnation}:{following}"
 
     def _invalidate_query_key(self, queue: str) -> None:
         """Retire issued continuations before changing joined views.
@@ -2790,9 +2798,7 @@ class QueueStore:
     def _write_delivery(self, queue: str, seq: int, actor: str, unit: str, at: str, *,
                         replay: bool = False, message=None) -> dict:
         """Create one fact inside the lock; the first writer's bytes win."""
-        if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
+        _delivery_unit(unit)
         at = _instant(at, "delivery time").isoformat(timespec="seconds")
         existing = self._delivery(queue, seq, actor)
         if existing is not None:
@@ -2887,6 +2893,21 @@ class QueueStore:
             return False
         return True
 
+    def _notice_entries(self, directory: Path) -> list[Path] | None:
+        """Validated entries of one bounded notice directory, or None when absent."""
+        if not self._present(directory):
+            return None
+        if directory.is_symlink() or not directory.is_dir():
+            raise Denied("Corrupt notice directory")
+        entries = []
+        for entry in directory.iterdir():
+            if len(entries) >= DELIVERY_MAX_PRINCIPALS:
+                raise Denied("Notice directory exceeds its bound")
+            if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
+                raise Denied("Corrupt notice record")
+            entries.append(entry)
+        return entries
+
     def record_prompt_notice(self, queue: str, seq: int, actor: str, unit: str, *,
                              id: str, body_digest: str, refs_digest: str, now=None) -> dict | None:
         """Record that a prompt-budget stub for ``seq`` was handed to ``actor``.
@@ -2905,9 +2926,7 @@ class QueueStore:
         for value in (body_digest, refs_digest):
             if not isinstance(value, str) or not _DIGEST.fullmatch(value):
                 raise Denied("Invalid notice digest")
-        if (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
+        _delivery_unit(unit)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
             if seq > self._head(declaration.name):
@@ -2951,21 +2970,11 @@ class QueueStore:
             # directory fails closed without writing.
             try:
                 parent = path.parent
-                if self._present(parent):
-                    if parent.is_symlink() or not parent.is_dir():
-                        raise Denied("Corrupt notice directory")
-                    entries = []
-                    for entry in parent.iterdir():
-                        if len(entries) >= DELIVERY_MAX_PRINCIPALS:
-                            raise Denied("Notice directory exceeds its bound")
-                        if (entry.is_symlink() or not entry.is_file()
-                                or not entry.name.endswith(".json")):
-                            raise Denied("Corrupt notice record")
-                        entries.append(entry)
-                    if len(entries) >= DELIVERY_MAX_PRINCIPALS and not self._present(path):
-                        raise Denied("Notice directory exceeds its bound")
-                else:
+                entries = self._notice_entries(parent)
+                if entries is None:
                     mkdir(parent)
+                elif len(entries) >= DELIVERY_MAX_PRINCIPALS and not self._present(path):
+                    raise Denied("Notice directory exceeds its bound")
             except Denied:
                 raise
             except OSError as exc:
@@ -2980,17 +2989,9 @@ class QueueStore:
     def _remove_prompt_notices(self, queue: str, seq: int) -> None:
         """Remove one message's bounded notice directory with its message."""
         directory = self._notice_dir(queue, seq)
-        if not self._present(directory):
+        entries = self._notice_entries(directory)
+        if entries is None:
             return
-        if directory.is_symlink() or not directory.is_dir():
-            raise Denied("Corrupt notice directory")
-        entries = []
-        for entry in directory.iterdir():
-            if len(entries) >= DELIVERY_MAX_PRINCIPALS:
-                raise Denied("Notice directory exceeds its bound")
-            if entry.is_symlink() or not entry.is_file() or not entry.name.endswith(".json"):
-                raise Denied("Corrupt notice record")
-            entries.append(entry)
         for entry in entries:
             entry.unlink()
         directory.rmdir()
@@ -3155,9 +3156,7 @@ class QueueStore:
             raise Denied("cursor must be a nonnegative sequence")
         if cursor is not None and cursor > self._head(declaration.name):
             raise Denied("cursor is beyond the queue head")
-        if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                                 or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
+        _delivery_unit(unit, optional=True)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         with self._locked():
             remaining = self._maintain_operations(declaration, stamp)
@@ -3478,9 +3477,7 @@ class QueueStore:
             raise Denied("no_recovery must be a boolean")
         if no_recovery and unit is not None:
             raise Denied("non-recovering message lookup cannot record delivery")
-        if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                                 or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
+        _delivery_unit(unit, optional=True)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         # Normal reads complete committed operations before resolving an id;
         # exact inspection instead refuses to expose another operation's result.
@@ -3563,9 +3560,7 @@ class QueueStore:
             raise Denied(f"limit must be from 1 to {PAGE_MAX}")
         if cursor is not None and (not isinstance(cursor, str) or not _ID.fullmatch(cursor)):
             raise Denied("cursor must be a message id")
-        if unit is not None and (not isinstance(unit, str) or len(unit) > _DELIVERY_UNIT_MAX
-                                 or "\x00" in unit):
-            raise Denied("delivery unit must be a bounded string")
+        _delivery_unit(unit, optional=True)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         # Hold one lock for recovery, lookup and page construction so a committed
         # removal cannot race a reference listing that would otherwise expose it.
