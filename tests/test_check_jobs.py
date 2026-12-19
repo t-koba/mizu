@@ -3258,44 +3258,50 @@ class ExplicitWaitWakeTests(CheckJobFixture):
     def wait_path(self, role='worker'):
         return check_jobs.root(self.project) / (role + '.wait.json')
 
+    def assert_no_wake(self, role='worker'):
+        self.assertFalse(check_jobs.wake_ready(self.project, role))
+        self.assertFalse(self.due(role))
+
     def test_completed_job_without_wait_stays_visible_but_wakes_nobody(self):
         _, job = self.submit()
         self.run_job()
         self.assertEqual([entry['id'] for entry in check_jobs.pending(self.project, 'worker')], [job['id']])
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
+        self.assert_no_wake()
 
-    def test_completed_exact_explicit_wait_wakes(self):
-        _, job = self.submit()
-        check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.run_job()
-        self.assertTrue(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertTrue(self.due())
-
-    def test_running_wait_is_a_hold_not_a_wake(self):
-        _, job = self.submit()
-        check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.assertTrue(check_jobs.waiting(self.project, 'worker'))
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
-
-    def test_expired_wait_wakes_nobody(self):
-        _, job = self.submit()
-        check_jobs.set_wait(self.project, 'worker', job['id'], wait_until=time.time() - 1)
-        self.run_job()
-        self.assertTrue(check_jobs.pending(self.project, 'worker'))
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
-
-    def test_stale_wait_inputs_wake_nobody(self):
-        _, job = self.submit()
-        check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.run_job()
-        record = read_json(self.wait_path(), {})
-        write_json(self.wait_path(), {**record, 'inputs': {'snapshot': 'stale'}})
-        self.assertTrue(check_jobs.pending(self.project, 'worker'))
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
+    def test_explicit_wait_wake_follows_the_wait_record(self):
+        """Only an exact, live, unacknowledged completion wakes an explicit wait."""
+        cases = (
+            # label, set_wait arguments, what happens after submission, wakes
+            ('exact completion', {}, None, True),
+            ('running job is a hold', {}, 'hold', False),
+            ('expired bound', {'wait_until': time.time() - 1}, None, False),
+            ('stale inputs', {}, 'stale', False),
+            ('acknowledged completion', {}, 'acknowledge', False),
+        )
+        for label, wait, after, wakes in cases:
+            with self.subTest(label):
+                _, job = self.submit()
+                check_jobs.set_wait(self.project, 'worker', job['id'], **wait)
+                if after == 'hold':
+                    self.assertTrue(check_jobs.waiting(self.project, 'worker'))
+                else:
+                    self.run_job()
+                if after == 'stale':
+                    path = self.wait_path()
+                    write_json(path, {**read_json(path), 'inputs': {'snapshot': 'stale'}})
+                elif after == 'acknowledge':
+                    self.assertTrue(self.due())
+                    check_jobs.acknowledge(self.project, 'worker', {job['id']})
+                    self.assertFalse(check_jobs.pending(self.project, 'worker'))
+                elif after != 'hold':
+                    self.assertTrue(check_jobs.pending(self.project, 'worker'))
+                self.assertEqual(check_jobs.wake_ready(self.project, 'worker'), wakes)
+                self.assertEqual(self.due(), wakes)
+                if after == 'hold':
+                    self.run_job()  # Settle the held job before the next case.
+                if after != 'acknowledge':
+                    # Leave no unread result behind for the next case.
+                    check_jobs.acknowledge(self.project, 'worker', {job['id']})
 
     def test_wait_on_another_job_ignores_unwaited_completion(self):
         _, first = self.submit()
@@ -3303,8 +3309,7 @@ class ExplicitWaitWakeTests(CheckJobFixture):
         _, second = self.submit()
         check_jobs.set_wait(self.project, 'worker', second['id'])
         self.assertEqual([entry['id'] for entry in check_jobs.pending(self.project, 'worker')], [first['id']])
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
+        self.assert_no_wake()
 
     def test_wait_naming_another_roles_job_wakes_nobody(self):
         _, job = self.submit()
@@ -3314,18 +3319,7 @@ class ExplicitWaitWakeTests(CheckJobFixture):
         record = {'id': job['id'], 'inputs': check_jobs.wait_signature(self.project),
                   'wait_until': time.time() + 600}
         write_json(self.wait_path('reviewer'), record)
-        self.assertFalse(check_jobs.wake_ready(self.project, 'reviewer'))
-        self.assertFalse(self.due('reviewer'))
-
-    def test_acknowledged_completion_wakes_nobody(self):
-        _, job = self.submit()
-        check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.run_job()
-        self.assertTrue(self.due())
-        check_jobs.acknowledge(self.project, 'worker', {job['id']})
-        self.assertFalse(check_jobs.pending(self.project, 'worker'))
-        self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
-        self.assertFalse(self.due())
+        self.assert_no_wake('reviewer')
 
 
 class TerminalResultWakeTests(CheckJobFixture):
