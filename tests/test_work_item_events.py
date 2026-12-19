@@ -6,7 +6,7 @@ from unittest.mock import patch
 from support import Fixture, HOLDER_ATTESTATION, ScriptDriver
 from test_work_notices import queues_for
 from mizu import queue_facts
-from mizu_development import work_notices
+from mizu_development import lifecycle, work_notices
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import write_json
@@ -98,7 +98,8 @@ class TerminalNoticeQueueTests(Fixture):
         done = self.items.transition(key, expected_rev=2, status="done", actor="worker",
                                      reason="fix", evidence={"statement": "verified"})
         self.dispatch(done)
-        self.items.reopen(key, expected_rev=3, reason="challenge", actor="worker")
+        self.items.append_successor(key, expected_rev=3,
+            record=lifecycle.reopen(self.items.current(key), "worker", "challenge"))
         self.assert_quiet()
         self.assertEqual(self.items.page_closed_readonly()["total"], 0)
 

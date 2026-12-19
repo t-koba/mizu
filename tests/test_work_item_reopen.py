@@ -59,8 +59,10 @@ class CompletionReopenTests(Fixture):
         return self.change(bound, 'done', snapshot_id=snapshot['id'])
 
     def reopen(self, item, **kwargs):
-        return self.store.reopen(item['id'], expected_rev=kwargs.pop('expected_rev', item['rev']),
-                                 reason=kwargs.pop('reason', 'Challenge the result'), actor='worker', **kwargs)
+        current = self.store.current(item['id'])
+        return self.store.append_successor(
+            item['id'], expected_rev=kwargs.pop('expected_rev', item['rev']),
+            record=lifecycle.reopen(current, 'worker', kwargs.pop('reason', 'Challenge the result')))
 
     def test_default_disabled_and_both_authority_gates(self):
         from mizu.prompt_sections import WORK_CAPABILITIES

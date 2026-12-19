@@ -14,6 +14,7 @@ from mizu.fs import canonical, digest, lock, write_json
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project
+from mizu_development import lifecycle
 from mizu_development.finish import progress_record
 from mizu.work_items import HISTORY_RETIREMENT_ORDINAL
 from test_work_notices import message_for
@@ -218,7 +219,8 @@ class ReceiptTests(Fixture):
         bind_delivery(self.project, seed["id"], snapshot["id"])
         head = self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
                                      reason="Done", snapshot_id=snapshot["id"])
-        self.store.reopen(seed["id"], expected_rev=4, reason="Reassess", actor="operator")
+        self.store.append_successor(seed["id"], expected_rev=4,
+            record=lifecycle.reopen(self.store.current(seed["id"]), "operator", "Reassess"))
         self.assertEqual(self.cli()["planned"], 0)
         mid, body = message_for(self.native, QUEUE, head)
         with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):

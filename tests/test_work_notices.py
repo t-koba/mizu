@@ -17,6 +17,7 @@ from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.ledger import Ledger
 from mizu.message_acks import Source
 from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development import lifecycle
 from mizu_development import work_notices as notices
 from mizu_development import notices as policy
 
@@ -111,7 +112,8 @@ class NoticeTests(unittest.TestCase):
                                 reason="fix", evidence={"statement": "verified"})
         self.assertIsNotNone(qs._message_by_id(notices.message_id("nq", done["id"], done["rev"])))
         self.assertIsNone(qs._message_by_id(first))
-        reopened = store.reopen(done["id"], expected_rev=done["rev"], reason="challenge", actor="worker")
+        reopened = store.append_successor(done["id"], expected_rev=done["rev"],
+            record=lifecycle.reopen(store.current(done["id"]), "worker", "challenge"))
         self.assertEqual(reopened["status"], "open")
         self.assertIsNone(qs._message_by_id(notices.message_id("nq", done["id"], done["rev"])))
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
@@ -255,7 +257,8 @@ class NoticeTests(unittest.TestCase):
         self.assertIsNotNone(qs._message_by_id(current))
         self.assertIsNotNone(qs._message_by_id(unrelated["id"]))
         self.assertIsNotNone(qs._message_by_id(forged["id"]))
-        store.reopen(key, expected_rev=3, reason="why", actor="worker")
+        store.append_successor(key, expected_rev=3,
+            record=lifecycle.reopen(store.current(key), "worker", "why"))
         self.assertIsNone(qs._message_by_id(current))
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 

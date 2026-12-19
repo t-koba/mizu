@@ -126,6 +126,7 @@ def reopen(current, actor, reason):
         raise Denied("Completion reopening requires a done work item")
     if current["rev"] > MAX_REOPEN_REV:
         raise Denied("Completion reopening requires revision headroom: current rev must be <= 252")
+    validate_reopen_reason(reason)
     record = successor(current, "open", actor, None, reason)
     record.update(delivery=None,
                   reopen={"challenged_rev": current["rev"], "challenger": actor,

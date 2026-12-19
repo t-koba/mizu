@@ -16,6 +16,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import (DevelopmentWorkFixture, bind_delivery,
                      history_fingerprint, history_message_path, write_fixture_json)
 from mizu import smoke_retention, storage
+from mizu_development import lifecycle
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import lock
@@ -450,7 +451,8 @@ class RetainedWork(DevelopmentWorkFixture):
         before = history_fingerprint(self.project)
         self.store.explain(done)
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
-            self.store.reopen(done, expected_rev=4, actor="worker", reason="Challenge")
+            self.store.append_successor(done, expected_rev=4,
+                record=lifecycle.reopen(self.store.current(done), "worker", "Challenge"))
         marker.write_text("not JSON")
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.make_item("new", "New", "Description")

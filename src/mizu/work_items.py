@@ -984,24 +984,22 @@ class WorkItems:
         """
         return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
 
-    def reopen(self, item_id: str, *, expected_rev, reason, actor) -> dict:
-        """Append an audited completion challenge; caller authenticates/authorizes actor.
+    def append_successor(self, item_id: str, *, expected_rev, record) -> dict:
+        """Append one userland-built successor at an exact locked revision.
 
-        Replays recorded contracts, not current policy. Old proof remains only
-        in history. The marker binds this event's actor, reason and source CAS.
-        The separate runtime capability and operator allowlist gate access.
+        The shipped development policy builds ``record`` and applies its own
+        operation checks; this host write point re-reads the head under the
+        record lock, enforces the revision CAS, replays the recorded contract
+        against it and appends the immutable event with its publication.
         """
-        identifier(actor)
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
-        lifecycle.validate_reopen_reason(reason)
         with record_lock(self.root):
             commit = self.committing([item_id])
             work_notices.recover_locked(self)
             current = self._get(item_id)
             if current["rev"] != expected_rev:
-                raise Denied("Work item changed; re-read before reopening")
-            record = lifecycle.reopen(current, actor, reason)
+                raise Denied("Work item changed; re-read before transitioning")
             self._commit_transition(current, record, commit)
             return record
 

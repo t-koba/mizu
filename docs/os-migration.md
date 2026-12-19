@@ -58,6 +58,11 @@ Transferred (shipped runtime, authoritative):
 - Revision persistence: the host appends seeds, transitions and retirement
   records to `work_history`. The ledger is a derived index; the rehearsal
   `work` queue is not the writer.
+- Reopen: `mizu_development.work_tools.reopen` owns the challenge policy
+  (capability, the `completion_evidence.reopen_roles` allowlist, reason
+  validation and record construction), and the host keeps only the atomic
+  write point (`WorkItems.append_successor`): locked head re-read, exact
+  revision CAS, recorded-contract replay and the immutable append.
 
 - Writer plan persistence is shipped policy as well
   (`mizu_development.work_order`): it owns the bounded `work-order/` record,

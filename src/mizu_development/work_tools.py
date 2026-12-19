@@ -7,7 +7,7 @@ from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu.work_items import HISTORY_QUEUE, _history_decl
 
-from . import open_pages, queue_reply_waits, work_review, work_rows
+from . import lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -100,11 +100,13 @@ def transition(context, args: dict) -> dict:
 
 
 def reopen(context, args: dict) -> dict:
+    """Challenge a completed item: policy here, atomic append at the host point."""
     _check_item(context, "work_items_reopen", args)
     if context.role.name not in context.project.config.completion_evidence.reopen_roles:
         raise Denied("Role is not allowed by completion_evidence.reopen_roles")
-    return context.project.work_items.reopen(
-        args["id"], expected_rev=args["expected_rev"], reason=args["reason"], actor=context.role.name)
+    store = context.project.work_items
+    record = lifecycle.reopen(store.get(args["id"]), context.role.name, args["reason"])
+    return store.append_successor(args["id"], expected_rev=args["expected_rev"], record=record)
 
 
 def order_read(context, args: dict) -> dict:
