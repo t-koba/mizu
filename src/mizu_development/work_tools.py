@@ -99,14 +99,11 @@ def transition(context, args: dict) -> dict:
             scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
             source_refs=args.get("source_refs"))
     else:
-        current = store.current(args["id"])
-        if current["rev"] != args["expected_rev"]:
-            raise Denied("Work-item revision changed; re-read and retry")
-        request = {"item": current["id"], "expected_rev": current["rev"],
-                   "status": args["status"], "previous": current}
+        fields = {"status": args["status"]}
         if "reason" in args:
-            request["reason"] = args["reason"]
-        record = _writer_record(context, writer, "transition", request)
+            fields["reason"] = args["reason"]
+        record = _writer_successor(context, store, writer, "transition",
+                                   args["id"], args["expected_rev"], fields)
 
         def base(head):
             if record.get("id") != head["id"] or record.get("rev") != head["rev"] + 1:
@@ -137,14 +134,20 @@ def reopen(context, args: dict) -> dict:
     writer = context.project.config.work_writer
     if writer is None:
         return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
-    current = store.current(args["id"])
-    if current["rev"] != args["expected_rev"]:
-        raise Denied("Work-item revision changed; re-read and retry")
-    record = _writer_record(context, writer, "reopen", {
-        "item": current["id"], "expected_rev": current["rev"],
-        "reason": args["reason"], "previous": current})
+    record = _writer_successor(context, store, writer, "reopen", args["id"],
+                               args["expected_rev"], {"reason": args["reason"]})
     return store.append_successor(args["id"], expected_rev=args["expected_rev"],
                                   build=lambda head: record)
+
+
+def _writer_successor(context, store, writer, action, item_id, expected_rev, fields):
+    """Ask the writer for the exact successor of the revision the caller saw."""
+    current = store.current(item_id)
+    if current["rev"] != expected_rev:
+        raise Denied("Work-item revision changed; re-read and retry")
+    return _writer_record(context, writer, action,
+                          {"item": current["id"], "expected_rev": current["rev"],
+                           "previous": current, **fields})
 
 
 def _writer_record(context, name: str, action: str, request: dict) -> dict:
