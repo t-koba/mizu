@@ -290,6 +290,27 @@ class WorkView(DevelopmentWorkFixture):
     def seed_fingerprint(self):
         return history_fingerprint(self.project)
 
+    def assert_corrupt_delivery_evidence_refused(self, seed_id, *args):
+        fact, = self.delivery_dir().rglob("operator.json")
+        pointer = self.project.root / "queues" / "ids" / (seed_id + ".json")
+        for path, content, error in (
+            (fact, "{}", "Corrupt delivery record"),
+            (pointer, None, "conflicting work delivery evidence"),
+        ):
+            with self.subTest(error=error):
+                original = path.read_bytes()
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content, encoding="utf-8")
+                try:
+                    result = self.view(*args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(error, result.stderr)
+                finally:
+                    path.write_bytes(original)
+
     def audit_thread(self, item, description):
         events = [row("item", item, 1, 1, body=description),
                   row("transition", item, 2, 2, status="doing", holder="role:worker", body=description)]
@@ -372,12 +393,7 @@ class WorkView(DevelopmentWorkFixture):
                         (("work", "operator"), {"field": "body.item", "value": item})
                         for item in (ITEM_A, ITEM_B)])
 
-        head_before = queue._stored_head("work")
-        deliveries_before = {
-            (seq, principal): queue.delivered("work", seq, principal)
-            for seq in range(1, head_before + 1)
-            for principal in ("operator", "role:worker", "host")
-        }
+        state_before = self.queue_state(queue, ("work",), ("operator", "role:worker", "host"))
         store_before = self.seed_fingerprint()
         due = self.view(*args)
         self.assertEqual(due.returncode, 0, due.stderr)
@@ -386,12 +402,7 @@ class WorkView(DevelopmentWorkFixture):
             "project": "sample",
             "object_wait_liveness": {"status": "due", "reason": "target_terminal"},
         })
-        self.assertEqual(queue._stored_head("work"), head_before)
-        self.assertEqual({
-            (seq, principal): queue.delivered("work", seq, principal)
-            for seq in range(1, head_before + 1)
-            for principal in ("operator", "role:worker", "host")
-        }, deliveries_before)
+        self.assert_queue_state(queue, state_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
 
         queue.remove(seed["id"], "operator")
@@ -669,12 +680,7 @@ class WorkView(DevelopmentWorkFixture):
         stored = [queue.append("work", event["body"], "role:worker", id=event["id"],
                                refs=event["refs"], now=event_time(event["seq"]))
                   for event in events]
-        head_before = queue._stored_head("work")
-        deliveries_before = {
-            (seq, principal): queue.delivered("work", seq, principal)
-            for seq in range(1, head_before + 1)
-            for principal in ("operator", "role:worker", "host")
-        }
+        state_before = self.queue_state(queue, ("work",), ("operator", "role:worker", "host"))
         delivery_files_before = self.delivery_files()
         store_before = self.seed_fingerprint()
 
@@ -699,12 +705,7 @@ class WorkView(DevelopmentWorkFixture):
             "snapshot_id": snapshot["id"], "code_digest": snapshot["code_digest"]})
         self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
         self.assertNotEqual(snapshot["code_digest"], wait["digest"])
-        self.assertEqual(queue._stored_head("work"), head_before)
-        self.assertEqual({
-            (seq, principal): queue.delivered("work", seq, principal)
-            for seq in range(1, head_before + 1)
-            for principal in ("operator", "role:worker", "host")
-        }, deliveries_before)
+        self.assert_queue_state(queue, state_before)
         self.assertEqual(self.delivery_files(),
                          delivery_files_before)
         self.assertEqual(self.seed_fingerprint(), store_before)
@@ -789,26 +790,8 @@ class WorkView(DevelopmentWorkFixture):
         seed = row("item", ITEM_A, 1, 1)
         queue.append("work", seed["body"], "role:worker", id=seed["id"])
         queue.read("work", "operator", limit=1, unit="fixture")
-        delivery = self.delivery_dir()
-        fact, = delivery.rglob("operator.json")
-        pointer = self.project.root / "queues" / "ids" / (seed["id"] + ".json")
-        for path, content, error in (
-            (fact, "{}", "Corrupt delivery record"),
-            (pointer, None, "conflicting work delivery evidence"),
-        ):
-            with self.subTest(error=error):
-                original = path.read_bytes()
-                if content is None:
-                    path.unlink()
-                else:
-                    path.write_text(content, encoding="utf-8")
-                try:
-                    result = self.view("--item", ITEM_A, "--deliveries")
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stdout, "")
-                    self.assertIn(error, result.stderr)
-                finally:
-                    path.write_bytes(original)
+        self.assert_corrupt_delivery_evidence_refused(
+            seed["id"], "--item", ITEM_A, "--deliveries")
 
     def test_audit_deliveries_reports_granted_target_without_consuming(self):
         queue = self.project.kernel_queues
@@ -1210,26 +1193,8 @@ class WorkView(DevelopmentWorkFixture):
         for event in (seed, other):
             queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
         queue.read("work", "operator", limit=1, unit="fixture")
-        delivery = self.delivery_dir()
-        fact, = delivery.rglob("operator.json")
-        pointer = self.project.root / "queues" / "ids" / (seed["id"] + ".json")
-        for path, content, error in (
-            (fact, "{}", "Corrupt delivery record"),
-            (pointer, None, "conflicting work delivery evidence"),
-        ):
-            with self.subTest(error=error):
-                original = path.read_bytes()
-                if content is None:
-                    path.unlink()
-                else:
-                    path.write_text(content, encoding="utf-8")
-                try:
-                    result = self.view("--global-delivery-audit")
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stdout, "")
-                    self.assertIn(error, result.stderr)
-                finally:
-                    path.write_bytes(original)
+        self.assert_corrupt_delivery_evidence_refused(
+            seed["id"], "--global-delivery-audit")
         # Overflow of the bounded history refuses the whole report.
         with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
               patch.object(VIEW, "read_global_messages",
@@ -2464,28 +2429,26 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(removed.stdout, "")
         self.assertIn("removed open request", removed.stderr)
 
-    def test_open_requests_accepts_due_delayed_index_rows(self):
+    def test_open_requests_handles_delayed_index_rows(self):
         self.configure_open_request_queues()
-        self.project.kernel_queues.append(
-            VIEW.work_open_requests.REQUESTS,
-            {"item": ITEM_A, "expected_rev": 1, "reason": "Delayed request"},
-            "operator", id="c" * 32, deliver_at="2000-01-01T00:00:00+00:00")
-        result = self.view("--item", ITEM_A, "--open-requests")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        request = json.loads(result.stdout)["open_requests"]["requests"][0]
-        self.assertEqual(request["id"], "c" * 32)
-        self.assertEqual(request["reason"], "Delayed request")
-
-    def test_open_requests_refuses_delayed_index_rows(self):
-        self.configure_open_request_queues()
-        self.project.kernel_queues.append(
-            VIEW.work_open_requests.REQUESTS,
-            {"item": ITEM_A, "expected_rev": 1, "reason": "Delayed request"},
-            "operator", id="d" * 32, deliver_at="2035-01-01T00:00:00+00:00")
-        result = self.view("--item", ITEM_A, "--open-requests")
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("delayed open request", result.stderr)
+        for deliver_at, identifier, due in (
+                ("2000-01-01T00:00:00+00:00", "c" * 32, True),
+                ("2035-01-01T00:00:00+00:00", "d" * 32, False)):
+            with self.subTest(deliver_at=deliver_at):
+                self.project.kernel_queues.append(
+                    VIEW.work_open_requests.REQUESTS,
+                    {"item": ITEM_A, "expected_rev": 1, "reason": "Delayed request"},
+                    "operator", id=identifier, deliver_at=deliver_at)
+                result = self.view("--item", ITEM_A, "--open-requests")
+                if due:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    request = json.loads(result.stdout)["open_requests"]["requests"][0]
+                    self.assertEqual(request["id"], identifier)
+                    self.assertEqual(request["reason"], "Delayed request")
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("delayed open request", result.stderr)
 
     def test_open_requests_refuses_index_rows_for_another_item(self):
         raw = {"seq": 1, "queue": VIEW.work_open_requests.REQUESTS,
@@ -2509,16 +2472,7 @@ class WorkView(DevelopmentWorkFixture):
                          {"item": ITEM_A, "expected_rev": 1, "reason": "Bounded request"},
                          "operator", id=identifier)
         queue_names = ("work", requests.REQUESTS, requests.RESULTS)
-        heads = {name: queue._stored_head(name) for name in queue_names}
-
-        def delivery_facts():
-            return {
-                (name, seq, principal): queue.delivered(name, seq, principal)
-                for name, head in heads.items() for seq in range(1, head + 1)
-                for principal in ("operator", "role:worker")
-            }
-
-        deliveries = delivery_facts()
+        state = self.queue_state(queue, queue_names, ("operator", "role:worker"))
         paginated = self.view("--item", ITEM_A, "--open-requests", "--pages", "2")
         self.assertEqual(paginated.returncode, 0, paginated.stderr)
         report = json.loads(paginated.stdout)["open_requests"]
@@ -2535,8 +2489,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(refused.stdout, "")
         self.assertIn("exceeds 1 pages", refused.stderr)
-        self.assertEqual({name: queue._stored_head(name) for name in queue_names}, heads)
-        self.assertEqual(delivery_facts(), deliveries)
+        self.assert_queue_state(queue, state)
 
     def test_worker_query_includes_pending_messages_and_fails_closed_until_due(self):
         ctx = self.context("worker")
@@ -3022,7 +2975,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(updated["rev"], 3)
         self.assertNotIn("wait", updated)
 
-    def test_scope_replay_matches_source_transition_rules(self):
+    def test_scope_replay_matches_source_rules_and_bounds(self):
         old_scope, new_scope = "Accepted scope", "Revised scope"
 
         def seed(scope=None):
@@ -3072,6 +3025,12 @@ class WorkView(DevelopmentWorkFixture):
         view = VIEW.project([seed(old_scope), blocked, wait], SCHEMA)[0]
         self.assertEqual(view["scope"], old_scope)
 
+        for name, scope in (("blank", ""), ("whitespace", "  "), ("nul", "bad\x00scope"),
+                            ("too long", "x" * 4001), ("invalid utf8", "\ud800")):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    VIEW.ConversionError, "work-item scope is malformed"):
+                VIEW.project([row("item", ITEM_A, 1, 1, scope=scope)], SCHEMA)
+
     def test_scope_may_first_appear_at_done(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker")
         done = row("transition", ITEM_A, 2, 2, author="role:worker", status="done",
@@ -3081,13 +3040,6 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(VIEW.project([seed, done, receipt], SCHEMA)[0]["scope"], "Final")
         with self.assertRaisesRegex(VIEW.ConversionError, "missing its immediate completion"):
             VIEW.project([seed, done], SCHEMA)
-
-    def test_scope_replay_enforces_source_value_bounds(self):
-        for name, scope in (("blank", ""), ("whitespace", "  "), ("nul", "bad\x00scope"),
-                            ("too long", "x" * 4001), ("invalid utf8", "\ud800")):
-            with self.subTest(name=name), self.assertRaisesRegex(
-                    VIEW.ConversionError, "work-item scope is malformed"):
-                VIEW.project([row("item", ITEM_A, 1, 1, scope=scope)], SCHEMA)
 
     def test_dropped_work_is_terminal_except_for_done_correction(self):
         seed = row("item", ITEM_A, 1, 1, author="role:worker", status="open")
@@ -3137,24 +3089,17 @@ class WorkView(DevelopmentWorkFixture):
         self.store.transition(item, expected_rev=1, status="doing", actor="worker")
         self.audit_thread(item, "Again description")
         queue = self.project.kernel_queues
-        head = queue._stored_head("work")
-        deliveries_before = [queue.delivered("work", seq, "operator")
-                             for seq in range(1, head + 1)]
+        state_before = self.queue_state(queue, ("work",), ("operator",))
         work_state_before = self.seed_fingerprint()
 
         first = self.view()
         self.assertEqual(first.returncode, 0, first.stderr)
-        deliveries_after_first = [queue.delivered("work", seq, "operator")
-                                  for seq in range(1, head + 1)]
+        self.assert_queue_state(queue, state_before)
         again = self.view()
         self.assertEqual(again.returncode, 0, again.stderr)
-        deliveries_after_again = [queue.delivered("work", seq, "operator")
-                                  for seq in range(1, head + 1)]
 
         self.assertEqual(again.stdout, first.stdout)
-        self.assertEqual(deliveries_after_first, deliveries_before)
-        self.assertEqual(deliveries_after_again, deliveries_before)
-        self.assertEqual(queue._stored_head("work"), head)
+        self.assert_queue_state(queue, state_before)
         self.assertEqual(self.seed_fingerprint(), work_state_before)
         values = json.loads(first.stdout)["items"]
         self.assertEqual(len(values), 1)
@@ -3603,12 +3548,14 @@ class ReplayRules(unittest.TestCase):
         self.assertEqual((state[0]["rev"], state[0]["status"], state[0]["wait"]),
                          (2, "blocked", {"kind": "code_change"}))
 
-        for refs in ([], [seed["id"], transition["id"]]):
-            with self.subTest(refs=refs):
-                broken_wait = {**wait, "refs": refs}
+        for broken_wait in ({**wait, "refs": []},
+                            {**wait, "refs": [seed["id"], transition["id"]]},
+                            row("wait", ITEM_A, 2, 3, status="open", body="{}", refs=[seed["id"]])):
+            with self.subTest(refs=broken_wait["refs"]):
                 with self.assertRaisesRegex(VIEW.ConversionError,
-                                            "native work event refs do not follow"):
+                                            "native work event refs do not follow") as error:
                     VIEW.project([seed, transition, broken_wait], SCHEMA)
+                self.assertIn(broken_wait["id"], str(error.exception))
 
     def test_waits_match_blocked_and_doing_source_rules(self):
         wait_body = '{"kind":"code_change"}'
@@ -3646,17 +3593,6 @@ class ReplayRules(unittest.TestCase):
         doing_wait = row("wait", ITEM_A, 2, 3, status="doing", body=wait_body)
         doing_view = VIEW.project([seed, doing, doing_wait], SCHEMA)[0]
         self.assertEqual(doing_view["wait"], {"kind": "code_change"})
-
-    def test_native_thread_forks_fail_closed(self):
-        seed = row("item", ITEM_A, 1, 1)
-        transition = row("transition", ITEM_A, 2, 2, refs=[seed["id"]])
-        fork = row("wait", ITEM_A, 2, 3, status="open", body="{}",
-                   refs=[seed["id"]])
-
-        with self.assertRaisesRegex(VIEW.ConversionError,
-                                    "native work event refs do not follow") as error:
-            VIEW.project([seed, transition, fork], SCHEMA)
-        self.assertIn(fork["id"], str(error.exception))
 
     def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
         for refs in (["g" * 32], ["a" * 32, "a" * 32]):
