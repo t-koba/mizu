@@ -1,13 +1,9 @@
 """Pre-cutover work-item wait registration and shared exact readers."""
 from __future__ import annotations
 
-from mizu_development.work_records import ConversionError, ITEM_ID
+from mizu_development.work_records import ConversionError, is_item_id
 from mizu_development import work_lineage
 from mizu_development import work_view
-
-
-def _item_id(value: object) -> bool:
-    return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
 
 
 def object_wait_target(wait: object) -> str | None:
@@ -23,7 +19,7 @@ def object_wait_target(wait: object) -> str | None:
         return None  # Non-work-item subjects are unsupported and never evaluated.
     if (set(wait) - {"kind", "subject", "smoke_refs"}
             or set(subject) != {"type", "id"}
-            or not _item_id(subject.get("id"))):
+            or not is_item_id(subject.get("id"))):
         raise ConversionError("malformed active object_resolved work-item wait")
     if "smoke_refs" in wait:
         work_view.smoke_refs_field(wait["smoke_refs"], "work wait smoke_refs")
@@ -53,7 +49,7 @@ def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery
             raise ConversionError("object wait requires an exact indexed replay query")
         queue = request.get("queue")
         if queue == work_view.QUEUE:
-            valid = (scope["field"] == "body.item" and _item_id(scope["value"])
+            valid = (scope["field"] == "body.item" and is_item_id(scope["value"])
                      and query["select"] == work_select
                      and type(query["limit"]) is int
                      and 1 <= query["limit"] <= work_view.MAX_ROWS)
@@ -90,7 +86,7 @@ def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id:
     """
     if type(max_hops) is not int or max_hops < 1:
         raise ConversionError("object wait max_hops must be a positive integer")
-    if not _item_id(waiter_id):
+    if not is_item_id(waiter_id):
         raise ConversionError("invalid object wait waiter id")
     try:
         target = object_wait_target(wait)

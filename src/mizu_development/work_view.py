@@ -448,7 +448,7 @@ from functools import cache
 from pathlib import Path
 
 from mizu_development.work_records import (
-    WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
+    WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID, is_item_id,
     MAX_EVENT_BYTES, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical,
     checked_completion_policy, declaration, declared, delivery_field,
@@ -1071,10 +1071,6 @@ def lookup_fact(lookup: FactLookup | None, key: str, kind: str) -> dict:
     if not isinstance(fact, dict):
         raise ConversionError(f"{kind} resolution fact is missing")
     return fact
-
-
-def is_item_id(value) -> bool:
-    return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
 
 
 def checked_instant(value, source: str) -> dt.datetime:

@@ -39,6 +39,10 @@ MAX_TITLE = 200
 
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}\Z")
 ITEM_ID = re.compile(r"wi_[0-9a-f]{32}\Z")
+
+
+def is_item_id(value) -> bool:
+    return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 PRINCIPAL = re.compile(r"(?:role:(?:\*|[a-z][a-z0-9_-]{0,62})|host|operator)\Z")
