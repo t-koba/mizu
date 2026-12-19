@@ -100,11 +100,7 @@ diagnostic_bytes = 0
 """
 
 
-def parser() -> argparse.ArgumentParser:
-    cli = argparse.ArgumentParser(prog="mizu", description="Small mechanisms. Explicit policies. Autonomous work.")
-    cli.add_argument("--version", action="version", version="mizu " + __version__)
-    cli.add_argument("--config", type=Path, default=_platform.default_config_file(), help="Private config file (default: platform config dir)")
-    sub = cli.add_subparsers(dest="command", required=True)
+def _configuration_commands(sub) -> None:
     configure = sub.add_parser("configure", help="Create a private configuration without overwriting existing files")
     configure.add_argument("--pi-command-json", default=None, help="Pi argv as a JSON string array")
     initialize = sub.add_parser("init", help="Import a source tree into a managed project (unarmed unless --armed)")
@@ -126,6 +122,9 @@ def parser() -> argparse.ArgumentParser:
     explain = sub.add_parser("explain", help="Show bounded recorded evidence for one project role; not a scheduler verdict")
     explain.add_argument("project", help="Managed project name")
     explain.add_argument("--role", default=None, help="Enabled project role (default: only project role, else required)")
+
+
+def _project_commands(sub) -> None:
     for name in ("status", "arm", "pause", "resume", "wake", "disarm", "drain"):
         p = sub.add_parser(name, help={"status": "Show control, snapshot, budget and health",
                                        "arm": "Arm after reviewing configuration",
@@ -150,6 +149,9 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check-jobs", help="Execute a bounded batch of frozen-input sandbox checks; no model")
     p.add_argument("project")
     p.add_argument("--recover", action="store_true", help="Recover quarantined compute slots only after container cleanup")
+
+
+def _session_commands(sub) -> None:
     p = sub.add_parser("session", help="Manage persistent engine sessions; no inference")
     session = p.add_subparsers(dest="session_command", required=True)
     p = session.add_parser("reset", help="Delete one role's persistent sessions and durable stores for a fresh conversation")
@@ -166,6 +168,9 @@ def parser() -> argparse.ArgumentParser:
     selection.add_parser("status")
     p = selection.add_parser("delete")
     p.add_argument("group")
+
+
+def _probe_commands(sub) -> None:
     p = sub.add_parser("model-catalog", help="Inspect a configured provider catalog; no inference")
     p.add_argument("--profile", required=True)
     p.add_argument("--refresh", action="store_true", help="Explicitly permit this provider's network listing hook")
@@ -180,6 +185,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--live", action="store_true", required=True, help="Explicit consent to a paid, read-only Pi/provider probe")
     p.add_argument("--profile", help="Model profile for the probe")
     p.add_argument("--role", default=None, help="Read-only probe role (default: configured consult_role, else single configured role, else required)")
+
+
+def _host_commands(sub) -> None:
     p = sub.add_parser("publisher-record", help="Trusted host publisher terminal record; no model writer")
     p.add_argument("project")
     p.add_argument("--kind", required=True)
@@ -217,6 +225,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("project", help="Managed project name")
     p.add_argument("driver", help="Configured driver name")
     p.add_argument("--request", required=True, help="JSON object request; '-' reads it from stdin")
+
+
+def _record_commands(sub) -> None:
     p = sub.add_parser("publication", help="Record or list durable publication receipts")
     publication = p.add_subparsers(dest="publication_command", required=True)
     record = publication.add_parser("record", help="Record an operator-run publication receipt; create-only and idempotent")
@@ -260,6 +271,9 @@ def parser() -> argparse.ArgumentParser:
     opening = p.add_argument_group("open options")
     opening.add_argument("--reason", help="Required nonblank reason (1-4000 characters); preserved verbatim")
     opening.add_argument("--expected-rev", type=int, metavar="N", help="Required current revision of the item")
+
+
+def _editor_commands(sub) -> None:
     p = sub.add_parser("editor", help="Export a capsule or serve the Editor MCP")
     esub = p.add_subparsers(dest="editor_command", required=True)
     p = esub.add_parser("export", help="Export an immutable Editor capsule")
@@ -277,6 +291,9 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("usage", help="Summarize provider-reported token facts from completed runs; no LLM required")
     p.add_argument("project", help="Managed project name")
     p.add_argument("--cache-evidence", action="store_true", help="Host-only bounded scheduler evidence aggregate (no rows)")
+
+
+def _storage_commands(sub) -> None:
     p = sub.add_parser("backup", help="Write a paused checkpoint archive outside the tree")
     p.add_argument("project", help="Managed project name")
     p.add_argument("destination", type=Path, help="New archive file")
@@ -301,6 +318,21 @@ def parser() -> argparse.ArgumentParser:
                    help="Keep this many recent published artifacts")
     p = sub.add_parser("budget", help="Show per-project and shared day request budget usage")
     p.add_argument("project", help="Managed project name")
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(prog="mizu", description="Small mechanisms. Explicit policies. Autonomous work.")
+    cli.add_argument("--version", action="version", version="mizu " + __version__)
+    cli.add_argument("--config", type=Path, default=_platform.default_config_file(), help="Private config file (default: platform config dir)")
+    sub = cli.add_subparsers(dest="command", required=True)
+    _configuration_commands(sub)
+    _project_commands(sub)
+    _session_commands(sub)
+    _probe_commands(sub)
+    _host_commands(sub)
+    _record_commands(sub)
+    _editor_commands(sub)
+    _storage_commands(sub)
     return cli
 
 
