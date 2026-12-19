@@ -1,4 +1,6 @@
 """Successors and recorded transition authority for development work items."""
+from typing import NamedTuple
+
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
 from mizu.fs import PREVIEW_BYTES, canonical, digest, identifier, now
 from mizu_development.creation import SEED_FIELDS, validate_origin, validate_scope
@@ -159,9 +161,26 @@ def check_blocked_liveness(store, current, blocked_waiter, ci_unreachable, *, st
         raise Denied("Reopening blocked work requires a reason")
 
 
-def validate_transition(store, previous: dict, record: dict, *, verify_snapshots: bool = True,
-                        allow_missing_proof: bool = False):
-    """Only replay tolerates absent proof bytes."""
+class Transition(NamedTuple):
+    """Replayed facts the lifecycle policy reads; no live policy decided them."""
+    actor: str
+    status: str
+    reopening: bool
+    binding: bool
+    release: bool
+    scope_changed: bool
+    refs_changed: bool
+    wait_changed: bool
+
+
+def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: bool = True,
+                      allow_missing_proof: bool = False) -> Transition:
+    """Replay a record against history: self-describing facts and retained references only.
+
+    Nothing here consults live policy. The record's own declared contract, the
+    immutable chain and the store's retained waits, snapshots and receipts decide.
+    Only replay tolerates absent proof bytes.
+    """
     from mizu.work_items import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
@@ -212,16 +231,6 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
         store, previous, record, verify_snapshots=verify_snapshots)
     release = (status == previous["status"] == "open" and previous["holder"] is not None
                and record["holder"] is None and "wait_resolution" not in record)
-    if (status not in STATUSES or (previous["status"] == "done" and not reopening)
-            or (previous["status"] == "dropped" and status != "done")
-            or (status == previous["status"] and not scope_changed and not refs_changed
-                and not binding and not release and not wait_changed)):
-        raise Denied("Invalid work-item status transition")
-    _check_open_holder(previous, actor)
-    if "wait_resolution" in record:
-        validate_resolution(store, previous, record, allow_missing_proof=allow_missing_proof)
-    elif record["holder"] != manual_holder(previous, status, actor):
-        raise Denied("Invalid work-item revision chain")
     if (any(record[key] != previous[key] for key in ("id", "title", "origin", "created_at")
             + (("description",) if "description" in previous else ()))
             or type(record["rev"]) is not int or record["rev"] != previous["rev"] + 1
@@ -229,11 +238,8 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
             or not _timestamp(record["updated_at"])
             or record["transition"] != {"from": previous["status"], "to": status}):
         raise Denied("Invalid work-item revision chain")
-    reason = record["reason"]
-    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-        raise Denied("Work-item reason must be nonempty text")
-    if status == "dropped" and reason is None:
-        raise Denied("Dropping a work item requires a reason")
+    if "wait_resolution" in record:
+        validate_resolution(store, previous, record, allow_missing_proof=allow_missing_proof)
     if status in ("blocked", "doing") and record["wait"] is not None:
         try:
             waits.stored(store, record["wait"], item=record)
@@ -243,6 +249,42 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
     elif record["wait"] is not None:
         raise Denied("Only blocked or doing work items carry waits")
     completion.validate_completion(store, record)
+    return Transition(actor=actor, status=status, reopening=reopening, binding=binding,
+                      release=release, scope_changed=scope_changed,
+                      refs_changed=refs_changed, wait_changed=wait_changed)
+
+
+def validate_policy(previous: dict, record: dict, facts: Transition) -> None:
+    """Apply the lifecycle policy a replayed record must satisfy.
+
+    This is the deployment-owned half: the status machine, holder rules and
+    reason requirements. A driver that writes records can own it while the
+    host keeps ``replay_transition``.
+    """
+    status = facts.status
+    if (status not in STATUSES or (previous["status"] == "done" and not facts.reopening)
+            or (previous["status"] == "dropped" and status != "done")
+            or (status == previous["status"] and not facts.scope_changed and not facts.refs_changed
+                and not facts.binding and not facts.release and not facts.wait_changed)):
+        raise Denied("Invalid work-item status transition")
+    _check_open_holder(previous, facts.actor)
+    if "wait_resolution" not in record and record["holder"] != manual_holder(
+            previous, status, facts.actor):
+        raise Denied("Invalid work-item revision chain")
+    reason = record["reason"]
+    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+        raise Denied("Work-item reason must be nonempty text")
+    if status == "dropped" and reason is None:
+        raise Denied("Dropping a work item requires a reason")
+
+
+def validate_transition(store, previous: dict, record: dict, *, verify_snapshots: bool = True,
+                        allow_missing_proof: bool = False):
+    """Replay the host-owned record, then apply the policy it declares."""
+    facts = replay_transition(store, previous, record,
+                              verify_snapshots=verify_snapshots,
+                              allow_missing_proof=allow_missing_proof)
+    validate_policy(previous, record, facts)
 
 
 def retirement_request(item_id, expected_rev, status, actor, reason):

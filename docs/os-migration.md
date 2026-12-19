@@ -57,7 +57,11 @@ Transferred (shipped runtime, authoritative):
 
 - Revision persistence: the host appends seeds, transitions and retirement
   records to `work_history`. The ledger is a derived index; the rehearsal
-  `work` queue is not the writer.
+  `work` queue is not the writer. Transition validation is split by ownership:
+  `lifecycle.replay_transition` checks only self-describing record facts and
+  retained references (field set, immutable chain, delivery binding, waits and
+  completion proof), and `lifecycle.validate_policy` applies the
+  deployment-owned status machine, holder rules and reason requirements.
 - Reopen: `mizu_development.work_tools.reopen` owns the challenge policy
   (capability, the `completion_evidence.reopen_roles` allowlist, reason
   validation and record construction), and the host keeps only the atomic
