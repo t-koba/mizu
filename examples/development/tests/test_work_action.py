@@ -2181,6 +2181,61 @@ print((root / 'response').read_text())
         with self.assertRaises(ValueError):
             self.apply(**dict(reopen, reason="different"))
 
+    def done_item(self, store, key):
+        seed = store.create(actor="worker", idempotency_key=key, title="Produce")["record"]["work_item"]
+        doing = store.transition(seed["id"], expected_rev=seed["rev"], status="doing", actor="worker")
+        return store.transition(doing["id"], expected_rev=doing["rev"], status="done",
+                                actor="worker", evidence={"statement": "proved"})
+
+    def test_reopen_produce_mode_builds_the_native_record_without_appending(self):
+        from mizu.protocol import validate
+        from mizu_development import lifecycle
+        self.install()
+        self.enable_reopen()
+        done = self.done_item(self.project.work_items, "produce")
+        context = dict(project_root=str(self.project.root), config_file=str(self.file),
+                       project=self.project.name, role="worker", run_id=self.ctx.run_dir.name)
+        request = dict(action="reopen", item=done["id"], expected_rev=done["rev"],
+                       reason=" recheck ", previous=done)
+        before = self.messages()
+        response = work_action.main(dict(context=context, request=request))
+        self.assertEqual((response["item"], response["rev"], response["status"]),
+                         (done["id"], done["rev"] + 1, "open"))
+        self.assertEqual(response["record"], lifecycle.reopen(done, "worker", " recheck "))
+        self.assertEqual(self.messages(), before)
+        validate(response, self.config.drivers["work_action"].tool.response_schema)
+        for bad in (dict(request, previous={**done, "status": "doing"}),
+                    dict(request, reason=""), dict(request, expected_rev=done["rev"] - 1),
+                    dict(request, item="wi_" + "0" * 32)):
+            with self.subTest(bad=bad), self.assertRaises((Denied, ValueError)):
+                work_action.main(dict(context=context, request=bad))
+        self.assertEqual(self.messages(), before)
+
+    def test_native_reopen_uses_the_configured_writer(self):
+        self.install()
+        text = self.file.read_text().replace('source = "work_history"',
+                                             'source = "work_history"\nwriter = "work_action"', 1)
+        self.file.write_text(text)
+        self.enable_reopen()
+        store = self.project.work_items
+        done = self.done_item(store, "native-produce")
+        before = self.messages()
+        produced = []
+        original = work_action.produce_reopen
+
+        def produce(request, actor):
+            produced.append(request["item"])
+            return original(request, actor)
+
+        with patch.object(work_action, "produce_reopen", produce):
+            result = self.ctx.handle("work_items_reopen", {
+                "id": done["id"], "expected_rev": done["rev"], "reason": "recheck"})
+        self.assertEqual(produced, [done["id"]])
+        self.assertEqual((result["status"], result["rev"]), ("open", done["rev"] + 1))
+        self.assertEqual(store.current(done["id"])["status"], "open")
+        # The writer produced the record; the host appended it to work_history only.
+        self.assertEqual(self.messages(), before)
+
     def test_reopen_interrupted_retirement_converges(self):
         # Interrupted retirement after done must not strand the old candidate:
         # the next reopen retires it first, then reactivates exactly once via

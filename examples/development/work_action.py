@@ -27,6 +27,7 @@ from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
+from mizu_development import lifecycle
 import work_records
 import work_catalog as catalog
 from work_code_change_resolutions import build_code_change_resolution
@@ -1200,6 +1201,17 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     return response
 
 
+def produce_reopen(request, actor):
+    """Build the native reopen successor for the host write point, never appending it."""
+    previous = request["previous"]
+    if (not isinstance(previous, dict) or previous.get("id") != request["item"]
+            or previous.get("rev") != request["expected_rev"]):
+        raise ValueError
+    record = lifecycle.reopen(previous, actor, request["reason"])
+    return {"item": previous["id"], "rev": record["rev"], "status": record["status"],
+            "record": record}
+
+
 def main(envelope):
     context = envelope["context"]
     if (set(envelope) != {"context", "request"}
@@ -1226,7 +1238,11 @@ def main(envelope):
         raise ValueError
     work_records.check_work_policy(root, policy, required)
     validate_request(driver, envelope["request"])
-    action = envelope["request"]["action"]
+    request = envelope["request"]
+    action = request["action"]
+    if action == "reopen" and "previous" in request:
+        # The native host owns the write: build its exact successor and append nothing here.
+        return produce_reopen(request, context["role"])
     if action == "open_request":
         work_open_requests.check_queues(config.queues, declared)
     elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped", "reconcile"):

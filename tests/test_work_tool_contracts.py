@@ -20,11 +20,15 @@ class WorkToolContracts(Fixture):
         self.assertEqual(installed.work_tools, self.config.work_tools)
         for op in work_protocol.TOOLS:
             self.assertEqual(grant_aware_definition(op, DEFINITIONS, installed), DEFINITIONS[op])
+        self.assertIsNone(installed.work_writer)
         for bad in ('', 'source = "work"', 'source = "work_history"\nexec = {}',
-                    'source = "work_history"\nwork_items_create.required = ["title"]'):
+                    'source = "work_history"\nwork_items_create.required = ["title"]',
+                    'source = "work_history"\nwriter = ""', 'source = "work_history"\nwriter = {}'):
             self.file.write_text(text[:start] + '[work_tools]\n' + bad + text[end:])
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, 'work_tools'):
                 load(self.file)
+        self.file.write_text(text[:start] + '[work_tools]\nsource = "work_history"\nwriter = "work_action"\n' + text[end:])
+        self.assertEqual(load(self.file).work_writer, "work_action")
         for bad in ('help = " "', 'command = []', 'optional = ["actor"]',
                     'required = ["id", "id"]', 'optional = []\nrequired = ["limit"]',
                     'enums.status = []', 'enums.status = ["open"]', 'enums.limit = ["1"]'):

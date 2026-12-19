@@ -67,7 +67,11 @@ Transferred (shipped runtime, authoritative):
   validation and record construction), and the host keeps only the atomic
   write point: `WorkItems.append_successor` runs the same locked CAS,
   recorded-contract replay, live-pair and liveness checks and immutable
-  append as every other transition.
+  append as every other transition. A deployment may set `work_tools.writer`
+  to an installed action driver: the driver then produces the exact successor
+  record (the request carries the current record and the driver appends
+  nothing) and the host revalidates and appends it; without that declaration
+  the shipped policy writes.
 
 - Writer plan persistence is shipped policy as well
   (`mizu_development.work_order`): it owns the bounded `work-order/` record,

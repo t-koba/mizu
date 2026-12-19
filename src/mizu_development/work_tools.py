@@ -14,7 +14,7 @@ _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 def check_request(context, operation, args, *, require_history=True):
     config, project = context.config, context.project
-    if config.work_tools != project.config.work_tools:
+    if (config.work_tools, config.work_writer) != (project.config.work_tools, project.config.work_writer):
         raise Denied("Work tool contracts changed")
     # File-backed order reads need no history; reject partial bindings.
     sources = (config, project.config, project.work_items)
@@ -109,7 +109,28 @@ def reopen(context, args: dict) -> dict:
     def build(current):
         return lifecycle.reopen(current, context.role.name, args["reason"])
 
-    return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
+    writer = context.project.config.work_writer
+    if writer is None:
+        return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
+    current = store.current(args["id"])
+    if current["rev"] != args["expected_rev"]:
+        raise Denied("Work-item revision changed; re-read and retry")
+    record = _writer_record(context, writer, current, args["reason"])
+    return store.append_successor(args["id"], expected_rev=args["expected_rev"],
+                                  build=lambda head: record)
+
+
+def _writer_record(context, name: str, current: dict, reason: str) -> dict:
+    """Ask the configured writer driver for the exact successor; trust nothing it returns."""
+    from mizu.driver_tools import op_driver_call
+
+    response = op_driver_call(context, {"driver": name, "request": {
+        "action": "reopen", "item": current["id"], "expected_rev": current["rev"],
+        "reason": reason, "previous": current}})
+    record = response.get("record") if isinstance(response, dict) else None
+    if not isinstance(record, dict):
+        raise Denied("Work writer returned no record")
+    return record
 
 
 def order_read(context, args: dict) -> dict:

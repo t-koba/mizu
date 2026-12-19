@@ -243,6 +243,19 @@ TOOLS = MappingProxyType({name: (manual, json.dumps(schema))
                           for name, (manual, schema) in group.items()})
 
 
+def writer_name(data) -> str | None:
+    """The optional driver a deployment uses to produce work records."""
+    from mizu.errors import ConfigError
+
+    raw = data.get("work_tools")
+    if not isinstance(raw, dict) or "writer" not in raw:
+        return None
+    name = raw["writer"]
+    if not isinstance(name, str) or not name or len(name) > 63:
+        raise ConfigError("work_tools.writer must name a configured driver")
+    return name
+
+
 def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
     from mizu.errors import ConfigError
@@ -251,7 +264,7 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     if "work_tools" not in data:
         return ()
     raw = data["work_tools"]
-    keys(raw, set(TOOLS) | {"source"}, "work_tools")
+    keys(raw, set(TOOLS) | {"source", "writer"}, "work_tools")
     if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
         raise ConfigError("work_tools.source must name the declared work_history queue")
 
@@ -262,7 +275,7 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
         return list(names)
 
     result = []
-    for name in sorted(raw.keys() - {"source"}):
+    for name in sorted(raw.keys() - {"source", "writer"}):
         spec, path = raw[name], f"work_tools.{name}"
         keys(spec, {"help", "optional", "required", "enums"}, path)
         help_text, base = definition(name)

@@ -21,13 +21,13 @@ class CompletionReopenTests(Fixture):
         self.store = self.project.work_items
         self.serial = 0
 
-    def configure(self, policy=VERIFIED_SNAPSHOT, *, allowed=(), capability=False):
+    def configure(self, policy=VERIFIED_SNAPSHOT, *, allowed=(), capability=False, writer=None):
         roles = dict(self.config.roles)
         caps = tuple(c for c in roles['worker'].capabilities if c != 'work_items_reopen')
         roles['worker'] = dataclasses.replace(roles['worker'],
             capabilities=caps + (('work_items_reopen',) if capability else ()))
         base = self.config.completion_evidence
-        self.config = dataclasses.replace(self.config, roles=roles,
+        self.config = dataclasses.replace(self.config, roles=roles, work_writer=writer,
             completion_evidence=dataclasses.replace(base, default=policy, reopen_roles=tuple(allowed)))
         self.project = Project(self.config, self.project.name)
         self.store = self.project.work_items
@@ -84,6 +84,42 @@ class CompletionReopenTests(Fixture):
         opened = self.context().handle('work_items_reopen', args)
         self.assertEqual(opened['actor'], 'worker')
         self.assertEqual(opened['status'], 'open')
+
+    def test_configured_writer_record_is_revalidated_at_the_host_write_point(self):
+        from unittest.mock import patch
+        args = lambda done: {'id': done['id'], 'expected_rev': done['rev'], 'reason': 'Incorrect result'}
+        self.configure(HOLDER_ATTESTATION, allowed=('worker',), capability=True, writer='work_action')
+        done = self.close(self.seed(), HOLDER_ATTESTATION)
+        seen = []
+
+        def writer(_context, payload):
+            seen.append(payload['request'])
+            return {'item': payload['request']['item'], 'rev': payload['request']['expected_rev'] + 1,
+                    'status': 'open',
+                    'record': lifecycle.reopen(payload['request']['previous'], 'worker',
+                                               payload['request']['reason'])}
+
+        with patch('mizu.driver_tools.op_driver_call', writer):
+            opened = self.context().handle('work_items_reopen', args(done))
+        self.assertEqual(seen[0]['previous'], done)
+        self.assertEqual(seen[0]['expected_rev'], done['rev'])
+        self.assertEqual((opened['status'], opened['rev']), ('open', done['rev'] + 1))
+        self.assertEqual(opened['reopen']['challenged_rev'], done['rev'])
+        with patch('mizu.driver_tools.op_driver_call', writer), \
+                self.assertRaisesRegex(Denied, 'revision changed'):
+            self.context().handle('work_items_reopen', args(done))
+        done = self.close(opened, HOLDER_ATTESTATION)
+
+        def forged(_context, payload):
+            record = lifecycle.reopen(payload['request']['previous'], 'worker',
+                                      payload['request']['reason'])
+            return {'record': dict(record, holder='worker')}
+
+        for bad in (forged, lambda *_: {}, lambda *_: {'record': 'not a record'}):
+            with self.subTest(bad=bad), patch('mizu.driver_tools.op_driver_call', bad), \
+                    self.assertRaises(Denied):
+                self.context().handle('work_items_reopen', args(done))
+            self.assertEqual(self.store.current(done['id']), done)
 
     def test_digit_leading_configured_role_can_be_allowlisted(self):
         name = "1reviewer"
