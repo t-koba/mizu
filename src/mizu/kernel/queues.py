@@ -141,6 +141,12 @@ def _name(value: Any, where: str) -> str:
     return value
 
 
+def _distinct_principals(result: list[str], where: str) -> tuple[str, ...]:
+    if len(set(result)) != len(result):
+        raise ConfigError(f"{where} has duplicates")
+    return tuple(result)
+
+
 def _principals(value: Any, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not value:
         raise ConfigError(f"{where} must be a non-empty list of principals")
@@ -149,9 +155,7 @@ def _principals(value: Any, where: str) -> tuple[str, ...]:
         if not isinstance(item, str) or not PRINCIPAL.fullmatch(item):
             raise ConfigError(f"{where}: invalid principal {item!r}")
         result.append(item)
-    if len(set(result)) != len(result):
-        raise ConfigError(f"{where} has duplicates")
-    return tuple(result)
+    return _distinct_principals(result, where)
 
 
 def _authorities(value: Any, where: str) -> tuple[str, ...]:
@@ -162,9 +166,7 @@ def _authorities(value: Any, where: str) -> tuple[str, ...]:
         if not isinstance(item, str) or not AUTHORITY.fullmatch(item):
             raise ConfigError(f"{where}: invalid authority {item!r}")
         result.append(item)
-    if len(set(result)) != len(result):
-        raise ConfigError(f"{where} has duplicates")
-    return tuple(result)
+    return _distinct_principals(result, where)
 
 
 def _concrete_actor(value: Any, where: str) -> str:
@@ -2684,10 +2686,7 @@ class QueueStore:
                 "message": message, "id_generated": id_generated, "operation": operation,
             }))
             self._recover()
-            if declaration.retain_last is not None:
-                self._retain_last(declaration.name, declaration, remaining)
-            else:
-                self._retain(declaration.name, declaration, stamp, remaining)
+            self._maintain_retention(declaration, stamp, remaining)
             return message
 
     def append_generic(self, queue: str, body: Mapping, actor: str, *, refs=None,
@@ -2982,16 +2981,21 @@ class QueueStore:
                 self._write_once(path, record)
             return record
 
+    @staticmethod
+    def _remove_entries(directory: Path, entries: Sequence[Path]) -> None:
+        """Unlink one bounded directory's entries, then the directory itself."""
+        for entry in entries:
+            entry.unlink()
+        directory.rmdir()
+        sync_dir(directory.parent)
+
     def _remove_prompt_notices(self, queue: str, seq: int) -> None:
         """Remove one message's bounded notice directory with its message."""
         directory = self._notice_dir(queue, seq)
         entries = self._notice_entries(directory)
         if entries is None:
             return
-        for entry in entries:
-            entry.unlink()
-        directory.rmdir()
-        sync_dir(directory.parent)
+        self._remove_entries(directory, entries)
 
     def _skip_path(self, queue: str, actor: str, ack=None) -> Path:
         prefix = "ack." if ack else ""
@@ -3207,10 +3211,7 @@ class QueueStore:
                     self._write_delivery(declaration.name, candidate, actor, unit,
                                          stamp.isoformat(timespec="seconds"), message=message)
                 rows.append(self._view(message))
-            if declaration.retain_last is not None:
-                self._retain_last(declaration.name, declaration, remaining)
-            else:
-                self._retain(declaration.name, declaration, stamp, remaining)
+            self._maintain_retention(declaration, stamp, remaining)
             return {"messages": rows, "next": seq, "head": head,
                     "more": seq < head, "delayed": delayed}
 
@@ -3612,10 +3613,7 @@ class QueueStore:
                 raise Denied("Corrupt delivery record")
         if entries:
             self._invalidate_query_key(queue)
-        for entry in entries:
-            entry.unlink()
-        directory.rmdir()
-        sync_dir(directory.parent)
+        self._remove_entries(directory, entries)
 
     def _remove_skip(self, queue: str, seq: int) -> None:
         """Retire one removed message from every reader's derived runs."""
@@ -4065,6 +4063,14 @@ class QueueStore:
     def _retained(self, queue: str) -> int:
         """Validated retained prefix of ``retain.json`` (0 when absent)."""
         return self._retention(queue).seq
+
+    def _maintain_retention(self, declaration: Queue, stamp: dt.datetime,
+                            allowance: int | None) -> None:
+        """Dispatch bounded retention for one declaration."""
+        if declaration.retain_last is not None:
+            self._retain_last(declaration.name, declaration, allowance)
+        else:
+            self._retain(declaration.name, declaration, stamp, allowance)
 
     def _retain_last(self, queue: str, declaration: Queue, allowance: int | None = None) -> None:
         """Keep the newest count; refs to older bodies keep them id-addressable."""
