@@ -331,7 +331,7 @@ a malformed active work-item wait
 refuses the check. Replay may read exact work history for earlier proofs, but
 refuses a target if necessary evidence is unavailable.
 
-Pass `object_wait_chain_limit` from [development policy](../../src/mizu_development/work_policy.toml)
+Pass `object_wait_chain_limit` from [development policy](../../../src/mizu_development/work_policy.toml)
 as `max_hops`: a positive integer, default 64 target threads, including the
 first. This is not a current `project.toml` setting. Success returns the ordered
 target IDs checked. A self-edge, cycle, missing or invalid thread, unavailable
@@ -455,7 +455,7 @@ authorized writer.
 
 ### Wait-resolution policy
 
-The project-level [`work_item_wait_resolution`](../../src/mizu_development/work_policy.toml) setting
+The project-level [`work_item_wait_resolution`](../../../src/mizu_development/work_policy.toml) setting
 selects `reopen` (default), `manual`, or a list of unique assigned roles
 (`reopen` for those holders, `manual` for all others). In `reopen` mode, writable projects
 bind `wait_resolutions.prepare` only for eligible writers whose holder queue

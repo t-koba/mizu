@@ -17,10 +17,20 @@ REFERENCE = re.compile(
     r"(?:(examples/development)/)?tests/(test_\w+)\.py(?:::(\w+)\.(\w+))?"
 )
 
+# Relative markdown links, checked for the examples tree as well: its
+# documents sit at varying depths, where a moved target rots silently.
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+FENCED = re.compile(r"```.*?```", re.S)
+
 
 def documents():
     paths = sorted((ROOT / "docs").glob("*.md")) + sorted(ROOT.glob("*.md"))
     paths += sorted((ROOT / "policies").glob("*.md"))
+    return [p for p in paths if p.is_file()]
+
+
+def markdown_documents():
+    paths = documents() + sorted((ROOT / "examples").rglob("*.md"))
     return [p for p in paths if p.is_file()]
 
 
@@ -46,6 +56,20 @@ class DocReferenceTests(unittest.TestCase):
                               f"{doc.name}: {path.name} has no class {cls}")
                 self.assertIn(method, classes[cls],
                               f"{doc.name}: {path.name}::{cls} has no method {method}")
+
+
+    def test_relative_markdown_links_resolve(self):
+        for doc in markdown_documents():
+            text = FENCED.sub("", doc.read_text(encoding="utf-8"))
+            for target in LINK.findall(text):
+                if target.startswith(("#", "/", "http://", "https://", "mailto:")):
+                    continue
+                relative = target.split("#", 1)[0]
+                if not relative:
+                    continue
+                resolved = (doc.parent / relative).resolve()
+                self.assertTrue(resolved.exists(),
+                                f"{doc.relative_to(ROOT)}: broken link {target}")
 
 
 if __name__ == "__main__":
