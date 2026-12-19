@@ -2263,8 +2263,8 @@ def steer_pending(project, role, presented, *, discovery=None, cursor=None):
     without the capability or policy has nothing to present. This is a pure read: it never
     acknowledges output, marks a wake delivered or changes scheduling.
     """
-    settings = project.config.roles.get(role)
-    if settings is None or 'check_job' not in settings.capabilities or not settings.check_result_wake:
+    settings = _check_role(project, role)
+    if settings is None or not settings.check_result_wake:
         return []
     already = set(presented)
     if cursor is not None:
