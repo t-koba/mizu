@@ -4,7 +4,6 @@ from __future__ import annotations
 import datetime as dt
 import shutil
 import stat
-import unicodedata
 from pathlib import Path
 
 from .charge_ledger import (
@@ -12,6 +11,7 @@ from .charge_ledger import (
 )
 from .config import Limits, resolve_timezone
 from .errors import Denied, InfraExceeded, LimitExceeded
+from .strings import CONTROL
 from .fs import identifier, lock, safe_read
 
 
@@ -162,7 +162,7 @@ class Budget:
         project = self._check_project(project)
         if (not isinstance(request_id, str) or not request_id
                 or len(request_id) > MAX_REQUEST_ID_CHARS
-                or any(unicodedata.category(char) == "Cc" for char in request_id)):
+                or CONTROL.search(request_id)):
             raise Denied("Invalid budget request identity")
         if self.daily <= 0:
             raise InfraExceeded("Model calls are disabled: set limits.daily_requests explicitly")

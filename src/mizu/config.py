@@ -17,6 +17,7 @@ from mizu_development.completion import (CompletionEvidence, CompletionPolicy, C
                                          MAX_EVIDENCE_BYTES, RULE_FIELDS, rule_error, valid_policy_id)
 from . import reaction_rules
 from .errors import ConfigError, Denied
+from .strings import CONTROL
 from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
@@ -265,7 +266,7 @@ def number(value: Any, name: str, low: int, high: int) -> int:
 
 def _prompt_statement(value: Any, name: str, minimum: int) -> str:
     if (not isinstance(value, str) or not minimum <= len(value) <= 1024
-            or any(unicodedata.category(char) == "Cc" for char in value)):
+            or CONTROL.search(value)):
         raise ConfigError(f"{name} must be a string of {minimum}–1024 characters without controls")
     return value
 

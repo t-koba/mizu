@@ -24,11 +24,11 @@ import datetime as dt
 import os
 import re
 import stat
-import unicodedata
 from pathlib import Path
 
 from .errors import Denied, InfraExceeded, LimitExceeded
 from .fs import atomic_write, canonical, digest, loads_finite, lock, mkdir, read_json, sync_dir
+from .strings import CONTROL
 
 #: Mechanism bounds. Strings are bounded in characters, one serialized line in
 #: bytes, and each page of a read in records; none is an operator setting.
@@ -54,7 +54,7 @@ _META_KEYS = frozenset({"zone"})
 def _text(value: object, where: str, maximum: int) -> str:
     if not isinstance(value, str) or len(value) > maximum:
         raise Denied(f"{where} must be a string of at most {maximum} characters")
-    if any(unicodedata.category(char) == "Cc" for char in value):
+    if CONTROL.search(value):
         raise Denied(f"{where} must not contain control characters")
     return value
 
@@ -165,14 +165,14 @@ class DayLedger:
         if (not isinstance(value, dict) or set(value) != _META_KEYS
                 or not isinstance(value["zone"], str) or not value["zone"]
                 or len(value["zone"]) > MAX_ZONE_CHARS
-                or any(unicodedata.category(char) == "Cc" for char in value["zone"])):
+                or CONTROL.search(value["zone"])):
             raise Denied("Charge metadata sidecar is malformed")
         return {"zone": value["zone"]}
 
     def write_meta(self, zone: str) -> None:
         """Publish the zone that wrote the day."""
         if (not isinstance(zone, str) or not zone or len(zone) > MAX_ZONE_CHARS
-                or any(unicodedata.category(char) == "Cc" for char in zone)):
+                or CONTROL.search(zone)):
             raise Denied("Invalid charge ledger zone")
         body = canonical({"zone": zone})
         if len(body) > MAX_META_BYTES:

@@ -21,7 +21,6 @@ import contextlib
 import dataclasses
 import shutil
 import stat
-import unicodedata
 from os import stat_result
 from pathlib import Path
 from types import MappingProxyType
@@ -29,6 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .. import fs
 from ..errors import ConfigError, Denied, LimitExceeded
+from ..strings import UNSAFE
 from .queues import NAME, _name
 
 #: Mechanism bounds, following kernel/queues.py: declarations, the fact names
@@ -45,7 +45,7 @@ _STATUS = "status.json"
 
 def _string(value: Any, where: str, error: type[Exception]) -> str:
     if (not isinstance(value, str) or not value or len(value) > MAX_STRING
-            or any(unicodedata.category(char) in ("Cc", "Cs") for char in value)):
+            or UNSAFE.search(value)):
         raise error(f"{where} must be a nonempty single-line string of at most "
                     f"{MAX_STRING} characters")
     return value
