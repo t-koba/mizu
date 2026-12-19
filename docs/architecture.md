@@ -609,11 +609,16 @@ notices also summarize the actual verification result.
 `work_items_reopen` is a separate default-disabled capability/tool. The runtime
 requires both that explicit role capability and the authenticated actor in
 `completion_evidence.reopen_roles` (default empty); actor/policy cannot be
-supplied by the caller. The store's `reopen(id, *, expected_rev, reason, actor)`
-uses the existing lock/CAS/index append path. It accepts only current done at
-revision <= 252 and a nonblank 1–4000-character reason. Above that cutoff it
-refuses for revision headroom: the four strict reopen/claim/bind/close appends
-must fit under the unchanged revision-256 ceiling.
+supplied by the caller. The shipped development policy in
+`mizu_development.work_tools.reopen` owns the challenge: it checks the
+capability and allowlist, validates the nonblank 1–4000-character reason and
+builds the successor record with `mizu_development.lifecycle.reopen`, accepting
+only current done at revision <= 252. Above that cutoff it refuses for revision
+headroom: the four strict reopen/claim/bind/close appends must fit under the
+unchanged revision-256 ceiling. The host keeps only the atomic append point,
+`WorkItems.append_successor`, which runs the same locked head re-read, exact
+revision CAS, recorded-contract replay and immutable `work_history` append as
+every other transition; it never interprets the reason or the challenge policy.
 
 The immutable full-state open revision preserves identity/title/origin/
 description/creation time/scope and delivery schema, but clears holder, wait,
