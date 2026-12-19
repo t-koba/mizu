@@ -1702,6 +1702,17 @@ def _execute(project, job, stop, sandbox_factory, slot):
             [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
         )
 
+    prepared = _execute_prepare(project, job, cancel_requested, finalize, refuse)
+    if prepared is not None:
+        return prepared
+    workspace, scratch_paths, results, record = _execute_run(
+        project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested)
+    _execute_publish(project, job, directory, cache, workspace, record)
+    return _execute_finalize(project, job, stop, cache, workspace, record, results,
+                             scratch_paths, cancel_requested, scratch_failed)
+
+
+def _execute_prepare(project, job, cancel_requested, finalize, refuse):
     role = project.config.roles.get(job.get('producer_role', job['role']))
     receiver = project.config.roles.get(job['role'])
     if (role is None or receiver is None or 'check_job' not in receiver.capabilities or 'check_job' not in role.capabilities
@@ -1759,6 +1770,10 @@ def _execute(project, job, stop, sandbox_factory, slot):
         return finalize(status='cancelled', finished_at=now())
     job.update(status='running', started_at=now())
     save_execution(project, job)
+
+
+def _execute_run(project, job, stop, sandbox_factory, slot, directory, cache, cancel_requested):
+    record, results, scratch_paths = None, None, None
     # A job-specific container role prevents ordinary role cleanup from deleting
     # a check after the requesting model unit has ended.
     sandbox = sandbox_factory(project.config, project.root, job_role(job['id']), directory,
@@ -1829,6 +1844,10 @@ def _execute(project, job, stop, sandbox_factory, slot):
                 error=('Container cleanup requires recovery: ' + str(cleanup_exc))
                 [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
             )
+    return workspace, scratch_paths, results, record
+
+
+def _execute_publish(project, job, directory, cache, workspace, record):
     if job['status'] != 'cleanup_failed':
         # Move only configured, snapshot-excluded build trees after sandbox
         # cleanup. They are compiler inputs, never evidence of a passing check.
@@ -1858,6 +1877,10 @@ def _execute(project, job, stop, sandbox_factory, slot):
             write_json(directory / 'result.json', record)
         if not job.get('scratch_paths'):
             shutil.rmtree(directory / 'input', ignore_errors=True)
+
+
+def _execute_finalize(project, job, stop, cache, workspace, record, results, scratch_paths,
+                      cancel_requested, scratch_failed):
     clean_scratch = (bool(job.get('scratch_paths')) and job['status'] == 'completed'
                      and all(r['reason'] == 'exited' for r in results))
     if clean_scratch:
