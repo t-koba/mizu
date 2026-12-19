@@ -1744,14 +1744,8 @@ def _reaction_rule_config(value: Any) -> tuple[dict, ...]:
     return tuple(value)
 
 
-def load(file: Path) -> Config:
-    file = file.expanduser().resolve()
-    data, input_files = _load_merged(file)
-    keys(data, ROOT_KEYS, "root")
-    data.pop("include", None)
-    from .engine_config import validate_compaction_summary_instructions
-    from .host_records import configuration as kind_configuration
-    kinds = kind_configuration(data.get("record_kinds", {}))
+def _environments(data: dict, file: Path) -> dict:
+    """Validate engine environments and resolve their directories."""
     engines = data.get("engines", {})
     keys(engines, set(ENGINES), "engines")
     environments = {}
@@ -1759,6 +1753,11 @@ def load(file: Path) -> Config:
         keys(settings, {"command", "directory"}, f"engines.{name}")
         environments[name] = {"command": trusted_command(settings, "command", name),
                               "directory": path_value(string(settings.get("directory", name), "directory"), file.parent)}
+    return environments
+
+
+def _limits(data: dict) -> Limits:
+    """Parse and validate the limits section."""
     lim = data.get("limits", {})
     keys(lim, {f.name for f in dataclasses.fields(Limits)}, "limits")
     allowed_progress_signals = ALLOWED_PROGRESS_SIGNALS
@@ -1803,6 +1802,11 @@ def load(file: Path) -> Config:
     limits = Limits(**lim)
     if limits.default_wait_seconds > limits.maximum_wait_seconds:
         raise ConfigError("default wait exceeds maximum wait")
+    return limits
+
+
+def _sandbox(data: dict) -> Sandbox:
+    """Parse and validate the sandbox section."""
     sb = data.get("sandbox", {})
     keys(sb, {f.name for f in dataclasses.fields(Sandbox)}, "sandbox")
     for k in ("memory_mb", "cpus", "pids", "temporary_mb", "file_mb"):
@@ -1936,6 +1940,11 @@ def load(file: Path) -> Config:
     if sandbox.image and not (re.fullmatch(r"sha256:[0-9a-f]{64}", sandbox.image)
                               or re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", sandbox.image)):
         raise ConfigError("sandbox.image must be a local sha256 image ID or a digest-pinned reference")
+    return sandbox
+
+
+def _profiles(data: dict, environments: dict, file: Path) -> dict:
+    """Parse model profiles and their resources."""
     profiles = data.get("profiles", {})
     if not isinstance(profiles, dict) or not profiles:
         raise ConfigError("At least one model profile is required")
@@ -1979,242 +1988,11 @@ def load(file: Path) -> Config:
             if not re.fullmatch(r"[0-9a-f]{64}", sha) or entry["path"] in seen:
                 raise ConfigError("Resource requires a unique path and SHA-256 digest")
             seen.add(entry["path"])
-    from .selection import validate_selectors, attributes
-    selectors = validate_selectors(data.get("selectors", {}), profiles, file.parent,
-                                   limits.selection_max_interval_seconds)
-    roles: dict[str, Role] = {}
-    role_tables = data.get("roles", {})
-    if not isinstance(role_tables, dict):
-        raise ConfigError("roles must be a table")
-    for name, role in role_tables.items():
-        if not ID.fullmatch(name):
-            raise ConfigError("Invalid role name")
-        keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
-                    "compaction_summary_instructions",
-                    "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
-                    "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
-        profile = string(role.get("profile", ""), f"roles.{name}.profile")
-        selector = string(role.get("selector", ""), f"roles.{name}.selector")
-        if ("profile" in role) == ("selector" in role):
-            raise ConfigError(f"Role {name} requires exactly one of profile or selector")
-        if selector and selector not in selectors or not selector and profile not in profiles:
-            raise ConfigError(f"Unknown profile or selector for role {name}")
-        attrs = attributes(role.get("attributes", {}))
-        workspace = role.get("workspace", "read")
-        if workspace not in ("write", "read", "none"):
-            raise ConfigError("workspace must be write, read, or none")
-        caps = strings(role.get("capabilities", []), "capabilities")
-        if set(caps) - CAPABILITIES or len(set(caps)) != len(caps):
-            raise ConfigError(f"Invalid or duplicate capability in role {name}")
-        # The one continuation tool for oversized results (tool_results) goes to
-        # every role that holds any tool a result can come from.
-        if set(caps) - {"finish", "result_read"} and "result_read" not in caps:
-            caps = type(caps)((*caps, "result_read"))
-        engine_tools = strings(role.get("engine_tools", []), "engine_tools")
-        if len(engine_tools) > 128 or len(set(engine_tools)) != len(engine_tools) or any(not tool or len(tool) > 256 for tool in engine_tools):
-            raise ConfigError("engine_tools must contain at most 128 unique bounded names")
-        if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
-            raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
-        _validate_review_capabilities(name, workspace, caps)
-        if "finish" not in caps:
-            raise ConfigError(f"Role {name} requires the finish capability")
-        if "verify" in caps and workspace != "write":
-            raise ConfigError("verify requires a writable workspace")
-        if "sync" in caps and workspace != "write":
-            raise ConfigError("sync requires a writable workspace")
-        if "vcs_publish" in caps and workspace != "write":
-            raise ConfigError("vcs_publish requires a writable workspace")
-        if "vcs_retire" in caps and workspace == "none":
-            raise ConfigError("vcs_retire requires a visible workspace")
-        if "vcs_dispose" in caps and workspace == "none":
-            raise ConfigError("vcs_dispose requires a visible workspace")
-        if workspace == "write" and "verify" not in caps:
-            raise ConfigError(f"Writable role {name} requires the verify capability so "
-                              "completion can be bound to acceptance commands")
-        raw_policy = role.get("policy", "")
-        if isinstance(raw_policy, str):
-            entries = [raw_policy]
-        elif isinstance(raw_policy, list) and all(isinstance(x, str) for x in raw_policy):
-            entries = list(raw_policy)
-        else:
-            raise ConfigError(f"roles.{name}.policy must be a path string or an array of path strings")
-        if not entries or len(entries) > MAX_ROLE_POLICY_PARTS:
-            raise ConfigError(f"roles.{name}.policy must list 1-{MAX_ROLE_POLICY_PARTS} files")
-        if len(set(entries)) != len(entries):
-            raise ConfigError(f"roles.{name}.policy lists a duplicate file")
-        policies: list[Path] = []
-        for entry in entries:
-            candidate = path_value(string(entry, "policy"), file.parent)
-            if not candidate.is_file():
-                raise ConfigError(f"Policy file not found: {candidate}")
-            try:
-                size = candidate.stat().st_size
-            except OSError as exc:
-                raise ConfigError(f"Policy file not found: {candidate}") from exc
-            if size > MAX_ROLE_POLICY_BYTES:
-                raise ConfigError(f"Policy file exceeds 64 KiB: {candidate}")
-            policies.append(candidate)
-        try:
-            total = sum(len(part.read_bytes()) for part in policies)
-        except OSError as exc:
-            raise ConfigError(f"Policy file not found: {exc}") from exc
-        if total > MAX_ROLE_POLICY_TOTAL:
-            raise ConfigError(f"Composed role policy exceeds 256 KiB: {name}")
-        policy = tuple(policies)
-        interval = number(role.get("interval_seconds", 0), "interval_seconds", 0, 31536000)
-        calendar = strings(role.get("calendar", []), "calendar")
-        if any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t) for t in calendar):
-            raise ConfigError("calendar entries must be HH:MM")
-        daemon = boolean(role.get("daemon", False), "daemon")
-        if sum((bool(interval), bool(calendar), daemon)) > 1:
-            raise ConfigError("Choose one scheduling method per role")
-        ci_wake = boolean(role.get("ci_wake", workspace == "write"), f"roles.{name}.ci_wake")
-        check_result_wake = boolean(role.get("check_result_wake", True),
-                                    f"roles.{name}.check_result_wake")
-        held_fact_wake = boolean(role.get("held_fact_wake", True),
-                                 f"roles.{name}.held_fact_wake")
-        finish_outcomes = _outcome_names(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
-                                         f"roles.{name}.finish_outcomes", required=True)
-        persistent_exec = boolean(role.get("persistent_exec", False), f"roles.{name}.persistent_exec")
-        if persistent_exec and "exec" not in caps:
-            raise ConfigError(f"roles.{name}.persistent_exec requires the exec capability")
-        role_requests = role.get("requests_per_run")
-        if role_requests is not None:
-            number(role_requests, f"roles.{name}.requests_per_run", 1, 1073741824)
-        role_tools = role.get("tools_per_run")
-        if role_tools is not None:
-            number(role_tools, f"roles.{name}.tools_per_run", 1, 1073741824)
-        role_wrap_requests = role.get("wrap_up_requests")
-        if role_wrap_requests is not None:
-            number(role_wrap_requests, f"roles.{name}.wrap_up_requests", 1, 1073741824)
-        role_wrap_tools = role.get("wrap_up_tools")
-        if role_wrap_tools is not None:
-            number(role_wrap_tools, f"roles.{name}.wrap_up_tools", 1, 1073741824)
-        role_seconds = role.get("run_seconds")
-        if role_seconds is not None:
-            number(role_seconds, f"roles.{name}.run_seconds", 0, 1073741824)
-        role_backoff = role.get("no_progress_backoff_seconds")
-        if role_backoff is not None:
-            if workspace == "write":
-                raise ConfigError(
-                    f"roles.{name}.no_progress_backoff_seconds applies only to read-only roles")
-            number(role_backoff, f"roles.{name}.no_progress_backoff_seconds",
-                   0, MAX_NO_PROGRESS_BACKOFF_SECONDS)
-        role_cooldown = role.get("cooldown_seconds")
-        if role_cooldown is not None:
-            number(role_cooldown, f"roles.{name}.cooldown_seconds", 1, 1073741824)
-        role_progress = role.get("progress_signals")
-        if role_progress is not None:
-            values = strings(role_progress, f"roles.{name}.progress_signals")
-            if len(values) != len(set(values)) or any(value not in ALLOWED_PROGRESS_SIGNALS for value in values):
-                raise ConfigError(f"roles.{name}.progress_signals must contain unique supported signal names")
-            role_progress = values
-        else:
-            role_progress = None
-        role_outcomes = role.get("progress_outcomes")
-        if role_outcomes is not None:
-            role_outcomes = _outcome_names(role_outcomes, f"roles.{name}.progress_outcomes")
-        role_effects = role.get("outcome_effects")
-        if role_effects is not None:
-            role_effects = outcome_effects_table(role_effects, f"roles.{name}.outcome_effects")
-        role_event_poll = role.get("event_poll_seconds")
-        if role_event_poll is not None:
-            number(role_event_poll, f"roles.{name}.event_poll_seconds",
-                   EVENT_POLL_SECONDS_MIN, EVENT_POLL_SECONDS_MAX)
-        role_event_batch = role.get("event_batch_seconds")
-        if role_event_batch is not None:
-            # Same cross-platform repetition bounds as event recovery polling.
-            number(role_event_batch, f"roles.{name}.event_batch_seconds",
-                   EVENT_POLL_SECONDS_MIN, EVENT_POLL_SECONDS_MAX)
-            if daemon:
-                raise ConfigError(f"roles.{name}.event_batch_seconds cannot be used with daemon")
-        raw_event_wakes = role.get("event_wakes")
-        if raw_event_wakes is None:
-            event_wakes = DEFAULT_EVENT_WAKE_KINDS
-        else:
-            event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
-            if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
-                raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
-        raw_daemon_policy = role.get("daemon_policy")
-        if raw_daemon_policy is None:
-            daemon_policy = "signals" if workspace == "write" else "periodic"
-        else:
-            if type(raw_daemon_policy) is not str or raw_daemon_policy not in ("signals", "periodic"):
-                raise ConfigError(f"roles.{name}.daemon_policy must be signals or periodic")
-            daemon_policy = raw_daemon_policy
-        role_daemon_spacing = role.get("daemon_spacing_seconds")
-        if role_daemon_spacing is not None:
-            number(role_daemon_spacing, f"roles.{name}.daemon_spacing_seconds", 1, 1073741824)
-        evidence_sources = {}
-        for field in ("command_evidence_sources", "experiment_evidence_sources",
-                          "fetch_receipt_sources"):
-            value = string(role.get(field, "own"), f"roles.{name}.{field}")
-            if value not in ("own", "any"):
-                raise ConfigError(f"roles.{name}.{field} must be own or any")
-            evidence_sources[field] = value
-        ready_work_bare_wait = string(role.get("ready_work_bare_wait", "refuse"),
-                                      f"roles.{name}.ready_work_bare_wait")
-        if ready_work_bare_wait not in ("refuse", "allow"):
-            raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
-        from mizu_development.waits import KINDS as _WAIT_KINDS
-        raw_allowed_waits = role.get("allowed_wait_kinds")
-        if raw_allowed_waits is None:
-            allowed_wait_kinds = None
-        else:
-            allowed_wait_kinds = tuple(strings(raw_allowed_waits,
-                                               f"roles.{name}.allowed_wait_kinds"))
-            if (len(set(allowed_wait_kinds)) != len(allowed_wait_kinds)
-                    or any(kind not in _WAIT_KINDS for kind in allowed_wait_kinds)):
-                raise ConfigError(f"roles.{name}.allowed_wait_kinds must contain unique supported wait kinds")
-            if not allowed_wait_kinds:
-                raise ConfigError(f"roles.{name}.allowed_wait_kinds cannot be empty")
-        from .prompt_sections import validate as _validate_sections
-        context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
-        roles[name] = Role(name, profile, policy, workspace, caps,
-                           strings(role.get("engine_tools", []), "engine_tools"),
-                           boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
-                           ci_wake=ci_wake,
-                           check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
-                           finish_outcomes=finish_outcomes,
-                           persistent_exec=persistent_exec,
-                           requests_per_run=role_requests, tools_per_run=role_tools,
-                           wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,
-                           run_seconds=role_seconds,
-                           no_progress_backoff_seconds=role_backoff,
-                           cooldown_seconds=role_cooldown,
-                           progress_signals=role_progress,
-                           progress_outcomes=role_outcomes,
-                           outcome_effects=role_effects,
-                           event_poll_seconds=role_event_poll,
-                           event_batch_seconds=role_event_batch,
-                           event_wakes=event_wakes,
-                           daemon_policy=daemon_policy,
-                           daemon_spacing_seconds=role_daemon_spacing,
-                           unit_opening=_prompt_statement(role.get("unit_opening", ""),
-                                                          f"roles.{name}.unit_opening", 0),
-                           compaction_summary_instructions=(validate_compaction_summary_instructions(
-                               role["compaction_summary_instructions"])
-                               if "compaction_summary_instructions" in role else None),
-                           context_include=context_include,
-                           context_exclude=context_exclude,
-                           ready_work_bare_wait=ready_work_bare_wait,
-                           allowed_wait_kinds=allowed_wait_kinds,
-                           **evidence_sources)
-    if not roles:
-        raise ConfigError("At least one role is required")
-    consult_role = string(data.get("consult_role", ""), "consult_role")
-    if consult_role:
-        if not ID.fullmatch(consult_role):
-            raise ConfigError("Invalid consult_role name")
-        if consult_role not in roles:
-            raise ConfigError(f"consult_role is not a configured role: {consult_role}")
-    delegate_role = string(data.get("delegate_role", ""), "delegate_role")
-    if delegate_role:
-        if not ID.fullmatch(delegate_role):
-            raise ConfigError("Invalid delegate_role name")
-        if delegate_role not in roles:
-            raise ConfigError(f"delegate_role is not a configured role: {delegate_role}")
-    timezone = string(data.get("timezone", "UTC"), "timezone")
+    return profiles
+
+
+def _web(data: dict) -> dict:
+    """Parse and validate the web section."""
     web = data.get("web", {})
     keys(web, {"hosts", "feeds", "cache_seconds", "timeout_seconds", "max_bytes", "diagnostic_bytes",
                "search_feed_item_limit", "search_command", "destination_command", "intranet",
@@ -2247,6 +2025,262 @@ def load(file: Path) -> Config:
     number(web["diagnostic_bytes"], "web.diagnostic_bytes", 0, ADAPTER_DIAGNOSTIC_BYTES_MAX)
     number(web["search_feed_item_limit"], "web.search_feed_item_limit", 1, 1000)
     web["intranet"] = boolean(web["intranet"], "web.intranet")
+    return web
+
+
+def _materialize(data: dict) -> dict:
+    """Parse and validate the materialize section."""
+    mat = data.get("materialize", {})
+    keys(mat, {"command", "timeout_seconds", "max_bytes", "diagnostic_bytes"},
+         "materialize")
+    mat = {"command": [], "timeout_seconds": 20, "max_bytes": 524288,
+           "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, **mat}
+    strings(mat["command"], "materialize.command")
+    if mat["command"] and any(not s or "\n" in s for s in mat["command"]):
+        raise ConfigError("materialize.command must be a nonempty argv array without newlines")
+    for k in ("timeout_seconds", "max_bytes"):
+        number(mat[k], f"materialize.{k}", 1, 16777216)
+    number(mat["diagnostic_bytes"], "materialize.diagnostic_bytes", 0, ADAPTER_DIAGNOSTIC_BYTES_MAX)
+    return mat
+
+
+def _tool_effects(data: dict) -> dict:
+    """Validate the tool effect statements."""
+    tool_effects = data.get("tool_effects", {})
+    # Validate the table shape before enumerating keys: set(tool_effects) is
+    # evaluated first and a scalar or array of tables otherwise raises
+    # TypeError instead of the intended ConfigError.
+    if not isinstance(tool_effects, dict):
+        raise ConfigError("tool_effects must be a table")
+    keys(tool_effects, set(tool_effects), "tool_effects")
+    for name, statement in tool_effects.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigError("tool_effects keys must be nonempty strings")
+        _prompt_statement(statement, f"tool_effects[{name!r}]", 1)
+    return tool_effects
+
+
+def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) -> Role:
+    """Validate one role declaration and build its policy object."""
+    from .engine_config import validate_compaction_summary_instructions
+    from .selection import attributes
+    if not ID.fullmatch(name):
+        raise ConfigError("Invalid role name")
+    keys(role, {"profile", "policy", "workspace", "capabilities", "engine_tools", "on_change",
+                "compaction_summary_instructions",
+                "finish_outcomes", "interval_seconds", "calendar", "daemon", "selector", "attributes",
+                "command_evidence_sources", "experiment_evidence_sources", "fetch_receipt_sources", "ready_work_bare_wait", "allowed_wait_kinds", "ci_wake", "check_result_wake", "held_fact_wake", "persistent_exec", "requests_per_run", "tools_per_run", "wrap_up_requests", "wrap_up_tools", "run_seconds", "no_progress_backoff_seconds", "cooldown_seconds", "progress_signals", "progress_outcomes", "outcome_effects", "event_poll_seconds", "event_batch_seconds", "event_wakes", "daemon_policy", "daemon_spacing_seconds", "context_sections", "unit_opening"}, f"roles.{name}")
+    profile = string(role.get("profile", ""), f"roles.{name}.profile")
+    selector = string(role.get("selector", ""), f"roles.{name}.selector")
+    if ("profile" in role) == ("selector" in role):
+        raise ConfigError(f"Role {name} requires exactly one of profile or selector")
+    if selector and selector not in selectors or not selector and profile not in profiles:
+        raise ConfigError(f"Unknown profile or selector for role {name}")
+    attrs = attributes(role.get("attributes", {}))
+    workspace = role.get("workspace", "read")
+    if workspace not in ("write", "read", "none"):
+        raise ConfigError("workspace must be write, read, or none")
+    caps = strings(role.get("capabilities", []), "capabilities")
+    if set(caps) - CAPABILITIES or len(set(caps)) != len(caps):
+        raise ConfigError(f"Invalid or duplicate capability in role {name}")
+    # The one continuation tool for oversized results (tool_results) goes to
+    # every role that holds any tool a result can come from.
+    if set(caps) - {"finish", "result_read"} and "result_read" not in caps:
+        caps = type(caps)((*caps, "result_read"))
+    engine_tools = strings(role.get("engine_tools", []), "engine_tools")
+    if len(engine_tools) > 128 or len(set(engine_tools)) != len(engine_tools) or any(not tool or len(tool) > 256 for tool in engine_tools):
+        raise ConfigError("engine_tools must contain at most 128 unique bounded names")
+    if set(engine_tools) & {"bash", "powershell", "edit", "write", "read", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Computer", "Glob", "Grep"}:
+        raise ConfigError("Native host tools bypass the OCI bridge; grant mizu operations instead")
+    _validate_review_capabilities(name, workspace, caps)
+    if "finish" not in caps:
+        raise ConfigError(f"Role {name} requires the finish capability")
+    if "verify" in caps and workspace != "write":
+        raise ConfigError("verify requires a writable workspace")
+    if "sync" in caps and workspace != "write":
+        raise ConfigError("sync requires a writable workspace")
+    if "vcs_publish" in caps and workspace != "write":
+        raise ConfigError("vcs_publish requires a writable workspace")
+    if "vcs_retire" in caps and workspace == "none":
+        raise ConfigError("vcs_retire requires a visible workspace")
+    if "vcs_dispose" in caps and workspace == "none":
+        raise ConfigError("vcs_dispose requires a visible workspace")
+    if workspace == "write" and "verify" not in caps:
+        raise ConfigError(f"Writable role {name} requires the verify capability so "
+                          "completion can be bound to acceptance commands")
+    raw_policy = role.get("policy", "")
+    if isinstance(raw_policy, str):
+        entries = [raw_policy]
+    elif isinstance(raw_policy, list) and all(isinstance(x, str) for x in raw_policy):
+        entries = list(raw_policy)
+    else:
+        raise ConfigError(f"roles.{name}.policy must be a path string or an array of path strings")
+    if not entries or len(entries) > MAX_ROLE_POLICY_PARTS:
+        raise ConfigError(f"roles.{name}.policy must list 1-{MAX_ROLE_POLICY_PARTS} files")
+    if len(set(entries)) != len(entries):
+        raise ConfigError(f"roles.{name}.policy lists a duplicate file")
+    policies: list[Path] = []
+    for entry in entries:
+        candidate = path_value(string(entry, "policy"), file.parent)
+        if not candidate.is_file():
+            raise ConfigError(f"Policy file not found: {candidate}")
+        try:
+            size = candidate.stat().st_size
+        except OSError as exc:
+            raise ConfigError(f"Policy file not found: {candidate}") from exc
+        if size > MAX_ROLE_POLICY_BYTES:
+            raise ConfigError(f"Policy file exceeds 64 KiB: {candidate}")
+        policies.append(candidate)
+    try:
+        total = sum(len(part.read_bytes()) for part in policies)
+    except OSError as exc:
+        raise ConfigError(f"Policy file not found: {exc}") from exc
+    if total > MAX_ROLE_POLICY_TOTAL:
+        raise ConfigError(f"Composed role policy exceeds 256 KiB: {name}")
+    policy = tuple(policies)
+    interval = number(role.get("interval_seconds", 0), "interval_seconds", 0, 31536000)
+    calendar = strings(role.get("calendar", []), "calendar")
+    if any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t) for t in calendar):
+        raise ConfigError("calendar entries must be HH:MM")
+    daemon = boolean(role.get("daemon", False), "daemon")
+    if sum((bool(interval), bool(calendar), daemon)) > 1:
+        raise ConfigError("Choose one scheduling method per role")
+    ci_wake = boolean(role.get("ci_wake", workspace == "write"), f"roles.{name}.ci_wake")
+    check_result_wake = boolean(role.get("check_result_wake", True),
+                                f"roles.{name}.check_result_wake")
+    held_fact_wake = boolean(role.get("held_fact_wake", True),
+                             f"roles.{name}.held_fact_wake")
+    finish_outcomes = _outcome_names(role.get("finish_outcomes", list(FINISH_OUTCOMES)),
+                                     f"roles.{name}.finish_outcomes", required=True)
+    persistent_exec = boolean(role.get("persistent_exec", False), f"roles.{name}.persistent_exec")
+    if persistent_exec and "exec" not in caps:
+        raise ConfigError(f"roles.{name}.persistent_exec requires the exec capability")
+    role_requests = role.get("requests_per_run")
+    if role_requests is not None:
+        number(role_requests, f"roles.{name}.requests_per_run", 1, 1073741824)
+    role_tools = role.get("tools_per_run")
+    if role_tools is not None:
+        number(role_tools, f"roles.{name}.tools_per_run", 1, 1073741824)
+    role_wrap_requests = role.get("wrap_up_requests")
+    if role_wrap_requests is not None:
+        number(role_wrap_requests, f"roles.{name}.wrap_up_requests", 1, 1073741824)
+    role_wrap_tools = role.get("wrap_up_tools")
+    if role_wrap_tools is not None:
+        number(role_wrap_tools, f"roles.{name}.wrap_up_tools", 1, 1073741824)
+    role_seconds = role.get("run_seconds")
+    if role_seconds is not None:
+        number(role_seconds, f"roles.{name}.run_seconds", 0, 1073741824)
+    role_backoff = role.get("no_progress_backoff_seconds")
+    if role_backoff is not None:
+        if workspace == "write":
+            raise ConfigError(
+                f"roles.{name}.no_progress_backoff_seconds applies only to read-only roles")
+        number(role_backoff, f"roles.{name}.no_progress_backoff_seconds",
+               0, MAX_NO_PROGRESS_BACKOFF_SECONDS)
+    role_cooldown = role.get("cooldown_seconds")
+    if role_cooldown is not None:
+        number(role_cooldown, f"roles.{name}.cooldown_seconds", 1, 1073741824)
+    role_progress = role.get("progress_signals")
+    if role_progress is not None:
+        values = strings(role_progress, f"roles.{name}.progress_signals")
+        if len(values) != len(set(values)) or any(value not in ALLOWED_PROGRESS_SIGNALS for value in values):
+            raise ConfigError(f"roles.{name}.progress_signals must contain unique supported signal names")
+        role_progress = values
+    else:
+        role_progress = None
+    role_outcomes = role.get("progress_outcomes")
+    if role_outcomes is not None:
+        role_outcomes = _outcome_names(role_outcomes, f"roles.{name}.progress_outcomes")
+    role_effects = role.get("outcome_effects")
+    if role_effects is not None:
+        role_effects = outcome_effects_table(role_effects, f"roles.{name}.outcome_effects")
+    role_event_poll = role.get("event_poll_seconds")
+    if role_event_poll is not None:
+        number(role_event_poll, f"roles.{name}.event_poll_seconds",
+               EVENT_POLL_SECONDS_MIN, EVENT_POLL_SECONDS_MAX)
+    role_event_batch = role.get("event_batch_seconds")
+    if role_event_batch is not None:
+        # Same cross-platform repetition bounds as event recovery polling.
+        number(role_event_batch, f"roles.{name}.event_batch_seconds",
+               EVENT_POLL_SECONDS_MIN, EVENT_POLL_SECONDS_MAX)
+        if daemon:
+            raise ConfigError(f"roles.{name}.event_batch_seconds cannot be used with daemon")
+    raw_event_wakes = role.get("event_wakes")
+    if raw_event_wakes is None:
+        event_wakes = DEFAULT_EVENT_WAKE_KINDS
+    else:
+        event_wakes = tuple(strings(raw_event_wakes, f"roles.{name}.event_wakes"))
+        if len(set(event_wakes)) != len(event_wakes) or any(w not in EVENT_WAKE_KINDS for w in event_wakes):
+            raise ConfigError(f"roles.{name}.event_wakes must contain unique supported wake kinds")
+    raw_daemon_policy = role.get("daemon_policy")
+    if raw_daemon_policy is None:
+        daemon_policy = "signals" if workspace == "write" else "periodic"
+    else:
+        if type(raw_daemon_policy) is not str or raw_daemon_policy not in ("signals", "periodic"):
+            raise ConfigError(f"roles.{name}.daemon_policy must be signals or periodic")
+        daemon_policy = raw_daemon_policy
+    role_daemon_spacing = role.get("daemon_spacing_seconds")
+    if role_daemon_spacing is not None:
+        number(role_daemon_spacing, f"roles.{name}.daemon_spacing_seconds", 1, 1073741824)
+    evidence_sources = {}
+    for field in ("command_evidence_sources", "experiment_evidence_sources",
+                      "fetch_receipt_sources"):
+        value = string(role.get(field, "own"), f"roles.{name}.{field}")
+        if value not in ("own", "any"):
+            raise ConfigError(f"roles.{name}.{field} must be own or any")
+        evidence_sources[field] = value
+    ready_work_bare_wait = string(role.get("ready_work_bare_wait", "refuse"),
+                                  f"roles.{name}.ready_work_bare_wait")
+    if ready_work_bare_wait not in ("refuse", "allow"):
+        raise ConfigError(f"roles.{name}.ready_work_bare_wait must be refuse or allow")
+    from mizu_development.waits import KINDS as _WAIT_KINDS
+    raw_allowed_waits = role.get("allowed_wait_kinds")
+    if raw_allowed_waits is None:
+        allowed_wait_kinds = None
+    else:
+        allowed_wait_kinds = tuple(strings(raw_allowed_waits,
+                                           f"roles.{name}.allowed_wait_kinds"))
+        if (len(set(allowed_wait_kinds)) != len(allowed_wait_kinds)
+                or any(kind not in _WAIT_KINDS for kind in allowed_wait_kinds)):
+            raise ConfigError(f"roles.{name}.allowed_wait_kinds must contain unique supported wait kinds")
+        if not allowed_wait_kinds:
+            raise ConfigError(f"roles.{name}.allowed_wait_kinds cannot be empty")
+    from .prompt_sections import validate as _validate_sections
+    context_include, context_exclude = _validate_sections(name, role.get("context_sections", {}))
+    return Role(name, profile, policy, workspace, caps,
+                       strings(role.get("engine_tools", []), "engine_tools"),
+                       boolean(role.get("on_change", False), "on_change"), interval, calendar, daemon, selector, attrs,
+                       ci_wake=ci_wake,
+                       check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
+                       finish_outcomes=finish_outcomes,
+                       persistent_exec=persistent_exec,
+                       requests_per_run=role_requests, tools_per_run=role_tools,
+                       wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,
+                       run_seconds=role_seconds,
+                       no_progress_backoff_seconds=role_backoff,
+                       cooldown_seconds=role_cooldown,
+                       progress_signals=role_progress,
+                       progress_outcomes=role_outcomes,
+                       outcome_effects=role_effects,
+                       event_poll_seconds=role_event_poll,
+                       event_batch_seconds=role_event_batch,
+                       event_wakes=event_wakes,
+                       daemon_policy=daemon_policy,
+                       daemon_spacing_seconds=role_daemon_spacing,
+                       unit_opening=_prompt_statement(role.get("unit_opening", ""),
+                                                      f"roles.{name}.unit_opening", 0),
+                       compaction_summary_instructions=(validate_compaction_summary_instructions(
+                           role["compaction_summary_instructions"])
+                           if "compaction_summary_instructions" in role else None),
+                       context_include=context_include,
+                       context_exclude=context_exclude,
+                       ready_work_bare_wait=ready_work_bare_wait,
+                       allowed_wait_kinds=allowed_wait_kinds,
+                       **evidence_sources)
+
+
+def _review_policy(data: dict, roles: dict) -> PublicationPolicy:
+    """Parse the publication review policy and wire it onto the declared roles."""
     review_policy = publication_policy(data.get("publication", {}))
     if review_policy.reviewer_role:
         name = review_policy.reviewer_role
@@ -2261,6 +2295,24 @@ def load(file: Path) -> Config:
         _validate_review_capabilities(name, role.workspace, role.capabilities)
     for name, role in roles.items():
         _validate_review_capabilities(name, role.workspace, role.capabilities)
+    return review_policy
+
+
+
+def _validate_effects(config: Config, roles: dict) -> None:
+    """Refuse a terminal outcome that is also a nonterminal effect."""
+    for role in (None, *roles.values()):
+        effects = outcome_effects(config, role)
+        for effect in NONTERMINAL_EFFECTS:
+            overlap = set(effects.terminal).intersection(getattr(effects, effect))
+            if overlap:
+                scope = f"roles.{role.name}" if role else "limits"
+                raise ConfigError(f"{scope}.outcome_effects.terminal conflicts with {effect}: {sorted(overlap)}")
+
+
+
+def _vcs(data: dict, queues: dict) -> dict:
+    """Parse the VCS section and cross-check the queues it names."""
     vcs = data.get("vcs", {})
     keys(vcs, {"artifact_full_read_chars", "artifact_page_bytes", "command", "timeout_seconds",
                "max_bytes", "diagnostic_bytes", "ci_branch", "default_branch", "ci_wake_extra_branches", "ci_rewake_seconds",
@@ -2339,10 +2391,6 @@ def load(file: Path) -> Config:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
-    from mizu_development import consumers, work_protocol
-    queues = _kernel_queues(data.get("queues", {}))
-    persistent = _kernel_persistent(data.get("persistent", {}))
-    drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
     from .kernel.queues import allows as _queue_allows
     for key, writer in (("observation_queue", "host"), ("approval_queue", "operator")):
         vcs[key] = string(vcs[key], f"vcs.{key}")
@@ -2353,28 +2401,53 @@ def load(file: Path) -> Config:
     number(vcs["poll_max_ci_wait_targets"], "vcs.poll_max_ci_wait_targets", 1, 64)
     number(vcs["poll_fetch_timeout_seconds"], "vcs.poll_fetch_timeout_seconds", 1, 300)
     number(vcs["poll_status_timeout_seconds"], "vcs.poll_status_timeout_seconds", 1, 300)
-    mat = data.get("materialize", {})
-    keys(mat, {"command", "timeout_seconds", "max_bytes", "diagnostic_bytes"},
-         "materialize")
-    mat = {"command": [], "timeout_seconds": 20, "max_bytes": 524288,
-           "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, **mat}
-    strings(mat["command"], "materialize.command")
-    if mat["command"] and any(not s or "\n" in s for s in mat["command"]):
-        raise ConfigError("materialize.command must be a nonempty argv array without newlines")
-    for k in ("timeout_seconds", "max_bytes"):
-        number(mat[k], f"materialize.{k}", 1, 16777216)
-    number(mat["diagnostic_bytes"], "materialize.diagnostic_bytes", 0, ADAPTER_DIAGNOSTIC_BYTES_MAX)
-    tool_effects = data.get("tool_effects", {})
-    # Validate the table shape before enumerating keys: set(tool_effects) is
-    # evaluated first and a scalar or array of tables otherwise raises
-    # TypeError instead of the intended ConfigError.
-    if not isinstance(tool_effects, dict):
-        raise ConfigError("tool_effects must be a table")
-    keys(tool_effects, set(tool_effects), "tool_effects")
-    for name, statement in tool_effects.items():
-        if not isinstance(name, str) or not name:
-            raise ConfigError("tool_effects keys must be nonempty strings")
-        _prompt_statement(statement, f"tool_effects[{name!r}]", 1)
+    return vcs
+
+
+def load(file: Path) -> Config:
+    file = file.expanduser().resolve()
+    data, input_files = _load_merged(file)
+    keys(data, ROOT_KEYS, "root")
+    data.pop("include", None)
+    from .host_records import configuration as kind_configuration
+    kinds = kind_configuration(data.get("record_kinds", {}))
+    environments = _environments(data, file)
+    limits = _limits(data)
+    sandbox = _sandbox(data)
+    profiles = _profiles(data, environments, file)
+    from .selection import validate_selectors
+    selectors = validate_selectors(data.get("selectors", {}), profiles, file.parent,
+                                   limits.selection_max_interval_seconds)
+    roles: dict[str, Role] = {}
+    role_tables = data.get("roles", {})
+    if not isinstance(role_tables, dict):
+        raise ConfigError("roles must be a table")
+    for name, role in role_tables.items():
+        roles[name] = _role(name, role, profiles, selectors, file)
+    if not roles:
+        raise ConfigError("At least one role is required")
+    consult_role = string(data.get("consult_role", ""), "consult_role")
+    if consult_role:
+        if not ID.fullmatch(consult_role):
+            raise ConfigError("Invalid consult_role name")
+        if consult_role not in roles:
+            raise ConfigError(f"consult_role is not a configured role: {consult_role}")
+    delegate_role = string(data.get("delegate_role", ""), "delegate_role")
+    if delegate_role:
+        if not ID.fullmatch(delegate_role):
+            raise ConfigError("Invalid delegate_role name")
+        if delegate_role not in roles:
+            raise ConfigError(f"delegate_role is not a configured role: {delegate_role}")
+    timezone = string(data.get("timezone", "UTC"), "timezone")
+    web = _web(data)
+    review_policy = _review_policy(data, roles)
+    from mizu_development import consumers, work_protocol
+    queues = _kernel_queues(data.get("queues", {}))
+    persistent = _kernel_persistent(data.get("persistent", {}))
+    drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
+    vcs = _vcs(data, queues)
+    mat = _materialize(data)
+    tool_effects = _tool_effects(data)
     config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
                   environments, limits, sandbox, doctor_policy(data.get("doctor", {})),
                   profiles, roles, consult_role, delegate_role, timezone, web, vcs, mat,
@@ -2402,11 +2475,5 @@ def load(file: Path) -> Config:
                   work_writer=work_protocol.writer_name(data),
                   tool_effects=tool_effects,
                   input_files=input_files)
-    for role in (None, *roles.values()):
-        effects = outcome_effects(config, role)
-        for effect in NONTERMINAL_EFFECTS:
-            overlap = set(effects.terminal).intersection(getattr(effects, effect))
-            if overlap:
-                scope = f"roles.{role.name}" if role else "limits"
-                raise ConfigError(f"{scope}.outcome_effects.terminal conflicts with {effect}: {sorted(overlap)}")
+    _validate_effects(config, roles)
     return config
