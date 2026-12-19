@@ -80,7 +80,8 @@ nothing here specially.
   cutover, only the host or operator can remove work evidence, and only
   when no proof or cutover depends on it. This remains a
   projection until the work-item lifecycle cutover.
-- `work_lineage.py` validates worker-authored edges and projects one indexed
+- `mizu_development.work_lineage` (installed with the release) validates
+  worker-authored edges and projects one indexed
   page of direct predecessors or successors by item id. Its `source_event`
   index also verifies continuation existence without scanning sibling edges.
   The work reader verifies every returned edge against exact state events; the

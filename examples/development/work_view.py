@@ -466,9 +466,9 @@ from mizu_development import work_lineage
 import work_open_requests
 
 if __package__:
-    from mizu_development.work_wait_results import validate_resolution_result
+    from .work_wait_results import validate_resolution_result
 else:
-    from mizu_development.work_wait_results import validate_resolution_result
+    from work_wait_results import validate_resolution_result
 
 QUEUE = "work"
 PAGE_LIMIT = 512

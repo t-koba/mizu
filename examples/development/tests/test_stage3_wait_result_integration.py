@@ -15,7 +15,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     from examples.development.work_view import (
         ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
     )
-    from mizu_development.work_wait_results import (
+    from examples.development.work_wait_results import (
         ACK_QUEUE, QUEUE, admit_receipt_wait, append_current_observation, build_result,
         mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits, validate_result,
     )

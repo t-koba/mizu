@@ -74,7 +74,7 @@ from mizu_development.completion import (  # noqa: E402
 )
 HOLDER_ATTESTATION = "holder_attestation_v1"
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
-from mizu_development.work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
+from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
                                build_result)  # noqa: E402 (loaded with work_view)
 
 

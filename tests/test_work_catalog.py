@@ -21,7 +21,7 @@ from mizu.kernel.queues import QueueStore
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
     import work_ready
-    from mizu_development import work_wait_results
+    import work_wait_results
     from mizu_development.work_records import DIGEST, canonical
     from mizu_development.work_lineage import edge_id
 

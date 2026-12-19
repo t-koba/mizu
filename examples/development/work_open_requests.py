@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
                           MESSAGE_ID, canonical, timestamp)
-from mizu_development.work_transitions import WORKER, transition_body
+from work_transitions import WORKER, transition_body
 
 REQUESTS = "work_open_requests"
 RESULTS = "work_open_results"

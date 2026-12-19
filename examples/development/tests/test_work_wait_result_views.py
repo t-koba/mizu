@@ -15,7 +15,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
     from work_wait_result_views import observe_wait_results
-    from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, build_result
+    from work_wait_results import ACK_QUEUE, QUEUE, build_result
     from mizu_development.work_records import ConversionError
     from mizu.fs import canonical, digest
     from mizu.kernel import QueueStore, parse_queues
@@ -168,7 +168,7 @@ class ValidTests(_Case):
         self.assertTrue(ack_scopes)
 
     def test_live_receipt_is_reported_and_proved(self):
-        from mizu_development.work_wait_results import query_current_candidates
+        from work_wait_results import query_current_candidates
         event = self.waiting(WAITER, ci_wait())
         row = self.result(event)
         pairs = query_current_candidates(self.query, event, holder=WORKER)
@@ -187,7 +187,7 @@ class ValidTests(_Case):
         self.assertEqual(self.delivered_snapshot(), before)
 
     def test_mixed_acknowledgements_are_not_proved(self):
-        from mizu_development.work_wait_results import query_current_candidates
+        from work_wait_results import query_current_candidates
         event = self.waiting(WAITER, publication_ci_wait())
         first = self.append(QUEUE, actor="host",
                             **build_result("publication_recorded", event, holder=WORKER,
@@ -444,13 +444,13 @@ class PageTests(_Case):
                 calls.append(request)
                 return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
             return page
-        with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
+        with patch("work_wait_results._PAGE_SIZE", 1):
             with self.assertRaisesRegex(ConversionError, "inconsistent"):
                 observe_wait_results(flip, WAITER, SCHEMA)
         self.assertTrue(calls)
 
     def test_page_bound_is_enforced(self):
-        with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
+        with patch("work_wait_results._MAX_PAGES", 0):
             with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
                 observe_wait_results(self.query, WAITER, SCHEMA)
 
@@ -465,7 +465,7 @@ class PageTests(_Case):
 class AckTests(_Case):
     def setUp(self):
         super().setUp()
-        from mizu_development.work_wait_results import query_current_candidates
+        from work_wait_results import query_current_candidates
         self.event = self.waiting(WAITER, ci_wait())
         self.row = self.result(self.event)
         pairs = query_current_candidates(self.query, self.event, holder=WORKER)
@@ -576,14 +576,14 @@ class AckTests(_Case):
 
     def test_unexhausted_ack_query_is_refused(self):
         self.ack(self.candidate)
-        with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
+        with patch("work_wait_results._MAX_PAGES", 0):
             # The result query already exceeds the bound; isolate the ack bound
             # through the shared helper on the exact candidate.
-            from mizu_development.work_wait_results import query_ack_receipt
+            from work_wait_results import query_ack_receipt
             with self.assertRaisesRegex(ValueError, "exceeds 0 pages"):
                 query_ack_receipt(self.query, self.candidate)
         before = self.delivered_snapshot()
-        with patch("mizu_development.work_wait_results._MAX_PAGES", 0):
+        with patch("work_wait_results._MAX_PAGES", 0):
             with self.assertRaisesRegex(ConversionError, "exceeds 0 pages"):
                 observe_wait_results(self.query, WAITER, SCHEMA)
         self.assertEqual(self.delivered_snapshot(), before)
@@ -604,7 +604,7 @@ class AckTests(_Case):
                 return {**page, "view_at": "2999-01-01T00:00:00+00:00"}
             return page
 
-        with patch("mizu_development.work_wait_results._PAGE_SIZE", 1):
+        with patch("work_wait_results._PAGE_SIZE", 1):
             with self.assertRaisesRegex(ConversionError, "inconsistent"):
                 observe_wait_results(flip, WAITER, SCHEMA)
         self.assertTrue(calls)

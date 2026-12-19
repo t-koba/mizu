@@ -16,7 +16,7 @@ from mizu.message_acks import Source, UnitHandoffs
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from mizu_development.work_wait_results import (
+    from examples.development.work_wait_results import (
         ACK_QUEUE, MAX_DETAIL, QUEUE, build_result, process_ack, read_current_results, validate_result,
     )
 
@@ -113,7 +113,7 @@ class WaitResultShape(unittest.TestCase):
     def test_revision_ceiling_matches_work_records(self):
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
             from mizu_development import work_records
-            from mizu_development.work_wait_results import MAX_REVISIONS as RESULT_MAX
+            from examples.development.work_wait_results import MAX_REVISIONS as RESULT_MAX
         self.assertEqual(work_records.MAX_REVISIONS, 256)
         self.assertEqual(RESULT_MAX, work_records.MAX_REVISIONS)
         event = wait_event(rev=work_records.MAX_REVISIONS)
@@ -264,7 +264,7 @@ class DeclaredWaitResults(unittest.TestCase):
 
         return Mock(side_effect=read), handoffs
 
-    @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
     def test_replays_exact_deliveries_after_exhaustion_without_changing_work(self):
         before = self.view.project_thread(self.query, ITEM, self.work_schema)
         event, _ = before["events"][-1]
@@ -322,13 +322,13 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertEqual(results[0][1], {"current": True})
         self.assertEqual(read.call_args_list, [call(current["id"])])
 
-    @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
     def test_rejects_bounded_incomplete_or_inconsistent_pages_before_delivery(self):
         for kind in ("publication_recorded", "ci"):
             self.store.append(QUEUE, actor="host", **build(kind, self.event))
         read, _ = self.delivery_reader()
         query = Mock(side_effect=self.query)
-        with patch("mizu_development.work_wait_results._MAX_PAGES", 1):
+        with patch("examples.development.work_wait_results._MAX_PAGES", 1):
             with self.assertRaisesRegex(ValueError, "exceeds 1 pages"):
                 read_current_results(query, read, self.event, holder=WORKER)
         query.assert_called_once()
@@ -380,7 +380,7 @@ class DeclaredWaitResults(unittest.TestCase):
         self.assertEqual([msg["id"] for msg, _ in read_current_results(self.query, read, event, holder=holder)],
                          [fresh["id"]])
 
-    @patch("mizu_development.work_wait_results._PAGE_SIZE", 1)
+    @patch("examples.development.work_wait_results._PAGE_SIZE", 1)
     def test_rejects_malformed_and_duplicate_live_results(self):
         read, _ = self.delivery_reader()
         for changes in ({"kind": "proposal_merged"}, {"wait_rev": 1}, {"holder": "role:other"},
