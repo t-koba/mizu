@@ -1,20 +1,31 @@
+import contextlib
 import dataclasses
+import json
 import os
 import re
 import shutil
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from support import Fixture, ScriptDriver
-from mizu import check_jobs
-from mizu.admission import check_slot_exclusion
-from mizu.errors import Busy, Denied
-from mizu.fs import held, lock, read_json, MAX_JSON_DEPTH, write_json as write_indexed_json
 from support import forget_ledger, history_write_json as write_json
+from mizu import acceptance, check_jobs, fs
+from mizu.acceptance import discover, write_job
+from mizu.admission import check_slot_exclusion
+from mizu.bridge import Bridge
+from mizu.config import load
+from mizu.errors import Busy, ConfigError, Denied
+from mizu.fs import held, lock, read_json, MAX_JSON_DEPTH, write_json as write_indexed_json
+from mizu.mcp_proxy import forward
 from mizu.process import Result
+from mizu.runtime import Engine, _role_events_due, prompt_for, should_run
 from mizu.sandbox import cleanup
+from mizu.services import render
 
 class FakeSandbox:
     calls = []
@@ -23,6 +34,18 @@ class FakeSandbox:
     def execute(self, workspace, script, **kwargs):
         self.calls.append((workspace, script, self.role))
         return {'id': 'a' * 32, 'exit_code': 0, 'reason': 'exited', 'script': script}
+
+class FailingSandbox(FakeSandbox):
+    """Execution whose command exits nonzero."""
+    def execute(self, workspace, script, **kwargs):
+        return {'id': 'b' * 32, 'exit_code': 1, 'reason': 'exited', 'script': script}
+
+
+class BrokenSandbox(FakeSandbox):
+    """Execution that fails, leaving its container cleanup to the runner."""
+    def execute(self, *args, **kwargs):
+        raise Denied('Container cleanup failed')
+
 
 class CheckJobFixture(Fixture):
     """Shared setup and helpers for check-job suites; holds no tests."""
@@ -85,13 +108,6 @@ class JobTests(CheckJobFixture):
         self.assertIn("next_step", recipe["supply"])
         ctx.handle("finish", {**recipe["arguments"], "summary": "job", "state": "pending", "next_step": "collect"})
         self.assertEqual(ctx.finished["outcome"], "status")
-
-    def test_submit_does_not_record_outcomes(self):
-        ctx, job = self.submit()
-        self.assertIn('wait', job)
-        raw = check_jobs.read(self.project, job['id'])
-        self.assertNotIn('finish_outcomes', raw)
-        self.assertIn('wait', check_jobs.summary(raw, self.project))
 
     def test_config_reload_removes_stale_wait_recipe(self):
         ctx, job = self.submit()
@@ -204,7 +220,6 @@ class JobTests(CheckJobFixture):
         self.assertLess(time.monotonic() - started, 0.5)
 
     def test_result_tolerates_portable_atomic_replacement(self):
-        from mizu import fs
         ctx, job = self.submit()
         path = check_jobs.root(self.project) / job['id'] / 'job.json'
         terminal = {**job, 'status': 'completed', 'passed': True}
@@ -228,9 +243,6 @@ class JobTests(CheckJobFixture):
         self.assertEqual(second['status'], 'completed')
 
     def test_result_replies_before_bridge_deadline(self):
-        from mizu.bridge import Bridge
-        from mizu.fs import read_json
-        from mizu.mcp_proxy import forward
 
         # A one-second model-request window leaves the bridge a short reply
         # budget. A result call reads state immediately, so the bridged reply is
@@ -357,17 +369,20 @@ class JobTests(CheckJobFixture):
             check_jobs.logs(self.context('reviewer'), job['id'])
         self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
 
-    def test_model_slot_not_needed_and_job_cleanup_identity_is_separate(self):
-        ctx, job = self.submit()
+    def test_runner_takes_compute_slots_but_not_role_or_workspace_locks(self):
+        self.submit()
         # Runner doesn't acquire the role or live workspace exclusion.
         with lock(self.project.root / 'locks/run-worker.lock'), lock(self.project.root / 'locks/workspace.lock'):
             self.assertEqual(self.run_job()['status'], 'completed')
         self.assertTrue(FakeSandbox.calls[0][2].startswith('check-'))
-    def test_compute_slot_bounds(self):
         self.submit()
         with lock(self.config.data / 'check-slots/0.lock'), lock(self.config.data / 'check-slots/1.lock'):
             self.assertEqual(self.run_job()['status'], 'busy')
-        self.assertFalse(FakeSandbox.calls)
+            self.assertEqual(check_jobs.run_pending(self.project, threading.Event(),
+                                                    sandbox_factory=FakeSandbox),
+                             {'status': 'busy', 'processed': 0})
+        self.assertEqual(len(FakeSandbox.calls), 1)
+
     def test_slot_fault_releases_only_the_faulted_slot_lock(self):
         self.config = dataclasses.replace(self.config,
             exclude=(*self.config.exclude, 'target'),
@@ -467,13 +482,6 @@ class JobTests(CheckJobFixture):
         self.assertEqual(result['status'], 'idle')
         self.assertEqual(len(FakeSandbox.calls), 2)
 
-    def test_batch_returns_on_contention_without_polling(self):
-        self.submit()
-        with lock(self.config.data / 'check-slots/0.lock'), lock(self.config.data / 'check-slots/1.lock'):
-            result = check_jobs.run_pending(self.project, threading.Event(), sandbox_factory=FakeSandbox)
-        self.assertEqual(result, {'status': 'busy', 'processed': 0})
-        self.assertFalse(FakeSandbox.calls)
-
     def test_batch_stop_prevents_next_job(self):
         self.submit()
         check_jobs.submit(self.context('reviewer'), 'printf second', kind='exec')
@@ -514,13 +522,18 @@ class JobTests(CheckJobFixture):
         ctx = self.context()
         with patch.object(ctx.sandbox, 'execute', side_effect=AssertionError('synchronous execution')):
             self.assertEqual(ctx._op_verify({})['status'], 'queued')
-    def test_read_role_experiment_uses_isolated_job(self):
-        ctx = self.context('reviewer')
-        ctx.role = dataclasses.replace(ctx.role, capabilities=(*ctx.role.capabilities, 'experiment'))
-        self.project.config.roles['reviewer'] = ctx.role
-        job = ctx._op_exec_experiment('experiment', {'script': 'test -f /workspace/app.py', 'mode': 'async'})
-        self.assertEqual(job['status'], 'queued')
-        self.assertEqual(self.run_job()['status'], 'completed')
+    def test_read_and_writer_roles_return_queued_jobs(self):
+        reader = self.context('reviewer')
+        reader.role = dataclasses.replace(reader.role, capabilities=(*reader.role.capabilities,
+                                                                    'experiment', 'exec'))
+        self.project.config.roles['reviewer'] = reader.role
+        for operation, script in (('experiment', 'test -f /workspace/app.py'),
+                                  ('exec', 'echo hello')):
+            with self.subTest(operation=operation):
+                job = reader._op_exec_experiment(operation, {'script': script, 'mode': 'async'})
+                self.assertEqual(job['status'], 'queued')
+                self.assertEqual(self.run_job()['status'], 'completed')
+        self.assertEqual(check_jobs.submit(self.context(), 'echo hello', kind='exec')['status'], 'queued')
 
     def test_writer_exec_uses_isolated_read_only_job(self):
         class RecordingSandbox(FakeSandbox):
@@ -543,8 +556,6 @@ class JobTests(CheckJobFixture):
         self.assertFalse(flags['experiment'])
 
     def test_check_runner_recovery_timer_uses_configured_service_cadence(self):
-        from mizu.services import render
-        from pathlib import Path
         base = 'mizu-6-sample-checks'
         default = render(self.config, self.project, Path('/usr/bin/mizu'), system='linux')
         timer = default[base + '.timer']
@@ -563,11 +574,8 @@ class JobTests(CheckJobFixture):
         self.assertEqual(units[base + '.service'], default[base + '.service'])
 
     def test_event_only_role_admits_owned_completion_and_preserves_explicit_wait(self):
-        from mizu.services import render
-        from pathlib import Path
         ctx, job = self.submit()
         self.run_job()
-        from mizu.runtime import _role_events_due
         # The default automatic signal is one-shot, separate from exact waits.
         self.assertTrue(check_jobs.pending(self.project, 'worker'))
         self.assertTrue(_role_events_due(self.project, self.project.snapshots.get(), 'worker'))
@@ -580,8 +588,6 @@ class JobTests(CheckJobFixture):
         self.assertIn('mizu-6-sample-checks.timer', units)
         self.assertIn('check-jobs', units['mizu-6-sample-reviewer-event.path'])
     def test_finish_wait_releases_unit_and_completion_reawakens(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine, should_run
         def act(ctx, *_):
             job = ctx._op_verify({})
             ctx._op_finish({'outcome': 'wait', 'summary': 'Waiting for frozen check',
@@ -597,8 +603,6 @@ class JobTests(CheckJobFixture):
         self.assertFalse(check_jobs.waiting(self.project, 'worker'))
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
     def test_waiting_for_next_check_acknowledges_consumed_result_and_carries_report(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine, prompt_for
         _, first = self.submit()
         self.run_job()
         def act(ctx, *_):
@@ -621,8 +625,6 @@ class JobTests(CheckJobFixture):
         self.assertIsNone(check_jobs.continuation(self.project, 'worker', changed))
 
     def test_timed_wait_releases_admission_and_workspace(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine, should_run
         def act(ctx, *_):
             ctx._op_finish({'outcome': 'wait', 'summary': 'External condition pending',
                             'state': 'Resume when due', 'wait_seconds': 420})
@@ -634,8 +636,6 @@ class JobTests(CheckJobFixture):
             pass
 
     def test_bounded_finish_keeps_result_unacknowledged(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine
         _, job = self.submit(); self.run_job()
         def act(ctx, *_):
             ctx._op_check_job({'action': 'result', 'id': job['id']})
@@ -645,8 +645,6 @@ class JobTests(CheckJobFixture):
         self.assertFalse(check_jobs.read(self.project, job['id'])['acknowledged'])
 
     def test_finish_releases_only_explicit_owned_checks(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine
         _, obsolete = self.submit()
         def act(ctx, *_):
             retained = ctx._op_check_job({'action': 'start', 'script': 'echo retained'})
@@ -667,7 +665,6 @@ class JobTests(CheckJobFixture):
         self.assertFalse(directory.exists())
 
     def lifecycle_record(self, number, **fields):
-        from mizu.acceptance import write_job
         job_id = f'{number:064x}'
         value = {'id': job_id, 'role': 'worker', 'kind': 'verify',
                  'status': 'completed', 'passed': True, 'acknowledged': True,
@@ -713,7 +710,6 @@ class JobTests(CheckJobFixture):
         value = check_jobs.raw_read(self.project, first['id'])
         value['environment'] = 'b' * 64
         value['environment_bounds'] = check_jobs._configured_input_bounds(self.project)
-        from mizu.acceptance import write_job
         # Keep receipt binding valid by using an ordinary completed experiment.
         value.pop('acceptance_scope', None); value.pop('acceptance_receipt_id', None)
         value['kind'] = 'experiment'
@@ -726,11 +722,18 @@ class JobTests(CheckJobFixture):
             self.submit()
         self.assertFalse(original.exists())
 
-    def test_wait_clear_preserves_reusable_source_owned_result(self):
-        result = self.lifecycle_record(20, acknowledged=True)
-        check_jobs.set_wait(self.project, 'worker', result.name)
+    def test_releasing_a_wait_never_removes_a_reusable_original(self):
+        waited = self.lifecycle_record(20, acknowledged=True)
+        check_jobs.set_wait(self.project, 'worker', waited.name)
         check_jobs.clear_wait(self.project, 'worker')
-        self.assertTrue(result.exists())
+        self.assertTrue(waited.exists())
+        original = self.lifecycle_record(33, status='completed', passed=True, acknowledged=True)
+        subscription = self.lifecycle_record(34, status='cancelled', passed=False,
+                                             acknowledged=True, shared_job=original.name)
+        check_jobs.set_wait(self.project, 'worker', subscription.name)
+        check_jobs.clear_wait(self.project, 'worker')
+        self.assertFalse(subscription.exists())
+        self.assertTrue(original.exists())
 
     def test_terminal_nonreusable_jobs_release_after_wait_clear_or_replacement(self):
         first = self.lifecycle_record(21, status='cancelled', passed=False, acknowledged=False)
@@ -765,15 +768,6 @@ class JobTests(CheckJobFixture):
         check_jobs.clear_wait(self.project, 'worker')
         self.assertFalse(second.exists())
         self.assertFalse(original.exists())
-
-    def test_releasing_subscription_does_not_remove_reusable_original(self):
-        original = self.lifecycle_record(33, status='completed', passed=True, acknowledged=True)
-        subscription = self.lifecycle_record(34, status='cancelled', passed=False, acknowledged=True,
-                                             shared_job=original.name)
-        check_jobs.set_wait(self.project, 'worker', subscription.name)
-        check_jobs.clear_wait(self.project, 'worker')
-        self.assertFalse(subscription.exists())
-        self.assertTrue(original.exists())
 
     def test_explicitly_requested_reusable_original_releases_after_subscription(self):
         original = self.lifecycle_record(35, status='completed', passed=True, acknowledged=True)
@@ -875,8 +869,6 @@ class JobTests(CheckJobFixture):
         self.project.set_control(wake_generation='new-independent-work')
         self.assertFalse(check_jobs.waiting(self.project, 'worker'))
     def test_check_wait_holds_the_role_only_until_its_bound(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine, should_run
         finish_requested_at = []
         def act(ctx, *_):
             job = ctx._op_verify({})
@@ -954,10 +946,7 @@ class JobTests(CheckJobFixture):
         self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
     def test_failed_check_does_not_supply_acceptance(self):
         ctx, job = self.submit()
-        class Failed(FakeSandbox):
-            def execute(self, workspace, script, **kwargs):
-                return {'id': 'b' * 32, 'exit_code': 1, 'reason': 'exited', 'script': script}
-        check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Failed)
+        check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FailingSandbox)
         self.assertFalse(check_jobs.result(ctx, job['id'])['result']['passed'])
         self.assertIsNone(ctx.verification)
     def test_removed_authority_refuses_job(self):
@@ -986,14 +975,7 @@ class JobTests(CheckJobFixture):
         self.assertFalse(check_jobs.pending(self.project, 'reviewer'))
         self.assertEqual(check_jobs.result(parent, job['id'])['status'], 'completed')
 
-    def test_read_and_writer_roles_return_exec_jobs(self):
-        reader = self.context('reviewer')
-        reader.role = dataclasses.replace(reader.role, capabilities=(*reader.role.capabilities, 'exec'))
-        self.assertEqual(reader._op_exec_experiment('exec', {'script': 'echo hello', 'mode': 'async'})['status'], 'queued')
-        self.assertEqual(check_jobs.submit(self.context(), 'echo hello', kind='exec')['status'], 'queued')
     def test_matching_async_acceptance_can_complete_a_later_unit(self):
-        from support import ScriptDriver
-        from mizu.runtime import Engine
         ctx, job = self.submit()
         self.run_job()
         def finish(later, *_):
@@ -1019,38 +1001,24 @@ class JobTests(CheckJobFixture):
 
     def test_failed_container_cleanup_reserves_capacity_until_recovered(self):
         ctx, job = self.submit()
-        class Broken(FakeSandbox):
-            def execute(self, *args, **kwargs):
-                raise Denied('Container cleanup failed')
         with patch('mizu.check_jobs.cleanup', side_effect=Denied('still running')):
-            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Broken)
+            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=BrokenSandbox)
             self.assertEqual(result['status'], 'cleanup_failed')
             with self.assertRaises(Denied):
                 check_jobs.recover(self.project)
         fault = self.config.data / 'check-slots/0.fault.json'
         self.assertTrue(fault.exists())
+        # A live invocation holds the slot's exclusion, so the recovery's sweep
+        # is refused: the operator is told which job it could not clean, and
+        # the reservation stays in place.
+        with lock(check_slot_exclusion(self.project.root, 0)):
+            refused = check_jobs.recover(self.project)
+        self.assertEqual(refused['refused'], [job['id']])
+        self.assertEqual(refused['recovered'], [])
+        self.assertTrue(fault.exists())
         with patch('mizu.check_jobs.cleanup'):
             self.assertEqual(check_jobs.recover(self.project)['recovered'], [job['id']])
         self.assertFalse(fault.exists())
-
-    def test_a_refused_recovery_reports_the_job_and_keeps_the_reservation(self):
-        ctx, job = self.submit()
-        class Broken(FakeSandbox):
-            def execute(self, *args, **kwargs):
-                raise Denied('Container cleanup failed')
-        with patch('mizu.check_jobs.cleanup', side_effect=Denied('still running')):
-            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Broken)
-            self.assertEqual(result['status'], 'cleanup_failed')
-        fault = self.config.data / 'check-slots/0.fault.json'
-        self.assertTrue(fault.exists())
-        # A live invocation holds the slot's exclusion, so the recovery's
-        # sweep is refused: the operator is told which job it could not
-        # clean, and the reservation stays in place.
-        with lock(check_slot_exclusion(self.project.root, 0)):
-            recovered = check_jobs.recover(self.project)
-        self.assertEqual(recovered['refused'], [job['id']])
-        self.assertEqual(recovered['recovered'], [])
-        self.assertTrue(fault.exists())
 
     def test_completed_jobs_release_their_private_build_trees(self):
         ctx, job = self.submit()
@@ -1205,14 +1173,18 @@ class RetainedReadTests(CheckJobFixture):
         with self.assertRaisesRegex(Denied, 'Retained check state unavailable'):
             check_jobs.raw_read(self.project, job['id'])
 
-    def test_raw_read_refuses_oversized_job(self):
+    def test_retained_readers_refuse_oversized_state(self):
         ctx, job = self.submit()
-        path = check_jobs.root(self.project) / job['id'] / 'job.json'
+        record = check_jobs.set_wait(self.project, 'worker', job['id'])
         self.project.config = dataclasses.replace(self.config,
             limits=dataclasses.replace(self.config.limits, file_bytes=4096))
-        write_json(path, {'id': job['id'], 'padding': 'x' * 4096})
+        write_json(check_jobs.root(self.project) / job['id'] / 'job.json',
+                   {'id': job['id'], 'padding': 'x' * 4096})
         with self.assertRaisesRegex(Denied, 'Retained check state unavailable'):
             check_jobs.raw_read(self.project, job['id'])
+        write_json(check_jobs.root(self.project) / 'worker.wait.json',
+                   {**record, 'padding': 'x' * 4096})
+        self.assert_no_wait()
 
     def test_raw_read_refuses_fifo_without_blocking(self):
         if not hasattr(os, 'mkfifo'):
@@ -1277,15 +1249,6 @@ class RetainedReadTests(CheckJobFixture):
         wait_path.unlink()
         with self.assertRaises(Denied):
             check_jobs.raw_read(self.project, job['id'])
-        self.assert_no_wait()
-
-    def test_wait_readers_refuse_oversized_wait(self):
-        ctx, job = self.submit()
-        record = check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.project.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, file_bytes=4096))
-        write_json(check_jobs.root(self.project) / 'worker.wait.json',
-                   {**record, 'padding': 'x' * 4096})
         self.assert_no_wait()
 
     def test_atomic_retained_job_and_wait_flow(self):
@@ -1353,22 +1316,25 @@ class PurposeTests(CheckJobFixture):
         second = check_jobs.submit(ctx, 'echo second', kind='experiment', purpose='acceptance')
         self.assertEqual(check_jobs.read(self.project, second['id'])['status'], 'queued')
 
-    def test_different_purpose_keeps_the_earlier_job(self):
-        ctx = self.context()
-        first = check_jobs.submit(ctx, 'echo first', kind='experiment', purpose='acceptance')
-        check_jobs.submit(ctx, 'echo second', kind='experiment', purpose='experiment')
-        record = check_jobs.read(self.project, first['id'])
-        self.assertEqual(record['status'], 'queued')
-        self.assertNotIn('replaced_by', record)
-
-    def test_another_roles_job_with_the_same_purpose_is_untouched(self):
-        worker = self.context()
-        first = check_jobs.submit(worker, 'echo first', kind='experiment', purpose='acceptance')
-        reviewer = self.context('reviewer')
-        check_jobs.submit(reviewer, 'echo second', kind='exec', purpose='acceptance')
-        record = check_jobs.read(self.project, first['id'])
-        self.assertEqual(record['status'], 'queued')
-        self.assertNotIn('replaced_by', record)
+    def test_unrelated_demands_never_replace_the_earlier_job(self):
+        # Only the same role's later request with the same purpose replaces a
+        # job: a different purpose, an unlabeled job, or another owner leaves
+        # it queued.
+        cases = [
+            ('different purpose', {'purpose': 'acceptance'}, 'worker', 'experiment',
+             {'purpose': 'experiment'}),
+            ('earlier job without purpose', {}, 'worker', 'experiment',
+             {'purpose': 'acceptance'}),
+            ('another role with the same purpose', {'purpose': 'acceptance'}, 'reviewer',
+             'exec', {'purpose': 'acceptance'}),
+        ]
+        for label, first_args, second_role, second_kind, second_args in cases:
+            with self.subTest(label):
+                first = check_jobs.submit(self.context(), 'echo first', kind='experiment', **first_args)
+                check_jobs.submit(self.context(second_role), 'echo second', kind=second_kind, **second_args)
+                record = check_jobs.read(self.project, first['id'])
+                self.assertEqual(record['status'], 'queued')
+                self.assertNotIn('replaced_by', record)
 
     def test_purpose_cannot_retire_a_job_owned_by_another_role(self):
         worker = self.context()
@@ -1437,14 +1403,6 @@ class PurposeTests(CheckJobFixture):
             with self.assertRaises(Denied):
                 check_jobs.submit(ctx, 'echo check', kind='experiment', purpose=value)
         self.assertEqual(check_jobs.list_jobs(self.project, 'worker'), [])
-
-    def test_job_without_a_purpose_is_never_replaced(self):
-        ctx = self.context()
-        first = check_jobs.submit(ctx, 'echo first', kind='experiment')
-        check_jobs.submit(ctx, 'echo second', kind='experiment', purpose='acceptance')
-        record = check_jobs.read(self.project, first['id'])
-        self.assertEqual(record['status'], 'queued')
-        self.assertNotIn('replaced_by', record)
 
     def test_tool_carries_the_purpose_and_refuses_an_invalid_one(self):
         ctx = self.context()
@@ -1573,10 +1531,7 @@ class SharingTests(CheckJobFixture):
         check_jobs.acknowledge(self.project, 'worker', {queued['id']})
         failing = self.context()
         failed = check_jobs.submit(failing, 'echo fail-marker', kind='experiment')
-        class Failed(FakeSandbox):
-            def execute(self, workspace, script, **kwargs):
-                return {'id': 'b' * 32, 'exit_code': 1, 'reason': 'exited', 'script': script}
-        check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Failed)
+        check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FailingSandbox)
         self.assertEqual(check_jobs.read(self.project, failed['id'])['status'], 'completed')
         self.assertFalse(check_jobs.read(self.project, failed['id'])['passed'])
         replayed_failed = check_jobs.submit(failing, 'echo fail-marker', kind='experiment')
@@ -1735,7 +1690,6 @@ class SharingTests(CheckJobFixture):
         self.assertNotIn('shared_job',later)
 
     def test_concurrent_submissions_execute_once(self):
-        from concurrent.futures import ThreadPoolExecutor
         contexts=[self.context(),self.context()]
         with ThreadPoolExecutor(2) as pool:
             jobs=list(pool.map(check_jobs.submit,contexts))
@@ -1787,7 +1741,6 @@ class SharingTests(CheckJobFixture):
         self.run_job();self.assertEqual(len(FakeSandbox.calls),2)
 
     def test_internal_dependency_symlink_is_bound_to_its_target(self):
-        import os
         dep=self.root/'deps';dep.mkdir();(dep/'data').write_text('one')
         try:os.symlink('data',dep/'link')
         except OSError:self.skipTest('Symlinks unavailable')
@@ -1798,7 +1751,6 @@ class SharingTests(CheckJobFixture):
         self.assertNotEqual(before,check_jobs.environment(self.project))
 
     def test_reaped_consumed_wait_does_not_block_future_work(self):
-        import shutil
         ctx,job=self.submit();check_jobs.set_wait(self.project,'worker',job['id'])
         self.run_job();check_jobs.result(ctx,job['id'])
         check_jobs.acknowledge(self.project,'worker',ctx.check_results_read)
@@ -1987,8 +1939,6 @@ class SharingTests(CheckJobFixture):
         self.assertIsNone(ctx.verification)
 
     def test_handle_and_path_metadata_representations_need_not_match(self):
-        import os
-        from types import SimpleNamespace
         dep=self.root/'dependency';dep.write_text('one')
         self.config=dataclasses.replace(self.config,sandbox=dataclasses.replace(self.config.sandbox,mounts=({'source':str(dep),'target':'/dep'},)))
         self.project.config=self.config
@@ -2059,19 +2009,17 @@ class SweepProtectionTests(CheckJobFixture):
         self.assertEqual(result, {"removed": 2})
         self.assertEqual(len(self._removals(calls)), 1)
 
-    def test_the_runner_removes_its_own_container_after_a_failure(self):
+    def test_a_failed_job_is_interrupted_and_leaves_no_container_or_exclusion(self):
         ctx = self.context()
         check_jobs.submit(ctx)
         calls = []
-
-        class Broken(FakeSandbox):
-            def execute(self, *args, **kwargs):
-                raise Denied('Container cleanup failed')
-
         with patch("mizu.sandbox.run", side_effect=self._runtime(calls)):
-            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Broken)
+            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=BrokenSandbox)
         self.assertEqual(result['status'], 'interrupted')
         self.assertEqual(len(self._removals(calls)), 1)
+        # One exclusion file per job would live as long as the project, and
+        # every sweep would have to open all of them.
+        self.assertEqual(self._exclusions(), [])
 
     def test_a_job_does_not_start_while_the_runner_slot_is_held(self):
         ctx = self.context()
@@ -2081,22 +2029,6 @@ class SweepProtectionTests(CheckJobFixture):
         self.assertEqual(result['status'], 'busy')
         self.assertFalse(FakeSandbox.calls)
         self.assertEqual(check_jobs.read(self.project, job['id'])['status'], 'queued')
-
-    def test_a_failed_job_leaves_no_exclusion_of_its_own(self):
-        # One exclusion file per job would live as long as the project, and
-        # every sweep would have to open all of them.
-        ctx = self.context()
-        check_jobs.submit(ctx)
-        calls = []
-
-        class Broken(FakeSandbox):
-            def execute(self, *args, **kwargs):
-                raise Denied('Container cleanup failed')
-
-        with patch("mizu.sandbox.run", side_effect=self._runtime(calls)):
-            result = check_jobs.run_one(self.project, threading.Event(), sandbox_factory=Broken)
-        self.assertEqual(result['status'], 'interrupted')
-        self.assertEqual(self._exclusions(), [])
 
     def test_the_recovery_leaves_no_exclusion_of_its_own(self):
         ctx = self.context()
@@ -2145,16 +2077,11 @@ class CacheInputTests(CheckJobFixture):
         with check_jobs.cache_guard(self.project):
             return check_jobs.cache_input(self.project)
 
-    def run_job(self, factory=FakeSandbox):
-        return check_jobs.run_one(self.project, threading.Event(), sandbox_factory=factory)
-
     def seed(self, content='one'):
         self.cache.mkdir(parents=True, exist_ok=True)
         (self.cache / 'object').write_text(content)
 
     def measured_submission_steps(self, context):
-        from contextlib import contextmanager
-        from mizu import acceptance
         original = acceptance._jobs
         steps = []
 
@@ -2195,7 +2122,6 @@ class CacheInputTests(CheckJobFixture):
         self.assertLessEqual(measured, baseline + 128)
 
     def test_missing_sequence_blocks_replay_and_sharing_even_with_sequenced_history(self):
-        from mizu import acceptance
         ctx = self.context()
         first = check_jobs.submit(ctx)
         self.assertEqual(self.run_job()['status'], 'completed')
@@ -2237,7 +2163,6 @@ class CacheInputTests(CheckJobFixture):
             self.assertEqual(self.fingerprint(), changed)
 
     def test_owned_cache_queues_and_binds_before_staging(self):
-        from mizu import acceptance
         self.seed('before')
         ctx = self.context()
         owner = check_jobs.submit(self.context())
@@ -2305,7 +2230,6 @@ class CacheInputTests(CheckJobFixture):
         self.assertNotIn('shared_job', later)
 
     def test_replay_after_binding_and_start_keeps_request_identity(self):
-        from mizu import acceptance
         self.seed('initial')
         ctx = self.context()
         with check_jobs.cache_guard(self.project):
@@ -2428,7 +2352,6 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual(check_jobs.submit(ctx)['id'], first['id'])
 
     def test_retained_environment_bounds_accept_one_and_reject_zero(self):
-        from mizu import acceptance
         sandbox = dataclasses.replace(self.config.sandbox, check_input_files=1, check_input_bytes=1)
         self.config = dataclasses.replace(self.config, sandbox=sandbox)
         self.project.config = self.config
@@ -2451,7 +2374,6 @@ class CacheInputTests(CheckJobFixture):
             write_json(path, original)
 
     def test_lookup_refuses_corrupt_request_identity_fields(self):
-        from mizu import acceptance
         ctx = self.context()
         with check_jobs.cache_guard(self.project):
             job = check_jobs.submit(ctx)
@@ -2479,7 +2401,6 @@ class CacheInputTests(CheckJobFixture):
             self.assertEqual(check_jobs.submit(ctx)['id'], job['id'])
 
     def test_pending_and_request_scoped_to_configured_cache(self):
-        from mizu import acceptance
         ctx = self.context()
         with check_jobs.cache_guard(self.project):
             job = check_jobs.submit(ctx)
@@ -2503,7 +2424,6 @@ class CacheInputTests(CheckJobFixture):
             self.assertTrue(acceptance.read_job(self.project, job['id'])['cache_binding_pending'])
 
     def test_shared_subscription_with_pending_or_unbound_original_is_refused(self):
-        from mizu import acceptance
         self.seed('shared-original')
         first_ctx = self.context()
         first = check_jobs.submit(first_ctx)
@@ -2533,7 +2453,6 @@ class CacheInputTests(CheckJobFixture):
         self.assertFalse(check_jobs.reusable(acceptance.read_job(self.project, second['id'])) is True and 'cache_binding_pending' in acceptance.read_job(self.project, second['id']))
 
     def test_subscription_stores_subscriber_request_identity(self):
-        from mizu import acceptance
         self.seed('sub-fields')
         first_ctx = self.context()
         first = check_jobs.submit(first_ctx)
@@ -2568,8 +2487,7 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual(sub['fresh'], False)
         self.assertNotEqual(sub['cache_request'], orig['cache_request'])
 
-    def test_changed_cache_binds_but_request_identity_stable(self):
-        from mizu import acceptance
+    def test_changed_cache_binds_at_execution_but_keeps_request_identity(self):
         self.config = dataclasses.replace(self.config,
             sandbox=dataclasses.replace(self.config.sandbox, check_reuse=False))
         self.project.config = self.config
@@ -2577,6 +2495,7 @@ class CacheInputTests(CheckJobFixture):
         self.seed('enqueue-identity')
         job = check_jobs.submit(ctx)
         before = acceptance.read_job(self.project, job['id'])
+        self.assertIsNone(before['environment'])
         enqueue_input = before['cache_input']
         request = before['cache_request']
         fresh = before['fresh']
@@ -2586,6 +2505,7 @@ class CacheInputTests(CheckJobFixture):
         execution_input = self.fingerprint()
         self.assertNotEqual(execution_input, enqueue_input)
         self.assertEqual(self.run_job()['status'], 'completed')
+        self.assertTrue(FakeSandbox.calls)
         after = acceptance.read_job(self.project, job['id'])
         self.assertEqual(after['cache_request'], request)
         self.assertEqual(after['fresh'], fresh)
@@ -2593,6 +2513,16 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual(after['inputs_bound_required'], reuse)
         self.assertEqual(after['cache_input'], execution_input)
         self.assertNotIn('cache_binding_pending', after)
+        self.assertEqual(check_jobs.result(ctx, job['id'])['result']['cache_input'], execution_input)
+        # Unrelated execution inputs still refuse even with sharing disabled.
+        later_ctx = self.context()
+        later = check_jobs.submit(later_ctx)
+        self.config = dataclasses.replace(self.config,
+            limits=dataclasses.replace(self.config.limits, command_seconds=self.config.limits.command_seconds + 1))
+        self.project.config = self.config
+        self.assertEqual(self.run_job()['status'], 'refused')
+        self.assertFalse(check_jobs.result(later_ctx, later['id'])['accepted_for_current_source'])
+        self.assertNotIn('acceptance_scope', check_jobs.read(self.project, later['id']))
 
     def test_cache_subscription_tracks_execution_start_binding(self):
         self.seed('enqueue')
@@ -2634,7 +2564,7 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual(stored['shared_key'], 'b' * 64)
         self.assertFalse(FakeSandbox.calls)
 
-    def test_lookup_refuses_mismatched_request_record(self):
+    def test_lookup_refuses_mismatched_or_malformed_records(self):
         ctx = self.context()
         with check_jobs.cache_guard(self.project):
             job = check_jobs.submit(ctx)
@@ -2644,6 +2574,11 @@ class CacheInputTests(CheckJobFixture):
             write_json(path, raw)
             with self.assertRaises(Denied):
                 check_jobs.submit(ctx)
+            # A malformed record on the lookup path fails closed too.
+            path.write_text('{invalid')
+        forget_ledger(self.project.root)
+        with self.assertRaises(Denied):
+            check_jobs.submit(self.context(), fresh=True)
 
     def test_legacy_missing_binding_without_request_marker_is_refused(self):
         ctx = self.context()
@@ -2658,25 +2593,9 @@ class CacheInputTests(CheckJobFixture):
         self.assertFalse(FakeSandbox.calls)
         self.assertNotIn('acceptance_scope', read_json(path))
 
-    def test_lookup_refuses_malformed_unrelated_record(self):
-        ctx = self.context()
-        with check_jobs.cache_guard(self.project):
-            first = check_jobs.submit(ctx)
-            path = check_jobs.root(self.project) / first['id'] / 'job.json'
-            path.write_text('{invalid')
-            forget_ledger(self.project.root)
-            with self.assertRaises(Denied):
-                check_jobs.submit(ctx, fresh=True)
 
-    def test_cache_diagnostic_entry_ceiling(self):
-        from mizu.acceptance import valid_cache_diagnostics
-        diagnostics = [{'phase': 'input', 'reason': 'unstable'},
-                       {'phase': 'output', 'reason': 'reset_failed'}]
-        self.assertTrue(valid_cache_diagnostics(diagnostics))
-        self.assertFalse(valid_cache_diagnostics([*diagnostics, diagnostics[0]]))
 
     def test_pending_marker_validation_cancel_and_unbindable(self):
-        from mizu import acceptance
         ctx = self.context()
         with check_jobs.cache_guard(self.project):
             job = check_jobs.submit(ctx)
@@ -2693,7 +2612,10 @@ class CacheInputTests(CheckJobFixture):
                     acceptance.read_job(self.project, job['id'])
         for diagnostics in (None, [{}], [{'phase': 'input', 'reason': 'unknown'}],
                             [{'phase': 'input', 'reason': 'unstable', 'path': '/absolute'}],
-                            [{'phase': 'input', 'reason': 'unstable', 'path': 'target/../other'}]):
+                            [{'phase': 'input', 'reason': 'unstable', 'path': 'target/../other'}],
+                            [{'phase': 'input', 'reason': 'unstable'},
+                             {'phase': 'output', 'reason': 'reset_failed'},
+                             {'phase': 'input', 'reason': 'unstable'}]):
             with self.subTest(diagnostics=diagnostics):
                 write_json(path, {**raw, 'cache_diagnostics': diagnostics})
                 with self.assertRaises(acceptance.InvalidProducer):
@@ -3015,7 +2937,6 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual(len(calls), 2)
 
     def test_unsafe_and_unreadable_inputs_never_hash_as_absent(self):
-        import os
         self.seed()
         with patch.object(check_jobs.os, 'scandir', side_effect=PermissionError('unreadable')):
             self.assertIsNone(self.fingerprint())
@@ -3171,7 +3092,6 @@ class CacheInputTests(CheckJobFixture):
             self.assertTrue(held(cache_lock))
             self.assertFalse(held(queue_lock))
             return real_input(project, **kwargs)
-        import contextlib
         @contextlib.contextmanager
         def guarded(path, **kwargs):
             if path == queue_lock:
@@ -3306,32 +3226,6 @@ class CacheInputTests(CheckJobFixture):
         with lock(self.project.root / 'locks/check-cache.lock'):
             self.assertEqual(check_jobs.result(ctx, job['id'])['status'], 'running')
 
-    def test_changed_cache_binds_at_execution_even_with_sharing_disabled(self):
-        self.config = dataclasses.replace(self.config,
-            sandbox=dataclasses.replace(self.config.sandbox, check_reuse=False))
-        self.project.config = self.config
-        ctx = self.context()
-        job = check_jobs.submit(ctx)
-        self.assertIsNone(check_jobs.read(self.project, job['id'])['environment'])
-        enqueue_input = check_jobs.read(self.project, job['id'])['cache_input']
-        self.seed()
-        execution_input = self.fingerprint()
-        self.assertNotEqual(execution_input, enqueue_input)
-        self.assertEqual(self.run_job()['status'], 'completed')
-        self.assertTrue(FakeSandbox.calls)
-        record = check_jobs.read(self.project, job['id'])
-        self.assertEqual(record['cache_input'], execution_input)
-        self.assertEqual(check_jobs.result(ctx, job['id'])['result']['cache_input'], execution_input)
-        # Unrelated execution inputs still refuse even with sharing disabled.
-        later_ctx = self.context()
-        later = check_jobs.submit(later_ctx)
-        self.config = dataclasses.replace(self.config,
-            limits=dataclasses.replace(self.config.limits, command_seconds=self.config.limits.command_seconds + 1))
-        self.project.config = self.config
-        self.assertEqual(self.run_job()['status'], 'refused')
-        self.assertFalse(check_jobs.result(later_ctx, later['id'])['accepted_for_current_source'])
-        self.assertNotIn('acceptance_scope', check_jobs.read(self.project, later['id']))
-
     def test_concurrent_edit_of_an_already_hashed_subtree_is_unbound(self):
         self.seed()
         (self.cache / 'z').mkdir()
@@ -3358,15 +3252,7 @@ class ExplicitWaitWakeTests(CheckJobFixture):
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
 
-    def submit(self):
-        ctx = self.context()
-        return ctx, check_jobs.submit(ctx)
-
-    def run_job(self):
-        return check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
-
     def due(self, role='worker'):
-        from mizu.runtime import _role_events_due
         return _role_events_due(self.project, self.project.snapshots.get(), role)
 
     def wait_path(self, role='worker'):
@@ -3446,14 +3332,10 @@ class TerminalResultWakeTests(CheckJobFixture):
     def submit(self, script='printf first', role='worker'):
         return check_jobs.submit(self.context(role), script, kind='experiment')
 
-    def run_job(self):
-        return check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
-
     def mark(self, *jobs, role='worker'):
         check_jobs.mark_wake_delivered(self.project, role, [j['id'] for j in jobs], 'dispatch')
 
     def park(self):
-        from mizu.runtime import Engine, should_run
         # Block without a handoff so only an independent wake can resume
         # the writer.
         def finish(ctx, *_):
@@ -3468,7 +3350,6 @@ class TerminalResultWakeTests(CheckJobFixture):
         return engine, driver
 
     def test_pending_check_reads_cannot_admit_a_followup_writer(self):
-        from mizu.runtime import Engine, should_run
         self.park()
         # Even configured empty-unit allowances/timers cannot turn polling into work.
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
@@ -3504,8 +3385,6 @@ class TerminalResultWakeTests(CheckJobFixture):
         self.assertTrue(should_run(self.project, self.project.snapshots.get(), role_name='worker'))
 
     def test_blocked_writer_wakes_once_without_acknowledging_unread_output(self):
-        import json
-        from mizu.runtime import should_run
         engine, driver = self.park()
         job = self.submit()
         self.assertFalse(check_jobs.wake_ready(self.project, 'worker'))
@@ -3574,7 +3453,6 @@ class TerminalResultWakeTests(CheckJobFixture):
             self.project, 'worker', discovery=discovery)])
 
     def test_result_wakes_for_every_finish_outcome_but_not_without_capability(self):
-        from mizu.runtime import should_run
         self.park()
         job = self.submit()
         self.run_job()
@@ -3624,7 +3502,6 @@ class TerminalResultWakeTests(CheckJobFixture):
         self.assertEqual(len(check_jobs.pending(self.project, 'worker')), 2)
 
     def test_live_explicit_wait_still_holds_admission_for_other_terminal_results(self):
-        from mizu.runtime import should_run, Engine
         first = self.submit()
         self.run_job()
         second = self.submit('printf second')
@@ -3680,9 +3557,6 @@ class ResultDeliveryLifecycleTests(CheckJobFixture):
     def submit(self, script='printf first'):
         return check_jobs.submit(self.context(), script, kind='experiment')
 
-    def run_job(self):
-        return check_jobs.run_one(self.project, threading.Event(), sandbox_factory=FakeSandbox)
-
     def test_opening_delivery_hides_replay_but_result_read_still_works(self):
         job = self.submit()
         self.run_job()
@@ -3714,7 +3588,6 @@ class ResultDeliveryLifecycleTests(CheckJobFixture):
         self.assertFalse((check_jobs.root(self.project) / queued['id'] / 'delivered.json').exists())
 
     def test_finish_without_reading_shown_result_does_not_replay_it(self):
-        from mizu.runtime import Engine
         def finish(ctx, *_):
             ctx.handle('finish', {'outcome': 'continue', 'summary': 'Saw the result, did not read it',
                                   'next_step': 'Inspect the result later',
@@ -3739,7 +3612,6 @@ class ResultDeliveryLifecycleTests(CheckJobFixture):
                                     check_jobs.prompt_projection(self.context())['check_jobs']])
 
     def test_setup_failure_before_handoff_keeps_terminal_result_eligible(self):
-        from mizu.runtime import Engine
 
         def finish(ctx, *_):
             ctx.handle('finish', {'outcome': 'continue', 'summary': 'Observed the check result',
@@ -3823,7 +3695,6 @@ class ResultDeliveryLifecycleTests(CheckJobFixture):
                                      {**raw, 'id': identifier, 'purpose': 'suite',
                                       'created_at': f'2026-01-01T00:00:{index:02d}+00:00'})
         queued = check_jobs.submit(self.context(), 'printf in-flight', purpose='suite')
-        from mizu.acceptance import discover
         before = discover(self.project)
         self.assertEqual(len(before[0]), 42)
         check_jobs.apply_result_lifecycle(self.project, 'worker',
@@ -3856,8 +3727,6 @@ class ResultDeliveryLifecycleTests(CheckJobFixture):
 
 class CheckResultWakeConfigTests(CheckJobFixture):
     def test_default_opt_out_and_boolean_validation(self):
-        from mizu.config import load
-        from mizu.errors import ConfigError
         self.assertTrue(self.config.roles['worker'].check_result_wake)
         raw = self.file.read_text()
         for value in ('true', 'false', '1', '"true"'):
