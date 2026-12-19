@@ -7,7 +7,9 @@ import os
 import re
 import sys
 import tomllib
+from copy import deepcopy
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 # Operator scripts run directly from a checkout or a release tree.
@@ -124,13 +126,23 @@ def reject_constant(value: str):
     raise ValueError("non-finite JSON constant")
 
 
+@cache
+def _declared_schema() -> dict:
+    raw = tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+    schema = raw["queues"][QUEUE]["schema"]
+    if not isinstance(schema, dict):
+        raise ConversionError("work queue schema is not a table")
+    return schema
+
+
 def declaration() -> dict:
+    """The declared work queue schema, parsed once per process.
+
+    The declaration is deployment configuration read at startup; an operator
+    that changes it restarts the roles, so a later edit is not re-read.
+    """
     try:
-        raw = tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-        schema = raw["queues"][QUEUE]["schema"]
-        if not isinstance(schema, dict):
-            raise ConversionError("work queue schema is not a table")
-        return schema
+        return deepcopy(_declared_schema())
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ConversionError("cannot read work queue schema: " + bounded(exc)) from exc
 
