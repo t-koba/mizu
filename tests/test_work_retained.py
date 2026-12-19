@@ -262,7 +262,7 @@ class RetainedWork(DevelopmentWorkFixture):
                                 "role": "worker", "run_id": "run-1"},
                     "request": {"action": "discover"}}
         done = subprocess.run([sys.executable, "-I", "-S",
-                               str(install / "examples/development/work_action.py")],
+                               str(install / "src/mizu_development/work_action.py")],
                               input=json.dumps(envelope).encode(),
                               capture_output=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr.decode())

@@ -8,7 +8,7 @@ from mizu.errors import ConfigError
 from mizu.project import check_project_settings
 
 ROOT = Path(__file__).resolve().parents[1]
-POLICY = ROOT / "examples" / "development" / "work_policy.toml"
+POLICY = ROOT / "src" / "mizu_development" / "work_policy.toml"
 
 
 class DevelopmentWorkPolicyTests(unittest.TestCase):

@@ -6,7 +6,7 @@ from mizu_development import work_records
 from mizu_development import work_open_requests as requests
 from mizu_development.work_open_requests import RESULTS, WORKER
 from mizu_development.work_records import ConversionError, canonical
-import work_action
+from mizu_development import work_action
 from mizu_development import work_view
 from submit_work_open_request import open_queues
 from mizu.errors import MizuError

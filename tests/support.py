@@ -580,7 +580,7 @@ class DevelopmentWorkFixture(Fixture):
         for path in (ROOT / "src", dev):
             shutil.copytree(path, install / path.relative_to(ROOT),
                             ignore=shutil.ignore_patterns("__pycache__", "tests"))
-        fragment = (dev / "work_action.toml").read_text().replace(
+        fragment = (ROOT / "src/mizu_development/work_action.toml").read_text().replace(
             "/usr/bin/python3", Path(sys.executable).as_posix()).replace("/opt/mizu/release", install.as_posix())
         self.file.write_text(self.file.read_text().replace(
             '"work_items_read", "work_items_create"', '"work_items_read", "work_items_create", "driver_tools"', 1)

@@ -331,7 +331,7 @@ a malformed active work-item wait
 refuses the check. Replay may read exact work history for earlier proofs, but
 refuses a target if necessary evidence is unavailable.
 
-Pass `object_wait_chain_limit` from [development policy](../work_policy.toml)
+Pass `object_wait_chain_limit` from [development policy](../../src/mizu_development/work_policy.toml)
 as `max_hops`: a positive integer, default 64 target threads, including the
 first. This is not a current `project.toml` setting. Success returns the ordered
 target IDs checked. A self-edge, cycle, missing or invalid thread, unavailable
@@ -455,7 +455,7 @@ authorized writer.
 
 ### Wait-resolution policy
 
-The project-level [`work_item_wait_resolution`](../work_policy.toml) setting
+The project-level [`work_item_wait_resolution`](../../src/mizu_development/work_policy.toml) setting
 selects `reopen` (default), `manual`, or a list of unique assigned roles
 (`reopen` for those holders, `manual` for all others). In `reopen` mode, writable projects
 bind `wait_resolutions.prepare` only for eligible writers whose holder queue
@@ -539,7 +539,7 @@ is at or before the query's stable `view_at` and the query exposes the exact
 body; a future delayed row remains a refusal until a later read. The same due
 condition is checked against the transition timestamp during replay.
 The queue's single-reference tail guard cannot guard this two-reference
-append; without per-item serialization do not apply a request. The `work_action.py`
+append; without per-item serialization do not apply a request. The `mizu_development.work_action`
 `open_request` action takes only `request_id` from the worker. It checks the
 result slot and write access before appending work, revalidates inherited smoke
 pins at append, and leaves catalog membership unchanged.

@@ -583,7 +583,7 @@ nothing here specially.
 - **Native work reminders.** Use delayed messages on `<holder>_reminders`
   (see [worker_reminders](policies/messages.md#worker_reminders)). Stored
   Reminders are not work waits or timers.
-- `work_action.toml` is an **opt-in rehearsal in a disposable deployment**,
+- [`work_action.toml`](../../src/mizu_development/work_action.toml) is an **opt-in rehearsal in a disposable deployment**,
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data. Native work tools remain authoritative;
   the driver writes rehearsal queues and local checkpoints, not the native work store.
@@ -636,7 +636,7 @@ nothing here specially.
   not the advisory catalog: even uncatalogued holdings count.
   It replays the complete indexed threads of changed items and their required
   evidence at the pinned fence, checking scanned events against the index.
-  Each attempt processes one page (`admission_rows` in `work_policy.toml`,
+  Each attempt processes one page (`admission_rows` in [`work_policy.toml`](../../src/mizu_development/work_policy.toml),
   default 32, range 1–64; byte limits may shorten it). On “Work admission
   catching up” (the example enables 128 diagnostic bytes), retry the same
   claim. A resumed window also checks for newer
@@ -691,7 +691,7 @@ nothing here specially.
   - `due`: changed published code digest, terminal direct dependency, recorded
     CI or publisher outcome, or exact proposal merge.
   - `unknown` follows selected rows. Missing or ambiguous evidence, exhausted
-    budgets and missing grants are not pending. `work_policy.toml` sets independent
+    budgets and missing grants are not pending. [`work_policy.toml`](../../src/mizu_development/work_policy.toml) sets independent
     per-call object, proposal and CI waiter budgets (64 each) and the
     object chain hop limit (64).
 
@@ -1020,7 +1020,7 @@ nothing here specially.
     the same project lock it replays exact indexed histories along active
     dependency edges (current `blocked` and held `doing` object waits),
     up to `object_wait_chain_limit` in the installed
-    `work_policy.toml` (64 targets including the first). Missing, closed,
+    [`work_policy.toml`](../../src/mizu_development/work_policy.toml) (64 targets including the first). Missing, closed,
     unsupported or unreadable targets, self references, cycles and overlong
     paths fail before append.
 
@@ -1687,7 +1687,7 @@ For automatic wait resolution, keep `[queue_consumers.worker_resolutions]`
 from `queues.toml` alongside the holder and acknowledgement queues. Its
 [installed evaluators](../../docs/configuration.md#work-item-wait-resolution)
 are the deployment's maximum selection; omit the consumer for delivery only.
-Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](work_policy.toml)
+Copy `work_item_wait_resolution` and `published_content_change` from [`work_policy.toml`](../../src/mizu_development/work_policy.toml)
 into `project.toml`. Choose `"reopen"` (default), `"manual"` for explicit holder
 transitions, or a list of unique assigned roles to enable reopening only for
 those holders (`[]` enables none). Omit `published_content_change` to keep
