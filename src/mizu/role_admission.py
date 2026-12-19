@@ -19,7 +19,7 @@ from .config import failure_reaction, recorded_finish_effects
 from .ci_observation import wake_ci_failures
 from .ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
-from .fs import digest, lock
+from .fs import digest, shared_lock
 from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
 from mizu_development import lifecycle
@@ -81,14 +81,16 @@ def _on_change_observed(cursor: dict, snapshot: dict, *, exact_snapshot=False,
 def _receipt_wait_due(store, role, *, limit=1) -> bool:
     """Whether a CI or exact proposal wait has a deliverable event for the role.
 
-    Holds ``records.lock`` once and feeds this role's CI and proposal waits from the
-    current-state index to the route-owned read-only accumulator; CI evidence
-    and time-dependent readiness are reevaluated each poll. Index failures
-    abort. No recovery, writes, syncs or delivery/ack observation.
+    Holds ``records.lock`` shared once (read-only, so simultaneous observers do
+    not serialize while writers stay excluded) and feeds this role's CI and
+    proposal waits from the current-state index to the route-owned read-only
+    accumulator; CI evidence and time-dependent readiness are reevaluated each
+    poll. Index failures abort. No recovery, writes, syncs or delivery/ack
+    observation.
     """
     ci_state = ci_waits.readiness_init(store, role, limit=limit)
     proposal_state = proposal_waits.readiness_init(store, role, limit=limit)
-    with lock(store.root / "locks" / "records.lock"):
+    with shared_lock(store.root / "locks" / "records.lock"):
         for item in store.current_items(statuses=lifecycle.HOLDING, holder=role,
                                         wait_kinds=(*ci_waits.KINDS, proposal_waits.KIND)):
             ci_waits.readiness_feed(ci_state, store, item)
