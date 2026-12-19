@@ -69,6 +69,13 @@ def _check_open_holder(previous, actor):
         raise Denied("Held-open work belongs to its holder")
 
 
+def manual_plan(previous, *, status, actor, reason):
+    """Policy-only base of a manual successor: holder, status, reason, reset fields."""
+    _check_open_holder(previous, actor)
+    holder = manual_holder(previous, status, actor)
+    return successor(previous, status, actor, holder, reason)
+
+
 def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, source_refs, evidence):
     """Plan the publication guard before locking; build only against locked history."""
     config = store.completion_evidence
@@ -83,14 +90,13 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
                    or contract is not None and snapshot_id is not None and contract.needs_publication_lock())
 
     def build(current):
-        _check_open_holder(current, actor)
-        holder = manual_holder(current, status, actor)
+        record = manual_plan(current, status=status, actor=actor, reason=reason)
         registered = None
         if wait is not None:
             if status not in ("blocked", "doing"):
                 raise Denied("Only blocked or doing work items carry waits")
-            registered = waits.register(store, wait, item_id=item_id, actor=actor, holder=holder, status=status)
-        record = successor(current, status, actor, holder, reason)
+            registered = waits.register(store, wait, item_id=item_id, actor=actor,
+                                        holder=record["holder"], status=status)
         record["wait"] = registered
         completion.attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request)
         if scope is not None:
