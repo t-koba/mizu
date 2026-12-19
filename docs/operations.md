@@ -947,7 +947,7 @@ Both inventories and the event-delivery summary remain read-only.
 
 `examples/development/work_writer.py` appends directly to the example `work`
 queue; `work_view.py` replays it. They share record identities, bounds and
-schema validation in `work_records.py`. There is no native-to-queue import.
+schema validation in `mizu_development.work_records`. There is no native-to-queue import.
 The dedicated `work_history` ledger remains authoritative.
 
 A live `item` seed at revision 1 carries the title and optional description

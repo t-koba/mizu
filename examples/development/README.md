@@ -153,8 +153,9 @@ nothing here specially.
    Direct seeds use `work_items_create` (`title`,
    `idempotency_key`, opaque `origin`); `imported` ordinal-1 records are
    host-written history installed with the translated queue.
-- `work_records.py` defines the declared queue identities, field bounds and
-  record validation shared by the example reader and writer. Read the
+- `mizu_development.work_records` (installed with the release) defines the
+  declared queue identities, field bounds and record validation shared by
+  the example reader and writer. Read the
   [record shapes](../../docs/operations.md#work-queue-record-shapes) before
   restarting with retained data. Rewrite old inventory projections, converted
   chains and seals externally as live `live-work-item` threads with writers

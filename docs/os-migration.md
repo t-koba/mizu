@@ -254,7 +254,7 @@ The example `work_view.py` replays declared `work` messages without recording
 delivery. `work_retained.py` checks catalog coverage against retained queue
 history, reports inventory status and supports isolated smoke ownership
 rehearsals. `work_writer.py` appends directly with exact retries. Shared
-primitives live in `work_records.py`; see [record shapes](operations.md#work-queue-record-shapes).
+primitives live in the shipped `mizu_development.work_records`; see [record shapes](operations.md#work-queue-record-shapes).
 There is no native work import or runtime dual-write. `Project.work_items`
 remains authoritative.
 
