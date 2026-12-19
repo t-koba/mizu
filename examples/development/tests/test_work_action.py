@@ -1066,7 +1066,7 @@ require_retained = false
         bundle = work_view.checked_completion_bundle(rows[-1]["body"])
         self.assertEqual(bundle["verification"]["receipt_id"], rid)
         self.assertEqual(bundle["verification_scope"], hashlib.sha256(work_writer.canonical(bound)).hexdigest())
-        (self.project.root / acceptance._index(self.project.root, snapshot["code_digest"], bound)).unlink()
+        (self.project.root / acceptance._index(snapshot["code_digest"], bound)).unlink()
         self.file.write_text(self.file.read_text().replace('# reporter = "holder_attestation_v1"',
                                                            'worker = "holder_attestation_v1"'))
         self.assertEqual(self.call(**done), receipt)
