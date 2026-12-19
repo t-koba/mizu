@@ -1212,6 +1212,18 @@ def produce_reopen(request, actor):
             "record": record}
 
 
+def produce_transition(request, actor):
+    """Build the native transition successor for the host write point, never appending it."""
+    previous = request["previous"]
+    if (not isinstance(previous, dict) or previous.get("id") != request["item"]
+            or previous.get("rev") != request["expected_rev"]):
+        raise ValueError
+    record = lifecycle.manual_plan(previous, status=request["status"], actor=actor,
+                                  reason=request.get("reason"))
+    return {"item": previous["id"], "rev": record["rev"], "status": record["status"],
+            "record": record}
+
+
 def main(envelope):
     context = envelope["context"]
     if (set(envelope) != {"context", "request"}
@@ -1242,6 +1254,9 @@ def main(envelope):
     if action == "reopen" and "previous" in request:
         # The native host owns the write: build its exact successor and append nothing here.
         return produce_reopen(request, context["role"])
+    if action == "transition" and "previous" in request:
+        # Same produce contract for the ordinary transition path.
+        return produce_transition(request, context["role"])
     if action == "open_request":
         work_open_requests.check_queues(config.queues, declared)
     elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped", "reconcile"):

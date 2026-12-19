@@ -76,8 +76,7 @@ def manual_plan(previous, *, status, actor, reason):
     return successor(previous, status, actor, holder, reason)
 
 
-def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs, source_refs, evidence):
-    """Plan the publication guard before locking; build only against locked history."""
+def _completion_inputs(store, actor, status, snapshot_id, evidence):
     config = store.completion_evidence
     policy = config.for_actor(actor)
     contract = config.policies.get(policy) if status == "done" else None
@@ -85,31 +84,47 @@ def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, s
         raise Denied("Unknown completion contract")
     if status != "done" and evidence is not None:
         raise Denied(f"{policy}: inline evidence is accepted only for done")
-    binding_request = status == "doing" and snapshot_id is not None
+    return policy, contract, status == "doing" and snapshot_id is not None
+
+
+def complete(store, current, record, *, item_id, actor, status, wait, snapshot_id,
+             scope, smoke_refs, source_refs, evidence):
+    """Apply host-side effects to a planned successor against the locked head."""
+    policy, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
+    registered = None
+    if wait is not None:
+        if status not in ("blocked", "doing"):
+            raise Denied("Only blocked or doing work items carry waits")
+        registered = waits.register(store, wait, item_id=item_id, actor=actor,
+                                    holder=record["holder"], status=status)
+    record["wait"] = registered
+    completion.attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request)
+    if scope is not None:
+        record["scope"] = scope
+    if smoke_refs is not None:
+        record["smoke_refs"] = smoke_refs
+    if source_refs is not None:
+        record["source_refs"] = source_refs
+    if status == "blocked" and registered is not None:
+        request = {key: value for key, value in record.items()
+                   if key not in _RESET and key not in ("status", "transition")}
+        return {"wait_request": {**request, "from": current["status"]}}
+    return record
+
+
+def manual(store, item_id, *, status, actor, reason, wait, snapshot_id, scope, smoke_refs,
+           source_refs, evidence, base=None):
+    """Plan the publication guard before locking; build only against locked history."""
+    policy, contract, binding_request = _completion_inputs(store, actor, status, snapshot_id, evidence)
     publication = (binding_request or status in ("blocked", "doing") and waits.needs_publication_lock(wait)
                    or contract is not None and snapshot_id is not None and contract.needs_publication_lock())
 
     def build(current):
-        record = manual_plan(current, status=status, actor=actor, reason=reason)
-        registered = None
-        if wait is not None:
-            if status not in ("blocked", "doing"):
-                raise Denied("Only blocked or doing work items carry waits")
-            registered = waits.register(store, wait, item_id=item_id, actor=actor,
-                                        holder=record["holder"], status=status)
-        record["wait"] = registered
-        completion.attach(store, current, record, policy, contract, snapshot_id, evidence, binding_request)
-        if scope is not None:
-            record["scope"] = scope
-        if smoke_refs is not None:
-            record["smoke_refs"] = smoke_refs
-        if source_refs is not None:
-            record["source_refs"] = source_refs
-        if status == "blocked" and registered is not None:
-            request = {key: value for key, value in record.items()
-                       if key not in _RESET and key not in ("status", "transition")}
-            return {"wait_request": {**request, "from": current["status"]}}
-        return record
+        record = (manual_plan(current, status=status, actor=actor, reason=reason)
+                  if base is None else base(current))
+        return complete(store, current, record, item_id=item_id, actor=actor, status=status,
+                        wait=wait, snapshot_id=snapshot_id, scope=scope,
+                        smoke_refs=smoke_refs, source_refs=source_refs, evidence=evidence)
 
     def request_retirement(expected_rev):
         req = retirement_request(item_id, expected_rev, status, actor, reason)

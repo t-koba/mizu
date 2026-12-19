@@ -68,7 +68,8 @@ Transferred (shipped runtime, authoritative):
   write point: `WorkItems.append_successor` runs the same locked CAS,
   recorded-contract replay, live-pair and liveness checks and immutable
   append as every other transition. A deployment may set `work_tools.writer`
-  to an installed action driver: the driver then produces the exact successor
+  to an installed action driver: for reopen and transition (retirement at the
+  revision ceiling stays native) the driver then produces the exact successor
   record (the request carries the current record and the driver appends
   nothing) and the host revalidates and appends it; without that declaration
   the shipped policy writes.

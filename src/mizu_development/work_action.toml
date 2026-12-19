@@ -15,7 +15,7 @@ type = "object"
 required = ["action"]
 additionalProperties = false
 [drivers.work_action.tool.request_schema.properties]
-action = {type="string", enum=["discover", "ready", "resolve", "pin_merge", "pin_ci", "ci_result", "read", "create", "doing", "open", "bind", "wait", "blocked", "dropped", "done", "reopen", "open_request", "reconcile"], maxLength=12}
+action = {type="string", enum=["discover", "ready", "resolve", "pin_merge", "pin_ci", "ci_result", "read", "create", "doing", "open", "bind", "wait", "blocked", "dropped", "done", "reopen", "transition", "open_request", "reconcile"], maxLength=12}
 limit = {type="integer", minimum=1, maximum=256}
 cursor = {type="string", minLength=66, maxLength=80}
 title = {type="string", minLength=1, maxLength=200}
@@ -29,6 +29,7 @@ item = {type="string", minLength=35, maxLength=35}
 event = {type="string", minLength=32, maxLength=32}
 expected_event = {type="string", minLength=32, maxLength=32}
 expected_rev = {type="integer", minimum=1, maximum=256}
+status = {type="string", enum=["open", "doing", "blocked", "done", "dropped"]}
 evidence = {type="object", additionalProperties=true, maxProperties=16384, description="Deployment policy inline evidence: finite JSON object with the policy required keys as nonblank text; empty required_keys refuses evidence. Canonical evidence byte limit applies. Inspect proof_bundle via work queue event."}
 snapshot_id = {type="string", minLength=64, maxLength=64, description="Retained snapshot for bind or publication waits; for done supply exactly when the actor rule requires a snapshot."}
 publication_id = {type="string", minLength=64, maxLength=64}
@@ -38,7 +39,7 @@ code_change = {type="boolean", enum=[true]}
 target_item = {type="string", minLength=35, maxLength=35}
 request_id = {type="string", minLength=32, maxLength=32}
 reason = {type="string", minLength=1, maxLength=4000}
-previous = {type="object", additionalProperties=true, maxProperties=64, description="reopen produce mode: the native current record; the driver returns its exact successor and appends nothing."}
+previous = {type="object", additionalProperties=true, maxProperties=64, description="reopen/transition produce mode: the native current record; the driver returns its exact successor and appends nothing."}
 [drivers.work_action.tool.response_schema]
 type = "object"
 minProperties = 4

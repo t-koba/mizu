@@ -22,6 +22,10 @@ class CompletionContractTests(Fixture):
         self.config = dataclasses.replace(self.config, completion_evidence=dataclasses.replace(base, **kwargs))
         self.project = Project(self.config, self.project.name)
 
+    def configure_writer(self, writer="work_action"):
+        self.config = dataclasses.replace(self.config, work_writer=writer)
+        self.project = Project(self.config, self.project.name)
+
     def item(self):
         return self.project.work_items.create(actor="reviewer", idempotency_key="completion",
             title="Complete with recorded evidence")["record"]["work_item"]
@@ -412,3 +416,101 @@ class CompletionContractTests(Fixture):
         self.assertEqual(self.project.work_items.get(corrected["id"]), corrected)
         self.assertEqual(self.project.work_items.get(edited["id"]), edited)
         self.project.work_items.audit()
+
+    def writer_record(self, payload, **changes):
+        request = payload["request"]
+        record = lifecycle.manual_plan(request["previous"], status=request["status"],
+                                       actor="worker", reason=request.get("reason"))
+        return {"item": request["item"], "rev": request["expected_rev"] + 1,
+                "status": request["status"], "record": {**record, **changes}}
+
+    def test_configured_writer_produces_transition_records(self):
+        self.configure_writer()
+        item = self.item()
+        context = self.context()
+        seen = []
+
+        def writer(_context, payload):
+            seen.append(payload["request"])
+            return self.writer_record(payload)
+
+        with patch("mizu.driver_tools.op_driver_call", writer):
+            doing = context.handle("work_items_transition", {
+                "id": item["id"], "expected_rev": item["rev"], "status": "doing"})
+        self.assertEqual(seen[0]["previous"], item)
+        self.assertEqual((seen[0]["expected_rev"], seen[0]["status"]), (item["rev"], "doing"))
+        self.assertNotIn("reason", seen[0])
+        self.assertEqual((doing["status"], doing["rev"], doing["holder"]),
+                         ("doing", item["rev"] + 1, "worker"))
+        self.assertEqual(self.project.work_items.current(item["id"]), doing)
+        with patch("mizu.driver_tools.op_driver_call", writer):
+            opened = context.handle("work_items_transition", {
+                "id": item["id"], "expected_rev": doing["rev"], "status": "open",
+                "reason": "release"})
+        self.assertEqual((seen[1]["reason"], opened["status"], opened["holder"]),
+                         ("release", "open", None))
+        self.assertEqual(self.project.work_items.current(item["id"]), opened)
+
+    def test_configured_writer_forged_or_missing_record_is_refused(self):
+        self.configure_writer()
+        item = self.item()
+        context = self.context()
+        args = {"id": item["id"], "expected_rev": item["rev"], "status": "doing"}
+        forged = lambda _context, payload: self.writer_record(
+            payload, rev=payload["request"]["expected_rev"] + 2)
+        other_item = lambda _context, payload: self.writer_record(payload, id="wi_" + "0" * 32)
+        for bad in (forged, other_item, lambda *_: {}, lambda *_: {"record": "not a record"}):
+            with self.subTest(bad=bad), patch("mizu.driver_tools.op_driver_call", bad), \
+                    self.assertRaises(Denied):
+                context.handle("work_items_transition", args)
+            self.assertEqual(self.project.work_items.current(item["id"]), item)
+
+    def test_configured_writer_refuses_stale_revision_before_the_driver(self):
+        self.configure_writer()
+        item = self.item()
+        calls = []
+        with patch("mizu.driver_tools.op_driver_call", lambda *args: calls.append(args) or {}), \
+                self.assertRaisesRegex(Denied, "revision changed"):
+            self.context().handle("work_items_transition", {
+                "id": item["id"], "expected_rev": item["rev"] + 1, "status": "doing"})
+        self.assertEqual(calls, [])
+        self.assertEqual(self.project.work_items.current(item["id"]), item)
+
+    def test_configured_writer_blocked_wait_registers_at_the_host_point(self):
+        self.configure_writer()
+        target = self.item()
+        waiter = self.project.work_items.create(
+            actor="worker", idempotency_key="writer-waiter",
+            title="Wait on a target")["record"]["work_item"]
+        wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": target["id"]}}
+        seen = []
+
+        def writer(_context, payload):
+            seen.append(payload["request"])
+            record = lifecycle.manual_plan(payload["request"]["previous"], status="blocked",
+                                           actor="worker", reason=None)
+            self.assertIsNone(record["wait"])
+            return {"item": payload["request"]["item"],
+                    "rev": payload["request"]["expected_rev"] + 1,
+                    "status": "blocked", "record": record}
+
+        with patch("mizu.driver_tools.op_driver_call", writer):
+            blocked = self.context().handle("work_items_transition", {
+                "id": waiter["id"], "expected_rev": waiter["rev"],
+                "status": "blocked", "wait": wait})
+        self.assertEqual(seen[0]["status"], "blocked")
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["wait"]["kind"], "object_resolved")
+        self.assertEqual(blocked["wait"]["subject"], wait["subject"])
+        self.assertEqual(self.project.work_items.current(waiter["id"]), blocked)
+
+    def test_configured_writer_leaves_retirement_native(self):
+        from mizu.work_items import MAX_REVISIONS
+        self.configure_writer()
+        item = self.item()
+        with patch("mizu.driver_tools.op_driver_call",
+                   side_effect=AssertionError("retirement stays native")), \
+                self.assertRaisesRegex(Denied, "Retirement requires"):
+            self.context().handle("work_items_transition", {
+                "id": item["id"], "expected_rev": MAX_REVISIONS,
+                "status": "dropped", "reason": "Exhausted"})

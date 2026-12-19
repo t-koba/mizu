@@ -2211,6 +2211,32 @@ print((root / 'response').read_text())
                 work_action.main(dict(context=context, request=bad))
         self.assertEqual(self.messages(), before)
 
+    def test_transition_produce_mode_builds_the_native_record_without_appending(self):
+        from mizu.protocol import validate
+        from mizu_development import lifecycle
+        self.install()
+        seed = self.project.work_items.create(
+            actor="worker", idempotency_key="produce-transition",
+            title="Produce")["record"]["work_item"]
+        context = dict(project_root=str(self.project.root), config_file=str(self.file),
+                       project=self.project.name, role="worker", run_id=self.ctx.run_dir.name)
+        request = dict(action="transition", item=seed["id"], expected_rev=seed["rev"],
+                       status="doing", reason=" start ", previous=seed)
+        before = self.messages()
+        response = work_action.main(dict(context=context, request=request))
+        expected = lifecycle.manual_plan(seed, status="doing", actor="worker", reason=" start ")
+        self.assertEqual(response, {"item": seed["id"], "rev": seed["rev"] + 1,
+                                    "status": "doing", "record": expected})
+        self.assertEqual(self.messages(), before)
+        validate(response, self.config.drivers["work_action"].tool.response_schema)
+        for bad in (dict(request, previous={**seed, "rev": seed["rev"] + 1}),
+                    dict(request, item="wi_" + "0" * 32),
+                    dict(request, expected_rev=seed["rev"] - 1),
+                    dict(request, status="reopen")):
+            with self.subTest(bad=bad), self.assertRaises((Denied, ValueError)):
+                work_action.main(dict(context=context, request=bad))
+        self.assertEqual(self.messages(), before)
+
     def test_native_reopen_uses_the_configured_writer(self):
         self.install()
         text = self.file.read_text().replace('source = "work_history"',

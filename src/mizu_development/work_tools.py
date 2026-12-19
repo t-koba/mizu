@@ -5,7 +5,7 @@ from . import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
-from mizu.work_items import HISTORY_QUEUE, _history_decl
+from mizu.work_items import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
 
 from . import lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 
@@ -90,12 +90,37 @@ def transition(context, args: dict) -> dict:
         name = wait.get("queue")
         if not isinstance(name, str) or context.config.queues.get(name) != store.queues.get(name):
             raise Denied("Queue-reply declaration changed")
-    completed = store.transition(
-        args["id"], expected_rev=args["expected_rev"], status=args["status"],
-        actor=context.role.name, reason=args.get("reason"), wait=wait,
-        evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
-        scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
-        source_refs=args.get("source_refs"))
+    writer = context.project.config.work_writer
+    if writer is None or args["expected_rev"] == MAX_REVISIONS:
+        completed = store.transition(
+            args["id"], expected_rev=args["expected_rev"], status=args["status"],
+            actor=context.role.name, reason=args.get("reason"), wait=wait,
+            evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
+            scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
+            source_refs=args.get("source_refs"))
+    else:
+        current = store.current(args["id"])
+        if current["rev"] != args["expected_rev"]:
+            raise Denied("Work-item revision changed; re-read and retry")
+        request = {"item": current["id"], "expected_rev": current["rev"],
+                   "status": args["status"], "previous": current}
+        if "reason" in args:
+            request["reason"] = args["reason"]
+        record = _writer_record(context, writer, "transition", request)
+
+        def base(head):
+            if record.get("id") != head["id"] or record.get("rev") != head["rev"] + 1:
+                raise Denied("Work writer returned a record for another revision")
+            return record
+
+        build, publication, _retirement = lifecycle.manual(
+            store, args["id"], status=args["status"], actor=context.role.name,
+            reason=args.get("reason"), wait=wait, snapshot_id=args.get("snapshot_id"),
+            scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
+            source_refs=args.get("source_refs"), evidence=args.get("evidence"),
+            base=base)
+        completed = store.append_successor(args["id"], expected_rev=args["expected_rev"],
+                                           build=build, publication=publication)
     return work_rows.with_request_state(completed, store, getattr(context, "config", None))
 
 
@@ -115,18 +140,18 @@ def reopen(context, args: dict) -> dict:
     current = store.current(args["id"])
     if current["rev"] != args["expected_rev"]:
         raise Denied("Work-item revision changed; re-read and retry")
-    record = _writer_record(context, writer, current, args["reason"])
+    record = _writer_record(context, writer, "reopen", {
+        "item": current["id"], "expected_rev": current["rev"],
+        "reason": args["reason"], "previous": current})
     return store.append_successor(args["id"], expected_rev=args["expected_rev"],
                                   build=lambda head: record)
 
 
-def _writer_record(context, name: str, current: dict, reason: str) -> dict:
+def _writer_record(context, name: str, action: str, request: dict) -> dict:
     """Ask the configured writer driver for the exact successor; trust nothing it returns."""
     from mizu.driver_tools import op_driver_call
 
-    response = op_driver_call(context, {"driver": name, "request": {
-        "action": "reopen", "item": current["id"], "expected_rev": current["rev"],
-        "reason": reason, "previous": current}})
+    response = op_driver_call(context, {"driver": name, "request": {"action": action, **request}})
     record = response.get("record") if isinstance(response, dict) else None
     if not isinstance(record, dict):
         raise Denied("Work writer returned no record")
