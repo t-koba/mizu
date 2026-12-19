@@ -85,7 +85,7 @@ def _creator(store, item):
         raise Denied("Invalid work-notice item identity")
     creation = store._creation_record(item["id"])
     if creation is None:
-        raise Denied("Work item has no immutable seed")
+        raise Denied(f"Work item {item['id']} has no immutable seed")
     if creation["kind"] == "imported":
         return None
     return identifier(creation["actor"])

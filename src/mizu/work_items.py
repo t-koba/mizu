@@ -381,7 +381,7 @@ class WorkItems:
         for item_id in sorted(inventory):
             creation = self._creation_record(item_id)
             if creation is None:
-                raise Denied("Work-item history has no immutable seed")
+                raise Denied(f"Work-item history has no immutable seed for {item_id}")
             yield item_id, creation, set(inventory[item_id]) - {1, HISTORY_RETIREMENT_ORDINAL}
 
     def _seed(self, item_id: str) -> dict:
@@ -389,7 +389,7 @@ class WorkItems:
             raise Denied("Invalid work-item ID")
         record = self._creation_record(item_id)
         if record is None:
-            raise Denied("Work item has no immutable seed")
+            raise Denied(f"Work item {item_id} has no immutable seed")
         return record["work_item"]
 
     def _history_revisions(self, item_id: str, *, recover: bool = False) -> set[int] | None:
@@ -499,7 +499,7 @@ class WorkItems:
     def _ledger_row(self, item_id, revisions=_HISTORY_UNSET, *, strict=False) -> tuple:
         creation = self._creation_record(item_id)
         if creation is None:
-            raise Denied("Work item has no immutable seed")
+            raise Denied(f"Work item {item_id} has no immutable seed")
         creator = creation.get("actor")
         item, since, blocked_since = self._current_hold(
             item_id, history_revisions=revisions, verify_snapshots=strict, verify_current_delivery=True)
@@ -578,7 +578,7 @@ class WorkItems:
             found = _rows(db, "SELECT item, doing_since, blocked_since FROM items WHERE id=?",
                           (item_id,))
         if not found:
-            raise Denied("Work item has no immutable seed")
+            raise Denied(f"Work item {item_id} has no immutable seed")
         return self._decode(*found[0])
 
     def current(self, item_id: str) -> dict:
@@ -591,7 +591,7 @@ class WorkItems:
         with self._ledger.read("items", locked=locked, durable=durable) as db:
             found = _rows(db, "SELECT item FROM items WHERE id=?", (item_id,))
         if not found:
-            raise Denied("Work item has no immutable seed")
+            raise Denied(f"Work item {item_id} has no immutable seed")
         return json.loads(found[0][0])
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
