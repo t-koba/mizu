@@ -1523,11 +1523,11 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(sealed["runs"][0]["conclusion"], "success")
         self.assertEqual(list(ledger.active()), [])
 
-    def test_terminal_success_wakes_unregistered_author_without_acceptance(self):
-        self.assert_author_wakes_on_ci("success", "ci_succeeded")
-
-    def test_terminal_failure_wakes_unregistered_author_without_acceptance(self):
-        self.assert_author_wakes_on_ci("failure", "ci_failed")
+    def test_terminal_ci_wakes_unregistered_author_without_acceptance(self):
+        for conclusion, kind in (("success", "ci_succeeded"), ("failure", "ci_failed")):
+            with self.subTest(conclusion=conclusion):
+                self.setUp()  # Each conclusion is an independent offline project.
+                self.assert_author_wakes_on_ci(conclusion, kind)
 
     def test_same_terminal_observation_deduplicates_author_fact_across_waiters(self):
         snapshot, receipt = self.park_with_receipt()
