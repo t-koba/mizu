@@ -1355,38 +1355,31 @@ class CiRequestTests(PublicationFixture):
         # The holder keeps the completion decision.
         self.assertEqual(item["holder"], "worker")
 
-    def test_an_unknown_covered_item_is_refused_before_a_run_is_spent(self):
-        ctx = self.context(runs(), poll_enabled=True)
-        with self.assertRaises(Denied):
-            self.request_covered(ctx, [{"id": "wi_" + "0" * 32, "rev": 1, "checks": ["unit"]}])
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        self.assertIsNone(CiRequests(self.project.root).dispatched(identity))
-        self.assertIsNone(CiRequests(self.project.root).outcome(identity))
+    def test_covering_work_items_is_refused_before_a_run_is_spent(self):
+        def stale():
+            item = self.covered_item()
+            return {**item, "rev": item["rev"] + 1}
 
-    def test_a_stale_covered_revision_is_refused_before_a_run_is_spent(self):
-        ctx = self.context(runs(), poll_enabled=True)
-        covered = self.covered_item()
-        covered["rev"] = covered["rev"] + 1
-        with self.assertRaises(Denied):
-            self.request_covered(ctx, [covered])
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        self.assertIsNone(CiRequests(self.project.root).dispatched(identity))
-
-    def test_covering_work_items_requires_the_work_item_capability(self):
-        ctx = self.context(runs(), poll_enabled=True, drop=("work_items_transition",))
-        covered = self.covered_item()
-        with self.assertRaises(Denied):
-            self.request_covered(ctx, [covered])
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        self.assertIsNone(CiRequests(self.project.root).dispatched(identity))
-
-    def test_covering_work_items_requires_automatic_ci_polling(self):
-        ctx = self.context(runs())
-        covered = self.covered_item()
-        with self.assertRaises(Denied):
-            self.request_covered(ctx, [covered])
-        identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
-        self.assertIsNone(CiRequests(self.project.root).dispatched(identity))
+        cases = (
+            # name, runtime settings, covered entry, also checks the outcome
+            ("unknown item", {"poll_enabled": True},
+             lambda: {"id": "wi_" + "0" * 32, "rev": 1, "checks": ["unit"]}, True),
+            ("stale revision", {"poll_enabled": True}, stale, False),
+            ("work item capability", {"poll_enabled": True,
+                                      "drop": ("work_items_transition",)},
+             self.covered_item, False),
+            ("automatic CI polling", {}, self.covered_item, False),
+        )
+        for name, settings, entry, checks_outcome in cases:
+            with self.subTest(case=name):
+                ctx = self.context(runs(), **settings)
+                with self.assertRaises(Denied):
+                    self.request_covered(ctx, [entry()])
+                identity = request_id(self.receipt["publication_id"], SHA, ["ci"])
+                store = CiRequests(self.project.root)
+                self.assertIsNone(store.dispatched(identity))
+                if checks_outcome:
+                    self.assertIsNone(store.outcome(identity))
 
     def test_a_replay_completes_the_coverage_without_a_second_run(self):
         ctx = self.context(runs(), poll_enabled=True)
