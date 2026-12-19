@@ -14,8 +14,8 @@ from mizu_development.work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
     check_work_policy, declaration, declared_queues, schema_of,
 )
-from work_object_liveness import target_verdict
-from work_object_waits import object_wait_target
+from mizu_development.work_object_liveness import target_verdict
+from mizu_development.work_object_waits import object_wait_target
 from mizu_development.work_wait_shapes import validate_code_change_wait
 from mizu_development import work_smoke_refs
 from mizu import smoke_retention as retention
@@ -26,8 +26,8 @@ from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 from mizu.smoke_refs import project_record_lock, shared_lock
 from mizu.snapshot import open_store
-from work_catalog import project_catalog
-from work_view import (
+from mizu_development.work_catalog import project_catalog
+from mizu_development.work_view import (
     CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup,
     Parser, is_digest, project, read_global_messages,
 )

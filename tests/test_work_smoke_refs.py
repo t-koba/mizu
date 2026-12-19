@@ -18,7 +18,7 @@ from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, row
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "examples" / "development"
 with patch("sys.path", [str(DEV), *sys.path]):
-    import work_catalog
+    from mizu_development import work_catalog
     from mizu_development import work_smoke_refs
     from mizu_development.work_records import canonical
 

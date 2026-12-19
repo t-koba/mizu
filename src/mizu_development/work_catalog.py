@@ -11,7 +11,7 @@ from mizu_development.work_records import (
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
-from work_view import (
+from mizu_development.work_view import (
     CLOSED, MAX_PAGES, FactLookup, QueueQuery, check_immutable_fields, check_transition_scope,
     checked_body, checked_instant, project_thread,
 )

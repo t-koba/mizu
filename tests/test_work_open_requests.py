@@ -16,8 +16,8 @@ from mizu.kernel.queue_query import query_queue
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
-    import work_open_requests as requests
-    import work_view
+    from mizu_development import work_open_requests as requests
+    from mizu_development import work_view
     import migrate_work_open_results as migration
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]

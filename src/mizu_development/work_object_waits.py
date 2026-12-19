@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu_development.work_records import ConversionError, ITEM_ID
 from mizu_development import work_lineage
-import work_view
+from mizu_development import work_view
 
 
 def _item_id(value: object) -> bool:

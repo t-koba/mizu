@@ -14,7 +14,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1] / "examples" / "development"
 SCHEMA = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))[
     "queues"]["work"]["schema"]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from work_ready import project_ready
+    from mizu_development.work_ready import project_ready
 
 ROLE = "worker"
 

@@ -5,7 +5,7 @@ from hashlib import sha256
 
 from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
                           MESSAGE_ID, canonical, timestamp)
-from work_transitions import WORKER, transition_body
+from mizu_development.work_transitions import WORKER, transition_body
 
 REQUESTS = "work_open_requests"
 RESULTS = "work_open_results"
@@ -326,7 +326,7 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
     if rev == MAX_REVISIONS or rev != expected_rev or view["status"] != "blocked":
         outcome = "exhausted" if rev == MAX_REVISIONS else "stale" if rev != expected_rev else "nonblocked"
         return None, _result(request_id, body["item"], expected_rev, outcome, rev)
-    import work_view
+    from mizu_development import work_view
 
     tail = work_view.appendable_tail(thread)
     transition = transition_args(request, view, tail["id"])

@@ -14,8 +14,8 @@ from support import select_work_config
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    import work_view
-    from work_code_change_resolutions import build_code_change_resolution
+    from mizu_development import work_view
+    from mizu_development.work_code_change_resolutions import build_code_change_resolution
     from mizu_development.work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical
     from mizu.kernel import QueueStore, parse_queues
     from mizu.kernel.queue_query import query_queue

@@ -17,8 +17,8 @@ EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     from mizu_development import work_records
     import work_revisions
-    import work_transitions
-    import work_view
+    from mizu_development import work_transitions
+    from mizu_development import work_view
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]

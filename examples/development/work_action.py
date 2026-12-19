@@ -29,14 +29,14 @@ from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
 from mizu_development import lifecycle
 from mizu_development import work_records
-import work_catalog as catalog
-from work_code_change_resolutions import build_code_change_resolution
-from work_object_waits import object_wait_target
-from work_wait_resolutions import build_object_wait_resolution
-import work_open_requests
-import work_ready
-import work_view
-import work_writer
+from mizu_development import work_catalog as catalog
+from mizu_development.work_code_change_resolutions import build_code_change_resolution
+from mizu_development.work_object_waits import object_wait_target
+from mizu_development.work_wait_resolutions import build_object_wait_resolution
+from mizu_development import work_open_requests
+from mizu_development import work_ready
+from mizu_development import work_view
+from mizu_development import work_writer
 
 
 def check_done(body, lookup, receipt):

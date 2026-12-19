@@ -9,7 +9,7 @@ _UNSET = object()
 
 def resolution_wait_row(thread: dict) -> dict:
     """Both inline blocks and separate blocked wait events bind the proof."""
-    import work_view
+    from mizu_development import work_view
 
     current = thread["item"]
     if current.get("holder") != WORKER:
@@ -25,7 +25,7 @@ def resolution_wait_row(thread: dict) -> dict:
 def transition_body(current: dict, *, status: str, reason: str | None = None,
                     scope: object = _UNSET, smoke_refs: object = _UNSET) -> dict:
     """Build a transition body, inheriting smoke pins unless explicitly replaced."""
-    import work_view
+    from mizu_development import work_view
 
     body = {key: current[key] for key in ("title", "body", "scope") if key in current}
     delivery = work_view.delivery_value(current)

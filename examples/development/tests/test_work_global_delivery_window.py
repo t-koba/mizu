@@ -10,8 +10,8 @@ from mizu.kernel import QueueStore, parse_queues
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    import work_view
-    from work_view import ConversionError
+    from mizu_development import work_view
+    from mizu_development.work_view import ConversionError
 
 WORK = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]["work"]
 WORKER = "role:worker"

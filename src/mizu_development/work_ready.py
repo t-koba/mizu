@@ -19,8 +19,8 @@ from mizu_development.work_records import (
     timestamp,
 )
 from mizu_development.work_wait_shapes import validate_code_change_wait
-from work_object_waits import current_object_target, exact_work_reader, object_wait_target
-import work_view
+from mizu_development.work_object_waits import current_object_target, exact_work_reader, object_wait_target
+from mizu_development import work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 132

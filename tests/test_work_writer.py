@@ -21,9 +21,9 @@ SCHEMA = tomllib.loads(
 )["queues"]["work"]["schema"]
 sys.path.insert(0, str(ROOT / "examples" / "development"))
 from mizu_development import work_records
-import work_view
-import work_writer
-import work_wait_results
+from mizu_development import work_view
+from mizu_development import work_writer
+from mizu_development import work_wait_results
 
 HOLDER_ATTESTATION = "holder_attestation_v1"
 

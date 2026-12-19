@@ -55,9 +55,9 @@ from mizu_development.work_records import (
     wait_field,
 )
 from mizu_development.completion import CompletionEvidence, effective_provenance, validate_inline
-import work_object_waits
-import work_open_requests
-import work_view
+from mizu_development import work_object_waits
+from mizu_development import work_open_requests
+from mizu_development import work_view
 
 
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")

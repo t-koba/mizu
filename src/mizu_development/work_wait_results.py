@@ -760,10 +760,7 @@ def admit_receipt_wait(queue_query: Callable[[dict], dict], schema: dict, store:
     fixture source store are needed. A discovered wait ID, when supplied, must
     still be current. No protected state is changed.
     """
-    if __package__:
-        from .work_view import project_thread
-    else:
-        from work_view import project_thread
+    from .work_view import project_thread
 
     message_lookup = partial(store.message, actor="host")
     thread = project_thread(queue_query, item_id, schema, snapshot_lookup=snapshot_lookup,
@@ -854,10 +851,7 @@ def schedule_receipt_waits(queue_query: Callable[[dict], dict], schema: dict, st
     skip or (publication ID, facts), where None facts can request a notice.
     Return the admitted rows (including bound tombstones), not work decisions.
     """
-    if __package__:
-        from .work_catalog import ConversionError, project_catalog
-    else:
-        from work_catalog import ConversionError, project_catalog
+    from .work_catalog import ConversionError, project_catalog
 
     catalog = project_catalog(queue_query, schema, limit=limit, page_limit=page_limit,
                               snapshot_lookup=snapshot_lookup, include_tail_event=True,
@@ -896,10 +890,7 @@ def _replay_wait(queue_query: Callable[[dict], dict], schema: dict, observation:
     if not isinstance(item_id, str) or not _ITEM.fullmatch(item_id):
         raise ValueError("observation has no exact work item id")
 
-    if __package__:
-        from .work_view import project_thread
-    else:
-        from work_view import project_thread
+    from .work_view import project_thread
 
     thread = project_thread(queue_query, item_id, schema,
                             snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)

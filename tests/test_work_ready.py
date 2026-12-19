@@ -17,8 +17,8 @@ from test_work_view import ITEM_A, QUEUES, SCHEMA, row
 ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "examples" / "development"
 with patch("sys.path", [str(DEV), *sys.path]):
-    import work_catalog
-    import work_ready
+    from mizu_development import work_catalog
+    from mizu_development import work_ready
 
 
 def proposal_merge_evidence(wait, row):

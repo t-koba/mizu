@@ -8,6 +8,7 @@ from unittest.mock import patch
 from mizu_development import waits
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
+LIBRARY = Path(__file__).resolve().parents[3] / "src" / "mizu_development"
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_records import ConversionError
     from mizu_development.work_wait_shapes import validate_code_change_wait
@@ -91,7 +92,7 @@ class CodeChangeParityTests(unittest.TestCase):
 
 class WaitImportTests(unittest.TestCase):
     def test_work_ready_does_not_import_runtime_wait_interpreter(self):
-        tree = ast.parse((DEVELOPMENT / "work_ready.py").read_text(encoding="utf-8"))
+        tree = ast.parse((LIBRARY / "work_ready.py").read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
@@ -104,12 +105,12 @@ class WaitImportTests(unittest.TestCase):
                     ("mizu_development.waits.", "mizu.work_item_waits.")), name)
 
     def test_resolutions_shares_exact_validator(self):
-        text = (DEVELOPMENT / "work_code_change_resolutions.py").read_text(
+        text = (LIBRARY / "work_code_change_resolutions.py").read_text(
             encoding="utf-8")
         self.assertIn("from mizu_development.work_wait_shapes import", text)
         self.assertNotIn("work_view.is_digest(wait.get", text)
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-            import work_code_change_resolutions as resolutions
+            from mizu_development import work_code_change_resolutions as resolutions
             self.assertIs(resolutions._validated_code_change_wait,
                           validate_code_change_wait)
 

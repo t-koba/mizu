@@ -11,7 +11,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_records import ConversionError
     from mizu.fs import canonical
-    from work_ready import project_ready
+    from mizu_development.work_ready import project_ready
 
 WORKER = "role:worker"
 OTHER = "role:other"
@@ -511,7 +511,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_ci_never_calls_queue_or_wall_clock(self):
-        import work_ready as wr
+        from mizu_development import work_ready as wr
         import inspect
         source = inspect.getsource(wr.project_ready) + inspect.getsource(wr)
         self.assertNotIn("time.time", source)

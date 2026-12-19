@@ -51,7 +51,7 @@ from mizu_development.work_records import (  # noqa: E402
 )
 from mizu.kernel.queues import QueueStore  # noqa: E402
 
-import work_open_requests  # noqa: E402
+from mizu_development import work_open_requests  # noqa: E402
 
 
 class Parser(argparse.ArgumentParser):

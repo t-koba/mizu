@@ -14,7 +14,7 @@ from mizu.kernel import QueueStore, parse_queues
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from examples.development.work_wait_results import ACK_QUEUE, QUEUE, append_observation, build_result
+    from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, append_observation, build_result
 
 STAMP = "2026-01-01T00:00:00+00:00"
 LATER = "2026-01-01T00:00:09+00:00"

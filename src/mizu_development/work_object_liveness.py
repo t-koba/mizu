@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from mizu_development.work_records import ConversionError
-from work_object_waits import exact_work_reader, object_wait_target
-import work_view
+from mizu_development.work_object_waits import exact_work_reader, object_wait_target
+from mizu_development import work_view
 
 
 def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict, *,

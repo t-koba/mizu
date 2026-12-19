@@ -463,12 +463,9 @@ from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 
 from mizu_development import work_lineage
-import work_open_requests
+from mizu_development import work_open_requests
 
-if __package__:
-    from .work_wait_results import validate_resolution_result
-else:
-    from work_wait_results import validate_resolution_result
+from .work_wait_results import validate_resolution_result
 
 QUEUE = "work"
 PAGE_LIMIT = 512
@@ -3416,7 +3413,7 @@ def main(argv: list[str] | None = None) -> int:
                           args.item, queue_query, schema, message_lookup,
                           page_limit=pages, snapshot_lookup=snapshot_lookup)}
         elif args.catalog or args.catalog_summary:
-            from work_catalog import project_catalog
+            from mizu_development.work_catalog import project_catalog
 
             def catalog_message_lookup(key):
                 return optional_message(message_lookup, key)
@@ -3433,7 +3430,7 @@ def main(argv: list[str] | None = None) -> int:
                 output = {"project": args.project, "catalog": catalog,
                           "catalog_scope": catalog_scope, "source_coverage_proved": False}
         elif args.object_wait_liveness:
-            from work_object_liveness import observe_object_wait
+            from mizu_development.work_object_liveness import observe_object_wait
 
             output = {"project": args.project,
                       "object_wait_liveness": observe_object_wait(
@@ -3441,7 +3438,7 @@ def main(argv: list[str] | None = None) -> int:
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
         elif args.object_wait_resolution_plan:
-            from work_wait_resolutions import build_object_wait_resolution
+            from mizu_development.work_wait_resolutions import build_object_wait_resolution
 
             output = {"project": args.project,
                       "work_item_wait_resolution": effective_mode(fact_project().settings, "worker"),
@@ -3451,7 +3448,7 @@ def main(argv: list[str] | None = None) -> int:
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
         elif args.code_change_resolution_plan:
-            from work_code_change_resolutions import build_code_change_resolution
+            from mizu_development.work_code_change_resolutions import build_code_change_resolution
 
             current_snapshot = fact_project().snapshots.get()
             if (not isinstance(current_snapshot, dict)
@@ -3465,7 +3462,7 @@ def main(argv: list[str] | None = None) -> int:
                           snapshot_lookup=snapshot_lookup,
                           message_lookup=message_lookup)}
         elif args.wait_results:
-            from work_wait_result_views import observe_wait_results
+            from mizu_development.work_wait_result_views import observe_wait_results
 
             output = {"project": args.project,
                       "wait_results": observe_wait_results(

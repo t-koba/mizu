@@ -34,9 +34,9 @@ CATALOG_QUEUES = ("work_catalog", "work_catalog_activations",
 
 
 with patch.object(sys, "path", [str(RETAINED_SCRIPT.parent), *sys.path]):
-    import work_catalog
+    from mizu_development import work_catalog
     import work_retained
-    import work_writer
+    from mizu_development import work_writer
 
 
 class RetainedWork(DevelopmentWorkFixture):

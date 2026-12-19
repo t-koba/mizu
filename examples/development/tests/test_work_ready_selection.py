@@ -9,7 +9,7 @@ from ready_support import catalog_for, entry_for as shared_entry_for
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_records import ConversionError
-    from work_ready import project_ready
+    from mizu_development.work_ready import project_ready
 
 WORKER = "role:worker"
 OTHER = "role:other"

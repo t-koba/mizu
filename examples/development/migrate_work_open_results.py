@@ -3,11 +3,11 @@ import argparse
 import json
 
 from mizu_development import work_records
-import work_open_requests as requests
-from work_open_requests import RESULTS, WORKER
+from mizu_development import work_open_requests as requests
+from mizu_development.work_open_requests import RESULTS, WORKER
 from mizu_development.work_records import ConversionError, canonical
 import work_action
-import work_view
+from mizu_development import work_view
 from submit_work_open_request import open_queues
 from mizu.errors import MizuError
 from mizu.fs import atomic_write, digest, lock, safe_read

@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 
 from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
-from work_object_waits import exact_work_reader
+from mizu_development.work_object_waits import exact_work_reader
 from mizu_development.work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
-import work_transitions
-import work_view
+from mizu_development import work_transitions
+from mizu_development import work_view
 
 
 def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: str,

@@ -21,13 +21,13 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_records
     import work_retained
     import work_action
-    import work_catalog
-    import work_open_requests
+    from mizu_development import work_catalog
+    from mizu_development import work_open_requests
     import migrate_work_open_results as migration
     from work_publication_pulse import publication_pulse
-    import work_ready
-    import work_view
-    import work_writer
+    from mizu_development import work_ready
+    from mizu_development import work_view
+    from mizu_development import work_writer
 
 from mizu import acceptance, host_records, proposal_waits, vcs
 from mizu.fs import canonical, digest, now, write_json

@@ -7,9 +7,9 @@ from unittest.mock import patch
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development import work_records
-    import work_ready
+    from mizu_development import work_ready
     from mizu_development.work_records import ConversionError
-    from work_ready import _row, project_ready
+    from mizu_development.work_ready import _row, project_ready
 
 WORKER = "role:worker"
 ITEM = "wi_" + "f" * 32

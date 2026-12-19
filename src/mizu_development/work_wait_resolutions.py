@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 
 from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
-from work_object_waits import exact_work_reader, object_wait_target
-import work_transitions
-import work_view
+from mizu_development.work_object_waits import exact_work_reader, object_wait_target
+from mizu_development import work_transitions
+from mizu_development import work_view
 
 
 def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: str,

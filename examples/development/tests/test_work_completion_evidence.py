@@ -11,7 +11,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_records import ConversionError, canonical, chain_body, declaration
     import work_action
-    import work_view
+    from mizu_development import work_view
 
 
 def proof_body(bundle, *, status="done"):

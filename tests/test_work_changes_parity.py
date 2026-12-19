@@ -21,8 +21,8 @@ SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
 with patch.object(sys, "path", [str(ROOT / "examples" / "development"), *sys.path]):
-    import work_view
-    import work_writer
+    from mizu_development import work_view
+    from mizu_development import work_writer
 
 
 class ChangesFieldParityTests(DevelopmentWorkFixture):

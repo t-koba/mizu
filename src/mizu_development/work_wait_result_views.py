@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 from mizu_development.work_records import ConversionError
-import work_view
+from mizu_development import work_view
 
-if __package__:
-    from .work_wait_results import query_ack_receipt, query_current_candidates
-else:
-    from work_wait_results import query_ack_receipt, query_current_candidates
+from .work_wait_results import query_ack_receipt, query_current_candidates
 
 _HOLDER = "role:worker"
 _SUPPORTED = frozenset({"ci", "publication_ci", "proposal_merged"})

@@ -7,7 +7,6 @@ Unit tests cover replay refusals and page boundaries.
 import contextlib
 import datetime as dt
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -35,7 +34,7 @@ from mizu.project import Project
 from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
-VIEW_SCRIPT = ROOT / "examples" / "development" / "work_view.py"
+VIEW_SCRIPT = ROOT / "src" / "mizu_development" / "work_view.py"
 QUEUES = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]
@@ -52,29 +51,19 @@ def event_time(seq):
 
 
 def load_view():
-    directory = str(VIEW_SCRIPT.parent)
-    added = directory not in sys.path
-    if added:
-        sys.path.insert(0, directory)
-    try:
-        spec = importlib.util.spec_from_file_location("work_view", VIEW_SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        if added:
-            sys.path.remove(directory)
+    from mizu_development import work_view
+    return work_view
 
 
 VIEW = load_view()
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
-    import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
+    from mizu_development import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
 from mizu_development.completion import (  # noqa: E402
     MAX_EVIDENCE_BYTES, MAX_EVIDENCE_DEPTH,
 )
 HOLDER_ATTESTATION = "holder_attestation_v1"
 VERIFIED_SNAPSHOT = "verified_snapshot_v1"
-from work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
+from mizu_development.work_wait_results import (ACK_QUEUE, MAX_DETAIL, QUEUE as RESULTS,
                                build_result)  # noqa: E402 (loaded with work_view)
 
 
@@ -170,10 +159,10 @@ class WorkView(DevelopmentWorkFixture):
         variables["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + variables.get("PYTHONPATH", "")
         return variables
 
-    def run_script(self, script, *args):
-        # Scripts print ASCII-only JSON; decode as UTF-8 explicitly so a
+    def run_script(self, module, *args):
+        # Modules print ASCII-only JSON; decode as UTF-8 explicitly so a
         # non-UTF-8 locale cannot reinterpret the pipes.
-        return subprocess.run([sys.executable, str(script), *args], capture_output=True,
+        return subprocess.run([sys.executable, "-m", module, *args], capture_output=True,
                               text=True, encoding="utf-8", env=self.env(), check=False)
 
     def view(self, *args):
@@ -182,7 +171,7 @@ class WorkView(DevelopmentWorkFixture):
             return capture_main(VIEW.main, ["sample", *args])
 
     def view_process(self, *args):
-        return self.run_script(VIEW_SCRIPT, "sample", *args)
+        return self.run_script("mizu_development.work_view", "sample", *args)
 
     def configure_open_request_queues(self):
         policy = (ROOT / "examples" / "development" / "queues.toml").read_text(
@@ -559,7 +548,7 @@ class WorkView(DevelopmentWorkFixture):
               patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
               patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
               patch.object(QueueStore, "read", side_effect=AssertionError("consuming scan"))):
-            from work_wait_resolutions import build_object_wait_resolution
+            from mizu_development.work_wait_resolutions import build_object_wait_resolution
 
             for refusal, events, items in cases:
                 with self.subTest(refusal=refusal):
