@@ -52,7 +52,7 @@ def _write_all(test, writes):
 class SharedDigestValidator(unittest.TestCase):
     def test_work_helpers_reuse_record_digest_format(self):
         self.assertIs(catalog._DIGEST_RE, DIGEST)
-        self.assertIs(work_ready._DIGEST, DIGEST)
+        self.assertIs(work_ready.DIGEST, DIGEST)
         self.assertIs(work_wait_results._DIGEST, DIGEST)
         for value in ("0" * 64, "f" * 64):
             self.assertIsNotNone(DIGEST.fullmatch(value))
