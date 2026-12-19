@@ -648,6 +648,19 @@ def _demand_owner(context):
     return owner
 
 
+def _check_role(project, role):
+    """The role's settings when it may use check jobs, else None.
+
+    Every entry point applies the same authority rule: the role must exist and
+    declare the check_job capability. One predicate keeps listing, waiting and
+    waking from disagreeing about which roles may use check jobs.
+    """
+    settings = project.config.roles.get(role)
+    if settings is None or 'check_job' not in settings.capabilities:
+        return None
+    return settings
+
+
 def _subscribe(context, original, *, purpose=None, request=None, request_id=None,
                request_sequence=None, request_fresh=None, request_bounds=None, request_reuse=None):
     owner = _demand_owner(context)
@@ -1119,7 +1132,7 @@ def summary(job, project, *, viewer=None):
 
 def pending(project, role, *, discovery=None):
     # Keep a list result: diagnostics alone are never a completion wake.
-    if role not in project.config.roles or "check_job" not in project.config.roles[role].capabilities:
+    if _check_role(project, role) is None:
         return []
     discovery = _discovery(project, discovery)
     return [
@@ -1201,7 +1214,7 @@ def _superseded_results(jobs, role, snapshot):
 def list_jobs(project, role, *, include_acknowledged=True, discovery=None, wake_first=False,
               opening_snapshot=None):
     """Project this role's jobs; an opening filters superseded/delivered results."""
-    if role not in project.config.roles or 'check_job' not in project.config.roles[role].capabilities:
+    if _check_role(project, role) is None:
         return []
     discovery = _discovery(project, discovery)
     jobs = [j for j in discovery[0].values() if j.get('role') == role
@@ -2032,7 +2045,7 @@ def deferral(project, role):
     stale, or when its bound passes, whichever comes first.
     """
     try:
-        if role not in project.config.roles or "check_job" not in project.config.roles[role].capabilities:
+        if _check_role(project, role) is None:
             return None
         record = _live_wait(project, role)
         if record is None:
@@ -2053,9 +2066,7 @@ def deferral(project, role):
 def deferrals(project):
     """Every role the check queue holds now, with the bound that ends it."""
     held = {}
-    for name, role in project.config.roles.items():
-        if "check_job" not in role.capabilities:
-            continue
+    for name in project.config.roles:
         hold = deferral(project, name)
         if hold is not None:
             held[name] = hold
@@ -2075,7 +2086,7 @@ def continuation(project, role, snapshot, *, discovery=None):
     Available only to the owning role with check_job. Source changes are
     explicit: the prior report cannot certify the current code or acceptance.
     """
-    if role not in project.config.roles or 'check_job' not in project.config.roles[role].capabilities:
+    if _check_role(project, role) is None:
         return None
     try:
         record = read_retained_json(project, f'check-jobs/{role}.wait.json') or {}
@@ -2277,8 +2288,8 @@ def steer_message(job):
 
 
 def _automatic_wake_pending(project, job):
-    role = project.config.roles.get(job.get('role'))
-    if (role is None or 'check_job' not in role.capabilities or not role.check_result_wake
+    role = _check_role(project, job.get('role'))
+    if (role is None or not role.check_result_wake
             or job.get('status') not in TERMINAL_WAKE_STATUSES or job.get('acknowledged')):
         return False
     # Existence is sufficient: malformed markers fail closed for scheduling,
@@ -2358,13 +2369,14 @@ def wake_ready(project, role, *, discovery=None):
     only automatic admission, never explicit waits or result authority.
     """
     try:
-        if role not in project.config.roles or "check_job" not in project.config.roles[role].capabilities:
+        settings = _check_role(project, role)
+        if settings is None:
             return False
         if discovery is not None:
             if any(_automatic_wake_pending(project, job) for job in discovery[0].values()
                    if job.get('role') == role):
                 return True
-        elif project.config.roles[role].check_result_wake:
+        elif settings.check_result_wake:
             from .acceptance import _jobs
             marks = ', '.join('?' * len(TERMINAL_WAKE_STATUSES))
             # The status a subscription reports is its original's, and a detached one is cancelled.
