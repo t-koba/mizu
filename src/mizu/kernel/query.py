@@ -328,7 +328,10 @@ def _authorized(raw: Any, name: str, relation: Relation,
         raise Denied("Visibility check failed") from exc
     if view is None:
         return None
-    checked = _row(view, relation, "visible row", subset=True)
+    # A visibility callable that returns the row unchanged (the queue path
+    # does) has nothing left to validate: the full check above already
+    # enforced exactly the declared fields.
+    checked = raw if view is raw else _row(view, relation, "visible row", subset=True)
     budget.take()
     return checked
 
