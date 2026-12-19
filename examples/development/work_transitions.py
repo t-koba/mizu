@@ -1,7 +1,7 @@
 """Shared worker eligibility checks and field construction for Stage-3 transitions."""
 from __future__ import annotations
 
-from work_records import ConversionError, canonical
+from mizu_development.work_records import ConversionError, canonical
 
 WORKER = "role:worker"
 _UNSET = object()

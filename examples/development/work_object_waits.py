@@ -1,7 +1,7 @@
 """Pre-cutover work-item wait registration and shared exact readers."""
 from __future__ import annotations
 
-from work_records import ConversionError, ITEM_ID
+from mizu_development.work_records import ConversionError, ITEM_ID
 import work_lineage
 import work_view
 

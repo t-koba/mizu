@@ -36,7 +36,7 @@ from mizu import ci_waits as _ci_waits, vcs as _vcs
 from mizu.errors import Denied
 from mizu.kernel.queues import ExpectedReferenceUnavailable
 
-from work_records import (
+from mizu_development.work_records import (
     DIGEST,
     IDENTIFIER,
     ITEM_ID,

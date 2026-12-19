@@ -13,7 +13,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import submit_work_open_request
     import work_open_requests
-    from work_records import ConversionError
+    from mizu_development.work_records import ConversionError
     from mizu.errors import Denied
     from mizu.kernel import QueueStore, parse_queues
 

@@ -28,7 +28,7 @@ from mizu.publication import Publication
 from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
 from mizu_development import lifecycle
-import work_records
+from mizu_development import work_records
 import work_catalog as catalog
 from work_code_change_resolutions import build_code_change_resolution
 from work_object_waits import object_wait_target

@@ -10,7 +10,7 @@ from functools import cache
 from heapq import nsmallest
 from pathlib import Path
 
-from work_records import (
+from mizu_development.work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
     check_work_policy, declaration, declared_queues, schema_of,
 )

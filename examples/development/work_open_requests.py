@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from work_records import (ConversionError, DIGEST, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
+from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
                           MESSAGE_ID, canonical, timestamp)
 from work_transitions import WORKER, transition_body
 

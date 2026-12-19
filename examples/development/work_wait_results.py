@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from functools import partial
 
-from work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
+from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
 from mizu import ci_waits, vcs
 from mizu.errors import Denied, MizuError
 

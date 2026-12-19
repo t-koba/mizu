@@ -112,7 +112,7 @@ class WaitResultShape(unittest.TestCase):
 
     def test_revision_ceiling_matches_work_records(self):
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-            import work_records
+            from mizu_development import work_records
             from work_wait_results import MAX_REVISIONS as RESULT_MAX
         self.assertEqual(work_records.MAX_REVISIONS, 256)
         self.assertEqual(RESULT_MAX, work_records.MAX_REVISIONS)

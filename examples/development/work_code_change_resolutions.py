@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 
-from work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
+from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from work_object_waits import exact_work_reader
 from work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
 import work_transitions

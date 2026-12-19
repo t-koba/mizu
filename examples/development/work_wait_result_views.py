@@ -1,7 +1,7 @@
 """Read-only diagnosis of current receipt-backed wait results without delivery."""
 from __future__ import annotations
 
-from work_records import ConversionError
+from mizu_development.work_records import ConversionError
 import work_view
 
 if __package__:

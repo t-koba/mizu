@@ -12,7 +12,7 @@ SOURCE = DEVELOPMENT.parents[1] / "src"
 with patch.object(sys, "path", [str(SOURCE), str(DEVELOPMENT), *sys.path]):
     import work_view
     import work_writer
-    from work_records import ConversionError, canonical, chain_body
+    from mizu_development.work_records import ConversionError, canonical, chain_body
     from mizu.kernel.queues import ExpectedReferenceUnavailable
     from mizu.config import completion_evidence_policy
 

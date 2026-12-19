@@ -9,7 +9,7 @@ from mizu_development import waits
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from work_records import ConversionError
+    from mizu_development.work_records import ConversionError
     from work_wait_shapes import validate_code_change_wait
 
 DIGEST_OLD = "b" * 64

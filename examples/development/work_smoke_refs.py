@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from work_records import ConversionError, smoke_refs_field
+from mizu_development.work_records import ConversionError, smoke_refs_field
 
 _CATALOG_FIELDS = {"active", "stale", "incomplete", "coverage_incomplete", "item_filter"}
 _LIVE_STATUSES = {"open", "doing", "blocked"}

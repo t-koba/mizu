@@ -447,7 +447,7 @@ from collections.abc import Callable, Iterable
 from functools import cache
 from pathlib import Path
 
-from work_records import (
+from mizu_development.work_records import (
     WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, ITEM_ID,
     MAX_EVENT_BYTES, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
     MESSAGE_ID, bounded, canonical,

@@ -9,7 +9,7 @@ from support import select_work_config
 
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
-    from work_records import ConversionError, canonical, chain_body, declaration
+    from mizu_development.work_records import ConversionError, canonical, chain_body, declaration
     import work_action
     import work_view
 

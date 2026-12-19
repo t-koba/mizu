@@ -15,7 +15,7 @@ from mizu.kernel.queue_query import query_queue
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
-    import work_records
+    from mizu_development import work_records
     import work_revisions
     import work_transitions
     import work_view

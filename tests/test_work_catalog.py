@@ -22,7 +22,7 @@ with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     import work_catalog as catalog
     import work_ready
     import work_wait_results
-    from work_records import DIGEST, canonical
+    from mizu_development.work_records import DIGEST, canonical
     from work_lineage import edge_id
 
 

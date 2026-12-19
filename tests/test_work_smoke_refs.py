@@ -20,7 +20,7 @@ DEV = ROOT / "examples" / "development"
 with patch("sys.path", [str(DEV), *sys.path]):
     import work_catalog
     import work_smoke_refs
-    from work_records import canonical
+    from mizu_development.work_records import canonical
 
 
 class WorkSmokeReferenceProjection(unittest.TestCase):

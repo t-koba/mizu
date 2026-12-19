@@ -10,7 +10,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from work_records import check_work_policy, declared_queues
+from mizu_development.work_records import check_work_policy, declared_queues
 from work_retained import Parser, add_page_arguments, smoke_owner_provider
 from mizu.config import load
 from mizu.fs import identifier

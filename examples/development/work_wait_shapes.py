@@ -9,7 +9,7 @@ refs use the same userland shape as the declared queue (at most 64 unique exact
 """
 from __future__ import annotations
 
-from work_records import ConversionError, DIGEST, smoke_refs_field
+from mizu_development.work_records import ConversionError, DIGEST, smoke_refs_field
 
 
 def validate_code_change_wait(wait: object) -> dict:

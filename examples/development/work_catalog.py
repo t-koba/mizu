@@ -5,7 +5,7 @@ import base64
 import hashlib
 import json
 
-from work_records import (
+from mizu_development.work_records import (
     WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
     MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical,
 )

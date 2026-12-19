@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 
-from work_records import ITEM_ID, MAX_REVISIONS, MESSAGE_ID
+from mizu_development.work_records import ITEM_ID, MAX_REVISIONS, MESSAGE_ID
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 
 QUEUE = "work_lineage"

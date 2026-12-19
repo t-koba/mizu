@@ -20,7 +20,7 @@ SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
 sys.path.insert(0, str(ROOT / "examples" / "development"))
-import work_records
+from mizu_development import work_records
 import work_view
 import work_writer
 import work_wait_results

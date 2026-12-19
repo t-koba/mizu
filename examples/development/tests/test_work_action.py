@@ -18,7 +18,7 @@ ROOT = DEV.parents[1]
 with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from support import DevelopmentWorkFixture
     from test_host_records import DECLARATION, KIND
-    import work_records
+    from mizu_development import work_records
     import work_retained
     import work_action
     import work_catalog

@@ -6,7 +6,7 @@ import hashlib
 import heapq
 import re
 
-from work_records import (
+from mizu_development.work_records import (
     DIGEST,
     MAX_REVISIONS,
     MAX_TITLE,
