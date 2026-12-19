@@ -554,15 +554,21 @@ def reusable(job):
                  or job.get('status') == 'completed' and job.get('passed')))
 
 
+def _discovery(project, discovery=None):
+    """Reuse a caller's discovery snapshot or read one from the acceptance index."""
+    if discovery is None:
+        from .acceptance import discover
+        discovery = discover(project)
+    return discovery
+
+
 def available(context, *, validate=True, discovery=None):
     """Discover bounded candidates; validate dependencies only on tool use."""
     if ('check_job' not in context.role.capabilities
             or not context.config.sandbox.check_reuse or context.role.workspace == 'none'):
         return []
     key = execution_key(context.config)
-    if discovery is None:
-        from .acceptance import discover
-        discovery = discover(context.project)
+    discovery = _discovery(context.project, discovery)
     candidates = [j for j in discovery[0].values() if reusable(j)
                   and j.get('environment') is not None and j.get('execution') == key]
     if not candidates:
@@ -1110,14 +1116,11 @@ def pending(project, role, *, discovery=None):
     # Keep a list result: diagnostics alone are never a completion wake.
     if role not in project.config.roles or "check_job" not in project.config.roles[role].capabilities:
         return []
-    if discovery is None:
-        from .acceptance import discover
-        discovery = discover(project)
+    discovery = _discovery(project, discovery)
     return [
         summary(job, project) for job in discovery[0].values()
         if job.get('role') == role
-        and job.get('status') in ('completed', 'interrupted', 'refused', 'cancelled',
-                                  'cleanup_failed')
+        and job.get('status') in TERMINAL_WAKE_STATUSES
         and not job.get('acknowledged')
     ][:MAX_CHECK_JOB_PROJECTION_ROWS]
 
@@ -1195,9 +1198,7 @@ def list_jobs(project, role, *, include_acknowledged=True, discovery=None, wake_
     """Project this role's jobs; an opening filters superseded/delivered results."""
     if role not in project.config.roles or 'check_job' not in project.config.roles[role].capabilities:
         return []
-    if discovery is None:
-        from .acceptance import discover
-        discovery = discover(project)
+    discovery = _discovery(project, discovery)
     jobs = [j for j in discovery[0].values() if j.get('role') == role
             and (include_acknowledged or not j.get('acknowledged'))]
     if not include_acknowledged and opening_snapshot is not None:
@@ -1290,7 +1291,7 @@ def result(context, job_id):
     if context.role.name not in (job['role'], job.get('producer_role')):
         raise Denied('Check job belongs to another role')
     output = summary(job, project, viewer=context.role.name)
-    if job['status'] not in ('completed', 'interrupted', 'refused', 'cancelled', 'cleanup_failed'):
+    if job['status'] not in TERMINAL_WAKE_STATUSES:
         return output
     owner = _evidence_owner(job, job_id)
     result_path = root(project) / owner / 'result.json'
@@ -1477,9 +1478,7 @@ def apply_result_lifecycle(project, role, snapshot, discovery=None):
     records stay pinned. Delivery failures never change the finish result.
     """
     try:
-        if discovery is None:
-            from .acceptance import discover
-            discovery = discover(project)
+        discovery = _discovery(project, discovery)
         jobs = [job for job in discovery[0].values() if job.get('role') == role]
         stale = _superseded_results(jobs, role, snapshot)
         if not stale:
@@ -1676,6 +1675,10 @@ def _input_refusal(job, changes):
 
 def _execute(project, job, stop, sandbox_factory, slot):
     directory = root(project) / job['id']
+    cache = project.root / 'check-cache' / job['execution']
+
+    def cancel_requested():
+        return (directory / 'cancel.json').exists()
 
     def refuse(error):
         job.update(status='refused', error=error, finished_at=now())
@@ -1744,7 +1747,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
                                                   'environment': job['environment'], 'cache_input': current_cache}))
         else:
             job['shared_key'] = None
-    if (directory / 'cancel.json').exists():
+    if cancel_requested():
         job.update(status='cancelled', finished_at=now())
         save_execution(project, job)
         shutil.rmtree(directory / 'input', ignore_errors=True)
@@ -1755,13 +1758,12 @@ def _execute(project, job, stop, sandbox_factory, slot):
     # A job-specific container role prevents ordinary role cleanup from deleting
     # a check after the requesting model unit has ended.
     sandbox = sandbox_factory(project.config, project.root, job_role(job['id']), directory,
-                              cancel=lambda: stop.is_set() or (directory / 'cancel.json').exists())
+                              cancel=lambda: stop.is_set() or cancel_requested())
     workspace = directory / 'input'
     try:
         before = project.snapshots.capture_files(workspace)
         if before['code_digest'] != job['code_digest'] or before['skipped']:
             raise Denied('Check job source changed before execution')
-        cache = project.root / 'check-cache' / job['execution']
         scratch_paths = scratch_selection(project.config, job.get('scratch_paths'))
         if scratch_paths and job['kind'] != 'experiment':
             raise Denied('Scratch requires a custom queued experiment')
@@ -1780,7 +1782,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
         for command in job['commands']:
             if stop.is_set():
                 raise Denied('Check job interrupted')
-            if (directory / 'cancel.json').exists():
+            if cancel_requested():
                 break
             scratch = {'scratch_paths': scratch_paths} if scratch_paths else {}
             results.append(sandbox.execute(workspace, command, writable=job['kind'] == 'verify', experiment=job['kind'] == 'experiment', **scratch))
@@ -1805,7 +1807,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
             record['cache_input'] = job['cache_input']
             record['cache_input_empty'] = job['cache_input_empty']
         write_json(directory / 'result.json', record)
-        job.update(status='cancelled' if (directory / 'cancel.json').exists() else 'completed', passed=passed and not (directory / 'cancel.json').exists(), finished_at=now())
+        job.update(status='cancelled' if cancel_requested() else 'completed', passed=passed and not cancel_requested(), finished_at=now())
     except Exception as exc:
         job.update(status='interrupted',
                    error=str(exc)[:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS], finished_at=now())
@@ -1827,7 +1829,6 @@ def _execute(project, job, stop, sandbox_factory, slot):
         # Move only configured, snapshot-excluded build trees after sandbox
         # cleanup. They are compiler inputs, never evidence of a passing check.
         if job['status'] == 'completed' and job['kind'] == 'verify':
-            cache = project.root / 'check-cache' / job['execution']
             try:
                 mkdir(cache)
                 for name in project.config.sandbox.check_cache_paths:
@@ -1877,12 +1878,11 @@ def _execute(project, job, stop, sandbox_factory, slot):
             for key in ('detached', 'acknowledged', 'replaced_by', 'purpose'):
                 if key in latest:
                     job[key] = latest[key]
-            if job['status'] == 'completed' and (stop.is_set() or (directory / 'cancel.json').exists()):
+            if job['status'] == 'completed' and (stop.is_set() or cancel_requested()):
                 job.update(status='cancelled', passed=False)
             if job.get('scratch_paths') and job['status'] != 'cleanup_failed' and workspace.exists():
                 if job['status'] == 'completed' and clean_scratch:
                     try:
-                        cache = project.root / 'check-cache' / job['execution']
                         mkdir(cache)
                         for name in scratch_paths:
                             artifact = workspace / name
@@ -2056,9 +2056,7 @@ def continuation(project, role, snapshot, *, discovery=None):
     report = record.get('continuation')
     if not isinstance(report, dict) or not isinstance(report.get('run'), str):
         return None
-    if discovery is None:
-        from .acceptance import discover
-        discovery = discover(project)
+    discovery = _discovery(project, discovery)
     job = discovery[0].get(record.get('id')) if isinstance(record.get('id'), str) else None
     if job is None or job.get('role') != role:
         return None
@@ -2230,9 +2228,7 @@ def steer_pending(project, role, presented, *, discovery=None, cursor=None):
     already = set(presented)
     if cursor is not None:
         return _steer_incremental(project, role, already, cursor)
-    if discovery is None:
-        from .acceptance import discover
-        discovery = discover(project)
+    discovery = _discovery(project, discovery)
     jobs = [job for job in discovery[0].values()
             if job.get('role') == role and job.get('id') not in already
             and job.get('status') in TERMINAL_WAKE_STATUSES and not job.get('acknowledged')]
@@ -2360,9 +2356,7 @@ def wake_ready(project, role, *, discovery=None):
         job_id = record.get('id')
         if not isinstance(job_id, str):
             return False
-        if discovery is None:
-            from .acceptance import discover
-            discovery = discover(project)
+        discovery = _discovery(project, discovery)
         job = discovery[0].get(job_id)
         if job is None:
             return False
