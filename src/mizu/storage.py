@@ -1826,7 +1826,7 @@ def _restore_stage(config, name: str, archive_path: Path, *, max_bytes: int,
         with restore_admission(config, stage, name, smoke_provider):
             _check_project_paths(identities)
             if finalize is not None:
-                finalize(parent, stage, identities)
+                finalize(parent, stage)
     except BaseException:
         _discard_project_stage(stage, identities)
         raise
@@ -1840,7 +1840,7 @@ def restore(config, name: str, archive_path: Path, *, max_bytes: int = 107374182
     Backups carry code and evidence, not Git history, credentials, global policy,
     or the shared budget. Resource limits also apply to malicious archives.
     """
-    def publish(destination_parent, stage, identities):
+    def publish(destination_parent, stage):
         os.rename(stage, destination_parent / name)
         sync_dir(stage.parent)
         sync_dir(destination_parent)
