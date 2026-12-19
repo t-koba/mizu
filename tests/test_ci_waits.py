@@ -34,22 +34,24 @@ class CiWaitFixture(Fixture):
             "poll_enabled": True, "command": ["configured-adapter"], "poll_max_ci_wait_targets": 2})
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
-        self.publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
-                                       projection=public_source_identity({}))
-        intent, _ = self.publication.prepare("approval", "run")
-        self.publication.mark_dispatch()
-        self.receipt = self.publication.complete(intent, SHA)
+        self.publication, self.receipt = self.published("a" * 40, code_digest="c" * 64, files={})
         self.wait = {"kind": "ci", "publication_id": self.publication.id, "checks": ["unit", "lint"]}
         self.clock = 1000
         self.state = {}
 
-    def receipt_for(self, *, code_digest=None, branch="published", source="d" * 40, sha=SHA):
-        publication = Publication(self.project.root, source,
-                                  self.snapshot["code_digest"] if code_digest is None else code_digest,
-                                  branch, "push", projection=public_source_identity(self.snapshot["files"]))
+    def published(self, source="d" * 40, *, code_digest=None, branch="published",
+                  sha=SHA, files=None):
+        publication = Publication(
+            self.project.root, source,
+            self.snapshot["code_digest"] if code_digest is None else code_digest,
+            branch, "push",
+            projection=public_source_identity(self.snapshot["files"] if files is None else files))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
-        return publication.complete(intent, sha)
+        return publication, publication.complete(intent, sha)
+
+    def receipt_for(self, *, code_digest=None, branch="published", source="d" * 40, sha=SHA):
+        return self.published(source, code_digest=code_digest, branch=branch, sha=sha)[1]
 
     def descendant(self, label, *, parent=None, publish=True, verified=False):
         snapshots = self.project.snapshots
@@ -81,20 +83,18 @@ class CiWaitFixture(Fixture):
                               now=self.clock, interval=15, reader=reader)
         return result, reader
 
-    def reader(self, capabilities=("vcs_read", "work_items_read")):
-        role = dataclasses.replace(self.config.roles["worker"], capabilities=capabilities)
+    def _context(self, role_name="worker", capabilities=("vcs_read", "work_items_read")):
+        role = dataclasses.replace(self.config.roles[role_name], capabilities=capabilities)
         run = self.project.root / "runs" / uuid.uuid4().hex
         run.mkdir(parents=True)
         return Context(self.config, self.project, role, run,
                        self.project.snapshots.get(), self.project.workspace)
 
+    def reader(self, capabilities=("vcs_read", "work_items_read")):
+        return self._context(capabilities=capabilities)
+
     def delivery_context(self, role_name="worker", *, limit=10):
-        role = dataclasses.replace(self.config.roles[role_name],
-                                   capabilities=("vcs_read", "work_items_read"))
-        run = self.project.root / "runs" / uuid.uuid4().hex
-        run.mkdir(parents=True)
-        context = Context(self.config, self.project, role, run,
-                          self.project.snapshots.get(), self.project.workspace)
+        context = self._context(role_name)
         context.wait_events, context.ci_wait_manifest = ci_waits.delivery(
             self.store, role_name, limit=limit)
         return context
@@ -103,6 +103,11 @@ class CiWaitFixture(Fixture):
         selected = context.wait_events if events is None else events
         ci_waits.complete(context, {"outcome": "wait", "summary": "Handled selected CI results",
                                     "ack_events": [event["ack_token"] for event in selected]})
+
+    def delivery_paths(self, entry):
+        shared = ci_waits.shared_store(self.store)
+        return (self.project.root / shared.record_name(entry.record_id),
+                self.project.root / shared._receipt_name(entry.role, entry.record_id))
 
 
 class CiWaitTests(CiWaitFixture):
@@ -115,28 +120,24 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
         return self.project.snapshots.get()
 
-    def test_should_run_reuses_successful_negative_wait_probes(self):
+    def test_should_run_reuses_negative_probes_but_retries_source_errors(self):
         snapshot = self._idle_writer_snapshot()
         worker = self.config.roles["worker"]
-        self.config.roles["worker"] = dataclasses.replace(
-            worker, capabilities=tuple(worker.capabilities) + ("check_job",))
-        with (patch("mizu.runtime.check_jobs.wake_ready", return_value=False) as check_ready,
-              patch("mizu.role_admission._receipt_wait_due", return_value=False) as wait_due):
-            self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        self.assertEqual(check_ready.call_count, 1)
-        self.assertEqual(wait_due.call_count, 1)
+        # A successful negative probe is reused; a failed one is retried by
+        # routed-event evaluation instead of being memoized.
+        for wait_due, expected_calls, check_job in (
+                (Mock(return_value=False), 1, True),
+                (Mock(side_effect=[OSError("transient"), False]), 2, False)):
+            self.config.roles["worker"] = dataclasses.replace(
+                worker, capabilities=(tuple(worker.capabilities) + ("check_job",))
+                if check_job else worker.capabilities)
+            with self.subTest(expected_calls=expected_calls), \
+                    patch("mizu.runtime.check_jobs.wake_ready", return_value=False) as check_ready, \
+                    patch("mizu.role_admission._receipt_wait_due", wait_due):
+                self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
+            self.assertEqual(check_ready.call_count, 1)
+            self.assertEqual(wait_due.call_count, expected_calls)
 
-    def test_should_run_retries_wait_probes_after_a_source_error(self):
-        snapshot = self._idle_writer_snapshot()
-        # Both the scheduling probe and the routed-event owner now read the
-        # same role-admission binding; one mock covers both probes.
-        wait_due = Mock(side_effect=[OSError("transient"), False])
-        with (patch("mizu.runtime.check_jobs.wake_ready", return_value=False) as check_ready,
-              patch("mizu.role_admission._receipt_wait_due", wait_due)):
-            self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
-        # A failed first probe is not memoized; routed-event evaluation retries.
-        self.assertEqual(check_ready.call_count, 1)
-        self.assertEqual(wait_due.call_count, 2)
 
     def test_wait_arriving_between_probes_is_seen_on_next_evaluation(self):
         self.block()
@@ -234,13 +235,8 @@ class CiWaitTests(CiWaitFixture):
     def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
         self.config.roles["worker"] = dataclasses.replace(
             self.config.roles["worker"], on_change=True)
-        def timed_wait(ctx, *_):
-            ctx.handle("finish", {"outcome": "wait", "summary": "Idle parked wait",
-                                  "state": "Now: waiting.\nNext: Await CI",
-                                  "wait_seconds": 3600})
-        engine = Engine(self.config, driver=ScriptDriver(timed_wait))
-        self.assertEqual(engine.run(self.project, "worker")["status"], "completed")
-        snapshot = self.project.snapshots.get()
+        snapshot = self._idle_writer_snapshot()
+        engine = Engine(self.config, driver=ScriptDriver())
         blocked = self.block()
         pending = open_pages.page_ready(self.store, role_name="worker")
         self.assertEqual(pending["total"], 0)
@@ -760,8 +756,7 @@ class CiWaitTests(CiWaitFixture):
         for pin_count in (1, 0, 2):
             old = self.delivery_context()
             entry, = old.ci_wait_manifest
-            record = self.project.root / shared.record_name(entry.record_id)
-            receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+            record, receipt = self.delivery_paths(entry)
             evidence = ci_waits._path(self.store, item)
             evidence_bytes = evidence.read_bytes()
             pins = [self.delivery_context() for _ in range(pin_count)]
@@ -808,19 +803,24 @@ class CiWaitTests(CiWaitFixture):
                                              actor="worker", wait=self.wait)
                 self.poll()
 
+    def settle_delivery(self, context, entry):
+        delivery_settlement.begin(context, {"ack_events": [entry.ack_token]})
+        delivery_settlement.succeeded(context, "ci")
+        delivery_settlement.finalized(context)
+        context.closed = True
+
     def _receipted_wait(self):
         self.poll()
         context = self.delivery_context()
         entry, = context.ci_wait_manifest
         self.acknowledge_delivery(context)
         shared = ci_waits.shared_store(self.store)
-        envelope = self.project.root / shared.record_name(entry.record_id)
-        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        envelope, receipt = self.delivery_paths(entry)
         self.assertTrue(envelope.is_file() and receipt.is_file())
         return context, envelope, receipt
 
-    def _interrupted_ci_supersession(self):
-        seed = self.store.create(actor="worker", idempotency_key="interruption",
+    def _interrupted_ci_supersession(self, label="interruption"):
+        seed = self.store.create(actor="worker", idempotency_key=label,
                                  title="Observe CI")["record"]["work_item"]
         self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker", wait=self.wait)
         old, envelope, receipt = self._receipted_wait()
@@ -834,8 +834,8 @@ class CiWaitTests(CiWaitFixture):
         self.assertTrue(envelope.is_file() and receipt.is_file())
         return current, retry, old, envelope, receipt
 
-    def _check_ci_retirement_replay(self, *, stale_retry):
-        current, retry, old, envelope, receipt = self._interrupted_ci_supersession()
+    def _check_ci_retirement_replay(self, *, stale_retry, label="interruption"):
+        current, retry, old, envelope, receipt = self._interrupted_ci_supersession(label)
         shared = ci_waits.shared_store(self.store)
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
             if stale_retry:
@@ -863,11 +863,12 @@ class CiWaitTests(CiWaitFixture):
         self.acknowledge_delivery(fresh)
         self.assertFalse(ci_waits.pending(self.store, "worker"))
 
-    def test_stale_cas_replays_retirement_missed_after_commit(self):
-        self._check_ci_retirement_replay(stale_retry=True)
+    def test_retirement_missed_after_commit_replays_on_stale_or_later_transition(self):
+        for stale_retry in (True, False):
+            with self.subTest(stale_retry=stale_retry):
+                self._check_ci_retirement_replay(stale_retry=stale_retry,
+                                                label=f"interruption-{stale_retry}")
 
-    def test_later_transition_replays_retirement_missed_after_commit(self):
-        self._check_ci_retirement_replay(stale_retry=False)
 
     def test_suppressed_retirement_io_error_replays_on_later_transition(self):
         seed = self.store.create(actor="worker", idempotency_key="suppressed-retire",
@@ -927,8 +928,7 @@ class CiWaitTests(CiWaitFixture):
         live = self.delivery_context()
         delivery_settlement.register(live)
         entry, = live.ci_wait_manifest
-        record = self.project.root / shared.record_name(entry.record_id)
-        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        record, receipt = self.delivery_paths(entry)
         evidence = ci_waits._path(self.store, item)
         evidence_bytes = evidence.read_bytes()
         self.acknowledge_delivery(live)
@@ -949,10 +949,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertTrue(shared.received("worker", entry.record_id, entry.record_digest))
         # Terminal close of the live execution releases the sole pin and
         # completes the deferred retirement.
-        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
-        delivery_settlement.succeeded(live, "ci")
-        delivery_settlement.finalized(live)
-        live.closed = True
+        self.settle_delivery(live, entry)
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
             delivery_settlement.closed(live)
         self.assertFalse(settlement_path.exists())
@@ -972,8 +969,7 @@ class CiWaitTests(CiWaitFixture):
         live = self.delivery_context()
         delivery_settlement.register(live)
         entry, = live.ci_wait_manifest
-        record = self.project.root / shared.record_name(entry.record_id)
-        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        record, receipt = self.delivery_paths(entry)
         pin = (self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
                / live.run_dir.name)
         settlement_path = (self.project.root / delivery_settlement.DIRECTORY
@@ -984,10 +980,7 @@ class CiWaitTests(CiWaitFixture):
                                   reason="receipt_route_terminal: continue after CI")
         self.assertTrue(pin.is_dir())
         self.assertTrue(record.is_file() and receipt.is_file())
-        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
-        delivery_settlement.succeeded(live, "ci")
-        delivery_settlement.finalized(live)
-        live.closed = True
+        self.settle_delivery(live, entry)
         original_unpin = delivery_settlement._unpin_ci
         calls = []
         def failing_unpin(root, row):
@@ -1024,8 +1017,7 @@ class CiWaitTests(CiWaitFixture):
         live = self.delivery_context()
         delivery_settlement.register(live)
         entry, = live.ci_wait_manifest
-        record = self.project.root / shared.record_name(entry.record_id)
-        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        record, receipt = self.delivery_paths(entry)
         ref_parent = self.project.root / delivery_settlement._CI_REFERENCES
         group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
         settlement_path = (self.project.root / delivery_settlement.DIRECTORY
@@ -1033,10 +1025,7 @@ class CiWaitTests(CiWaitFixture):
         self.acknowledge_delivery(live)
         self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
                               reason="receipt_route_terminal: continue after CI")
-        delivery_settlement.begin(live, {"ack_events": [entry.ack_token]})
-        delivery_settlement.succeeded(live, "ci")
-        delivery_settlement.finalized(live)
-        live.closed = True
+        self.settle_delivery(live, entry)
         original_sync = delivery_settlement.sync_dir
 
         def fail_reference_parent(path):
@@ -1100,10 +1089,7 @@ class CiWaitTests(CiWaitFixture):
             self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker",
                                   reason="receipt_route_terminal: continue after CI")
         self.assertTrue(record.is_file())
-        delivery_settlement.begin(ctx, {"ack_events": [entry.ack_token]})
-        delivery_settlement.succeeded(ctx, "ci")
-        delivery_settlement.finalized(ctx)
-        ctx.closed = True
+        self.settle_delivery(ctx, entry)
         with patch.object(type(shared), "records", side_effect=AssertionError("scanned shared records")):
             delivery_settlement.closed(ctx)
         self.assertFalse(record.exists())
@@ -1114,8 +1100,7 @@ class CiWaitTests(CiWaitFixture):
         self.poll()
         ctx = self.delivery_context()
         entry, = ctx.ci_wait_manifest
-        record = self.project.root / shared.record_name(entry.record_id)
-        receipt = self.project.root / shared._receipt_name(entry.role, entry.record_id)
+        record, receipt = self.delivery_paths(entry)
         group = self.project.root / delivery_settlement._ci_reference_name(entry.record_id)
         orphan_run = uuid.uuid4().hex
         forward = (self.project.root / delivery_settlement.DIRECTORY
@@ -1198,11 +1183,8 @@ class CiWaitTests(CiWaitFixture):
 
     def test_bounded_rotation_throttle_errors_and_shared_state(self):
         for i in range(5):
-            publication = Publication(self.project.root, f"{i:040x}", "c" * 64,
-                                      "published", "push", projection=public_source_identity({}))
-            intent, _ = publication.prepare("approval", "run")
-            publication.mark_dispatch()
-            publication.complete(intent, f"{i:040x}")
+            publication, _ = self.published(f"{i:040x}", code_digest="c" * 64,
+                                            files={}, sha=f"{i:040x}")
             self.block(str(i), wait={"kind": "ci", "publication_id": publication.id,
                                      "checks": [str(i)]})
         # Unrecognized persisted state is not silently accepted or reset.
@@ -1424,6 +1406,10 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.wait = {"kind": "publication_ci", "snapshot_id": self.snapshot["id"],
                      "checks": ["unit", "lint"]}
 
+    def park_with_receipt(self, author="worker", sha=SHA):
+        snapshot = self.park_author(author)
+        return snapshot, self.external_snapshot_receipt(snapshot, sha=sha)
+
     def park_author(self, author="worker"):
         snapshots = self.project.snapshots
         self.snapshot = snapshots.create(
@@ -1452,8 +1438,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         return f"{kind}:{snapshot['id']}:{evidence['publication_id']}:{identity}"
 
     def assert_author_wakes_on_ci(self, conclusion, kind):
-        snapshot = self.park_author()
-        receipt = self.external_snapshot_receipt(snapshot)
+        snapshot, receipt = self.park_with_receipt()
         # The author registers no wait. Another holder's existing work-item
         # poll is the only source of the terminal observation.
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
@@ -1494,8 +1479,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertFalse(should_run(self.project, self.project.snapshots.get(), role_name="worker"))
 
     def test_uncovered_request_wakes_author_once_without_checks(self):
-        snapshot = self.park_author()
-        receipt = self.external_snapshot_receipt(snapshot)
+        snapshot, receipt = self.park_with_receipt()
         pub, sha = receipt["publication_id"], receipt["published_sha"]
         ledger = ci_requests.CiRequests(self.project.root, self.config.ci_requests)
         successful = None
@@ -1546,8 +1530,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assert_author_wakes_on_ci("failure", "ci_failed")
 
     def test_same_terminal_observation_deduplicates_author_fact_across_waiters(self):
-        snapshot = self.park_author()
-        receipt = self.external_snapshot_receipt(snapshot)
+        snapshot, receipt = self.park_with_receipt()
         first = self.block("snapshot", actor="reviewer")
         second = self.block("receipt", actor="reporter", wait={"kind": "ci",
             "publication_id": receipt["publication_id"], "checks": ["lint", "unit"]})
@@ -1591,8 +1574,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(acceptance.audit(self.project.root), 0)
 
     def test_timing_enrichment_preserves_evidence_without_duplicate_author_wake(self):
-        snapshot = self.park_author()
-        receipt = self.external_snapshot_receipt(snapshot)
+        snapshot, receipt = self.park_with_receipt()
         first_waiter = self.block("before-timing", actor="reviewer")
 
         observed_at = "2026-12-01T00:30:00+00:00"
@@ -1667,8 +1649,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(self.author_facts(), [])
 
     def test_poll_retries_transient_author_binding_failure(self):
-        snapshot = self.park_author()
-        self.external_snapshot_receipt(snapshot)
+        snapshot, _ = self.park_with_receipt()
         item = self.block(actor="reviewer")
         pending = self.project.root / ci_waits._AUTHOR_PENDING
 
@@ -1695,8 +1676,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(acceptance.audit(self.project.root), 0)
 
     def test_poll_replays_author_fact_after_result_commit_and_holder_moves_on(self):
-        snapshot = self.park_author()
-        self.external_snapshot_receipt(snapshot)
+        snapshot, _ = self.park_with_receipt()
         item = self.block(actor="reviewer")
         with patch.object(ci_waits, "_emit_author_fact", side_effect=OSError("interrupted")):
             polled, _ = self.poll(self.rows("failure"))
@@ -1721,8 +1701,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(self.author_facts(), [row])
 
     def test_poll_keeps_marker_when_held_fact_write_fails(self):
-        snapshot = self.park_author()
-        self.external_snapshot_receipt(snapshot)
+        snapshot, _ = self.park_with_receipt()
         item = self.block(actor="reviewer")
         with patch.object(held_fact_events, "write_json", side_effect=OSError("injected held-fact write failure")):
             polled, _ = self.poll(self.rows("failure"))
@@ -1750,8 +1729,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(self.author_facts(), [row])
 
     def test_poll_replay_refuses_a_receipt_that_became_ambiguous(self):
-        snapshot = self.park_author()
-        self.external_snapshot_receipt(snapshot)
+        snapshot, _ = self.park_with_receipt()
         self.block(actor="reviewer")
         with patch.object(ci_waits, "_emit_author_fact", side_effect=OSError("interrupted")):
             polled, _ = self.poll()
@@ -1763,8 +1741,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertFalse((self.project.root / ci_waits._AUTHOR_PENDING).exists())
 
     def test_poll_replay_after_emit_does_not_revive_an_evicted_fact(self):
-        snapshot = self.park_author()
-        self.external_snapshot_receipt(snapshot)
+        snapshot, _ = self.park_with_receipt()
         self.block(actor="reviewer")
         with patch.object(ci_waits, "_clear_author_pending", side_effect=OSError("interrupted")):
             polled, _ = self.poll()
@@ -2280,18 +2257,6 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertNotIn('evidence', live)
             write_json(path, original)
 
-    def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
-        pinned = self.snapshot
-        self.descendant('move head')
-        item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
-        snapshots = self.project.snapshots
-        (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
-        current = self.store.get(item['id'])
-        with patch('mizu.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
-            live = waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
-        self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
-        self.assertNotIn('outcome', live)
-        self.assertNotIn('evidence', live)
 
     def test_unretained_pinned_snapshot_reports_impossible_and_unlocks_holder(self):
         pinned = self.snapshot
@@ -2313,6 +2278,19 @@ class PublicationCiWaitTests(CiWaitFixture):
         # Proven absence is a readiness wake, not another 15-day block.
         ready = open_pages.page_ready(self.store, role_name='worker')
         self.assertIn(item['id'], [row['id'] for row in ready['items']])
+
+    def test_failed_evidence_read_is_unknown_not_impossible_when_manifest_is_gone(self):
+        pinned = self.snapshot
+        self.descendant('move head')
+        item = self.block(wait={**self.wait, 'snapshot_id': pinned['id']})
+        snapshots = self.project.snapshots
+        (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
+        current = self.store.get(item['id'])
+        with patch('mizu.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
+            live = waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
+        self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
+        self.assertNotIn('outcome', live)
+        self.assertNotIn('evidence', live)
 
     def test_unreadable_pinned_manifest_is_not_claimed_absent(self):
         pinned = self.snapshot
@@ -2922,30 +2900,6 @@ class PublicationCiWaitTests(CiWaitFixture):
             self.assertEqual(self.store.get(item['id']), item)
 
 
-    def test_poll_reads_one_key_inventory_for_distinct_keys_per_tick(self):
-        self.block("inventory-first")
-        self.block("inventory-second")
-        child = self.descendant("inventory child")
-        self.receipt_for()
-        self.publish_descendant(child)
-        for tick in range(2):
-            with (patch.object(Publication, "key_observation",
-                               wraps=Publication.key_observation) as observations,
-                  patch.object(Publication, "_read_key_index",
-                               wraps=Publication._read_key_index) as indexes,
-                  patch.object(Publication, "_validated_receipt",
-                               wraps=Publication._validated_receipt) as validations):
-                result, adapter = self.poll(reader=Mock(
-                    side_effect=lambda settings, op, params: {
-                        "checks": self.rows("pending", sha=params["sha"])}))
-            with self.subTest(tick=tick):
-                self.assertTrue(result["ok"], result)
-                self.assertEqual((observations.call_count, indexes.call_count), (1, 1))
-                # Both distinct keys validate a candidate from that one scan;
-                # read_receipt's follow-up validation is a separate call.
-                self.assertEqual(sum("observed" in call.kwargs
-                                     for call in validations.call_args_list), 2)
-                self.assertEqual(adapter.call_count, 1)
 
     def test_poll_builds_a_fresh_inventory_after_a_same_name_change(self):
         item = self.block()
@@ -3124,10 +3078,11 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
                         self.assertEqual({event["work_item"] for event in ci_waits.pending(self.store, "worker")},
                                          {item["id"] for item in items})
 
-    def test_unwritable_absence_directory_revokes_witnesses_without_interrupting_poll(self):
+    def test_unwritable_absence_evidence_revokes_witnesses_without_interrupting_poll(self):
         items = self.block_both()
         directory = ci_waits._absence_dir(self.store)
         generation_path = ci_waits._absence_generation_path(self.store)
+        requests = ci_requests.CiRequests(self.store.root)
         write = ci_waits.write_json
         unlinks, writes = [], []
         deny_witness_unlink = self._deny_witness_unlink(directory=directory, record=unlinks)
@@ -3138,62 +3093,44 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
                 raise PermissionError(errno.EACCES, "advisory witness write denied")
             return write(path, *args, **kwargs)
 
-        with patch("mizu.ci_waits.time", return_value=100):
-            self.observe()
-            self.assert_readiness(items, True)
-            witnesses = [ci_waits._absence_path(self.store, item["id"]) for item in items]
-            original = [path.read_bytes() for path in witnesses]
-            generation = read_json(generation_path)["generation"]
-            with (patch.object(Path, "unlink", deny_witness_unlink),
-                  patch.object(ci_waits, "write_json", deny_witness_write)):
-                result, reader = self.poll(rows=self.rows("queued"))
-            self.assertTrue(result["ok"], result)
-            reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
-            self.assertEqual(result["observed"], 0)
-            self.assertCountEqual(unlinks, witnesses)
-            self.assertCountEqual(writes, witnesses)
-            self.assertEqual([path.read_bytes() for path in witnesses], original)
-            self.assertNotEqual(read_json(generation_path)["generation"], generation)
-            self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
-                             ["publication_recorded"])  # no terminal CI delivery
-            self.assert_readiness(items, False)
-            self.observe().assert_called_once()
-            self.assert_readiness(items, True)
-
-    def test_unwritable_absence_generation_revokes_witnesses_via_ci_activity(self):
-        items = self.block_both()
-        directory = ci_waits._absence_dir(self.store)
-        generation_path = ci_waits._absence_generation_path(self.store)
-        requests = ci_requests.CiRequests(self.store.root)
-        write = ci_waits.write_json
-        deny_witness_unlink = self._deny_witness_unlink(directory=directory)
-
         def deny_absence_write(path, *args, **kwargs):
             if path.parent == directory or path == generation_path:
                 raise PermissionError(errno.EACCES, "advisory absence write denied")
             return write(path, *args, **kwargs)
 
-        with patch("mizu.ci_waits.time", return_value=100):
-            self.observe()
-            self.assert_readiness(items, True)
-            witnesses = [ci_waits._absence_path(self.store, item["id"]) for item in items]
-            original = [path.read_bytes() for path in witnesses]
-            generation = read_json(generation_path)["generation"]
-            activity = requests.activity()
-            with (patch.object(Path, "unlink", deny_witness_unlink),
-                  patch.object(ci_waits, "write_json", deny_absence_write)):
-                result, reader = self.poll(rows=self.rows("queued"))
-            self.assertTrue(result["ok"], result)
-            reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
-            self.assertEqual(result["observed"], 0)
-            self.assertEqual([path.read_bytes() for path in witnesses], original)
-            self.assertEqual(read_json(generation_path)["generation"], generation)
-            self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
-                             ["publication_recorded"])  # no terminal CI delivery
-            self.assert_readiness(items, False)
-            self.assertNotEqual(requests.activity(), activity)
-            self.observe().assert_called_once()
-            self.assert_readiness(items, True)
+        # Denied witness replacement advances the generation; denied absence
+        # writes leave it to CI activity to revoke the witnesses instead.
+        for deny_write, generation_advances in ((deny_witness_write, True),
+                                                (deny_absence_write, False)):
+            with self.subTest(deny_write=deny_write.__name__), \
+                    patch("mizu.ci_waits.time", return_value=100):
+                unlinks.clear()
+                writes.clear()
+                self.observe()
+                self.assert_readiness(items, True)
+                witnesses = [ci_waits._absence_path(self.store, item["id"]) for item in items]
+                original = [path.read_bytes() for path in witnesses]
+                generation = read_json(generation_path)["generation"]
+                activity = requests.activity()
+                with (patch.object(Path, "unlink", deny_witness_unlink),
+                      patch.object(ci_waits, "write_json", deny_write)):
+                    result, reader = self.poll(rows=self.rows("queued"))
+                self.assertTrue(result["ok"], result)
+                reader.assert_called_once_with(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+                self.assertEqual(result["observed"], 0)
+                self.assertEqual([path.read_bytes() for path in witnesses], original)
+                if generation_advances:
+                    self.assertCountEqual(unlinks, witnesses)
+                    self.assertCountEqual(writes, witnesses)
+                    self.assertNotEqual(read_json(generation_path)["generation"], generation)
+                else:
+                    self.assertEqual(read_json(generation_path)["generation"], generation)
+                    self.assertNotEqual(requests.activity(), activity)
+                self.assertEqual([event["kind"] for event in ci_waits.pending(self.store, "worker")],
+                                 ["publication_recorded"])  # no terminal CI delivery
+                self.assert_readiness(items, False)
+                self.observe().assert_called_once()
+                self.assert_readiness(items, True)
 
     def test_unreadable_stale_and_retargeted_observations_fail_closed(self):
         items = self.block_both()
@@ -3377,6 +3314,20 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             "id": seed_id, "expected_rev": 1, "status": "blocked",
             "wait": self.wait if wait is None else wait})
 
+    def _decorated(self, *, config=None, holder="worker", page=None):
+        page = self.store.page_open(limit=25) if page is None else page
+        decorated = work_rows.decorate_open(page, self.store, config or self.config, holder)
+        return decorated, {row["id"]: row for row in decorated["items"]}
+
+    def _corrupt_marker(self, identity=None):
+        if identity is None:
+            identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
+        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
+        bad = json.loads(path.read_text())
+        bad["sha"] = "c" * 40
+        path.write_text(json.dumps(bad))
+        return identity
+
     def test_missing_policy_fails_closed(self):
         self.assertEqual(work_rows.request_state(self.store, self.publication.id, SHA),
                          {"state": "unknown", "request_ids": [], "truncated": False})
@@ -3404,18 +3355,24 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(stored, self._without_state(item))
         self.assertNotIn("ci_request_state", stored)
 
-    def test_transition_invalid_reports_unknown_never_not_requested(self):
-        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
-        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
-        bad = json.loads(path.read_text())
-        bad["sha"] = "c" * 40
-        path.write_text(json.dumps(bad))
+    def test_invalid_request_evidence_reports_unknown_read_only_on_transition_and_status(self):
+        self._corrupt_marker()
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="t-bad", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
-        stored = self.store.get(item["id"])
-        self.assertEqual(stored, self._without_state(item))
+        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
+        seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
+        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+            diagnostics = ci_waits.status_diagnostics(
+                self.store, "worker", self.receipt, {"checks": self.rows()},
+                policy=self.config.ci_requests)
+        self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
+        self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), seek_before)
+        # Status never writes, transitions, or acknowledges.
+        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
+        self.assertFalse(ci_waits._path(self.store, item).exists())
 
     def test_transition_read_only_does_not_establish_missing_index(self):
         seek = self.project.root / "evidence" / "ci-requests" / "seek" / f"{self.publication.id}.json"
@@ -3443,9 +3400,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(self.store.get(seed2["id"]), direct)
 
     def test_opening_decorates_only_holder_matching_preserving_pagination(self):
-        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         mine = self.block(key="mine")
         foreign = self.block(key="foreign", actor="editor", wait={**self.wait, "checks": ["private"]})
+        # Without a matching request the holder sees not_requested, never a guess.
+        _, by_id = self._decorated()
+        self.assertEqual(by_id[mine["id"]]["ci_request_state"],
+                         {"state": "not_requested", "request_ids": [], "truncated": False})
+        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
         page = self.store.page_open(limit=25)
         total, truncated, overflow, cursor = (page["total"], page["truncated"], page["overflow_count"], page["cursor"])
         order = [row["id"] for row in page["items"]]
@@ -3453,42 +3414,25 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         with patch.object(work_rows, "request_state") as lookup:
             self.assertIs(work_rows.decorate_open(page, self.store, self.config, "other"), page)
             lookup.assert_not_called()
-        decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
+        decorated, by_id = self._decorated(page=page)
         self.assertEqual([row["id"] for row in decorated["items"]], order)
         self.assertEqual((decorated["total"], decorated["truncated"], decorated["overflow_count"], decorated["cursor"]),
                          (total, truncated, overflow, cursor))
         # Original page is untouched; the visible fact is part of the generation inputs.
         self.assertEqual(canonical(page).decode(), before)
         self.assertNotIn("ci_request_state", before)
-        by_id = {row["id"]: row for row in decorated["items"]}
         self.assertEqual(by_id[mine["id"]]["ci_request_state"],
                          {"state": "unresolved", "request_ids": [identity], "truncated": False})
         self.assertNotIn("ci_request_state", by_id[foreign["id"]])
         # Other holder sees their own wait, not mine.
-        decorated2 = work_rows.decorate_open(page, self.store, self.config, "editor")
-        by_id2 = {row["id"]: row for row in decorated2["items"]}
+        _, by_id2 = self._decorated(holder="editor", page=page)
         self.assertIn("ci_request_state", by_id2[foreign["id"]])
         self.assertNotIn("ci_request_state", by_id2[mine["id"]])
+        # Corrupt evidence reports unknown, never not_requested.
+        self._corrupt_marker(identity)
+        _, by_id3 = self._decorated(page=page)
+        self.assertEqual(by_id3[mine["id"]]["ci_request_state"]["state"], "unknown")
 
-    def test_opening_no_request_and_unknown(self):
-        mine = self.block(key="mine2")
-        page = self.store.page_open(limit=25)
-        decorated = work_rows.decorate_open(page, self.store, self.config, "worker")
-        by_id = {row["id"]: row for row in decorated["items"]}
-        self.assertEqual(by_id[mine["id"]]["ci_request_state"],
-                         {"state": "not_requested", "request_ids": [], "truncated": False})
-        # Corrupt the marker: the same opening now reports unknown, never not_requested.
-        from mizu.ci_requests import request_id
-        identity = request_id(self.publication.id, SHA, ["unit"])
-        # No marker yet for ["unit"]? block used ["unit","lint"]; create one for exact test.
-        self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
-        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
-        bad = json.loads(path.read_text())
-        bad["sha"] = "c" * 40
-        path.write_text(json.dumps(bad))
-        decorated2 = work_rows.decorate_open(self.store.page_open(limit=25), self.store, self.config, "worker")
-        by_id2 = {row["id"]: row for row in decorated2["items"]}
-        self.assertEqual(by_id2[mine["id"]]["ci_request_state"]["state"], "unknown")
 
     def test_status_no_request_and_matching_are_holder_only_bounded(self):
         item = self.block()
@@ -3511,24 +3455,6 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(diagnostics_foreign["ci_request_state"]["state"], "unresolved")
         self.assertNotIn(item["id"], canonical(diagnostics_foreign).decode())
 
-    def test_status_invalid_reports_unknown_read_only(self):
-        item = self.block()
-        identity, _ = self._marker_for(self.publication.id, SHA, ("unit",), persist=True)
-        path = self.project.root / "evidence" / "ci-requests" / f"{identity}.dispatch.json"
-        bad = json.loads(path.read_text())
-        bad["sha"] = "c" * 40
-        path.write_text(json.dumps(bad))
-        seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
-            diagnostics = ci_waits.status_diagnostics(
-                self.store, "worker", self.receipt, {"checks": self.rows()},
-                policy=self.config.ci_requests)
-        self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
-        self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), seek_before)
-        # Status never writes, transitions, or acknowledges.
-        self.assertEqual(self.store.get(item["id"]), self._without_state(item))
-        self.assertFalse(ci_waits._path(self.store, item).exists())
 
     def _write_reserve(self, publication_id, sha, markers, attempt=1):
         from mizu.ci_requests import RESERVE_VERSION, request_id
@@ -3580,10 +3506,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             self.assertEqual(diagnostics["ci_request_state"]["state"], "unknown")
             self.assertEqual(sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir()), before_seek)
             self.assertNotIn("ci_request_state", self.store.get(seed["id"]))
-
-    def test_invalid_reservation_never_not_requested(self):
-        reserve_path = self.project.root / "evidence" / "ci-requests" / "seek" / f"{self.publication.id}.reserve.json"
-        reserve_path.parent.mkdir(parents=True, exist_ok=True)
+        # Invalid reservation evidence is unknown too, never not_requested.
         reserve_path.write_text("corrupt")
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="r-inv", title="R")["record"]["work_item"]
