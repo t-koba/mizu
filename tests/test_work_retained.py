@@ -452,7 +452,7 @@ class RetainedWork(DevelopmentWorkFixture):
         self.store.explain(done)
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.store.append_successor(done, expected_rev=4,
-                record=lifecycle.reopen(self.store.current(done), "worker", "Challenge"))
+                build=lambda current: lifecycle.reopen(current, "worker", "Challenge"))
         marker.write_text("not JSON")
         with self.assertRaisesRegex(Denied, "Smoke ownership marker"):
             self.make_item("new", "New", "Description")

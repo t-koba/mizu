@@ -99,7 +99,7 @@ class TerminalNoticeQueueTests(Fixture):
                                      reason="fix", evidence={"statement": "verified"})
         self.dispatch(done)
         self.items.append_successor(key, expected_rev=3,
-            record=lifecycle.reopen(self.items.current(key), "worker", "challenge"))
+            build=lambda current: lifecycle.reopen(current, "worker", "challenge"))
         self.assert_quiet()
         self.assertEqual(self.items.page_closed_readonly()["total"], 0)
 

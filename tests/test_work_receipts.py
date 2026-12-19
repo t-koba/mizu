@@ -220,7 +220,7 @@ class ReceiptTests(Fixture):
         head = self.store.transition(seed["id"], expected_rev=3, status="done", actor="worker",
                                      reason="Done", snapshot_id=snapshot["id"])
         self.store.append_successor(seed["id"], expected_rev=4,
-            record=lifecycle.reopen(self.store.current(seed["id"]), "operator", "Reassess"))
+            build=lambda current: lifecycle.reopen(current, "operator", "Reassess"))
         self.assertEqual(self.cli()["planned"], 0)
         mid, body = message_for(self.native, QUEUE, head)
         with patch.object(QueueStore, "_publish", side_effect=OSError("interrupted")):

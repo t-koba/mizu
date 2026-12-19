@@ -61,8 +61,9 @@ Transferred (shipped runtime, authoritative):
 - Reopen: `mizu_development.work_tools.reopen` owns the challenge policy
   (capability, the `completion_evidence.reopen_roles` allowlist, reason
   validation and record construction), and the host keeps only the atomic
-  write point (`WorkItems.append_successor`): locked head re-read, exact
-  revision CAS, recorded-contract replay and the immutable append.
+  write point: `WorkItems.append_successor` runs the same locked CAS,
+  recorded-contract replay, live-pair and liveness checks and immutable
+  append as every other transition.
 
 - Writer plan persistence is shipped policy as well
   (`mizu_development.work_order`): it owns the bounded `work-order/` record,

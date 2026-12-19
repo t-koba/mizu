@@ -984,24 +984,16 @@ class WorkItems:
         """
         return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
 
-    def append_successor(self, item_id: str, *, expected_rev, record) -> dict:
-        """Append one userland-built successor at an exact locked revision.
+    def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
+        """Run one userland-built successor against the locked head and append it.
 
-        The shipped development policy builds ``record`` and applies its own
+        The shipped development policy owns the record's meaning and its
         operation checks; this host write point re-reads the head under the
-        record lock, enforces the revision CAS, replays the recorded contract
-        against it and appends the immutable event with its publication.
+        record lock, enforces the exact revision CAS, replays the recorded
+        contract, checks live pairs and liveness, and appends the immutable
+        event with its publication.
         """
-        if type(expected_rev) is not int or expected_rev < 1:
-            raise Denied("Expected revision must be a positive integer")
-        with record_lock(self.root):
-            commit = self.committing([item_id])
-            work_notices.recover_locked(self)
-            current = self._get(item_id)
-            if current["rev"] != expected_rev:
-                raise Denied("Work item changed; re-read before transitioning")
-            self._commit_transition(current, record, commit)
-            return record
+        return self._transition_cas(item_id, expected_rev, build, publication=publication)
 
     def _commit_transition(self, previous, record, commit, *, message=None):
         lifecycle.validate_transition(self, previous, record)

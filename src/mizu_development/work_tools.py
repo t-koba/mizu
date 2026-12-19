@@ -105,8 +105,11 @@ def reopen(context, args: dict) -> dict:
     if context.role.name not in context.project.config.completion_evidence.reopen_roles:
         raise Denied("Role is not allowed by completion_evidence.reopen_roles")
     store = context.project.work_items
-    record = lifecycle.reopen(store.get(args["id"]), context.role.name, args["reason"])
-    return store.append_successor(args["id"], expected_rev=args["expected_rev"], record=record)
+
+    def build(current):
+        return lifecycle.reopen(current, context.role.name, args["reason"])
+
+    return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
 
 
 def order_read(context, args: dict) -> dict:

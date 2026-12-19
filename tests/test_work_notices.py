@@ -113,7 +113,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIsNotNone(qs._message_by_id(notices.message_id("nq", done["id"], done["rev"])))
         self.assertIsNone(qs._message_by_id(first))
         reopened = store.append_successor(done["id"], expected_rev=done["rev"],
-            record=lifecycle.reopen(store.current(done["id"]), "worker", "challenge"))
+            build=lambda current: lifecycle.reopen(current, "worker", "challenge"))
         self.assertEqual(reopened["status"], "open")
         self.assertIsNone(qs._message_by_id(notices.message_id("nq", done["id"], done["rev"])))
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
@@ -258,7 +258,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIsNotNone(qs._message_by_id(unrelated["id"]))
         self.assertIsNotNone(qs._message_by_id(forged["id"]))
         store.append_successor(key, expected_rev=3,
-            record=lifecycle.reopen(store.current(key), "worker", "why"))
+            build=lambda current: lifecycle.reopen(current, "worker", "why"))
         self.assertIsNone(qs._message_by_id(current))
         self.assertFalse((store.root / notices.INTENT_NAME).exists())
 
