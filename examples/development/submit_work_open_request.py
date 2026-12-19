@@ -29,7 +29,7 @@ that the item reopened::
 
 The worker still applies the request at the exact expected revision; read the
 deterministic outcome with
-``python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID``.
+``python3 -m mizu_development.work_view PROJECT --open-request-result REQUEST_ID``.
 """
 from __future__ import annotations
 

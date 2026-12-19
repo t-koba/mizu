@@ -2,20 +2,20 @@
 
 The CLI is an operator-only userland proof, not a product command or runtime path::
 
-    python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
-    python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item WI_ID]
-    python3 examples/development/work_view.py PROJECT --catalog-summary [--pages N] [--item WI_ID]
-    python3 examples/development/work_view.py PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]
-    python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-liveness
-    python3 examples/development/work_view.py PROJECT --item WI_ID --object-wait-resolution-plan
-    python3 examples/development/work_view.py PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
-    python3 examples/development/work_view.py PROJECT --item WI_ID --wait-results
-    python3 examples/development/work_view.py PROJECT --item WI_ID --open-requests [--pages N]
-    python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID
-    python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]
-    python3 examples/development/work_view.py PROJECT --global-delivery-audit --audit-limit N [--audit-cursor TOKEN]
-    python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary
-    python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N] [--integrity-audit]
+    python3 -m mizu_development.work_view PROJECT [--pages N] [--status STATE]
+    python3 -m mizu_development.work_view PROJECT --catalog [--pages N] [--item WI_ID]
+    python3 -m mizu_development.work_view PROJECT --catalog-summary [--pages N] [--item WI_ID]
+    python3 -m mizu_development.work_view PROJECT --item WI_ID [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]
+    python3 -m mizu_development.work_view PROJECT --item WI_ID --object-wait-liveness
+    python3 -m mizu_development.work_view PROJECT --item WI_ID --object-wait-resolution-plan
+    python3 -m mizu_development.work_view PROJECT --item WI_ID --code-change-resolution-plan --current-snapshot SNAPSHOT_ID
+    python3 -m mizu_development.work_view PROJECT --item WI_ID --wait-results
+    python3 -m mizu_development.work_view PROJECT --item WI_ID --open-requests [--pages N]
+    python3 -m mizu_development.work_view PROJECT --open-request-result REQUEST_ID
+    python3 -m mizu_development.work_view PROJECT --global-delivery-audit [--pages N] [--summary-only]
+    python3 -m mizu_development.work_view PROJECT --global-delivery-audit --audit-limit N [--audit-cursor TOKEN]
+    python3 -m mizu_development.work_view PROJECT [--pages N] --inventory-summary
+    python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N] [--integrity-audit]
 
 ``--pages`` defaults to 64 and bounds full-history reads. The default and
 ``--inventory-summary`` views accept larger positive budgets when explicitly

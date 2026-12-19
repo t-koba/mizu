@@ -1179,20 +1179,20 @@ nothing here specially.
   applies inline proof or a live dropped transition. It is not wired into
   runtime.
 - `work_view.py` is the operator-run proof reader for those messages:
-  `python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]`,
-  `python3 examples/development/work_view.py PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
-  `python3 examples/development/work_view.py PROJECT --catalog-summary [--pages N] [--item wi_<32hex>]`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
-  `python3 examples/development/work_view.py PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
-  `python3 examples/development/work_view.py PROJECT [--pages N] --inventory-summary`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --thread-audit`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-liveness`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --wait-results`,
-  `python3 examples/development/work_view.py PROJECT --item wi_<32hex> --open-requests [--pages N]`,
-  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`, or
-  `python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  `python3 -m mizu_development.work_view PROJECT [--pages N] [--status STATE]`,
+  `python3 -m mizu_development.work_view PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
+  `python3 -m mizu_development.work_view PROJECT --catalog-summary [--pages N] [--item wi_<32hex>]`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
+  `python3 -m mizu_development.work_view PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
+  `python3 -m mizu_development.work_view PROJECT [--pages N] --inventory-summary`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --thread-audit`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --object-wait-liveness`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --object-wait-resolution-plan`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --code-change-resolution-plan --current-snapshot SNAPSHOT_ID`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --wait-results`,
+  `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --open-requests [--pages N]`,
+  `python3 -m mizu_development.work_view PROJECT --open-request-result REQUEST_ID`, or
+  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
   `--current-snapshot`, `--open-request-result`, `--deliveries-for`, `--change-cursor`,
   and `--limit` each accept one exact selector value; repeated occurrences are rejected
   before project or queue access.
@@ -1328,7 +1328,7 @@ nothing here specially.
   with it; `--status` and every other view flag are refused. Reads are
   non-consuming and not one atomic snapshot; rerun before acting.
   `--changes` is a read-only pre-cutover advisory page-local incremental view:
-  `python3 examples/development/work_view.py PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
   Each response scans one bounded global `work` page (`seq > after`,
   `seq <= INTEGER_LIMIT`, `limit` rows, 1-64, default 25) under a fixed fence;
   in-progress pages resume through the native continuation. The versioned outer
@@ -1588,7 +1588,7 @@ nothing here specially.
   `nonblocked` and `exhausted` write only a refusal. Retry the same ID after
   interruption: replay recovers a missing receipt even after successors and
   returns an existing outcome without repeating the transition. Inspect with
-  `python3 examples/development/work_view.py PROJECT --open-request-result REQUEST_ID`.
+  `python3 -m mizu_development.work_view PROJECT --open-request-result REQUEST_ID`.
 - `work_retained.py` checks the configured managed project root (`MIZU_CONFIG`
   or platform default). Choose exactly one mode: `--catalog-coverage`,
   `--catalog-status`, `--smoke-parity` or `--activate-smoke NAME`.

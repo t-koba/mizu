@@ -945,7 +945,7 @@ Both inventories and the event-delivery summary remain read-only.
 
 ### Work queue record shapes
 
-`examples/development/work_writer.py` appends directly to the example `work`
+`mizu_development/work_writer.py` appends directly to the example `work`
 queue; `work_view.py` replays it. They share record identities, bounds and
 schema validation in `mizu_development.work_records`. There is no native-to-queue import.
 The dedicated `work_history` ledger remains authoritative.
@@ -1040,8 +1040,8 @@ The queued messages replay into a current item view through the
 operator-run userland reader:
 
 ```sh
-python3 examples/development/work_view.py PROJECT [--pages N] [--status STATE]
-python3 examples/development/work_view.py PROJECT --item wi_<32hex> [--deliveries]
+python3 -m mizu_development.work_view PROJECT [--pages N] [--status STATE]
+python3 -m mizu_development.work_view PROJECT --item wi_<32hex> [--deliveries]
 ```
 
 `--pages` accepts 1-64 (default 64). Each full-history budget page covers
