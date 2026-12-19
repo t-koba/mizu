@@ -4,6 +4,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -481,31 +482,49 @@ class Fixture(unittest.TestCase):
         return response
 
 
-def development_work_policy(text):
+def _development_queue(policy, name):
+    """One queue declaration (with its sub-tables) from the Stage-3 example."""
+    header = f"[queues.{name}]"
+    start = policy.index(header)
+    end = len(policy)
+    for match in re.finditer(r"(?m)^\[queues\.([^\]]+)\]", policy[start + len(header):]):
+        other = match.group(1)
+        if other != name and not other.startswith(name + "."):
+            end = start + len(header) + match.start()
+            break
+    return policy[start:end]
+
+
+def development_work_policy(text, *, extra=()):
     """Replace the default work queues with the exact Stage-3 example declaration."""
     policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
     work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
     results = policy[policy.index("[queues.work_wait_results]"):
                      policy.index("[queues.work_catalog]")]
+    stage = "".join(_development_queue(policy, name) for name in extra)
     start = text.index("[queues.work]")
     end = text.index("[queues.notices]", start)
-    return text[:start] + work + results + text[end:]
+    return text[:start] + work + results + stage + text[end:]
+
+
+@contextlib.contextmanager
+def work_config(*, extra=()):
+    """Select a full configuration carrying the development work declaration."""
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory(prefix="mizu-work-config-") as name:
+        root = Path(name)
+        shutil.copytree(default_config_tree(), root / "config")
+        file = root / "config/config.toml"
+        file.write_text(development_work_policy(file.read_text(encoding="utf-8"), extra=extra),
+                        encoding="utf-8")
+        with patch.dict(os.environ, {"MIZU_CONFIG": str(file)}):
+            yield file
 
 
 def select_work_config(test):
     """Select a full configuration carrying the development work declaration."""
-    from unittest.mock import patch
-
-    temporary = tempfile.TemporaryDirectory(prefix="mizu-work-config-")
-    test.addCleanup(temporary.cleanup)
-    root = Path(temporary.name)
-    shutil.copytree(default_config_tree(), root / "config")
-    file = root / "config/config.toml"
-    file.write_text(development_work_policy(file.read_text(encoding="utf-8")), encoding="utf-8")
-    selected = patch.dict(os.environ, {"MIZU_CONFIG": str(file)})
-    selected.start()
-    test.addCleanup(selected.stop)
-    return file
+    return test.enterContext(work_config())
 
 
 class DevelopmentWorkFixture(Fixture):

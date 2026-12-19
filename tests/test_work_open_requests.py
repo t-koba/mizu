@@ -38,6 +38,11 @@ def work_row(kind, rev, status, seq, **fields):
 
 
 class OpenRequestsTest(unittest.TestCase):
+    def migrate(self, *args, **kwargs):
+        """Run the migration with every queue it reads declared."""
+        with support.work_config(extra=("work_open_requests", "work_open_results")):
+            return migration.migrate(*args, **kwargs)
+
     def setUp(self):
         self.store = QueueStore(Path(self.enterContext(TemporaryDirectory())), parse_queues(QUEUES))
         self.lookup = partial(self.store.message, actor=WORKER)
@@ -306,7 +311,7 @@ class OpenRequestsTest(unittest.TestCase):
         for request, source in ((success, first), (refusal, second)):
             with self.assertRaises(requests.ConversionError):
                 requests.plan_open_request(request, thread, result=dict(source, id=requests.result_id(request["id"])))
-        self.assertFalse(migration.migrate(self.store, limit=1))
+        self.assertFalse(self.migrate(self.store, limit=1))
         for operation in ("append", "remove"):
             original = getattr(self.store, operation)
 
@@ -315,9 +320,9 @@ class OpenRequestsTest(unittest.TestCase):
                 raise OSError("interrupted")
 
             with patch.object(self.store, operation, interrupt), self.assertRaisesRegex(OSError, "interrupted"):
-                migration.migrate(self.store)
-        self.assertTrue(migration.migrate(self.store))
-        self.assertTrue(migration.migrate(self.store))
+                self.migrate(self.store)
+        self.assertTrue(self.migrate(self.store))
+        self.assertTrue(self.migrate(self.store))
         migrated = {}
         for request, source in ((success, first), (refusal, second),
                                 (retired, third), (retired_bound, fourth)):
@@ -345,9 +350,9 @@ class OpenRequestsTest(unittest.TestCase):
     def test_migration_preflight_before_any_result_write(self):
         first = self.legacy_result(self.request())
         self.legacy_result(self.request(1, "c" * 32), observed_rev=4)
-        self.assertFalse(migration.migrate(self.store, limit=1))
+        self.assertFalse(self.migrate(self.store, limit=1))
         with self.assertRaises(requests.ConversionError):
-            migration.migrate(self.store)
+            self.migrate(self.store)
         self.assertEqual(self.lookup(first["id"]), first)
         self.assertEqual(self.store._head(requests.RESULTS), 2)
 
@@ -357,7 +362,7 @@ class OpenRequestsTest(unittest.TestCase):
         citation = self.store.append("questions", {"question": "Review this request"},
                                      WORKER, refs=[request["id"]])
 
-        self.assertTrue(migration.migrate(self.store))
+        self.assertTrue(self.migrate(self.store))
         self.assertEqual(self.lookup(citation["id"]), citation)
         self.assertEqual(self.lookup(citation["id"])["refs"], [request["id"]])
         migrated = self.lookup(requests.result_id(request["id"]))
@@ -372,7 +377,7 @@ class OpenRequestsTest(unittest.TestCase):
         self.store.remove(request["id"], "operator")
 
         with self.assertRaisesRegex(requests.ConversionError, "incomplete request references"):
-            migration.migrate(self.store)
+            self.migrate(self.store)
         self.assertEqual(self.lookup(source["id"]), source)
         self.assertEqual(self.lookup(citation["id"]), citation)
 
@@ -380,7 +385,7 @@ class OpenRequestsTest(unittest.TestCase):
         source = self.legacy_result(self.request(1))
         self.store.append("questions", {"question": "Check this refusal"}, WORKER, refs=[source["id"]])
         with self.assertRaises(requests.ConversionError):
-            migration.migrate(self.store)
+            self.migrate(self.store)
         self.assertEqual(self.lookup(source["id"]), source)
 
     def test_a_recorded_refusal_cannot_be_retried_as_success(self):
