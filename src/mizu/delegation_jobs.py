@@ -99,7 +99,7 @@ import threading
 from pathlib import Path
 
 from .errors import Denied, LimitExceeded
-from .fs import (DIGEST, canonical, digest, held, identifier, loads_finite, lock,
+from .fs import (canonical, digest, held, identifier, is_digest, loads_finite, lock,
                  safe_read, safe_write, sync_dir, write_json)
 
 MAX_JOBS = 1024
@@ -126,10 +126,6 @@ _FIELDS = {'owner', 'key', 'request_digest', 'status', 'token', 'run_id', 'execu
 RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
-def _sha(value):
-    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
-
-
 def _run_id(value):
     return isinstance(value, str) and RUN_ID.fullmatch(value) is not None
 
@@ -147,7 +143,7 @@ def _text(value, maximum):
 def _request_fields(value):
     identifier(value['role'])
     _text(value['task'], MAX_TASK_BYTES)
-    if not value['task'].strip() or not _sha(value['source_snapshot']):
+    if not value['task'].strip() or not is_digest(value['source_snapshot']):
         raise Denied('Invalid delegation task or source snapshot')
     raw = canonical(value)
     if len(raw) > MAX_REQUEST_BYTES:
@@ -159,7 +155,7 @@ def _request(value):
     if (type(value) is not dict
             or set(value) != {'role', 'task', 'profile', 'source_snapshot', 'authority_digest'}):
         raise Denied('Invalid delegation request schema')
-    if not _sha(value['authority_digest']):
+    if not is_digest(value['authority_digest']):
         raise Denied('Invalid resolved delegation authority')
     identifier(value['profile'])
     return digest(_request_fields(value))
@@ -229,7 +225,7 @@ def _binding(value, run_id):
         if (type(container) is not dict or set(container) != {'name', 'id', 'uid'}
                 or not isinstance(container['name'], str)
                 or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', container['name']) is None
-                or not _sha(container['id'])
+                or not is_digest(container['id'])
                 or type(container['uid']) is not int or container['uid'] < 0
                 or container['id'] in ids or container['name'] in names):
             raise Denied('Invalid or ambiguous delegation OCI binding')
@@ -272,7 +268,7 @@ def _intent(value, run_id):
                               'recovering', 'claimed', 'id', 'attempts'}
             or type(value['recovering']) is not bool or type(value['claimed']) is not bool
             or (value['recovering'] and value['claimed'])
-            or (value['id'] is not None and (not value['recovering'] or not _sha(value['id'])))
+            or (value['id'] is not None and (not value['recovering'] or not is_digest(value['id'])))
             or type(value['container']) is not dict
             or set(value['container']) != {'name', 'uid', 'marker', 'image', 'config'}):
         raise Denied('Invalid delegation provisioning intent')
@@ -301,7 +297,7 @@ def _intent(value, run_id):
     # Safe bounded name is validated by _binding above; only the marker pins run_id.
     # The pin shares the same inventory allowance: intent plus binding must fit.
     if (container['marker'] != run_id
-            or not _sha(container['image']) or type(container['config']) is not dict
+            or not is_digest(container['image']) or type(container['config']) is not dict
             or not container['config'] or len(canonical(value)) > MAX_BINDING_BYTES):
         raise Denied('Invalid delegation provisioning identity or config')
 
@@ -311,10 +307,10 @@ def _effect_result(intent, phase, result):
     if phase == 'submit':
         valid = result == f"mizu-delegation-{intent['run_id']}.service"
     elif phase == 'create':
-        valid = _sha(result)
+        valid = is_digest(result)
     else:
         created = intent['attempts']['create']
-        valid = (created['state'] == 'completed' and _sha(result)
+        valid = (created['state'] == 'completed' and is_digest(result)
                  and result == created['result'])
     if not isinstance(result, str) or not valid:
         raise Denied('Invalid delegation effect identity result')
@@ -531,7 +527,7 @@ class DelegationJobs:
         for job_id, job in state['jobs'].items():
             if (type(job) is not dict or set(job) != _FIELDS
                     or job_id != _identity(job['owner'], job['key'])
-                    or not _sha(job['request_digest'])
+                    or not is_digest(job['request_digest'])
                     or not _run_id(job['run_id'])
                     or not isinstance(job['status'], str) or job['status'] not in _STATES):
                 raise Denied('Invalid delegation job')
@@ -569,14 +565,14 @@ class DelegationJobs:
                 raise Denied('Invalid delegation execution outcome')
             if job['status'] != 'terminal':
                 active.append(job_id)
-                if (not _sha(job['token']) or _request(job['request']) != job['request_digest']
+                if (not is_digest(job['token']) or _request(job['request']) != job['request_digest']
                         or job['result'] is not None or job['result_digest'] is not None
                         or (job['status'] == 'queued' and execution is not None)):
                     raise Denied('Invalid active delegation reservation')
             else:
                 if (job['binding'] is not None or job['intent'] is not None or execution is None
                         or job['token'] is not None or job['request'] is not None
-                        or not _sha(job['result_digest'])):
+                        or not is_digest(job['result_digest'])):
                     raise Denied('Invalid delegation tombstone')
                 if job['result'] is not None:
                     _text(job['result'], MAX_RESULT_BYTES)
@@ -596,7 +592,7 @@ class DelegationJobs:
     @staticmethod
     def _owned(state, owner, job_id):
         identifier(owner)
-        if not _sha(job_id):
+        if not is_digest(job_id):
             raise Denied('Invalid delegation job ID')
         job = state['jobs'].get(job_id)
         if job is None or job['owner'] != owner:
@@ -670,7 +666,7 @@ class DelegationJobs:
 
     @staticmethod
     def _runner(state, job_id, token):
-        if not _sha(job_id) or not _sha(token):
+        if not is_digest(job_id) or not is_digest(token):
             raise Denied('Invalid delegation runner binding')
         job = state['jobs'].get(job_id)
         if (job is None or state['active'] != job_id
@@ -846,7 +842,7 @@ class DelegationJobs:
         candidate ID may be saved before test-only removal; missing initial
         evidence and uncertain external settlement retain the reservation.
         """
-        if container_id is not None and not _sha(container_id):
+        if container_id is not None and not is_digest(container_id):
             raise Denied('Invalid delegation provisioning container ID')
         with self._locked():
             state = self._load()
@@ -986,7 +982,7 @@ class DelegationJobs:
             saved = job['request']['authority_digest']
         except (TypeError, KeyError, AttributeError):
             raise Denied('Missing or mismatched delegation authority; do not launch') from None
-        if not _sha(authority_digest) or saved != authority_digest:
+        if not is_digest(authority_digest) or saved != authority_digest:
             raise Denied('Missing or mismatched delegation authority; do not launch')
 
     def runner_started(self, job_id, token, *, authority_digest=None):

@@ -176,7 +176,7 @@ class CheckJobSource:
         relative = f"check-jobs/{name}/job.json"
         if not acceptance._present(project.root, relative):
             return None
-        if not acceptance._digest(name):
+        if not acceptance.is_digest(name):
             # Even oversized leaves must first pass the path and link checks.
             try:
                 safe_read(project.root, relative, project.config.limits.file_bytes)
@@ -200,7 +200,7 @@ class CheckJobSource:
         from .check_jobs import reusable
         candidate = (job.get("status") == "completed" and reusable(job)
                      and job.get("kind") in ("verify", "experiment", "exec")
-                     and all(acceptance._digest(job.get(key)) for key in
+                     and all(acceptance.is_digest(job.get(key)) for key in
                              ("code_digest", "execution", "environment")))
         wake = acceptance._present(project.root, f"check-jobs/{name}/wake.json")
         cancel = acceptance._present(project.root, f"check-jobs/{name}/cancel.json")
@@ -223,7 +223,7 @@ class CheckJobSource:
             value = json.loads(safe_read(self.project.root, relative,
                                         self.project.config.limits.file_bytes))
             job_id = value.get('id') if isinstance(value, dict) else None
-            return name, job_id if acceptance._digest(job_id) else None
+            return name, job_id if acceptance.is_digest(job_id) else None
         except (Denied, LimitExceeded, ValueError, UnicodeError, RecursionError):
             return name, None  # Unknown reference state protects all candidates.
 

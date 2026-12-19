@@ -16,7 +16,7 @@ from . import platform as _platform
 from .config import MAX_CHECK_INPUT_BOUND
 from .errors import Denied, LimitExceeded
 from .check_job_index import entry_key
-from .fs import DIGEST, atomic_write, canonical, digest, loads_finite, lock, safe_read, sync_dir
+from .fs import atomic_write, canonical, digest, is_digest, loads_finite, lock, safe_read, sync_dir
 
 MAX_BYTES = 1048576
 #: Request sequences fit SQLite's signed 64-bit integer storage domain.
@@ -32,10 +32,6 @@ _OBJECTS = f'{_BASE}/objects'
 _LOCAL = f'{_BASE}/local'
 
 
-def _digest(value):
-    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
-
-
 # Only safely read cache content can cross this boundary. Store/path failures
 # and durable proof validation deliberately remain ordinary Denied/OSError.
 class InvalidProducer(Denied):
@@ -44,7 +40,7 @@ class InvalidProducer(Denied):
                       'job_file_bytes', 'result_file_bytes', 'job_subscription'})
 
     def __init__(self, job_id, code):
-        if not _digest(job_id) or code not in self.CODES:
+        if not is_digest(job_id) or code not in self.CODES:
             raise Denied('Invalid producer diagnostic')
         self.job_id, self.code = job_id, code
         super().__init__(f'Invalid acceptance producer {job_id}: {code}')
@@ -100,7 +96,7 @@ def validate_request(job):
     if cached or 'request_sequence' in job:
         sequence = job.get('request_sequence')
         request = job.get('cache_request')
-        if (job.get('kind') != 'verify' or not _digest(request)
+        if (job.get('kind') != 'verify' or not is_digest(request)
                 or type(sequence) is not int or not 0 <= sequence <= MAX_CHECK_REQUEST_SEQUENCE
                 or job['id'] != digest(canonical({'cache_request': request, 'sequence': sequence}))):
             raise InvalidProducer(job['id'], 'job_schema')
@@ -113,7 +109,7 @@ def validate_request(job):
 
 
 def read_job(project, job_id):
-    if not _digest(job_id):
+    if not is_digest(job_id):
         raise Denied('Invalid acceptance job ID')
     job = _producer_read(project, job_id, 'job')
     # Validate every field consumed by sorting, filtering, summaries and the
@@ -125,20 +121,20 @@ def read_job(project, job_id):
     flags = ('acknowledged', 'detached', 'passed', 'cache_input_empty')
     if (not isinstance(job, dict) or job.get('id') != job_id
             or any(k in job and not isinstance(job[k], str) for k in strings)
-            or any(k in job and job[k] is not None and not _digest(job[k]) for k in identities)
+            or any(k in job and job[k] is not None and not is_digest(job[k]) for k in identities)
             or any(k in job and type(job[k]) is not bool for k in flags)
             or not isinstance(job.get('commands', []), list)
             or len(job.get('commands', [])) > 32
             or any(not isinstance(c, str) for c in job.get('commands', []))):
         raise InvalidProducer(job_id, 'job_schema')
     if ('cache_input_empty' in job
-            and (job.get('kind') != 'verify' or not _digest(job.get('cache_input')))):
+            and (job.get('kind') != 'verify' or not is_digest(job.get('cache_input')))):
         raise InvalidProducer(job_id, 'job_schema')
     validate_request(job)
     if not valid_cache_diagnostics(job.get('cache_diagnostics', [])):
         raise InvalidProducer(job_id, 'job_schema')
     if ('cache_binding_pending' in job
-            and (type(job['cache_binding_pending']) is not int or job['cache_binding_pending'] != 1 or not _digest(job.get('cache_request')) or job.get('kind') != 'verify'
+            and (type(job['cache_binding_pending']) is not int or job['cache_binding_pending'] != 1 or not is_digest(job.get('cache_request')) or job.get('kind') != 'verify'
                  or not project.config.sandbox.check_cache_paths
                  or 'cache_input' in job or 'cache_input_empty' in job
                  or 'shared_key' in job or job.get('shared_job')
@@ -324,7 +320,7 @@ def _current_scope(project, *, diagnostic=None):
 def _cache_pair(value):
     if 'cache_input' not in value and 'cache_input_empty' not in value:
         return None
-    if not _digest(value.get('cache_input')) or type(value.get('cache_input_empty')) is not bool:
+    if not is_digest(value.get('cache_input')) or type(value.get('cache_input_empty')) is not bool:
         raise Denied('Invalid acceptance cache input provenance')
     return value['cache_input'], value['cache_input_empty']
 
@@ -334,7 +330,7 @@ def _scope(value):
         from .ci_acceptance import policy
         ci = value['ci']
         if (not isinstance(ci, dict) or set(ci) != {'policy', 'adapter', 'snapshot_id'}
-                or not _digest(ci['adapter']) or not _digest(ci['snapshot_id'])):
+                or not is_digest(ci['adapter']) or not is_digest(ci['snapshot_id'])):
             raise Denied('Invalid CI scope binding')
         policy(ci['policy'], value.get('commands', []))
         local = {k: v for k, v in value.items() if k != 'ci'}
@@ -345,7 +341,7 @@ def _scope(value):
         return digest(canonical(value))
     if (not isinstance(value, dict) or set(value) not in ({'commands', 'execution', 'environment', 'image'},
                                                          {'commands', 'execution', 'environment', 'image', 'cache_input', 'cache_input_empty'})
-            or not _digest(value['execution']) or not _digest(value['environment'])
+            or not is_digest(value['execution']) or not is_digest(value['environment'])
             or not isinstance(value['image'], str)
             or not re.fullmatch(r'(?:.*@)?sha256:[a-f0-9]{64}', value['image'])
             or not isinstance(value['commands'], list) or not 1 <= len(value['commands']) <= 32
@@ -376,7 +372,7 @@ def validate_result(record, bound, *, producer):
     """Check execution facts independently of retained-scope size and eligibility."""
     if (not isinstance(record, dict) or any(record.get(k) is not True for k in
             ('passed', 'snapshot_representable', 'unchanged_during_verification', 'dependencies_unchanged'))
-            or not _digest(record.get('code_digest')) or record.get('image') != bound['image']):
+            or not is_digest(record.get('code_digest')) or record.get('image') != bound['image']):
         raise Denied('Invalid acceptance producer result')
     if (not isinstance(producer, dict) or set(producer) != {'kind', 'id', 'run'}
             or producer['kind'] not in ('verify', 'check_verify')
@@ -425,7 +421,7 @@ def _validate(value, receipt_id):
 
 
 def object_name(root, receipt_id):
-    if not _digest(receipt_id):
+    if not is_digest(receipt_id):
         raise Denied('Invalid acceptance receipt ID')
     original = f'{_OBJECTS}/{receipt_id}.json'
     local = f'{_LOCAL}/{receipt_id}.json'
@@ -460,7 +456,7 @@ def _proof_scope(bound):
 
 
 def _index(code, bound):
-    if not _digest(code):
+    if not is_digest(code):
         raise Denied('Invalid acceptance source digest')
     return f'{_BASE}/index/{code}/{_proof_scope(bound)}.json'
 
@@ -520,7 +516,7 @@ def retained_projection(project, snapshot):
     verdict. Existing stores need no migration or status-time writes.
     """
     code = snapshot['code_digest']
-    if not _digest(code):
+    if not is_digest(code):
         raise Denied('Invalid acceptance source digest')
     name = f'{_BASE}/index/{code}'
     if not _present(project.root, name):
@@ -533,7 +529,7 @@ def retained_projection(project, snapshot):
         # still validate the whole store under the acceptance writer lock.
         if path.name.startswith('.new-'):
             continue
-        if not path.name.endswith('.json') or not _digest(path.stem):
+        if not path.name.endswith('.json') or not is_digest(path.stem):
             raise Denied('Invalid acceptance index name')
         receipt_id = _selected(project.root, f'{name}/{path.name}', code)
         return {'passed': True, 'code_digest': code, 'source': 'retained_acceptance',
@@ -605,7 +601,7 @@ def _objects(root, relative, limit=None):
             if limit is not None and number > limit:
                 raise LimitExceeded('Acceptance object scan budget exhausted')
             key = entry.name.removesuffix('.json')
-            if not entry.name.endswith('.json') or not _digest(key):
+            if not entry.name.endswith('.json') or not is_digest(key):
                 raise Denied('Invalid acceptance object name')
             yield key, get(root, key)
 
@@ -637,10 +633,10 @@ def _audit(root, recovery=None):
             if recovery is not None:
                 recovery[key] = value
     for directory in children(f'{_BASE}/index') if 'index' in members else ():
-        if not _digest(directory.name):
+        if not is_digest(directory.name):
             raise Denied('Invalid acceptance index source')
         for path in children(f'{_BASE}/index/{directory.name}'):
-            if not path.name.endswith('.json') or not _digest(path.stem):
+            if not path.name.endswith('.json') or not is_digest(path.stem):
                 raise Denied('Invalid acceptance index name')
             _selected(root, path.relative_to(root).as_posix(), directory.name)
     return count
@@ -676,7 +672,7 @@ def recover_run(project, run_id):
 
 def recover_job(project, job_id):
     # Snapshot the producer under its own lock, then release BEFORE retaining.
-    if not _digest(job_id):
+    if not is_digest(job_id):
         raise Denied('Invalid acceptance job ID')
     with lock(project.root / 'locks/check-jobs.lock'):
         if not _present(project.root, f'check-jobs/{job_id}/job.json'):

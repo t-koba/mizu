@@ -24,6 +24,11 @@ from .errors import Busy, Denied, LimitExceeded
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def is_digest(value) -> bool:
+    """True for a lowercase 64-hex digest string."""
+    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 #: Fixed mechanism preview bound (128 KiB): diff/editor previews and
 #: canonical list framing. Not a TOML knob; file_bytes/snapshot_bytes stay policy.
 PREVIEW_BYTES = 131072

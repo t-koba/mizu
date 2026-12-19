@@ -10,7 +10,7 @@ from . import object_waits, work_bounds
 from mizu.kernel.queues import Queue
 from mizu.publication import Publication
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationPrerequisite, MissingPublicationReceipt
-from mizu.fs import DIGEST, ID, PREVIEW_BYTES, canonical, digest, now
+from mizu.fs import ID, PREVIEW_BYTES, canonical, digest, is_digest, now
 from mizu.snapshot import SnapshotNotDescendant
 from . import notices, published_waits, waits
 from .queue_reply_waits import receives_queues
@@ -59,10 +59,6 @@ def authorized(role):
     return writer(role) and receives_queues(role)
 
 
-def _digest(value):
-    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
-
-
 def validate_resolution(store, previous, record, *, allow_missing_proof=False):
     """Replay proof structure; only history replay tolerates absent publication proof."""
     value = record['wait_resolution']
@@ -102,7 +98,7 @@ def validate_resolution(store, previous, record, *, allow_missing_proof=False):
     publication = wait['kind'] == 'publication_ci'
     fields = {'snapshot_id', 'code_digest'} | ({'publication_id', 'receipt_digest'} if publication else set())
     if (not isinstance(evidence, dict) or set(evidence) != fields
-            or not all(_digest(v) for v in evidence.values())):
+            or not all(is_digest(v) for v in evidence.values())):
         raise Denied('Invalid wait resolution evidence')
     snapshot = store.snapshots.binding(evidence['snapshot_id'])
     if wait['kind'] in published_waits.TABLE:

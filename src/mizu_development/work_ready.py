@@ -6,6 +6,7 @@ import hashlib
 import heapq
 import re
 
+from mizu.fs import is_digest
 from mizu_development.work_records import (
     DIGEST,
     MAX_REVISIONS,
@@ -27,12 +28,7 @@ MAX_CURSOR_CHARS = 132
 MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and activations
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
-_DIGEST = DIGEST
 _HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
-
-
-def _is_digest(value):
-    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
 def _validate_ci_wait(wait):
@@ -48,7 +44,7 @@ def _validate_ci_wait(wait):
     if (not isinstance(wait, dict) or wait.get("kind") != "ci"
             or set(wait) - allowed or not required <= set(wait)):
         raise ConversionError("invalid ready-work ci wait")
-    if not _is_digest(wait["publication_id"]):
+    if not is_digest(wait["publication_id"]):
         raise ConversionError("invalid ready-work ci wait")
     try:
         vcs.check_branch(wait["branch"])
@@ -82,7 +78,7 @@ def _ci_verdict(wait, evidence):
             or receipt.get("publication_id") != wait["publication_id"]
             or receipt.get("branch") != wait["branch"]
             or receipt.get("published_sha") != wait["sha"]
-            or not _is_digest(receipt.get("code_digest"))):
+            or not is_digest(receipt.get("code_digest"))):
         return None
     if evidence.get("branch") != wait["branch"] or evidence.get("sha") != wait["sha"]:
         return None
@@ -120,7 +116,7 @@ def _validate_publication_ci_wait(wait):
     if (not isinstance(wait, dict) or wait.get("kind") != "publication_ci"
             or set(wait) - allowed or not required <= set(wait)):
         raise ConversionError("invalid ready-work publication_ci wait")
-    if not _is_digest(wait["snapshot_id"]) or not _is_digest(wait["code_digest"]):
+    if not is_digest(wait["snapshot_id"]) or not is_digest(wait["code_digest"]):
         raise ConversionError("invalid ready-work publication_ci snapshot binding")
     try:
         vcs.check_branch(wait["branch"])
@@ -159,7 +155,7 @@ def _publication_outcome_is_exact(wait, row, record):
             or not isinstance(record.get("source_record"), str)
             or _HOST_RECORD.fullmatch(record["source_record"]) is None
             or not record["source_record"].endswith("/" + wait["snapshot_id"])
-            or not _is_digest(record.get("source_digest"))):
+            or not is_digest(record.get("source_digest"))):
         return False
     try:
         timestamp(record.get("observed_at"), "ready-work publication outcome observed_at")
@@ -177,9 +173,9 @@ def _publication_outcome_is_exact(wait, row, record):
         return (set(outcome) == {"outcome", "replacement"}
                 and isinstance(replacement, dict)
                 and set(replacement) == {"snapshot_id", "code_digest"}
-                and _is_digest(replacement.get("snapshot_id"))
+                and is_digest(replacement.get("snapshot_id"))
                 and replacement["snapshot_id"] != wait["snapshot_id"]
-                and _is_digest(replacement.get("code_digest")))
+                and is_digest(replacement.get("code_digest")))
     return False
 
 
@@ -193,7 +189,7 @@ def _validate_proposal_merged_wait(wait):
     if (not isinstance(wait, dict) or wait.get("kind") != "proposal_merged"
             or set(wait) - allowed or not required <= set(wait)):
         raise ConversionError("invalid ready-work proposal_merged wait")
-    if not _is_digest(wait["publication_id"]):
+    if not is_digest(wait["publication_id"]):
         raise ConversionError("invalid ready-work proposal_merged publication id")
     proposal_id = wait["proposal_id"]
     if not isinstance(proposal_id, str) or not 1 <= len(proposal_id) <= 128:
@@ -277,7 +273,7 @@ def _proposal_merged_verdict(wait, row, evidence, *, local_report, event=None):
             or envelope.get("subject") != expected_subject
             or envelope.get("payload") != expected_payload
             or type(envelope["payload"]["rev"]) is not int
-            or not _is_digest(record_digest)):
+            or not is_digest(record_digest)):
         return None
     try:
         timestamp(envelope.get("created_at"), "ready-work proposal merge record created_at")
@@ -322,7 +318,7 @@ def _publication_ci_exact_verdict(wait, row, evidence):
     if (state == "published" and evidence["receipt_matches"] == 1
             and isinstance(receipt, dict) and isinstance(status, dict) and outcome is None):
         from mizu.publication import SHA
-        if (not _is_digest(receipt.get("publication_id"))
+        if (not is_digest(receipt.get("publication_id"))
                 or receipt.get("branch") != wait["branch"]
                 or receipt.get("code_digest") != wait["code_digest"]
                 or ("snapshot_id" in receipt and receipt["snapshot_id"] != wait["snapshot_id"])
@@ -362,20 +358,20 @@ def _descendant_candidate_verdict(wait, candidate):
         return None
     snapshot = candidate.get("snapshot")
     if (not isinstance(snapshot, dict) or set(snapshot) != {"id", "code_digest"}
-            or not _is_digest(snapshot.get("id"))
-            or not _is_digest(snapshot.get("code_digest"))
+            or not is_digest(snapshot.get("id"))
+            or not is_digest(snapshot.get("code_digest"))
             or snapshot.get("id") == wait["snapshot_id"]):
         return None
     distance = candidate.get("ancestry_distance")
     if type(distance) is not int or distance <= 0:
         return None
-    if not _is_digest(candidate.get("ancestry_proof")):
+    if not is_digest(candidate.get("ancestry_proof")):
         return None
     if type(candidate.get("receipt_matches")) is not int or candidate["receipt_matches"] != 1:
         return None
     receipt, status = candidate.get("publication"), candidate.get("status")
     if (not isinstance(receipt, dict)
-            or not _is_digest(receipt.get("publication_id"))
+            or not is_digest(receipt.get("publication_id"))
             or receipt.get("branch") != wait["branch"]
             or receipt.get("code_digest") != snapshot.get("code_digest")
             or receipt.get("snapshot_id") != snapshot.get("id")
@@ -530,7 +526,7 @@ def _cursor_key(cursor, role):
     parts = cursor.split("|")
     role_digest = hashlib.sha256(role.encode("utf-8")).hexdigest()
     if (len(parts) != 5 or parts[0] != "wr4"
-            or not _is_digest(parts[1]) or parts[1] != role_digest
+            or not is_digest(parts[1]) or parts[1] != role_digest
             or parts[2] not in STATUS_ORDER or not ITEM_ID.fullmatch(parts[4])
             or not _CURSOR_TIME.fullmatch(parts[3])):
         raise ConversionError("invalid ready-work cursor or role binding")
@@ -958,7 +954,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             baseline = validated_wait["digest"]
-            if not _is_digest(baseline) or not _is_digest(current_snapshot_id):
+            if not is_digest(baseline) or not is_digest(current_snapshot_id):
                 unsupported += 1
                 continue
             if snapshot_lookup is None or not callable(snapshot_lookup):
@@ -972,7 +968,7 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                     binding = None
                 if (isinstance(binding, dict)
                         and binding.get("id") == current_snapshot_id
-                        and _is_digest(binding.get("code_digest"))):
+                        and is_digest(binding.get("code_digest"))):
                     snapshot_code_digest = binding["code_digest"]
             if snapshot_code_digest is None:
                 unsupported += 1

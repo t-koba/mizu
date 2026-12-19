@@ -21,13 +21,13 @@ def _text(value):
 
 def policy(value, commands):
     """Validate an explicit, versioned operator declaration, not infer equivalence."""
-    from .acceptance import _digest
+    from .acceptance import is_digest
     if (not isinstance(commands, (list, tuple)) or not 1 <= len(commands) <= 32
             or not isinstance(value, dict)
             or set(value) != {'schema', 'version', 'repository', 'workflow', 'workflow_digest', 'acceptance_scope', 'checks'}
             or type(value['schema']) is not int or value['schema'] != 1
             or any(not _text(value[k]) for k in ('version', 'repository', 'workflow'))
-            or not _digest(value['workflow_digest']) or not _digest(value['acceptance_scope'])
+            or not is_digest(value['workflow_digest']) or not is_digest(value['acceptance_scope'])
             or not isinstance(value['checks'], list) or not 1 <= len(value['checks']) <= 32):
         raise Denied('Invalid CI equivalence policy')
     names, covered = set(), set()
@@ -62,13 +62,13 @@ def configured(settings, commands):
 
 def bound(project, snapshot, local):
     """Cache-independent CI identity; no adapter I/O or evidence writes."""
-    from .acceptance import _digest
+    from .acceptance import is_digest
     value = configured(project.settings, project.verify)
     if value is None or local is None or not project.config.vcs.get('command'):
         return None
     # CI is an independent producer: local timeout/failure evidence remains
     # untouched, but does not veto a complete receipt for this exact scope.
-    if snapshot.get('skipped') or not _digest(snapshot.get('id')):
+    if snapshot.get('skipped') or not is_digest(snapshot.get('id')):
         return None
     from .acceptance import _scope
     # Validate provenance before excluding it; cache safety is still required.
@@ -82,15 +82,15 @@ def bound(project, snapshot, local):
 
 def validate(value):
     """Validate the immutable schema-2 receipt, including all provider facts."""
-    from .acceptance import MAX_BYTES, _digest, _scope
+    from .acceptance import MAX_BYTES, _scope, is_digest
     try:
         if len(canonical(value)) > MAX_BYTES:
             raise Denied('CI acceptance receipt exceeds byte bound')
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise Denied('Invalid CI acceptance JSON') from exc
     if (set(value) != {'schema', 'code_digest', 'scope', 'publication_id', 'passed', 'evidence'}
-            or value.get('passed') is not True or not _digest(value.get('code_digest'))
-            or not _digest(value.get('publication_id'))):
+            or value.get('passed') is not True or not is_digest(value.get('code_digest'))
+            or not is_digest(value.get('publication_id'))):
         raise Denied('Invalid CI acceptance receipt')
     _scope(value['scope'])
     ci = value['scope'].get('ci')

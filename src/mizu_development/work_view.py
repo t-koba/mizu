@@ -458,7 +458,7 @@ from mizu_development.work_records import (
 
 from mizu_development.wait_resolutions import effective_mode
 from mizu.errors import Denied, MizuError
-from mizu.fs import DIGEST
+from mizu.fs import DIGEST, is_digest
 from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 
@@ -1071,10 +1071,6 @@ def lookup_fact(lookup: FactLookup | None, key: str, kind: str) -> dict:
     if not isinstance(fact, dict):
         raise ConversionError(f"{kind} resolution fact is missing")
     return fact
-
-
-def is_digest(value) -> bool:
-    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
 def is_item_id(value) -> bool:
