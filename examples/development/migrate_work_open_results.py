@@ -1,7 +1,6 @@
 """Offline, operator-only conversion of retained open results. Stop writers first."""
 import argparse
 import json
-import tomllib
 
 import work_records
 import work_open_requests as requests
@@ -12,7 +11,6 @@ import work_view
 from submit_work_open_request import open_queues
 from mizu.errors import MizuError
 from mizu.fs import atomic_write, digest, lock, safe_read
-from mizu.kernel.queues import parse_queues
 from mizu.snapshot import open_store
 
 BATCH = 64
@@ -129,8 +127,8 @@ def migrate(store, snapshot_lookup=None, *, limit=BATCH):
     checkpoint its fingerprint so a retry can verify slot end + written + 1
     even if removal committed and the source body has gone.
     """
-    installed = tomllib.loads(work_records.SCHEMA_FILE.read_text())["queues"]
-    requests.check_queues(store.queues, parse_queues(installed))
+    installed = work_records.selected_config().queues
+    requests.check_queues(store.queues, installed)
     path = store.root / requests.MIGRATION
     with lock(store.root / "locks" / "work-action.lock"):
         with store._locked():
@@ -160,7 +158,7 @@ def migrate(store, snapshot_lookup=None, *, limit=BATCH):
                 phase, cursor = "apply", 0
             old = _source(store, cursor + 1)
             if old is not None:
-                plan = _plan(store, old, installed["work"]["schema"], snapshot_lookup)
+                plan = _plan(store, old, work_records.declaration(), snapshot_lookup)
                 fingerprint = digest(canonical(plan))
                 if (pending is not None and pending != fingerprint
                         or "replaced_by" in old and (not pending or old["replaced_by"] != plan["id"])):

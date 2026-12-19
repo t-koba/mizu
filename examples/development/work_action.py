@@ -1223,8 +1223,7 @@ def main(envelope):
     root = config.data / "projects" / identifier(context["project"])
     driver = config.drivers["work_action"]
     policy = config.queues["work"]
-    installed = tomllib.loads(work_records.SCHEMA_FILE.read_text(encoding="utf-8"))["queues"]
-    declared = parse_queues(installed)
+    declared = work_records.declared_queues(context["config_file"])
     required = declared["work"]
     if (root != Path(context["project_root"]) or root.resolve(strict=True) != root
             or not (root / "project.toml").is_file()
@@ -1259,7 +1258,7 @@ def main(envelope):
 
     def replay(observation=None):
         with lock(locks / "work-action.lock"), lock(locks / "publication.lock"):
-            return apply(QueueStore(root, config.queues), installed["work"]["schema"],
+            return apply(QueueStore(root, config.queues), work_records.schema_of(declared),
                          context["role"], envelope["request"], config=config, observation=observation,
                          snapshots=open_store(root, config, create_dirs=False))
 

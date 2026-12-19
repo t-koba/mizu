@@ -10,6 +10,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from support import select_work_config
+
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     import work_view
@@ -327,6 +329,9 @@ class WaiterValidationTests(_CodeChangeResolutionCase):
 
 
 class CliTests(unittest.TestCase):
+    def setUp(self):
+        select_work_config(self)
+
     def test_parser_exposes_resolution_plan_flags(self):
         args = work_view.parser().parse_args(
             ["sample", "--item", WAITER, "--code-change-resolution-plan",

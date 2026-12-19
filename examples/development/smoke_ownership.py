@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import sys
-import tomllib
 
 if __name__ == "__main__":
     if not (sys.flags.isolated and sys.flags.no_site):
@@ -11,12 +10,11 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from work_records import SCHEMA_FILE, check_work_policy
+from work_records import check_work_policy, declared_queues
 from work_retained import Parser, add_page_arguments, smoke_owner_provider
 from mizu.config import load
 from mizu.fs import identifier
 from mizu.kernel.drivers import _loads, MAX_BYTES_MAX
-from mizu.kernel.queues import parse_queues
 from mizu.smoke_retention import Metadata
 
 
@@ -39,7 +37,7 @@ def scan(request, *, pages, history_pages):
         root = Path(context["restore_stage"])
     if root.resolve(strict=True) != root or not (root / "project.toml").is_file():
         raise ValueError
-    expected = parse_queues(tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["queues"])
+    expected = declared_queues(config.file)
     check_work_policy(root, config.queues.get("work"), expected["work"], ownership=True)
     for name in ("work_open_requests", "work_open_results", "work_wait_results",
                  "work_wait_result_acks", "work_catalog", "work_catalog_activations",

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-import tomllib
 from collections import Counter
 from contextlib import ExitStack
 from functools import cache
@@ -13,7 +12,7 @@ from pathlib import Path
 
 from work_records import (
     ConversionError, bind_project_root, bounded, canonical, integer, selected_config,
-    SCHEMA_FILE, check_work_policy, declaration,
+    check_work_policy, declaration, declared_queues, schema_of,
 )
 from work_object_liveness import target_verdict
 from work_object_waits import object_wait_target
@@ -24,7 +23,7 @@ from mizu.errors import Busy, Denied, MizuError
 from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json
 from mizu.kernel.query import INTEGER_LIMIT
 from mizu.kernel.queue_query import query_queue
-from mizu.kernel.queues import QueueStore, parse_queues
+from mizu.kernel.queues import QueueStore
 from mizu.smoke_refs import project_record_lock, shared_lock
 from mizu.snapshot import open_store
 from work_catalog import project_catalog
@@ -216,8 +215,8 @@ def catalog_status(root, schema, pages, history_pages, *, coverage_only=False):
 def smoke_owner_provider(config, *, pages=MAX_PAGES, history_pages=None, staged=False):
     """Catalog ownership for isolated handoff and restore rehearsals only."""
     try:
-        schema = declaration()
         history_budget(pages, history_pages)
+        schema = schema_of(config.queues)
     except ConversionError as exc:
         raise Denied(bounded(str(exc))) from exc
 
@@ -255,7 +254,7 @@ def activation_command(stack, config, metadata, root, name, pairs):
     provider = retention.configured_providers(config).get(name)
     if provider is None:
         raise ConversionError("unconfigured smoke ownership provider")
-    expected = parse_queues(tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["queues"])
+    expected = declared_queues(config.file)
     check_work_policy(root, config.queues.get("work"), expected["work"], activate=True)
     stack.enter_context(lock(root / "locks/control.lock", blocking=False))
     project = Project(config, root.name, read_only=True)

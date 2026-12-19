@@ -481,17 +481,48 @@ class Fixture(unittest.TestCase):
         return response
 
 
+def development_work_policy(text):
+    """Replace the default work queues with the exact Stage-3 example declaration."""
+    policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
+    work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
+    results = policy[policy.index("[queues.work_wait_results]"):
+                     policy.index("[queues.work_catalog]")]
+    start = text.index("[queues.work]")
+    end = text.index("[queues.notices]", start)
+    return text[:start] + work + results + text[end:]
+
+
+def select_work_config(test):
+    """Select a full configuration carrying the development work declaration."""
+    from unittest.mock import patch
+
+    temporary = tempfile.TemporaryDirectory(prefix="mizu-work-config-")
+    test.addCleanup(temporary.cleanup)
+    root = Path(temporary.name)
+    shutil.copytree(default_config_tree(), root / "config")
+    file = root / "config/config.toml"
+    file.write_text(development_work_policy(file.read_text(encoding="utf-8")), encoding="utf-8")
+    selected = patch.dict(os.environ, {"MIZU_CONFIG": str(file)})
+    selected.start()
+    test.addCleanup(selected.stop)
+    return file
+
+
 class DevelopmentWorkFixture(Fixture):
     """Use the exact Stage-3 example declaration before project initialization."""
 
+    def setUp(self):
+        from unittest.mock import patch
+
+        super().setUp()
+        # The selected project configuration is this fixture's config for the
+        # duration of the test; cleanup restores whatever was set before.
+        selected = patch.dict(os.environ, {"MIZU_CONFIG": str(self.file)})
+        selected.start()
+        self.addCleanup(selected.stop)
+
     def extend_config(self, text):
-        policy = (ROOT / "examples/development/queues.toml").read_text(encoding="utf-8")
-        work = policy[policy.index("[queues.work]"):policy.index("[queues.work_open_requests]")]
-        results = policy[policy.index("[queues.work_wait_results]"):
-                         policy.index("[queues.work_catalog]")]
-        start = text.index("[queues.work]")
-        end = text.index("[queues.notices]", start)
-        return super().extend_config(text[:start] + work + results + text[end:])
+        return super().extend_config(development_work_policy(text))
 
     def queue_target(self, item, snapshot=None):
         """A current open or snapshot-completed dependency, independent of native work."""

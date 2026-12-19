@@ -5,6 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from support import select_work_config
+
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from work_records import ConversionError, canonical, chain_body, declaration
@@ -19,6 +21,9 @@ def proof_body(bundle, *, status="done"):
 
 
 class CompletionBundleTests(unittest.TestCase):
+    def setUp(self):
+        select_work_config(self)
+
     def test_unbound_proof_replays_immutable_facts_not_action_rules(self):
         sid, code, rid = "a" * 64, "b" * 64, "c" * 64
         embedded = dict(code_digest=code, passed=False, detail=[True])

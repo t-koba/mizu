@@ -22,7 +22,7 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import (DevelopmentWorkFixture, bind_delivery, capture_main,
-                     history_fingerprint, retired_store)
+                     history_fingerprint, retired_store, select_work_config)
 from test_kernel_queues import seed_messages
 from mizu.config import load
 from mizu.errors import Denied
@@ -4689,6 +4689,7 @@ class PageRules(unittest.TestCase):
                 read_history.assert_not_called()
 
     def test_wait_results_rejects_repeated_item_before_queue_access(self):
+        select_work_config(self)
         output, errors = io.StringIO(), io.StringIO()
         with (
             patch.object(VIEW, "declaration", side_effect=AssertionError("queue setup")) as declaration,
@@ -4995,7 +4996,7 @@ class PageRules(unittest.TestCase):
             output, errors = io.StringIO(), io.StringIO()
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
                   patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path]),
-                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(QueueStore, "read",
                                side_effect=AssertionError("consuming read")),
@@ -5071,6 +5072,7 @@ class PageRules(unittest.TestCase):
                 declaration.assert_not_called()
 
     def test_status_filter_runs_after_full_replay_and_preserves_default_output(self):
+        select_work_config(self)
         rows = [
             row("item", ITEM_A, 1, 1, author="role:worker"),
             row("item", ITEM_B, 1, 2, author="role:worker"),
@@ -5160,7 +5162,7 @@ class PageRules(unittest.TestCase):
                                   [item for item in expected if item["status"] == "open"])):
                 output, errors = io.StringIO(), io.StringIO()
                 with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
-                      patch("mizu.config.load", return_value=object()),
+                      patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                       patch("mizu.project.Project", return_value=project),
                       patch.object(QueueStore, "read",
                                    side_effect=AssertionError("consuming read")),
@@ -5390,7 +5392,7 @@ class PageRules(unittest.TestCase):
 
             output, errors = io.StringIO(), io.StringIO()
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
-                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
                   patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
@@ -5427,7 +5429,7 @@ class PageRules(unittest.TestCase):
             observed.clear()
             target_output, target_errors = io.StringIO(), io.StringIO()
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
-                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
                   patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
@@ -5454,7 +5456,7 @@ class PageRules(unittest.TestCase):
             observed.clear()
             incomplete_output = io.StringIO()
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
-                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
                   patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
@@ -5490,7 +5492,7 @@ class PageRules(unittest.TestCase):
 
             output, errors = io.StringIO(), io.StringIO()
             with (patch.dict(os.environ, {"MIZU_CONFIG": str(Path(root) / "config.toml")}),
-                  patch("mizu.config.load", return_value=object()),
+                  patch("mizu.config.load", return_value=SimpleNamespace(queues=parse_queues(QUEUES))),
                   patch("mizu.project.Project", return_value=project),
                   patch.object(VIEW, "query_queue", side_effect=observe_query),
                   patch.object(VIEW, "read_global_messages", side_effect=AssertionError("global scan")),
@@ -5522,6 +5524,7 @@ class QueryPageRules(unittest.TestCase):
                 "message": {"body": seed["body"], "refs": seed["refs"]}}
 
     def test_status_choices_follow_declared_work_schema(self):
+        select_work_config(self)
         self.assertEqual(VIEW.status_choices(), tuple(sorted(SCHEMA["status"]["values"])))
         changed = {"status": {"type": "string", "values": ["ready", "done"]}}
         with patch.object(VIEW, "declaration", return_value=changed):

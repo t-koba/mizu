@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import sys
-import tomllib
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 from functools import cache
@@ -23,7 +23,6 @@ from mizu.fs import canonical  # noqa: E402
 from mizu_development.completion import validate_fields  # noqa: E402
 
 QUEUE = "work"
-SCHEMA_FILE = Path(__file__).resolve().parent / "queues.toml"
 WAIT_RESOLUTION_REASON = "mizu:wait-resolution-v1"
 RESERVED_TRANSITION_REASONS = (WAIT_RESOLUTION_REASON,)
 ERROR_CHARS = 600
@@ -84,12 +83,14 @@ def check_work_policy(root, actual, rehearsal, *, ownership=False, activate=Fals
         raise ValueError("unexpected work queue declaration")
 
 
-def selected_config():
+def selected_config(path: Path | None = None):
     from mizu.config import load
     from mizu.platform import default_config_file
 
-    path = os.environ.get("MIZU_CONFIG")
-    return load(Path(path) if path else default_config_file())
+    if path is None:
+        configured = os.environ.get("MIZU_CONFIG")
+        path = Path(configured) if configured else default_config_file()
+    return load(path)
 
 
 def configured_project_root(name: str) -> Path:
@@ -126,23 +127,66 @@ def reject_constant(value: str):
     raise ValueError("non-finite JSON constant")
 
 
+def _field_spec(field) -> dict:
+    """Restate one parsed queue field as the declaration mapping validators read."""
+    spec = {"type": field.type}
+    if field.required:
+        spec["required"] = True
+    if field.max is not None:
+        spec["max"] = field.max
+    if field.min is not None:
+        spec["min"] = field.min
+    if field.values:
+        spec["values"] = list(field.values)
+    if field.item is not None:
+        spec["item"] = _field_spec(field.item)
+    if field.max_items:
+        spec["max_items"] = field.max_items
+    return spec
+
+
+def _selected_path() -> str:
+    from mizu.platform import default_config_file
+
+    path = os.environ.get("MIZU_CONFIG")
+    return str((Path(path) if path else default_config_file()).expanduser().resolve())
+
+
+def schema_of(queues, name: str = QUEUE) -> dict:
+    """One queue's declared schema, restated from parsed queue declarations."""
+    queue = queues.get(name)
+    if queue is None:
+        raise ConversionError(f"{name} queue is not declared")
+    schema = queue.fields
+    if not isinstance(schema, Mapping):
+        raise ConversionError(f"{name} queue schema is not a table")
+    return {field: _field_spec(spec) for field, spec in schema.items()}
+
+
 @cache
-def _declared_schema() -> dict:
-    raw = tomllib.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-    schema = raw["queues"][QUEUE]["schema"]
-    if not isinstance(schema, dict):
-        raise ConversionError("work queue schema is not a table")
-    return schema
+def _declared_queues(path: str):
+    return selected_config(Path(path)).queues
+
+
+def declared_queues(path: Path | str | None = None):
+    """Queue declarations of one selected configuration, loaded once per path."""
+    resolved = _selected_path() if path is None else str(Path(path).expanduser().resolve())
+    return _declared_queues(resolved)
+
+
+@cache
+def _declared_schema(path: str) -> dict:
+    return schema_of(_declared_queues(path))
 
 
 def declaration() -> dict:
-    """The declared work queue schema, parsed once per process.
+    """The declared work queue schema of the selected configuration.
 
-    The declaration is deployment configuration read at startup; an operator
-    that changes it restarts the roles, so a later edit is not re-read.
+    Parsed once per resolved config path; callers get their own copy because
+    another test or role may select a different configuration meanwhile.
     """
     try:
-        return deepcopy(_declared_schema())
+        return deepcopy(_declared_schema(_selected_path()))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ConversionError("cannot read work queue schema: " + bounded(exc)) from exc
 
