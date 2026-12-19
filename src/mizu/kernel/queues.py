@@ -217,6 +217,12 @@ def _delivery_unit(unit: Any, *, optional: bool = False) -> None:
         raise Denied("delivery unit must be a bounded string")
 
 
+def _delivery_seq(seq: Any) -> None:
+    """Validate one delivery sequence position."""
+    if type(seq) is not int or seq < 1:
+        raise Denied("delivery sequence must be positive")
+
+
 @dataclasses.dataclass(frozen=True)
 class QueueField:
     name: str
@@ -865,22 +871,20 @@ class _AuthorKeys:
         self.db.execute("DELETE FROM author_keys WHERE seq<=?", (prefix,))
 
     def has(self, author: str, low_exclusive: int, start: int) -> sqlite3.Cursor:
-        if not isinstance(author, str) or type(low_exclusive) is not int or type(start) is not int:
-            raise Denied("Corrupt queue author index range")
-        try:
-            return self.db.execute("SELECT 1 FROM author_keys INDEXED BY author_candidates "
-                                   "WHERE author=? AND seq>? AND seq<=? LIMIT 1",
-                                   (author, low_exclusive, start))
-        except Exception as exc:
-            raise Denied("Queue author index is unavailable") from exc
+        return self._query("SELECT 1 FROM author_keys INDEXED BY author_candidates "
+                           "WHERE author=? AND seq>? AND seq<=? LIMIT 1",
+                           author, low_exclusive, start)
 
     def sequences(self, author: str, low_exclusive: int, start: int) -> sqlite3.Cursor:
+        return self._query("SELECT seq, id, author FROM author_keys INDEXED BY author_candidates "
+                           "WHERE author=? AND seq>? AND seq<=? ORDER BY seq DESC",
+                           author, low_exclusive, start)
+
+    def _query(self, sql: str, author: str, low_exclusive: int, start: int) -> sqlite3.Cursor:
         if not isinstance(author, str) or type(low_exclusive) is not int or type(start) is not int:
             raise Denied("Corrupt queue author index range")
         try:
-            return self.db.execute("SELECT seq, id, author FROM author_keys INDEXED BY author_candidates "
-                                   "WHERE author=? AND seq>? AND seq<=? ORDER BY seq DESC",
-                                   (author, low_exclusive, start))
+            return self.db.execute(sql, (author, low_exclusive, start))
         except Exception as exc:
             raise Denied("Queue author index is unavailable") from exc
 
@@ -2051,12 +2055,7 @@ class QueueStore:
 
     def _removed_record_present(self, queue: str, seq: int) -> bool:
         """Distinguish an absent removal fact from a present corrupt one."""
-        path = self.root / self._relative(queue, "removed", f"{seq:020d}.json")
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            return False
-        return True
+        return self._present(self.root / self._relative(queue, "removed", f"{seq:020d}.json"))
 
     @staticmethod
     def _removal_binding(message: Mapping) -> dict:
@@ -2767,8 +2766,7 @@ class QueueStore:
 
     # -- reading -----------------------------------------------------------------------------
     def _delivery_dir(self, queue: str, seq: int) -> Path:
-        if type(seq) is not int or seq < 1:
-            raise Denied("delivery sequence must be positive")
+        _delivery_seq(seq)
         return self.root / self._relative(queue, "delivery", f"{seq:020d}")
 
     def _delivery_path(self, queue: str, seq: int, actor: str) -> Path:
@@ -2834,8 +2832,7 @@ class QueueStore:
         return record
 
     def _notice_dir(self, queue: str, seq: int) -> Path:
-        if type(seq) is not int or seq < 1:
-            raise Denied("delivery sequence must be positive")
+        _delivery_seq(seq)
         return self.root / self._relative(queue, "prompt_notice", f"{seq:020d}")
 
     def _notice_path(self, queue: str, seq: int, actor: str) -> Path:
@@ -2920,8 +2917,7 @@ class QueueStore:
         open. A later body handoff or read supersedes it via ``_write_delivery``.
         """
         declaration = self._grant(queue, actor, write=False)
-        if type(seq) is not int or seq < 1:
-            raise Denied("delivery sequence must be positive")
+        _delivery_seq(seq)
         _id(id, "notice message id")
         for value in (body_digest, refs_digest):
             if not isinstance(value, str) or not _DIGEST.fullmatch(value):
@@ -3375,8 +3371,7 @@ class QueueStore:
     def delivered(self, queue: str, seq: int, actor: str) -> bool:
         """Whether ``actor`` has a delivery fact for message ``seq``; read-only."""
         self._grant(queue, actor, write=False)
-        if type(seq) is not int or seq < 1:
-            raise Denied("delivery sequence must be positive")
+        _delivery_seq(seq)
         return self._delivery(queue, seq, actor) is not None
 
     def record_delivery(self, queue: str, seq: int, actor: str, unit: str,
@@ -3390,8 +3385,7 @@ class QueueStore:
         still refuse to record delivery before the deadline.
         """
         declaration = self._grant(queue, actor, write=False)
-        if type(seq) is not int or seq < 1:
-            raise Denied("delivery sequence must be positive")
+        _delivery_seq(seq)
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if seq > self._head(declaration.name):
             raise Denied("delivery sequence is beyond the queue head")
