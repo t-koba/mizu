@@ -44,6 +44,32 @@ Subagent fan-out, output handling and compaction are not exercised by this
 static fixture and remain unmeasured. The paper's caution applies: a smaller
 prefix is evidence of lower input, not evidence of equal task success.
 
+## Pairing overhead with quality
+
+The table measures static bytes only. To relate harness overhead to quality, a
+deployment records cost and outcome independently and joins them by unit:
+
+- Cost belongs to the harness: per-unit usage as the provider reports it
+  (requests, input and output tokens, wall time), per role and admitted unit,
+  plus the check and CI runner time the unit dispatches.
+- Quality belongs to the outcome: whether an independent reviewer later
+  approved the change, requested changes, reverted it, or a follow-up unit was
+  needed, recorded when that fact happens and never derived from cost, cache
+  hits or prompt size.
+- Report the pairs - cost per admitted unit, per published change and per
+  approved change - stratified by role and task, and keep the label source
+  outside the harness so a cheap unit is not called good because it was cheap.
+
+Provider cache behavior is visible in usage records when returned, but a
+smaller cached prefix is evidence of lower input, not of equal task success.
+
+Admission probes hold `records.lock` shared, so simultaneous read-only
+observers do not serialize on it while writers stay excluded. In a bounded
+8-thread replay of the reviewer probe at commit `b0543df1`, 160 probes took
+0.114 s with the shared lock against 0.134 s with an exclusive one (one probe
+alone: about 0.3 ms). Thread timings are GIL-bound, so they understate the
+cross-process effect, and no probe cost is attributed to review quality here.
+
 ## Reproduce
 
 The measurement is a bounded read of the development fixture:
