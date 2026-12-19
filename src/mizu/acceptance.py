@@ -459,7 +459,7 @@ def _proof_scope(bound):
     return digest(canonical(bound))
 
 
-def _index(root, code, bound):
+def _index(code, bound):
     if not _digest(code):
         raise Denied('Invalid acceptance source digest')
     return f'{_BASE}/index/{code}/{_proof_scope(bound)}.json'
@@ -500,7 +500,7 @@ def _retain(root, value):
 
 
 def _select(root, receipt_id, value):
-    name = _index(root, value['code_digest'], value['scope'])
+    name = _index(value['code_digest'], value['scope'])
     _directory(root, str(Path(name).parent))
     # Object is durable before index. A retry repairs this crash window.
     if (root / name).exists() or (root / name).is_symlink():
@@ -560,7 +560,7 @@ def effective_projection(project, snapshot):
                 candidates = [{**bound, 'cache_input_empty': empty} for empty in (True, False)]
             allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
             for candidate in candidates:
-                name = _index(project.root, snapshot['code_digest'], candidate)
+                name = _index(snapshot['code_digest'], candidate)
                 if not _present(project.root, name):
                     continue
                 receipt_id = _selected(project.root, name, snapshot['code_digest'], candidate)
@@ -574,7 +574,7 @@ def effective_projection(project, snapshot):
             from .ci_acceptance import bound as ci_bound
             bound = ci_bound(project, snapshot, bound)
             if bound is not None:
-                name = _index(project.root, snapshot['code_digest'], bound)
+                name = _index(snapshot['code_digest'], bound)
                 if _present(project.root, name):
                     receipt_id = _selected(project.root, name, snapshot['code_digest'], bound)
                     return ({'passed': True, 'code_digest': snapshot['code_digest'],

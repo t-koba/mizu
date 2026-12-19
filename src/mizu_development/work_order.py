@@ -202,7 +202,7 @@ def projection_for(context) -> dict | None:
             "opening_generation": opening}
 
 
-def status_for_project(project, *, role_name: str | None = None) -> dict:
+def status_for_project(project) -> dict:
     """Operator-readable freshness; never writes or refreshes the plan."""
     try:
         stored = _read_stored(project.root)

@@ -178,7 +178,7 @@ def _work_item_refs(items, policy, candidates):
     return pinned, anchors
 
 
-def _candidates(store, policy, entries, incoming):
+def _candidates(store, entries, incoming):
     """Validate each prospective entry against one bounded byte read.
 
     An unreadable, oversized, changed or invalid receipt is pinned: it may
@@ -359,7 +359,7 @@ def collect(store, policy, index, entries, keys, incoming):
     # The per-publication lock file may already have changed the directory
     # stamp after the writer captured ``before_stamp``; pin the current one.
     observed_stamp = module._directory_stamp(store.root)
-    candidates = _candidates(store, policy, entries, incoming)
+    candidates = _candidates(store, entries, incoming)
     try:
         pinned = _references(store, policy, candidates)
     except Uncertain:

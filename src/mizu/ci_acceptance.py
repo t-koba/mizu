@@ -152,7 +152,7 @@ def selected(project, snapshot_id):
         scope = bound(project, snapshot, acceptance._current_scope(project))
         if scope is None:
             raise Denied('CI reuse is disabled or the current acceptance scope is ineligible')
-        name = acceptance._index(project.root, snapshot['code_digest'], scope)
+        name = acceptance._index(snapshot['code_digest'], scope)
         if not acceptance._present(project.root, name):
             raise Denied('No retained CI acceptance for this snapshot and current scope')
         receipt_id = acceptance._selected(project.root, name, snapshot['code_digest'], scope)
@@ -183,7 +183,7 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
         scope = bound(project, snapshot, acceptance._current_scope(project))
         if scope is None:
             raise Denied('CI acceptance is disabled or local evidence/scope is ineligible')
-        name = acceptance._index(project.root, snapshot['code_digest'], scope)
+        name = acceptance._index(snapshot['code_digest'], scope)
         if acceptance._present(project.root, name):
             receipt_id = acceptance._selected(project.root, name, snapshot['code_digest'], scope)
             existing = acceptance.get(project.root, receipt_id)
