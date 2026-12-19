@@ -47,7 +47,6 @@ MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
 MAX_PROJECTION_BYTES = MAX_EVENT_BYTES + 256
 open_placeholders = ",".join("?" * len(lifecycle.OPEN_STATUSES))
-terminal_placeholders = ",".join("?" * len(lifecycle.TERMINALS))
 
 HISTORY_QUEUE = "work_history"
 HISTORY_DOMAIN = "work-history-v1"
@@ -995,11 +994,11 @@ class WorkItems:
         """
         return self._transition_cas(item_id, expected_rev, build, publication=publication)
 
-    def _commit_transition(self, previous, record, commit, *, message=None):
+    def _commit_transition(self, previous, record, commit, *, message):
         lifecycle.validate_transition(self, previous, record)
         if len(canonical(record)) > _event_bound(record):
             raise LimitExceeded("Work-item event exceeds byte bound")
-        self._append_transition(previous, record, commit, record["rev"], record if message is None else message)
+        self._append_transition(previous, record, commit, record["rev"], message)
 
     def _append_transition(self, previous, record, commit, ordinal, message):
         notify = notices.eligible(previous) or notices.eligible(record)
