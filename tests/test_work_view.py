@@ -4430,19 +4430,12 @@ class PageRules(unittest.TestCase):
                 self.assertLessEqual(len(stderr.getvalue()), 1024)
                 read_history.assert_not_called()
 
-    def test_wait_results_rejects_repeated_item_before_queue_access(self):
+    def test_invalid_selections_are_refused_before_queue_access(self):
         select_work_config(self)
-        self._refuse_before_queue_access(
-            ["--item", ITEM_A, "--wait-results", "--item", ITEM_B],
-            "work_view: --wait-results accepts only one --item")
-
-        # Parsing retains the last value; mode-specific validation enforces
-        # the zero-or-one contract where a view selects one exact item.
-        parsed = VIEW.parser().parse_args(["sample", "--item", ITEM_A, "--item", ITEM_B])
-        self.assertEqual(parsed.item, ITEM_B)
-
-    def test_modes_reject_repeated_item_before_queue_access(self):
         cases = (
+            # A view selecting one exact item accepts --item at most once.
+            (["--item", ITEM_A, "--wait-results", "--item", ITEM_B],
+             "work_view: --wait-results accepts only one --item"),
             (["--catalog", "--item", ITEM_A, "--item", ITEM_B],
              "work_view: --catalog accepts only one --item"),
             (["--catalog-summary", "--item", ITEM_A, "--item", ITEM_B],
@@ -4470,29 +4463,34 @@ class PageRules(unittest.TestCase):
              "--catalog-summary accepts only one --item"),
             (["--catalog-s", "--ite", ITEM_A, "--ite", ITEM_B],
              "--catalog-summary accepts only one --item"),
+            # Exact-value selectors also accept one occurrence.
+            (["--item", ITEM_A, "--code-change-resolution-plan",
+              "--current-snapshot", "a" * 64, "--current-snapshot=" + "b" * 64],
+             "--current-snapshot may only be specified once"),
+            (["--open-request-result", "1" * 32, "--open-request-res", "2" * 32],
+             "--open-request-result may only be specified once"),
+            (["--item", ITEM_A, "--deliveries", "--deliveries-for=role:worker",
+              "--deliveries-f", "role:operator"],
+             "--deliveries-for may only be specified once"),
+            (["--changes", "--change-cursor", "one", "--change-cursor=two"],
+             "--change-cursor may only be specified once"),
+            (["--changes", "--limit", "1", "--limit=2"],
+             "--limit may only be specified once"),
+            # The changes view owns its selectors and cannot be combined.
+            (["--changes", "--item", ITEM_A], "cannot be combined"),
+            (["--change-cursor", "token"], "requires --changes"),
+            (["--limit", "1"], "requires --changes"),
+            (["--integrity-audit"], "requires --changes"),
+            (["--changes", "--integrity-audit", "--item", ITEM_A], "cannot be combined"),
         )
         for args, message in cases:
             with self.subTest(args=args):
                 self._refuse_before_queue_access(args, message)
 
-    def test_exact_value_selector_repeats_reject_before_parser_setup(self):
-        cases = (
-            ("--current-snapshot", ["--item", ITEM_A, "--code-change-resolution-plan",
-                                    "--current-snapshot", "a" * 64,
-                                    "--current-snapshot=" + "b" * 64]),
-            ("--open-request-result", ["--open-request-result", "1" * 32,
-                                       "--open-request-res", "2" * 32]),
-            ("--deliveries-for", ["--item", ITEM_A, "--deliveries",
-                                  "--deliveries-for=role:worker",
-                                  "--deliveries-f", "role:operator"]),
-            ("--change-cursor", ["--changes", "--change-cursor", "one",
-                                 "--change-cursor=two"]),
-            ("--limit", ["--changes", "--limit", "1", "--limit=2"]),
-        )
-        for selector, args in cases:
-            with self.subTest(selector=selector):
-                self._refuse_before_queue_access(
-                    args, f"{selector} may only be specified once")
+        # Parsing retains the last value; mode-specific validation enforces
+        # the zero-or-one contract where a view selects one exact item.
+        parsed = VIEW.parser().parse_args(["sample", "--item", ITEM_A, "--item", ITEM_B])
+        self.assertEqual(parsed.item, ITEM_B)
 
     def test_exact_value_selectors_accept_one_occurrence(self):
         with patch.object(VIEW, "status_choices", return_value=("open", "doing")):
@@ -4510,18 +4508,6 @@ class PageRules(unittest.TestCase):
         self.assertTrue(changes.changes)
         self.assertEqual(changes.change_cursor, "token")
         self.assertEqual(changes.limit, 2)
-
-    def test_changes_modes_refuse_conflicts_before_queue_access(self):
-        cases = (
-            (["--changes", "--item", ITEM_A], "cannot be combined"),
-            (["--change-cursor", "token"], "requires --changes"),
-            (["--limit", "1"], "requires --changes"),
-            (["--integrity-audit"], "requires --changes"),
-            (["--changes", "--integrity-audit", "--item", ITEM_A], "cannot be combined"),
-        )
-        for args, message in cases:
-            with self.subTest(args=args):
-                self._refuse_before_queue_access(args, message)
 
     def _broken_predecessor_store(self, root):
         """Build a work queue with two independently broken threads and one valid thread."""
