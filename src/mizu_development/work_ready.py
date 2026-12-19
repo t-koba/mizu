@@ -605,6 +605,36 @@ def _cursor_token(row, role):
     return f"wr4|{role_digest}|{row['status']}|{instant}|{row['id']}"
 
 
+def _optional_callable(value, name: str) -> None:
+    """Refuse a present optional collaborator that is not callable."""
+    if value is not None and not callable(value):
+        raise ConversionError(f"invalid ready-work {name}")
+
+
+def _optional_count(value, name: str) -> None:
+    """Refuse a present optional budget that is not a non-negative integer."""
+    if value is not None and (type(value) is not int or value < 0):
+        raise ConversionError(f"invalid ready-work {name}")
+
+
+def _optional_flag(value, name: str) -> None:
+    """Refuse a present optional policy flag that is not a bool."""
+    if value is not None and type(value) is not bool:
+        raise ConversionError(f"invalid ready-work {name}")
+
+
+def _optional_table(value, name: str) -> None:
+    """Refuse a present optional table that is not a dict."""
+    if value is not None and not isinstance(value, dict):
+        raise ConversionError(f"invalid ready-work {name}")
+
+
+def _optional_string(value, name: str) -> None:
+    """Refuse a present optional policy name that is not a string."""
+    if value is not None and not isinstance(value, str):
+        raise ConversionError(f"invalid ready-work {name}")
+
+
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   limit: int = 25, cursor: str | None = None,
                   queue_query=None, schema: dict | None = None,
@@ -712,53 +742,21 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if cursor is not None:
             raise ConversionError("local reports require an unpaged catalog")
         limit = MAX_ACTIVE
-    if queue_query is not None and not callable(queue_query):
-        raise ConversionError("invalid ready-work queue query")
-    if schema is not None and not isinstance(schema, dict):
-        raise ConversionError("invalid ready-work schema")
-    if snapshot_lookup is not None and not callable(snapshot_lookup):
-        raise ConversionError("invalid ready-work snapshot lookup")
-    if message_lookup is not None and not callable(message_lookup):
-        raise ConversionError("invalid ready-work message lookup")
-    if replay_budget is not None and type(replay_budget) is not int:
-        raise ConversionError("invalid ready-work replay budget")
-    if replay_budget is not None and replay_budget < 0:
-        raise ConversionError("invalid ready-work replay budget")
-    if object_wait_chain_limit is not None and type(object_wait_chain_limit) is not int:
-        raise ConversionError("invalid ready-work object wait chain limit")
-    if object_wait_chain_limit is not None and object_wait_chain_limit < 0:
-        raise ConversionError("invalid ready-work object wait chain limit")
-    if ci_status_lookup is not None and not callable(ci_status_lookup):
-        raise ConversionError("invalid ready-work ci status lookup")
-    if ci_budget is not None and type(ci_budget) is not int:
-        raise ConversionError("invalid ready-work ci budget")
-    if ci_budget is not None and ci_budget < 0:
-        raise ConversionError("invalid ready-work ci budget")
-    if (publication_ci_status_lookup is not None
-            and not callable(publication_ci_status_lookup)):
-        raise ConversionError("invalid ready-work publication_ci status lookup")
-    if publication_ci_budget is not None and type(publication_ci_budget) is not int:
-        raise ConversionError("invalid ready-work publication_ci budget")
-    if publication_ci_budget is not None and publication_ci_budget < 0:
-        raise ConversionError("invalid ready-work publication_ci budget")
-    if (proposal_merged_status_lookup is not None
-            and not callable(proposal_merged_status_lookup)):
-        raise ConversionError("invalid ready-work proposal_merged status lookup")
-    if proposal_merged_budget is not None and type(proposal_merged_budget) is not int:
-        raise ConversionError("invalid ready-work proposal_merged budget")
-    if proposal_merged_budget is not None and proposal_merged_budget < 0:
-        raise ConversionError("invalid ready-work proposal_merged budget")
-    if (publication_ci_branch is not None
-            and not isinstance(publication_ci_branch, str)):
-        raise ConversionError("invalid ready-work publication_ci branch policy")
-    if ci_wait_descendants is not None and type(ci_wait_descendants) is not bool:
-        raise ConversionError("invalid ready-work publication_ci descendants policy")
-    if (publication_ci_descendant_budget is not None
-            and type(publication_ci_descendant_budget) is not int):
-        raise ConversionError("invalid ready-work publication_ci descendant budget")
-    if (publication_ci_descendant_budget is not None
-            and publication_ci_descendant_budget < 0):
-        raise ConversionError("invalid ready-work publication_ci descendant budget")
+    _optional_callable(queue_query, "queue query")
+    _optional_table(schema, "schema")
+    _optional_callable(snapshot_lookup, "snapshot lookup")
+    _optional_callable(message_lookup, "message lookup")
+    _optional_count(replay_budget, "replay budget")
+    _optional_count(object_wait_chain_limit, "object wait chain limit")
+    _optional_callable(ci_status_lookup, "ci status lookup")
+    _optional_count(ci_budget, "ci budget")
+    _optional_callable(publication_ci_status_lookup, "publication_ci status lookup")
+    _optional_count(publication_ci_budget, "publication_ci budget")
+    _optional_callable(proposal_merged_status_lookup, "proposal_merged status lookup")
+    _optional_count(proposal_merged_budget, "proposal_merged budget")
+    _optional_string(publication_ci_branch, "publication_ci branch policy")
+    _optional_flag(ci_wait_descendants, "publication_ci descendants policy")
+    _optional_count(publication_ci_descendant_budget, "publication_ci descendant budget")
     after = _cursor_key(cursor, role)
     doing_in_use = 0
     parsed = []
