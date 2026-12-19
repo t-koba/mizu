@@ -60,7 +60,7 @@ import sqlite3
 import stat
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ..errors import Busy, ConfigError, Denied, LimitExceeded
 from ..fs import (ATOMIC_WRITE_TEMP_PREFIX, atomic_write, can_reuse_lock, canonical, digest, identifier,
@@ -1052,26 +1052,41 @@ class QueueStore:
             yield db
 
     @contextlib.contextmanager
+    def _versioned_index(self, queue: str, filename: str, label: str, version: int,
+                         create_schema: Callable[[sqlite3.Connection], None],
+                         error: type[Denied], message: str, *,
+                         create: bool) -> Iterator[sqlite3.Connection | None]:
+        """Open one queue-owned versioned index, creating its schema under the lock."""
+        with self._index(queue, filename, label, create=create) as db:
+            if db is None:
+                yield None
+                return
+            found, = db.execute("PRAGMA user_version").fetchone()
+            if found == 0 and create:
+                with db:
+                    db.execute("BEGIN")
+                    create_schema(db)
+                    db.execute(f"PRAGMA user_version={version}")
+                path = self.root / self._relative(queue, filename)
+                sync_dir(path.parent)
+                sync_dir(path.parent.parent)
+                found = version
+            if found != version:
+                raise error(message)
+            yield db
+
+    @staticmethod
+    def _create_query_index(db: sqlite3.Connection) -> None:
+        _QueryKeys(db).create()
+        _QueryKeys(db, live=True).create()
+
+    @contextlib.contextmanager
     def _query_index(self, queue: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
         """Open the queue-owned index under the queue lock, never follow links."""
         try:
-            with self._index(queue, "query-index.sqlite3", "query index", create=create) as db:
-                if db is None:
-                    yield None
-                    return
-                version, = db.execute("PRAGMA user_version").fetchone()
-                if version == 0 and create:
-                    with db:
-                        db.execute("BEGIN")
-                        _QueryKeys(db).create()
-                        _QueryKeys(db, live=True).create()
-                        db.execute("PRAGMA user_version=3")
-                    path = self.root / self._relative(queue, "query-index.sqlite3")
-                    sync_dir(path.parent)
-                    sync_dir(path.parent.parent)
-                    version = 3
-                if version != 3:
-                    raise Denied("Unknown queue query index format")
+            with self._versioned_index(queue, "query-index.sqlite3", "query index", 3,
+                                       self._create_query_index, Denied,
+                                       "Unknown queue query index format", create=create) as db:
                 yield db
         except (sqlite3.Error, OSError) as exc:
             raise Denied("Queue query index unavailable") from exc
@@ -1145,31 +1160,23 @@ class QueueStore:
     def _author_index(self, queue: str, *, create: bool):
         return self._candidate_index(queue, "author-index", create=create)
 
+    @staticmethod
+    def _create_candidate_index(db: sqlite3.Connection, kind: str) -> None:
+        if kind == "citations":
+            db.execute("CREATE TABLE coverage (id INTEGER PRIMARY KEY CHECK(id=1), "
+                       "stamp TEXT NOT NULL, total INTEGER NOT NULL)")
+            db.execute("CREATE TABLE candidates (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL)")
+        else:
+            _AuthorKeys(db).create()
+
     @contextlib.contextmanager
     def _candidate_index(self, queue: str, kind: str, *, create: bool) -> Iterator[sqlite3.Connection | None]:
         """Open a queue-owned candidate index under the queue lock."""
         try:
-            with self._index(queue, kind + ".sqlite3", "candidate index", create=create) as db:
-                if db is None:
-                    yield None
-                    return
-                version, = db.execute("PRAGMA user_version").fetchone()
-                if version == 0 and create:
-                    with db:
-                        db.execute("BEGIN")
-                        if kind == "citations":
-                            db.execute("CREATE TABLE coverage (id INTEGER PRIMARY KEY CHECK(id=1), "
-                                       "stamp TEXT NOT NULL, total INTEGER NOT NULL)")
-                            db.execute("CREATE TABLE candidates (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL)")
-                        else:
-                            _AuthorKeys(db).create()
-                        db.execute("PRAGMA user_version=1")
-                    path = self.root / self._relative(queue, kind + ".sqlite3")
-                    sync_dir(path.parent)
-                    sync_dir(path.parent.parent)
-                    version = 1
-                if version != 1:
-                    raise _CandidateUnavailable("Unknown queue candidate index format")
+            with self._versioned_index(queue, kind + ".sqlite3", "candidate index", 1,
+                                       lambda db: self._create_candidate_index(db, kind),
+                                       _CandidateUnavailable,
+                                       "Unknown queue candidate index format", create=create) as db:
                 yield db
         except sqlite3.Error as exc:
             raise _CandidateUnavailable(f"Queue {kind} unavailable") from exc
