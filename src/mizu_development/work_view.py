@@ -963,8 +963,7 @@ def checked_body(row: dict, schema: dict) -> dict:
         if body.get("kind") != "transition" or body.get("status") not in {"doing", "blocked"}:
             raise ConversionError("work inline wait is only valid on doing or blocked transitions")
         parsed_wait(body["wait"], schema)
-    item = body.get("item")
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(body.get("item")):
         raise ConversionError("malformed work item id")
     if type(body.get("rev")) is not int or body["rev"] < 1:
         raise ConversionError("malformed work message revision")
@@ -1076,6 +1075,10 @@ def lookup_fact(lookup: FactLookup | None, key: str, kind: str) -> dict:
 
 def is_digest(value) -> bool:
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def is_item_id(value) -> bool:
+    return isinstance(value, str) and ITEM_ID.fullmatch(value) is not None
 
 
 def checked_instant(value, source: str) -> dt.datetime:
@@ -1567,7 +1570,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
         elif kind == "object_resolved":
             target = evidence.get("event")
             if (set(evidence) != {"event", "digest", "rev", "state"}
-                    or not isinstance(target, str) or not ITEM_ID.fullmatch(target)
+                    or not is_item_id(target)
                     or wait.get("subject") != {"type": "work_item", "id": target}
                     or not is_digest(evidence["digest"])
                     or type(evidence["rev"]) is not int
@@ -1670,7 +1673,7 @@ def _query_result_rows(pages: Iterable[tuple[str | None, dict]],
 
 def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dict, *,
                 require_queue: bool = False) -> list[dict]:
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(item):
         raise ConversionError("malformed work item id")
     if not isinstance(schema, dict):
         raise ConversionError("work query replay requires a declared schema")
@@ -1679,7 +1682,7 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
     for raw in _query_result_rows(pages, MAX_THREAD_PAGES):
         row = _query_row(raw, len(rows), require_queue=require_queue)
         candidate = row["body"].get("item")
-        if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
+        if not is_item_id(candidate):
             raise ConversionError("malformed work query item id")
         if candidate != item:
             continue  # Other visible scheduled messages are not this thread.
@@ -1800,7 +1803,7 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
                 bundle = checked_proof_bundle(body)
                 evidence = bundle.get("evidence") if isinstance(bundle, dict) else None
                 target = evidence.get("event") if isinstance(evidence, dict) else None
-                if isinstance(target, str) and ITEM_ID.fullmatch(target) and target not in scheduled:
+                if is_item_id(target) and target not in scheduled:
                     pending.append(target)
                     scheduled.add(target)
         messages = sorted((row for rows in histories.values() for row in rows),
@@ -2032,14 +2035,14 @@ def _changes_validate_row(raw, *, view_at, after, fence, schema) -> tuple[int, s
     except ConversionError as exc:
         raise ConversionError("malformed work change event: " + bounded(exc)) from exc
     candidate = body.get("item")
-    if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
+    if not is_item_id(candidate):
         raise ConversionError("work change event has an unknown item")
     return seq, candidate
 
 
 def _changes_scope_latest_seq(queue_query, item, *, after, fence, pinned_generation,
                               pinned_view_at, schema) -> int:
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(item):
         raise ConversionError("malformed work item id")
     request = {"queue": QUEUE, "query": {
         "scope": {"field": "body.item", "value": item},
@@ -2480,7 +2483,7 @@ def open_requests_report(item: str, queue_query: QueueQuery, schema: dict,
                          message_lookup: FactLookup | None, *, page_limit: int = MAX_PAGES,
                          snapshot_lookup: FactLookup | None = None) -> dict:
     """List exact requests/results beside the current validated thread summary."""
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(item):
         raise ConversionError("malformed work item id")
     if type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
         raise ConversionError("open request page limit must be 1-64")
@@ -2582,7 +2585,7 @@ def _delivery_audit_targets(store, actor: str):
 
 def _checked_thread_event_map(item: str, thread: dict | None) -> dict[int, tuple[str, str]]:
     """Validate one replayed thread and map each exact event seq to (id, author)."""
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(item):
         raise ConversionError("malformed work item id")
     events: dict[int, tuple[str, str]] = {}
     identifiers: set[str] = set()
@@ -2645,8 +2648,7 @@ def _checked_history_map(messages: list[dict]) -> dict[int, tuple[str, str, str]
                 or not isinstance(author, str) or not author
                 or row.get("queue") != QUEUE or row.get("removed") is not False
                 or not isinstance(body, dict)
-                or not isinstance(body.get("item"), str)
-                or ITEM_ID.fullmatch(body.get("item")) is None
+                or not is_item_id(body.get("item"))
                 or not isinstance(body.get("kind"), str)):
             raise ConversionError("malformed validated work history event")
         item = body.get("item")
@@ -2665,7 +2667,7 @@ def _validate_replay_map(replay: dict[int, tuple[str, str, str]], scope_item: st
         if type(seq) is not int or seq < 1:
             raise ConversionError("malformed validated work history event")
         if (not isinstance(value, tuple) or len(value) != 3
-                or not isinstance(value[0], str) or ITEM_ID.fullmatch(value[0]) is None
+                or not is_item_id(value[0])
                 or not isinstance(value[1], str) or not MESSAGE_ID.fullmatch(value[1])
                 or not isinstance(value[2], str)):
             raise ConversionError("malformed validated work history event")
@@ -2725,8 +2727,7 @@ def _classified_deliveries(queue_query: QueueQuery,
     refuses the whole report and unavailable facts are never inferred.
     """
     _validate_replay_map(replay, scope_item)
-    if scope_item is not None and (
-            not isinstance(scope_item, str) or ITEM_ID.fullmatch(scope_item) is None):
+    if scope_item is not None and not is_item_id(scope_item):
         raise ConversionError("malformed work item id")
     if not isinstance(principal, str) or not principal.strip():
         raise ConversionError("malformed work delivery actor")
@@ -2829,7 +2830,7 @@ def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, 
     unavailable targets refuse the entire output and are never inferred as
     undelivered.
     """
-    if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
+    if not is_item_id(item):
         raise ConversionError("malformed work item id")
     if not isinstance(actor, str) or not actor.strip():
         raise ConversionError("malformed work delivery actor")
@@ -3230,7 +3231,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.deliveries_for == "operator":
                 raise ConversionError(
                     "work delivery audit target must differ from the requester")
-        if args.item is not None and not ITEM_ID.fullmatch(args.item):
+        if args.item is not None and not is_item_id(args.item):
             raise ConversionError("invalid work item id")
         if args.item is not None and args.status is not None:
             raise ConversionError("--status cannot be combined with --item")
