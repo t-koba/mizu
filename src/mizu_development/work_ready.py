@@ -87,10 +87,10 @@ def _ci_verdict(wait, evidence):
             or evidence.get("scan_stopped") is not False
             or "cursor" not in evidence or evidence.get("cursor") is not None):
         return None
-    # Reuse the wait resolver's exact check parsing and terminal rules. Only
-    # success/failure is terminal; a complete exact set with other observed
-    # states remains pending. Parse failures and partial/ambiguous sets are
-    # unknown rather than pending or due.
+    # Reuse the wait resolver's exact check parsing and terminal rules. A
+    # complete exact set of success/failure/cancelled rows is terminal; other
+    # observed states remain pending. Parse failures and partial/ambiguous
+    # sets are unknown rather than pending or due.
     from mizu import ci_waits
     try:
         diagnostics = ci_waits.diagnose(wait, evidence)

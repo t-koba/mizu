@@ -443,7 +443,12 @@ def _terminal_rows(wait, rows):
     selected = []
     for name in wait["checks"]:
         row = _exact_check(wait, rows, name)
-        if row is None or row["state"] not in ("success", "failure"):
+        # A cancelled check is a finished observation of this exact revision.
+        # Exact waits have no deadline, so refusing it would leave the holder
+        # blocked forever on a run nobody will complete; it settles as a
+        # non-success conclusion, exactly like a failure, and the holder
+        # decides whether to re-pin a fresh wait.
+        if row is None or row["state"] not in ("success", "failure", "cancelled"):
             return None
         selected.append({"check": name, "sha": row["sha"], "state": row["state"],
                          **({"run": row["run"]} if "run" in row else {}),
@@ -1196,7 +1201,7 @@ def _validate_request_evidence(store, item, wait, record):
         for name, row in zip(covered_wait["checks"], rows):
             if (not isinstance(row, dict) or set(row) - {"check", "sha", "state", "run"}
                     or row.get("check") != name or row.get("sha") != wait["sha"]
-                    or row.get("state") not in ("success", "failure")
+                    or row.get("state") not in ("success", "failure", "cancelled")
                     or ("run" in row and row["run"] not in expected_runs)):
                 raise Denied("CI evidence does not prove a covered check is terminal")
         if entry["id"] == item["id"]:

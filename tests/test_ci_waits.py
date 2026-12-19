@@ -205,7 +205,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertFalse(ci_waits.pending(self.store, "worker"))
         self.config.roles["worker"] = worker
         wrong = {**row, "sha": "d" * 40}
-        for rows in ([row, wrong], [row, row], [wrong], self.rows("cancelled")):
+        for rows in ([row, wrong], [row, row], [wrong]):
             self.poll(rows)
             self.assertFalse(ci_waits.pending(self.store, "worker"))
         self.assertFalse(should_run(self.project, snapshot, role_name="worker"))
@@ -231,6 +231,23 @@ class CiWaitTests(CiWaitFixture):
                               reason="Replacement passed")
         with self.assertRaises(Denied):
             ci_waits.shared_store(self.store).get(notice["record_id"])
+
+    def test_complete_cancelled_set_settles_the_wait_as_failure(self):
+        item = self.block()
+        rows = [{**row, "completed_at": "2026-07-20T05:03:20+00:00"}
+                for row in self.rows("cancelled")]
+        result, _ = self.poll(rows)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["observed"], 1)
+        self.assertEqual([row["conclusion"] for row in ci_waits.pending(self.store, "worker")],
+                         ["failure"])
+        envelope, _ = ci_waits.terminal_evidence(self.store, item)
+        payload = envelope["payload"]
+        self.assertEqual(payload["conclusion"], "failure")
+        self.assertEqual([(row["check"], row["state"]) for row in payload["checks"]],
+                         [(name, "cancelled") for name in ("lint", "unit")])
+        event, = self.delivery_context().wait_events
+        self.assertEqual((event["kind"], event["conclusion"]), ("ci", "failure"))
 
     def test_terminal_readiness_survives_ack_without_repeated_event_admission(self):
         self.config.roles["worker"] = dataclasses.replace(
@@ -381,7 +398,7 @@ class CiWaitTests(CiWaitFixture):
                     **({"state": rows[0]["state"]} if count == 1 and not wrong else {}),
                     "exact_name_count": count, "wrong_sha_count": wrong}])
                 self.assertEqual(ci_waits.terminal(wait, data) is not None,
-                                 observation == "terminal")
+                                 observation in ("terminal", "cancelled"))
                 self.assertEqual(canonical([wait, data]), before)
         mismatch, = ci_waits.diagnose(wait, {"checks": [exact], "branch": "other"})
         self.assertEqual(mismatch["observation"], "branch_mismatch")
@@ -429,7 +446,7 @@ class CiWaitTests(CiWaitFixture):
                 self.assertEqual(read_json(reader.run_dir / observed["evidence"]), observed)
                 self.assertEqual(self.store.get(item["id"]), item)
                 self.assertFalse(ci_waits._path(self.store, item).exists())
-                if expected != "terminal":
+                if expected not in ("terminal", "cancelled"):
                     polled, _ = self.poll(rows=current_rows)
                     self.assertEqual(polled["observed"], 0)
         self.assertFalse((self.project.root / "waits").exists())
@@ -589,6 +606,7 @@ class CiWaitTests(CiWaitFixture):
 
     def test_request_bound_poll_retains_all_covered_check_results(self):
         for conclusion, state, expected in (("cancelled", None, "failure"),
+                                            ("failure", "cancelled", "failure"),
                                             ("success", "queued", "failure"),
                                             ("failure", "success", "failure"),
                                             ("success", "foreign", "failure"),
@@ -650,7 +668,7 @@ class CiWaitTests(CiWaitFixture):
              "conclusion": "success" if conclusion == "success" else "failure"}])
         self.assertEqual(payload["request_coverage"], [{
             "work_item": item["id"], "rev": item["rev"],
-            "checks": checks if state == "success" else []}])
+            "checks": checks if state in ("success", "cancelled") else []}])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
         item = self.block()
@@ -1169,7 +1187,7 @@ class CiWaitTests(CiWaitFixture):
                *({"checks": self.rows(), **extra} for extra in (
                    {"complete": False}, {"truncated": True}, {"scan_stopped": True},
                    {"cursor": "more"}, {"sha": "e" * 40}, {"branch": "other"})),
-               {"checks": self.rows("cancelled")}, {"checks": self.rows("unknown")}]
+               {"checks": self.rows("unknown")}]
         for response in bad:
             with self.subTest(response_type=type(response).__name__):
                 reader = Mock(side_effect=response) if isinstance(response, Exception) else Mock(return_value=response)

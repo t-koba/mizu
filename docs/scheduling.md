@@ -968,7 +968,9 @@ Separate polls can establish different members of a batch. Neither a failed
 read nor a partial response settles a run or waiter.
 
 Checks are independent evidence. Each declared name must occur exactly once
-at that SHA in `success` or `failure` state. Unrelated checks impose no
+at that SHA in a terminal state (`success`, `failure` or `cancelled`); only
+`success` passes, so a cancelled check fails its waiter instead of leaving it
+pending forever. Unrelated checks impose no
 requirement. For unbound waits an incomplete check set stays pending. For a
 request-bound wait, checks cannot prove completion. Once all dispatched runs
 are terminal, the host records their `request_runs` summaries
