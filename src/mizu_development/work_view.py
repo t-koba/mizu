@@ -547,43 +547,33 @@ def _help_option(token: str) -> bool:
                              and _long_option_prefix(token, ("--help",)) == "--help")
 
 
-def _repeated_value_selector(argv: list[str] | None) -> str | None:
-    """Reject repeated exact ids/targets before parser construction."""
+def _repeated_selections(argv: list[str] | None) -> tuple[str | None, str | None]:
+    """Reject repeated exact selectors and repeated --item under a single-item view."""
     arguments = sys.argv[1:] if argv is None else argv
     counts: dict[str, int] = {}
-    for token in arguments:
-        if token == "--":
-            break
-        if _help_option(token):
-            return None
-        selector = _long_option_prefix(
-            token, _SINGLE_VALUE_SELECTOR_OPTIONS,
-            exact_shadow_options=_SINGLE_ITEM_VIEW_OPTIONS)
-        if selector is not None:
-            counts[selector] = counts.get(selector, 0) + 1
-    return next((selector for selector in _SINGLE_VALUE_SELECTOR_OPTIONS
-                 if counts.get(selector, 0) > 1), None)
-
-
-def _repeated_item_view(argv: list[str] | None) -> str | None:
-    """Return a single-item view flag on repeated selectors before parser setup."""
-    arguments = sys.argv[1:] if argv is None else argv
     seen_modes: set[str] = set()
     item_count = 0
     for token in arguments:
         if token == "--":
             break
         if _help_option(token):
-            return None
+            return None, None
+        selector = _long_option_prefix(
+            token, _SINGLE_VALUE_SELECTOR_OPTIONS,
+            exact_shadow_options=_SINGLE_ITEM_VIEW_OPTIONS)
+        if selector is not None:
+            counts[selector] = counts.get(selector, 0) + 1
         if _long_option_prefix(token, ("--item",)) == "--item":
             item_count += 1
             continue
         mode = _long_option_prefix(token, _SINGLE_ITEM_VIEW_OPTIONS)
         if mode is not None:
             seen_modes.add(mode)
-    if item_count < 2:
-        return None
-    return next((mode for mode in _SINGLE_ITEM_VIEW_OPTIONS if mode in seen_modes), None)
+    repeated_value = next((selector for selector in _SINGLE_VALUE_SELECTOR_OPTIONS
+                           if counts.get(selector, 0) > 1), None)
+    repeated_item = (next((mode for mode in _SINGLE_ITEM_VIEW_OPTIONS if mode in seen_modes), None)
+                     if item_count >= 2 else None)
+    return repeated_value, repeated_item
 
 
 def _selected_repeated_item_view(args: argparse.Namespace) -> str | None:
@@ -683,6 +673,26 @@ def check_row(row: object, index: int, *, require_author: bool = False) -> dict:
 MAX_QUERY_PAGES_PER_BUDGET = PAGE_LIMIT
 
 
+def _query_row(raw: object, index: int, *, require_queue: bool = False) -> dict:
+    """Validate one raw work query row and return its checked kernel row."""
+    if not isinstance(raw, dict):
+        raise ConversionError("work query row is not an object")
+    message = raw.get("message")
+    removed = raw.get("removed")
+    if removed is not False or message is None:
+        raise ConversionError("work query row is removed, null or missing its removal flag")
+    if not isinstance(message, dict) or set(message) != {"body", "refs"}:
+        raise ConversionError("malformed work query message")
+    refs = message["refs"]
+    if (not isinstance(refs, list) or any(
+            not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
+        raise ConversionError("malformed work query message refs")
+    return check_row({"seq": raw.get("seq"), "id": raw.get("id"),
+                      "author": raw.get("author"), "at": raw.get("at"),
+                      "queue": raw.get("queue") if require_queue else raw.get("queue", QUEUE),
+                      "removed": removed, **message}, index, require_author=True)
+
+
 def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> list[dict]:
     """Replay the bounded global work history without recording delivery.
 
@@ -711,22 +721,7 @@ def read_global_messages(queue_query: QueueQuery, pages: int = MAX_PAGES) -> lis
         _query_pages(queue_query, args, query_pages, limit_message=limit_message),
         query_pages, limit_message=limit_message)
     for raw in rows:
-        if not isinstance(raw, dict):
-            raise ConversionError("work query row is not an object")
-        removed = raw.get("removed")
-        message = raw.get("message")
-        if removed is not False or message is None:
-            raise ConversionError("work query row is removed, null or missing its removal flag")
-        if not isinstance(message, dict) or set(message) != {"body", "refs"}:
-            raise ConversionError("malformed work query message")
-        refs = message["refs"]
-        if (not isinstance(refs, list) or any(
-                not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs)):
-            raise ConversionError("malformed work query message refs")
-        row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
-                         "author": raw.get("author"), "at": raw.get("at"),
-                         "queue": raw.get("queue"), "removed": removed,
-                         **message}, len(collected), require_author=True)
+        row = _query_row(raw, len(collected))
         if row["seq"] in collected:
             raise ConversionError("duplicate work query sequence")
         collected[row["seq"]] = row
@@ -784,19 +779,22 @@ def delivery_value(body: dict) -> dict | None:
     return value
 
 
+def _current_delivery(current: dict) -> dict | None:
+    """Decode a predecessor's delivery projection; only an item seed is unbound."""
+    if "delivery_schema" in current or "delivery" in current:
+        return _parse_delivery(current)[1]
+    if current.get("kind") == "item":
+        return None
+    raise ConversionError("work predecessor is missing its delivery schema")
+
+
 def checked_delivery_binding(current: dict, body: dict, *, snapshot_lookup,
                              is_reopening: bool = False) -> dict | None:
     """Validate the required current delivery projection against its predecessor."""
     body_repr, decoded = _parse_delivery(body)
     if body.get("kind") != "transition" or not body_repr:
         raise ConversionError("work transition is missing its delivery schema")
-    current_repr = "delivery_schema" in current or "delivery" in current
-    if current_repr:
-        _, current_decoded = _parse_delivery(current)
-    elif current.get("kind") == "item":
-        current_decoded = None
-    else:
-        raise ConversionError("work predecessor is missing its delivery schema")
+    current_decoded = _current_delivery(current)
     if decoded is None:
         if current_decoded is not None and not is_reopening:
             raise ConversionError("work delivery cannot be cleared without a completion reopen")
@@ -850,13 +848,7 @@ def check_transition_effect(current: dict, body: dict, *, replacement_wait: bool
     body_repr, body_decoded = _parse_delivery(body)
     if body.get("kind") != "transition" or not body_repr:
         raise ConversionError("work transition is missing its delivery schema")
-    current_repr = "delivery_schema" in current or "delivery" in current
-    if current_repr:
-        _, current_decoded = _parse_delivery(current)
-    elif current.get("kind") == "item":
-        current_decoded = None
-    else:
-        raise ConversionError("work predecessor is missing its delivery schema")
+    current_decoded = _current_delivery(current)
     if body["status"] != current["status"]:
         return
     if replacement_wait:
@@ -1222,7 +1214,6 @@ def check_wait_result_resolution(wait: dict, bundle: dict, wait_event: dict | No
             "invalid wait-result resolution: " + bounded(exc)) from exc
 
 
-
 def check_open_request(current: dict, row: dict, body: dict, previous: str,
                        message_lookup: FactLookup | None) -> None:
     request_id = row["refs"][1]
@@ -1461,7 +1452,6 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
     return current
 
 
-
 def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
             message_lookup: FactLookup | None = None,
             queue_query: QueueQuery | None = None) -> list[dict]:
@@ -1620,6 +1610,20 @@ def project_query_pages(pages: Iterable[tuple[str | None, dict]], item: str,
                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
 
 
+def _check_page_continuation(page: dict, label: str, *,
+                             seen: set | None = None) -> str | None:
+    """Validate one kernel page continuation and return it."""
+    nxt = page["next"]
+    if nxt is None:
+        if page.get("pending") is not False or page.get("more") is not False:
+            raise ConversionError(f"{label} page is not exhausted")
+    elif (not isinstance(nxt, str) or not 1 <= len(nxt) <= MAX_CURSOR_CHARS
+          or not nxt.strip() or (seen is not None and nxt in seen)
+          or page.get("pending") is not True or page.get("more") is not None):
+        raise ConversionError(f"invalid {label} continuation")
+    return nxt
+
+
 def _query_pages(queue_query: QueueQuery, args: dict, page_limit: int = MAX_PAGES, *,
                  limit_message: str | None = None) -> Iterable[tuple[str | None, dict]]:
     if type(page_limit) is not int or not 1 <= page_limit <= sys.maxsize:
@@ -1656,14 +1660,7 @@ def _query_result_rows(pages: Iterable[tuple[str | None, dict]],
         if view_at is not None and stamp != view_at:
             raise ConversionError("inconsistent work query view_at")
         view_at = stamp
-        expected = page["next"]
-        if expected is None:
-            if page.get("pending") is not False or page["more"] is not False:
-                raise ConversionError("work query page is not exhausted")
-        elif (not isinstance(expected, str) or not 1 <= len(expected) <= MAX_CURSOR_CHARS
-              or not expected.strip() or expected in used_cursors
-              or page.get("pending") is not True or page["more"] is not None):
-            raise ConversionError("invalid work query continuation")
+        expected = _check_page_continuation(page, "work query", seen=used_cursors)
 
         yield from page["rows"]
 
@@ -1680,23 +1677,7 @@ def _query_rows(pages: Iterable[tuple[str | None, dict]], item: str, schema: dic
 
     rows: dict[int, dict] = {}
     for raw in _query_result_rows(pages, MAX_THREAD_PAGES):
-        if not isinstance(raw, dict):
-            raise ConversionError("work query row is not an object")
-        message = raw.get("message")
-        removed = raw.get("removed")
-        if removed is not False or message is None:
-            raise ConversionError("work query row is removed, null or missing its removal flag")
-        if not isinstance(message, dict) or set(message) != {"body", "refs"}:
-            raise ConversionError("malformed work query message")
-        refs = message["refs"]
-        if not isinstance(refs, list) or any(
-            not isinstance(ref, str) or not MESSAGE_ID.fullmatch(ref) for ref in refs
-        ):
-            raise ConversionError("malformed work query message refs")
-        row = check_row({"seq": raw.get("seq"), "id": raw.get("id"),
-                         "author": raw.get("author"), "at": raw.get("at"),
-                         "queue": raw.get("queue") if require_queue else raw.get("queue", QUEUE),
-                         "removed": removed, **message}, len(rows), require_author=True)
+        row = _query_row(raw, len(rows), require_queue=require_queue)
         candidate = row["body"].get("item")
         if not isinstance(candidate, str) or not ITEM_ID.fullmatch(candidate):
             raise ConversionError("malformed work query item id")
@@ -1900,7 +1881,6 @@ def thread_audit_report(thread: dict | None, item: str) -> dict:
     return result
 
 
-
 CHANGES_VERSION = 1
 CHANGES_DEFAULT_LIMIT = 25
 CHANGES_LIMIT_MIN = 1
@@ -2011,14 +1991,7 @@ def _changes_validate_global_page(page, *, bound) -> None:
     hw = page.get("high_water")
     if type(hw) is not int or not 0 <= hw <= INTEGER_LIMIT:
         raise ConversionError("malformed work change query window")
-    nxt = page["next"]
-    if nxt is None:
-        if page.get("pending") is not False or page.get("more") is not False:
-            raise ConversionError("work change query page is not exhausted")
-    else:
-        if (not isinstance(nxt, str) or not 1 <= len(nxt) <= MAX_CURSOR_CHARS
-                or not nxt.strip() or page.get("pending") is not True or page.get("more") is not None):
-            raise ConversionError("invalid work change query continuation")
+    _check_page_continuation(page, "work change query")
 
 
 def _changes_validate_row(raw, *, view_at, after, fence, schema) -> tuple[int, str]:
@@ -2090,14 +2063,7 @@ def _changes_scope_latest_seq(queue_query, item, *, after, fence, pinned_generat
         raise ConversionError("work change window moved during its scan")
     if gen != pinned_generation:
         raise ConversionError("work content generation changed; full resync required")
-    nxt = page.get("next")
-    if nxt is None:
-        if page.get("pending") is not False or page.get("more") is not False:
-            raise ConversionError("work change scope query page is not exhausted")
-    else:
-        if (not isinstance(nxt, str) or not 1 <= len(nxt) <= MAX_CURSOR_CHARS
-                or not nxt.strip() or page.get("pending") is not True or page.get("more") is not None):
-            raise ConversionError("invalid work change scope query continuation")
+    _check_page_continuation(page, "work change scope query")
     rows = page["rows"]
     if not rows:
         raise ConversionError("work change window has a gap, tombstone or removal")
@@ -2131,11 +2097,15 @@ def _changes_raise_query_denial(request, label, exc):
     raise _ChangesItemQueryError(label + " unavailable: " + detail) from exc
 
 
-def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at, *, pending=None):
+def _pinned_time(view_at):
     try:
-        pinned_time = timestamp(pinned_view_at, "pinned work change view_at")
+        return timestamp(view_at, "pinned work change view_at")
     except ConversionError as exc:
         raise _ChangesFenceError(str(exc)) from exc
+
+
+def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at, *, pending=None):
+    pinned_time = _pinned_time(pinned_view_at)
 
     def fenced(request):
         if not isinstance(request, dict) or request.get("queue") != QUEUE:
@@ -2196,10 +2166,7 @@ def _changes_fenced_query(queue_query, fence, pinned_generation, pinned_view_at,
 def _changes_pinned_message_lookup(message_lookup, pinned_view_at):
     if message_lookup is None:
         return None
-    try:
-        pinned_time = timestamp(pinned_view_at, "pinned work change view_at")
-    except ConversionError as exc:
-        raise _ChangesFenceError(str(exc)) from exc
+    pinned_time = _pinned_time(pinned_view_at)
 
     def lookup(message_id):
         try:
@@ -2584,6 +2551,11 @@ def appendable_tail(thread: object) -> dict:
     return row
 
 
+def _delivery_checker(store, principal: str) -> Callable[[int], bool]:
+    """Return one read-only delivery fact reader for a principal."""
+    return lambda seq: store.delivered(QUEUE, seq, principal)
+
+
 def _delivery_audit_targets(store, actor: str):
     """Return the exact configured delivery-audit targets after read preflight."""
     from mizu.kernel.queues import PRINCIPAL, allows
@@ -2701,6 +2673,29 @@ def _validate_replay_map(replay: dict[int, tuple[str, str, str]], scope_item: st
             raise ConversionError("malformed validated work history event")
 
 
+def _checked_delivery_rows(pages, select: list[str],
+                           expected: dict[int, tuple[str, str, str]]) -> list[int]:
+    """Validate one delivery-relation partition against exact expected events."""
+    seqs = []
+    previous = None
+    for raw in pages:
+        if not isinstance(raw, dict) or raw.keys() != set(select):
+            raise ConversionError("malformed work delivery query row")
+        seq = raw["seq"]
+        if (type(seq) is not int or seq not in expected
+                or raw["id"] != expected[seq][1]
+                or raw["author"] != expected[seq][2]
+                or raw["queue"] != QUEUE or raw["body.item"] != expected[seq][0]
+                or raw["removed"] is not False):
+            raise ConversionError(
+                "work delivery row does not match an exact live thread event")
+        if previous is not None and seq >= previous:
+            raise ConversionError("conflicting or unordered work delivery evidence")
+        previous = seq
+        seqs.append(seq)
+    return seqs
+
+
 def _classified_deliveries(queue_query: QueueQuery,
                            replay: dict[int, tuple[str, str, str]], *,
                            principal: str, checker: Callable[[int], bool],
@@ -2762,24 +2757,10 @@ def _classified_deliveries(queue_query: QueueQuery,
                     }
                     query = {"scope": {"field": "body.item", "value": scope_item}, **query}
                     args = {"queue": QUEUE, "query": query}
-                    previous = None
-                    for raw in _query_result_rows(_query_pages(queue_query, args)):
-                        if not isinstance(raw, dict) or raw.keys() != set(select):
-                            raise ConversionError("malformed work delivery query row")
-                        seq = raw["seq"]
-                        if (type(seq) is not int or seq not in replay
-                                or raw["id"] != replay[seq][1]
-                                or raw["author"] != replay[seq][2]
-                                or raw["queue"] != QUEUE or raw["body.item"] != replay[seq][0]
-                                or raw["removed"] is not False):
-                            raise ConversionError(
-                                "work delivery row does not match an exact live thread event")
-                        if raw["body.item"] != scope_item:
-                            raise ConversionError(
-                                "work delivery row does not match an exact live thread event")
-                        if seq in delivered or (previous is not None and seq >= previous):
+                    for seq in _checked_delivery_rows(
+                            _query_result_rows(_query_pages(queue_query, args)), select, replay):
+                        if seq in delivered:
                             raise ConversionError("conflicting or unordered work delivery evidence")
-                        previous = seq
                         delivered[seq] = op == "exists"
             if delivered.keys() != replay.keys():
                 raise ConversionError("incomplete work delivery evidence")
@@ -2816,23 +2797,12 @@ def _classified_deliveries(queue_query: QueueQuery,
         }
         args = {"queue": QUEUE, "query": query}
         limit_message = f"work delivery query exceeds {page_limit} pages"
-        previous = None
-        for raw in _query_result_rows(
-                _query_pages(queue_query, args, page_limit, limit_message=limit_message),
-                page_limit, limit_message=limit_message):
-            if not isinstance(raw, dict) or raw.keys() != set(select):
-                raise ConversionError("malformed work delivery query row")
-            seq = raw["seq"]
-            if (type(seq) is not int or seq not in history
-                    or raw["id"] != history[seq][1]
-                    or raw["author"] != history[seq][2]
-                    or raw["queue"] != QUEUE or raw["body.item"] != history[seq][0]
-                    or raw["removed"] is not False):
-                raise ConversionError(
-                    "work delivery row does not match an exact live thread event")
-            if seq in delivered_history or (previous is not None and seq >= previous):
+        for seq in _checked_delivery_rows(
+                _query_result_rows(
+                    _query_pages(queue_query, args, page_limit, limit_message=limit_message),
+                    page_limit, limit_message=limit_message), select, history):
+            if seq in delivered_history:
                 raise ConversionError("conflicting or unordered work delivery evidence")
-            previous = seq
             delivered_history[seq] = op == "exists"
     if delivered_history.keys() != history.keys():
         raise ConversionError("incomplete work delivery evidence")
@@ -2883,16 +2853,13 @@ def _thread_deliveries(queue_query: QueueQuery, item: str, thread: dict | None, 
     replay = {seq: (item, identifier, author) for seq, (identifier, author) in events.items()}
     delivered = _classified_deliveries(
         queue_query, replay, principal=principal, checker=checker, scope_item=item)
-    if target is None:
-        return {"actor": actor, "coverage": "selected_thread_events_only", "events": [
-            {"id": identifier, "delivered": delivered[seq]}
-            for seq, (identifier, _) in sorted(events.items())
-        ]}
-    return {"actor": actor, "target": target, "authorization": "delivery_audit",
-            "coverage": "selected_thread_events_only", "events": [
+    report = {"actor": actor, "coverage": "selected_thread_events_only", "events": [
         {"id": identifier, "delivered": delivered[seq]}
         for seq, (identifier, _) in sorted(events.items())
     ]}
+    if target is not None:
+        report.update(target=target, authorization="delivery_audit")
+    return report
 
 
 def _global_deliveries(queue_query: QueueQuery,
@@ -3093,13 +3060,12 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     try:
-        repeated_value_selector = _repeated_value_selector(argv)
+        arguments = sys.argv[1:] if argv is None else argv
+        repeated_value_selector, repeated_item_view = _repeated_selections(arguments)
         if repeated_value_selector is not None:
             raise ConversionError(f"{repeated_value_selector} may only be specified once")
-        repeated_item_view = _repeated_item_view(argv)
         if repeated_item_view is not None:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
-        arguments = sys.argv[1:] if argv is None else argv
         # Mode conflicts must win before status schema lookup; help keeps choices.
         validate_status = any(_help_option(token) for token in arguments)
         cli_parser = parser(validate_status=validate_status)
@@ -3133,7 +3099,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.current_snapshot is not None or args.wait_results
                     or args.open_request_result is not None):
                 raise ConversionError("--open-requests cannot be combined with another view mode")
-        if getattr(args, "summary_only", False) and not args.global_delivery_audit:
+        if args.summary_only and not args.global_delivery_audit:
             raise ConversionError("--summary-only requires --global-delivery-audit")
         if args.audit_cursor is not None and args.audit_limit is None:
             raise ConversionError("--audit-cursor requires --audit-limit")
@@ -3143,11 +3109,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.summary_only or args.pages is not None:
                 raise ConversionError("--audit-limit cannot be combined with --summary-only or --pages")
             integer(args.audit_limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "--audit-limit")
-        if getattr(args, "inventory_summary", False):
+        if args.inventory_summary:
             if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None
                     or args.delivery_audit or args.global_delivery_audit
-                    or getattr(args, "summary_only", False) or args.thread_audit
+                    or args.summary_only or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
                     or args.wait_results or args.open_request_result is not None):
@@ -3271,7 +3237,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.catalog_summary:
             if (args.catalog or args.status is not None or args.deliveries
                     or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or getattr(args, "summary_only", False)
+                    or args.global_delivery_audit or args.summary_only
                     or args.inventory_summary or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
@@ -3294,17 +3260,17 @@ def main(argv: list[str] | None = None) -> int:
                 and not args.catalog and not args.catalog_summary and not args.open_requests):
             raise ConversionError(
                 "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
-        changes_mode = bool(getattr(args, "changes", False) or getattr(args, "change_cursor", None) is not None)
-        if getattr(args, "change_cursor", None) is not None and not getattr(args, "changes", False):
+        changes_mode = bool(args.changes or args.change_cursor is not None)
+        if args.change_cursor is not None and not args.changes:
             raise ConversionError("--change-cursor requires --changes")
-        if getattr(args, "limit", None) is not None and not changes_mode:
+        if args.limit is not None and not changes_mode:
             raise ConversionError("--limit requires --changes")
-        if getattr(args, "integrity_audit", False) and not getattr(args, "changes", False):
+        if args.integrity_audit and not args.changes:
             raise ConversionError("--integrity-audit requires --changes")
         if changes_mode:
             if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                     or args.deliveries or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or getattr(args, "summary_only", False)
+                    or args.global_delivery_audit or args.summary_only
                     or args.inventory_summary or args.thread_audit
                     or args.object_wait_liveness or args.object_wait_resolution_plan
                     or args.code_change_resolution_plan or args.current_snapshot is not None
@@ -3388,7 +3354,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(row, ensure_ascii=True, sort_keys=True, allow_nan=False))
             return 0
         if changes_mode:
-            if getattr(args, "integrity_audit", False):
+            if args.integrity_audit:
                 report = changes_integrity_audit(
                     queue_query, schema, cursor=args.change_cursor,
                     limit=args.limit, snapshot_lookup=snapshot_lookup,
@@ -3484,15 +3450,10 @@ def main(argv: list[str] | None = None) -> int:
             _require_continuations(
                 state_events, queue_query, lambda _, event: state_events.get(event))
 
-            def own_delivery(seq):
-                return store.delivered(QUEUE, seq, actor)
-
-            audit_deliveries: dict = {}
-            for audit_target in authorized:
-                def make_checker(principal):
-                    return lambda seq: store.delivered(QUEUE, seq, principal)
-                audit_deliveries[audit_target] = make_checker(audit_target)
-            summary_only = getattr(args, "summary_only", False)
+            own_delivery = _delivery_checker(store, actor)
+            audit_deliveries = {target: _delivery_checker(store, target)
+                                for target in authorized}
+            summary_only = args.summary_only
             global_deliveries = _global_deliveries(
                 queue_query, messages, selected_events, actor=actor,
                 own_delivery=own_delivery, authorized_targets=authorized,
@@ -3515,9 +3476,7 @@ def main(argv: list[str] | None = None) -> int:
             elif (args.deliveries_for is not None or args.delivery_audit) and thread is None:
                 raise ConversionError("work thread evidence unavailable for delivery audit")
             elif args.deliveries:
-                def own_delivery(seq):
-                    return fact_project().kernel_queues.delivered(QUEUE, seq, actor)
-
+                own_delivery = _delivery_checker(fact_project().kernel_queues, actor)
                 if args.delivery_audit:
                     store = fact_project().kernel_queues
                     authorized = _delivery_audit_targets(store, actor)
@@ -3525,9 +3484,7 @@ def main(argv: list[str] | None = None) -> int:
                                              own_delivery=own_delivery)
                     targets = []
                     for audit_target in authorized:
-                        def audit_delivery(seq, principal=audit_target):
-                            return store.delivered(QUEUE, seq, principal)
-
+                        audit_delivery = _delivery_checker(store, audit_target)
                         report = _thread_deliveries(
                             queue_query, args.item, thread, actor=actor, target=audit_target,
                             own_delivery=own_delivery, audit_delivery=audit_delivery,
@@ -3543,25 +3500,14 @@ def main(argv: list[str] | None = None) -> int:
                               _thread_deliveries(queue_query, args.item, thread, actor=actor,
                                                  own_delivery=own_delivery)}
                 else:
-                    from mizu.kernel.queues import PRINCIPAL as _AUDIT_PRINCIPAL
                     audit_target = args.deliveries_for
-                    if (not isinstance(audit_target, str)
-                            or _AUDIT_PRINCIPAL.fullmatch(audit_target) is None
-                            or audit_target == "role:*"):
-                        raise ConversionError("invalid delivery audit principal")
-                    if audit_target == actor:
-                        raise ConversionError(
-                            "work delivery audit target must differ from the requester")
                     store = fact_project().kernel_queues
                     authorized = _delivery_audit_targets(store, actor)
                     if audit_target not in authorized:
                         raise ConversionError(
                             "delivery audit for principal " + bounded(audit_target)
                             + " is not authorized")
-
-                    def audit_delivery(seq):
-                        return store.delivered(QUEUE, seq, audit_target)
-
+                    audit_delivery = _delivery_checker(store, audit_target)
                     output = {"project": args.project, "thread": thread, "deliveries":
                               _thread_deliveries(queue_query, args.item, thread, actor=actor,
                                                  target=audit_target,
@@ -3574,7 +3520,7 @@ def main(argv: list[str] | None = None) -> int:
             items = project(read_global_messages(queue_query, pages), schema,
                             snapshot_lookup=snapshot_lookup,
                             message_lookup=message_lookup, queue_query=queue_query)
-            if getattr(args, "inventory_summary", False):
+            if args.inventory_summary:
                 counts = {status: 0 for status in status_choices()}
                 for item in items:
                     status = item.get("status")
