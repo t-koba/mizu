@@ -1,4 +1,9 @@
-"""Work actions in process and via host driver_call against a separate install."""
+"""Work actions in process and through host driver_call.
+
+The OS process protocol, isolation and byte bounds of the installed driver
+are covered by their own end-to-end tests; here the host-side driver_call
+path runs the action's code in this process.
+"""
 from dataclasses import replace
 import hashlib
 import json
@@ -38,6 +43,33 @@ CREATE = dict(action="create", title="Test", idempotency_key="one")
 
 
 class WorkAction(DevelopmentWorkFixture):
+    #: Tests that observe the OS process itself keep the real driver process.
+    REAL_DRIVER = frozenset({"test_driver_envelope"})
+
+    def setUp(self):
+        super().setUp()
+        if self._testMethodName in self.REAL_DRIVER:
+            return
+        from mizu.process import Result
+        import mizu.kernel.drivers as drivers
+        real_run = drivers.run
+
+        def run(argv, **bounds):
+            if not any(str(part).endswith("work_action.py") for part in argv):
+                return real_run(argv, **bounds)
+            try:
+                result = work_action.main(json.loads(bounds.get("input_data", b"").decode("utf-8")))
+                return Result(0, work_writer.canonical(result).decode(), "", "exited", 0.0)
+            except work_action.AdmissionPending as exc:
+                return Result(1, "", str(exc), "exited", 0.0)
+            except Exception:
+                return Result(1, "", "Work action failed; inspect the exact queue thread before retrying",
+                              "exited", 0.0)
+
+        patcher = patch.object(drivers, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def extend_config(self, text):
         text = super().extend_config(text)
         policy = (DEV / "queues.toml").read_text()
