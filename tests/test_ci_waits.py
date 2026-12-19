@@ -3513,50 +3513,44 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
 
-    def test_mixed_resolved_unresolved_transition_reports_unresolved(self):
+    def test_sibling_transition_reports_unresolved_or_unknown_state(self):
         from mizu.ci_requests import CiRequests
-        pub, sha = self.publication.id, SHA
-        first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
-        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
-        store = CiRequests(self.project.root, self.config.ci_requests)
-        store.mark_dispatch(first, m1)
-        store.mark_dispatch(second, m2)
-        store.record_outcome(second, {
-            **ci_binding(second, pub), "sha": sha,
-            "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 2, "covered": [],
-            "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
-        seed = self.store.create(actor="worker", idempotency_key="r-mix", title="R")["record"]["work_item"]
-        item = self._block(seed["id"])
-        # Unresolved is never hidden by a sibling resolved entry.
-        self.assertEqual(item["ci_request_state"]["state"], "unresolved")
-        self.assertIn(first, item["ci_request_state"]["request_ids"])
-        self.assertIn(second, item["ci_request_state"]["request_ids"])
-
-    def test_corrupt_sibling_transition_reports_unknown_even_with_resolved(self):
-        from mizu.ci_requests import CiRequests
-        pub, sha = self.publication.id, SHA
-        first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
-        second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
-        store = CiRequests(self.project.root, self.config.ci_requests)
-        store.mark_dispatch(first, m1)
-        store.mark_dispatch(second, m2)
-        store.record_outcome(first, {
-            **ci_binding(first, pub), "sha": sha,
-            "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
-            "attempt": 1, "covered": [],
-            "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha, "url": "https://ci.invalid/1"}],
-            "possibly_duplicate_spend": False})
-        path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
-        bad = dict(m2)
-        bad["sha"] = "c" * 40
-        path.write_text(json.dumps(bad))
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
-            seed = self.store.create(actor="worker", idempotency_key="r-corr", title="R")["record"]["work_item"]
-            item = self._block(seed["id"])
-        self.assertEqual(item["ci_request_state"]["state"], "unknown")
-        self.assertIn(first, item["ci_request_state"]["request_ids"])
+        cases = (
+            # label, resolved attempt, corrupt sibling SHA, expected state, expected request ids
+            ("resolved sibling leaves the other unresolved", 2, None, "unresolved", (1, 2)),
+            ("corrupt sibling is unknown beside a resolved one", 1, "c" * 40, "unknown", (1,)),
+        )
+        for label, resolved_attempt, corrupt_sha, state, expected_attempts in cases:
+            with self.subTest(label=label):
+                self.setUp()  # Each case is an independent offline project.
+                pub, sha = self.publication.id, SHA
+                first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
+                second, m2 = self._marker_for(pub, sha, ("unit",), attempt=2)
+                store = CiRequests(self.project.root, self.config.ci_requests)
+                store.mark_dispatch(first, m1)
+                store.mark_dispatch(second, m2)
+                resolved = (first, second)[resolved_attempt - 1]
+                store.record_outcome(resolved, {
+                    **ci_binding(resolved, pub), "sha": sha,
+                    "workflows": ["unit"], "requested_at": "2026-10-20T00:01:00+00:00",
+                    "attempt": resolved_attempt, "covered": [],
+                    "runs": [{"workflow": "unit", "run_id": "r1", "head_sha": sha,
+                              "url": "https://ci.invalid/1"}],
+                    "possibly_duplicate_spend": False})
+                if corrupt_sha:
+                    path = self.project.root / "evidence" / "ci-requests" / f"{second}.dispatch.json"
+                    bad = dict(m2)
+                    bad["sha"] = corrupt_sha
+                    path.write_text(json.dumps(bad))
+                with patch("mizu.ci_requests.CiRequests.daily",
+                           side_effect=AssertionError("no daily scan")):
+                    seed = self.store.create(actor="worker", idempotency_key="r-sibling",
+                                             title="R")["record"]["work_item"]
+                    item = self._block(seed["id"])
+                self.assertEqual(item["ci_request_state"]["state"], state)
+                for attempt in expected_attempts:
+                    self.assertIn((first, second)[attempt - 1],
+                                  item["ci_request_state"]["request_ids"])
 
     def test_lowering_limit_keeps_truthful_state_on_all_surfaces(self):
         import dataclasses
