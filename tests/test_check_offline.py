@@ -651,39 +651,33 @@ class CheckTimeoutTests(unittest.TestCase):
 
 
 class PiSdkDepsProbeTests(unittest.TestCase):
-    def test_ready_when_pinned_versions_installed(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            adapter = write_adapter(Path(td), {"left-pad": "1.3.0"}, {"left-pad": "1.3.0"})
-            self.assertEqual(CHECK.pi_sdk_deps_status(adapter), ("ready", ""))
-
-    def test_absent_when_nothing_installed(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            adapter = write_adapter(Path(td), {"left-pad": "1.3.0"}, {})
-            state, details = CHECK.pi_sdk_deps_status(adapter)
-            self.assertEqual(state, "absent")
-            self.assertIn("left-pad@1.3.0", details)
-
-    def test_partial_when_the_tree_holds_some_pinned_packages(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            adapter = write_adapter(Path(td), {"left-pad": "1.3.0", "right-pad": "2.0.0"},
-                                    {"right-pad": "2.0.0"})
-            state, details = CHECK.pi_sdk_deps_status(adapter)
+    def test_status_of_the_installed_tree(self):
+        # scenario, manifest, installed, state, exact details, shown, hidden
+        cases = [
+            ("ready when pinned versions installed",
+             {"left-pad": "1.3.0"}, {"left-pad": "1.3.0"}, "ready", "", (), ()),
+            ("absent when nothing installed",
+             {"left-pad": "1.3.0"}, {}, "absent", None, ("left-pad@1.3.0",), ()),
             # A tree that holds some of the pinned packages is not absent:
             # the clean install would delete what the operator provisioned.
-            self.assertEqual(state, "partial")
-            self.assertIn("left-pad@1.3.0", details)
-            self.assertNotIn("right-pad", details)
-
-    def test_mismatch_when_version_differs(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            adapter = write_adapter(Path(td), {"left-pad": "1.3.0"}, {"left-pad": "9.9.9"})
-            state, details = CHECK.pi_sdk_deps_status(adapter)
-            self.assertEqual(state, "mismatch")
-            self.assertIn("9.9.9", details)
+            ("partial when the tree holds some pinned packages",
+             {"left-pad": "1.3.0", "right-pad": "2.0.0"}, {"right-pad": "2.0.0"},
+             "partial", None, ("left-pad@1.3.0",), ("right-pad",)),
+            ("mismatch when version differs",
+             {"left-pad": "1.3.0"}, {"left-pad": "9.9.9"}, "mismatch", None,
+             ("9.9.9",), ()),
+        ]
+        for scenario, manifest, installed, state, details, shown, hidden in cases:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as td:
+                adapter = write_adapter(Path(td), manifest, installed)
+                actual_state, actual_details = CHECK.pi_sdk_deps_status(adapter)
+                self.assertEqual(actual_state, state)
+                if details is not None:
+                    self.assertEqual(actual_details, details)
+                for needle in shown:
+                    self.assertIn(needle, actual_details)
+                for needle in hidden:
+                    self.assertNotIn(needle, actual_details)
 
     def test_mismatch_when_manifest_unreadable(self):
         import tempfile
