@@ -628,12 +628,18 @@ def _delivered_summary(context, job_id, owner):
     return summary(job, project, viewer=context.role.name)
 
 
-def _subscribe(context, original, *, purpose=None, request=None, request_id=None,
-               request_sequence=None, request_fresh=None, request_bounds=None, request_reuse=None):
+def _demand_owner(context):
+    """Resolve the role owning a check demand and require its authority."""
     receiver = getattr(context, 'spend_role', None) if getattr(context, 'delegated_child', False) else None
     owner = receiver.name if receiver is not None else context.role.name
     if receiver is not None and 'check_job' not in receiver.capabilities:
         raise Denied('Delegated checks require check_job on the receiving parent')
+    return owner
+
+
+def _subscribe(context, original, *, purpose=None, request=None, request_id=None,
+               request_sequence=None, request_fresh=None, request_bounds=None, request_reuse=None):
+    owner = _demand_owner(context)
     if request_id is None and original['run'] == context.run_dir.name and original['role'] == owner:
         return _delivered_summary(context, original['id'], owner)
     job_id = request_id or digest(canonical({'shared_job': original['id'], 'run': context.run_dir.name, 'role': owner}))
@@ -776,6 +782,13 @@ def _release_stale(project, source, execution, env, current, *, protect=frozense
         _release_locked(project, ids, protect=protect)
 
 
+def _resume_pending(context, project, pending_id, purpose, owner):
+    """State and retire around an existing pending demand for this request."""
+    _state_purpose(project, pending_id, purpose)
+    _retire_superseded(project, owner, purpose, keep={pending_id}, replaced_by=pending_id)
+    return _delivered_summary(context, pending_id, owner)
+
+
 def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
     project = context.project
     has_script = script is not None
@@ -803,10 +816,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
         raise Denied('Scratch requires a custom queued experiment')
     if any(not project.snapshots.excluded(name) for name in scratch_paths):
         raise Denied('Build cache must be excluded from source')
-    receiver = getattr(context, 'spend_role', None) if getattr(context, 'delegated_child', False) else None
-    owner = receiver.name if receiver is not None else context.role.name
-    if receiver is not None and 'check_job' not in receiver.capabilities:
-        raise Denied('Delegated checks require check_job on the receiving parent')
+    owner = _demand_owner(context)
     if context.role.workspace == 'none':
         raise Denied('Check jobs require visible source')
     job_commands = list(project.verify) if not custom else ([script] if has_script else list(commands))
@@ -927,9 +937,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
             with lock(project.root / 'locks/check-jobs.lock'):
                 pending_id, exists, _ = request_slot()
                 if exists:
-                    _state_purpose(project, pending_id, purpose)
-                    _retire_superseded(project, owner, purpose, keep={pending_id}, replaced_by=pending_id)
-                    return _delivered_summary(context, pending_id, owner)
+                    return _resume_pending(context, project, pending_id, purpose, owner)
         current = cache_input(project) if not custom and not pending_binding else None
         if cache_configured and not pending_binding and current is None:
             pending_binding = True
@@ -958,9 +966,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
             if cache_configured:
                 pending_id, exists, request_sequence = request_slot()
                 if exists:
-                    _state_purpose(project, pending_id, purpose)
-                    _retire_superseded(project, owner, purpose, keep={pending_id}, replaced_by=pending_id)
-                    return _delivered_summary(context, pending_id, owner)
+                    return _resume_pending(context, project, pending_id, purpose, owner)
                 # Every configured-cache submission has its own durable
                 # request identity. Cache-specific execution and sharing
                 # identity is bound separately below, under cache ownership.
@@ -1670,7 +1676,6 @@ def _input_refusal(job, changes):
 
 def _execute(project, job, stop, sandbox_factory, slot):
     directory = root(project) / job['id']
-    path = directory / 'job.json'
 
     def refuse(error):
         job.update(status='refused', error=error, finished_at=now())
@@ -1678,6 +1683,13 @@ def _execute(project, job, stop, sandbox_factory, slot):
         shutil.rmtree(directory / 'input', ignore_errors=True)
         os.utime(root(project), None)
         return summary(job, project)
+
+    def scratch_failed(exc):
+        job.update(
+            status='cleanup_failed', passed=False,
+            error=('Scratch cleanup requires recovery: ' + str(exc))
+            [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
+        )
 
     role = project.config.roles.get(job.get('producer_role', job['role']))
     receiver = project.config.roles.get(job['role'])
@@ -1854,11 +1866,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
                     else:
                         child.unlink()
         except OSError as exc:
-            job.update(
-                status='cleanup_failed', passed=False,
-                error=('Scratch cleanup requires recovery: ' + str(exc))
-                [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
-            )
+            scratch_failed(exc)
     # Finalize only after execution/cache cleanup. Until then the producer is
     # running on disk and cannot be collected or evicted. Cancel, artifact
     # commit and terminal publication serialize on check-jobs.lock.
@@ -1882,11 +1890,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
                                 artifact.replace(cache / name)
                         workspace.rmdir()
                     except OSError as exc:
-                        job.update(
-                            status='cleanup_failed', passed=False,
-                            error=('Scratch cleanup requires recovery: ' + str(exc))
-                            [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
-                        )
+                        scratch_failed(exc)
                 else:
                     discard_scratch = True
             if not discard_scratch:
@@ -1910,11 +1914,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
         try:
             shutil.rmtree(workspace)
         except OSError as exc:
-            job.update(
-                status='cleanup_failed', passed=False,
-                error=('Scratch cleanup requires recovery: ' + str(exc))
-                [:MAX_CHECK_JOB_TEXT_PREVIEW_CHARS],
-            )
+            scratch_failed(exc)
     from .acceptance import recover_job
     recover_job(project, job['id'])
     os.utime(root(project), None)
