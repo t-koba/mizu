@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from mizu_development.work_records import ConversionError, ITEM_ID
-import work_lineage
+from mizu_development import work_lineage
 import work_view
 
 

@@ -18,7 +18,7 @@ from mizu_development.work_records import (
     origin_field,
     timestamp,
 )
-from work_wait_shapes import validate_code_change_wait
+from mizu_development.work_wait_shapes import validate_code_change_wait
 from work_object_waits import current_object_target, exact_work_reader, object_wait_target
 import work_view
 

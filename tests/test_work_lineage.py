@@ -1,7 +1,5 @@
 """Continuation edge identity and single-page projection over the example queue."""
 import datetime as dt
-import importlib.util
-import sys
 import tempfile
 import tomllib
 from dataclasses import replace
@@ -10,16 +8,13 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (puts src on the path)
+from mizu_development import work_lineage as LINEAGE
 from mizu.errors import Denied
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 from mizu.kernel.queues import QueueStore
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "development"
-SPEC = importlib.util.spec_from_file_location("work_lineage", EXAMPLE / "work_lineage.py")
-LINEAGE = importlib.util.module_from_spec(SPEC)
-with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
-    SPEC.loader.exec_module(LINEAGE)
 A, B, C = ("wi_" + digit * 32 for digit in "abc")
 SOURCE, TARGET = "1" * 32, "2" * 32
 EDGE = {"kind": "continuation", "source_item": A, "source_event": SOURCE, "source_rev": 256,

@@ -5,8 +5,8 @@ import hashlib
 
 from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from work_object_waits import exact_work_reader
-from work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
-import work_transitions
+from mizu_development.work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
+from mizu_development import work_transitions
 import work_view
 
 

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEV = ROOT / "examples" / "development"
 with patch("sys.path", [str(DEV), *sys.path]):
     import work_catalog
-    import work_smoke_refs
+    from mizu_development import work_smoke_refs
     from mizu_development.work_records import canonical
 
 

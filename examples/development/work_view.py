@@ -462,13 +462,13 @@ from mizu.fs import DIGEST
 from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 
-import work_lineage
+from mizu_development import work_lineage
 import work_open_requests
 
 if __package__:
-    from .work_wait_results import validate_resolution_result
+    from mizu_development.work_wait_results import validate_resolution_result
 else:
-    from work_wait_results import validate_resolution_result
+    from mizu_development.work_wait_results import validate_resolution_result
 
 QUEUE = "work"
 PAGE_LIMIT = 512

@@ -10,7 +10,7 @@ from mizu_development import waits
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
     from mizu_development.work_records import ConversionError
-    from work_wait_shapes import validate_code_change_wait
+    from mizu_development.work_wait_shapes import validate_code_change_wait
 
 DIGEST_OLD = "b" * 64
 
@@ -106,7 +106,7 @@ class WaitImportTests(unittest.TestCase):
     def test_resolutions_shares_exact_validator(self):
         text = (DEVELOPMENT / "work_code_change_resolutions.py").read_text(
             encoding="utf-8")
-        self.assertIn("from work_wait_shapes import", text)
+        self.assertIn("from mizu_development.work_wait_shapes import", text)
         self.assertNotIn("work_view.is_digest(wait.get", text)
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
             import work_code_change_resolutions as resolutions

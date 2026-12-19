@@ -19,7 +19,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT),
     from work_object_liveness import observe_object_wait
     from work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from work_wait_resolutions import build_object_wait_resolution
-    import work_lineage
+    from mizu_development import work_lineage
     import work_view
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]

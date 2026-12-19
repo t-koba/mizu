@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu_development.work_records import (RESERVED_TRANSITION_REASONS, ConversionError,
                           ITEM_ID, MAX_REVISIONS, MESSAGE_ID, scope_field, text_field)
-from work_transitions import WORKER, transition_body
+from mizu_development.work_transitions import WORKER, transition_body
 
 
 def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,

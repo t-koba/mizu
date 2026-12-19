@@ -16,8 +16,8 @@ from mizu_development.work_records import (
 )
 from work_object_liveness import target_verdict
 from work_object_waits import object_wait_target
-from work_wait_shapes import validate_code_change_wait
-import work_smoke_refs
+from mizu_development.work_wait_shapes import validate_code_change_wait
+from mizu_development import work_smoke_refs
 from mizu import smoke_retention as retention
 from mizu.errors import Busy, Denied, MizuError
 from mizu.fs import lock, reuse_owned_locks, sync_dir, write_json
