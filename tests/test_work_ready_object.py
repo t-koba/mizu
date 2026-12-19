@@ -1,5 +1,6 @@
 """Queue-backed regression tests for the bounded object_resolved ready slice."""
 import hashlib
+import importlib
 import json
 import sys
 import tempfile
@@ -13,9 +14,10 @@ from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 from mizu_development import open_pages
-from support import DevelopmentWorkFixture
+from support import DevelopmentWorkFixture, select_work_config
 
 ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
 DEV = ROOT / "examples" / "development"
 QUEUES = tomllib.loads((DEV / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -24,6 +26,8 @@ SEARCHER = "role:searcher"
 
 
 def _load(name):
+    if (SRC / "mizu_development" / (name + ".py")).is_file():
+        return importlib.import_module("mizu_development." + name)
     with patch("sys.path", [str(DEV), *sys.path]):
         return __import__(name)
 
@@ -48,6 +52,7 @@ def object_wait(item, **metadata):
 
 class ReadyQueueCase(unittest.TestCase):
     def setUp(self):
+        select_work_config(self)
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(self.tmp)
         self.store = QueueStore(self.root / "queues", parse_queues(QUEUES))
