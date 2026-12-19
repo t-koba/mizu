@@ -49,43 +49,43 @@ def _resolve_ack_handles(context, selections, delivered) -> list[str]:
     return resolved
 
 
-def _writer_handoff(project, snapshot, role_name):
+def _writer_handoff(project, snapshot, role_name) -> str | None:
     """Resolve a typed writer handoff without judging its progress.
 
-    Returns ``(step, None)`` for a pinned continuation and valid next step, or
-    ``(None, reason)`` for malformed/unbound structure. Repeated steps and
-    progress signals do not gate readiness; the daemon enforces its declared
-    spacing between runs. Reads at most one parent and changes no authority.
+    Returns the pinned continuation step for valid structure, or None for
+    malformed/unbound structure. Repeated steps and progress signals do not
+    gate readiness; the daemon enforces its declared spacing between runs.
+    Reads at most one parent and changes no authority.
     """
     roles = getattr(project.config, "roles", None)
     role_config = roles.get(role_name) if isinstance(roles, dict) else None
     if role_config is None or getattr(role_config, "workspace", None) != "write":
-        return None, "role is not writable"
+        return None
     try:
         if not recorded_finish_effects(snapshot)["continuation"]:
-            return None, "outcome has no recorded continuation effect"
-    except Denied as exc:
-        return None, str(exc)
+            return None
+    except Denied:
+        return None
     step_value = snapshot.get("next_step")
     if step_value is None:
-        return None, "no next_step was given"
+        return None
     try:
         step = validate_next_step(step_value)
     except (Denied, OSError, ValueError):
-        return None, "next_step is malformed"
+        return None
     parent_id = snapshot.get("parent")
     if not parent_id or parent_id == snapshot.get("id"):
-        return None, "published parent snapshot is missing"
+        return None
     try:
         project.snapshots.get(parent_id)
     except (Denied, OSError, ValueError):
-        return None, "published parent snapshot is missing"
-    return step, None
+        return None
+    return step
 
 
 def _writer_next_task(project, snapshot, role_name) -> str | None:
     """Resolve one durable writer handoff from the exact published parent pair."""
-    return _writer_handoff(project, snapshot, role_name)[0]
+    return _writer_handoff(project, snapshot, role_name)
 
 
 def _bare_wait_work_denial(context):
