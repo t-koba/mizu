@@ -190,6 +190,13 @@ def read(project, job_id):
 
 
 
+def _merge_latest(job, latest):
+    """Merge state owned by another writer of the same job record."""
+    for key in ('detached', 'acknowledged', 'replaced_by', 'purpose'):
+        if key in latest:
+            job[key] = latest[key]
+
+
 def save_execution(project, job):
     # Execution progress and subscription state have different writers.
     with lock(project.root / 'locks/check-jobs.lock'):
@@ -198,9 +205,7 @@ def save_execution(project, job):
         # older view of it, so the record's own label is merged here too;
         # otherwise the write-back would drop it and the demand would stop
         # matching the later request that replaces it.
-        for key in ('detached', 'acknowledged', 'replaced_by', 'purpose'):
-            if key in latest:
-                job[key] = latest[key]
+        _merge_latest(job, latest)
         write_job(project, job['id'], job)
 
 
@@ -1680,12 +1685,15 @@ def _execute(project, job, stop, sandbox_factory, slot):
     def cancel_requested():
         return (directory / 'cancel.json').exists()
 
-    def refuse(error):
-        job.update(status='refused', error=error, finished_at=now())
+    def finalize(**changes):
+        job.update(changes)
         save_execution(project, job)
         shutil.rmtree(directory / 'input', ignore_errors=True)
         os.utime(root(project), None)
         return summary(job, project)
+
+    def refuse(error):
+        return finalize(status='refused', error=error, finished_at=now())
 
     def scratch_failed(exc):
         job.update(
@@ -1748,11 +1756,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
         else:
             job['shared_key'] = None
     if cancel_requested():
-        job.update(status='cancelled', finished_at=now())
-        save_execution(project, job)
-        shutil.rmtree(directory / 'input', ignore_errors=True)
-        os.utime(root(project), None)
-        return summary(job, project)
+        return finalize(status='cancelled', finished_at=now())
     job.update(status='running', started_at=now())
     save_execution(project, job)
     # A job-specific container role prevents ordinary role cleanup from deleting
@@ -1875,9 +1879,7 @@ def _execute(project, job, stop, sandbox_factory, slot):
         discard_scratch = False
         with lock(project.root / 'locks/check-jobs.lock'):
             latest = raw_read(project, job['id'])
-            for key in ('detached', 'acknowledged', 'replaced_by', 'purpose'):
-                if key in latest:
-                    job[key] = latest[key]
+            _merge_latest(job, latest)
             if job['status'] == 'completed' and (stop.is_set() or cancel_requested()):
                 job.update(status='cancelled', passed=False)
             if job.get('scratch_paths') and job['status'] != 'cleanup_failed' and workspace.exists():
@@ -1985,6 +1987,15 @@ def set_wait(project, role, job_id, wait_until=None, *, continuation=None):
         return record
 
 
+def _live_wait(project, role):
+    """The role's wait record while its bound still holds, else None."""
+    record = read_retained_json(project, f'check-jobs/{role}.wait.json') or {}
+    if not isinstance(record, dict) or record.get('inputs') != wait_signature(project):
+        return None
+    deadline = _positive_finite_deadline(record.get('wait_until'))
+    return record if deadline is not None and time.time() < deadline else None
+
+
 def deferral(project, role):
     """The role's live deferral on one check job, with the bound that ends it.
 
@@ -2000,12 +2011,8 @@ def deferral(project, role):
     try:
         if role not in project.config.roles or "check_job" not in project.config.roles[role].capabilities:
             return None
-        record = read_retained_json(project, f'check-jobs/{role}.wait.json') or {}
-        if not isinstance(record, dict) or record.get('inputs') != wait_signature(project):
-            return None
-        deadline = _positive_finite_deadline(record.get('wait_until'))
-        if deadline is None or time.time() >= deadline:
-            # The bound that ended the unit's wait ended this deferral too.
+        record = _live_wait(project, role)
+        if record is None:
             return None
         job_id = record.get('id')
         job = read(project, job_id)
@@ -2017,7 +2024,7 @@ def deferral(project, role):
         return None
     if status not in ('queued', 'running'):
         return None
-    return {'id': job_id, 'wait_until': float(deadline), 'status': status}
+    return {'id': job_id, 'wait_until': float(record['wait_until']), 'status': status}
 
 
 def deferrals(project):
@@ -2347,11 +2354,8 @@ def wake_ready(project, role, *, discovery=None):
                         f"'cancelled' WHEN o.id IS NOT NULL THEN o.status ELSE j.status END) IN ({marks}) "
                         "LIMIT 1", (role, *sorted(TERMINAL_WAKE_STATUSES))).fetchone():
                     return True
-        record = read_retained_json(project, f'check-jobs/{role}.wait.json') or {}
-        if not isinstance(record, dict) or record.get('inputs') != wait_signature(project):
-            return False
-        deadline = _positive_finite_deadline(record.get('wait_until'))
-        if deadline is None or time.time() >= deadline:
+        record = _live_wait(project, role)
+        if record is None:
             return False
         job_id = record.get('id')
         if not isinstance(job_id, str):
