@@ -40,7 +40,6 @@ import datetime as dt
 import hashlib
 import json
 import re
-import unicodedata
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -93,9 +92,15 @@ def _field_name(value: Any, where: str) -> str:
     return _identifier(value, where)
 
 
+# Unicode category Cc is exactly the C0 and C1 control ranges, so one scan of
+# this pattern replaces a per-character category lookup on every validated
+# string.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
+
+
 def _text(value: Any, where: str, maximum: int = MAX_VALUE_CHARS) -> str:
     if (not isinstance(value, str) or len(value) > maximum
-            or any(unicodedata.category(char) == "Cc" for char in value)):
+            or _CONTROL.search(value)):
         raise Denied(f"{where} must be a single-line string of at most {maximum} characters")
     return value
 
