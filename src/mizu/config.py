@@ -2060,6 +2060,40 @@ def _tool_effects(data: dict) -> dict:
     return tool_effects
 
 
+def _role_policies(name: str, role: dict, file: Path) -> tuple[Path, ...]:
+    """Validate the declared role policy files and resolve their paths."""
+    raw_policy = role.get("policy", "")
+    if isinstance(raw_policy, str):
+        entries = [raw_policy]
+    elif isinstance(raw_policy, list) and all(isinstance(x, str) for x in raw_policy):
+        entries = list(raw_policy)
+    else:
+        raise ConfigError(f"roles.{name}.policy must be a path string or an array of path strings")
+    if not entries or len(entries) > MAX_ROLE_POLICY_PARTS:
+        raise ConfigError(f"roles.{name}.policy must list 1-{MAX_ROLE_POLICY_PARTS} files")
+    if len(set(entries)) != len(entries):
+        raise ConfigError(f"roles.{name}.policy lists a duplicate file")
+    policies: list[Path] = []
+    for entry in entries:
+        candidate = path_value(string(entry, "policy"), file.parent)
+        if not candidate.is_file():
+            raise ConfigError(f"Policy file not found: {candidate}")
+        try:
+            size = candidate.stat().st_size
+        except OSError as exc:
+            raise ConfigError(f"Policy file not found: {candidate}") from exc
+        if size > MAX_ROLE_POLICY_BYTES:
+            raise ConfigError(f"Policy file exceeds 64 KiB: {candidate}")
+        policies.append(candidate)
+    try:
+        total = sum(len(part.read_bytes()) for part in policies)
+    except OSError as exc:
+        raise ConfigError(f"Policy file not found: {exc}") from exc
+    if total > MAX_ROLE_POLICY_TOTAL:
+        raise ConfigError(f"Composed role policy exceeds 256 KiB: {name}")
+    return tuple(policies)
+
+
 def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) -> Role:
     """Validate one role declaration and build its policy object."""
     from .engine_config import validate_compaction_summary_instructions
@@ -2108,36 +2142,7 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     if workspace == "write" and "verify" not in caps:
         raise ConfigError(f"Writable role {name} requires the verify capability so "
                           "completion can be bound to acceptance commands")
-    raw_policy = role.get("policy", "")
-    if isinstance(raw_policy, str):
-        entries = [raw_policy]
-    elif isinstance(raw_policy, list) and all(isinstance(x, str) for x in raw_policy):
-        entries = list(raw_policy)
-    else:
-        raise ConfigError(f"roles.{name}.policy must be a path string or an array of path strings")
-    if not entries or len(entries) > MAX_ROLE_POLICY_PARTS:
-        raise ConfigError(f"roles.{name}.policy must list 1-{MAX_ROLE_POLICY_PARTS} files")
-    if len(set(entries)) != len(entries):
-        raise ConfigError(f"roles.{name}.policy lists a duplicate file")
-    policies: list[Path] = []
-    for entry in entries:
-        candidate = path_value(string(entry, "policy"), file.parent)
-        if not candidate.is_file():
-            raise ConfigError(f"Policy file not found: {candidate}")
-        try:
-            size = candidate.stat().st_size
-        except OSError as exc:
-            raise ConfigError(f"Policy file not found: {candidate}") from exc
-        if size > MAX_ROLE_POLICY_BYTES:
-            raise ConfigError(f"Policy file exceeds 64 KiB: {candidate}")
-        policies.append(candidate)
-    try:
-        total = sum(len(part.read_bytes()) for part in policies)
-    except OSError as exc:
-        raise ConfigError(f"Policy file not found: {exc}") from exc
-    if total > MAX_ROLE_POLICY_TOTAL:
-        raise ConfigError(f"Composed role policy exceeds 256 KiB: {name}")
-    policy = tuple(policies)
+    policy = _role_policies(name, role, file)
     interval = number(role.get("interval_seconds", 0), "interval_seconds", 0, 31536000)
     calendar = strings(role.get("calendar", []), "calendar")
     if any(not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t) for t in calendar):
