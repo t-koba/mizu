@@ -879,6 +879,45 @@ def check_predecessor(request, event):
         raise ValueError
 
 
+def admitted_target(action, request):
+    """Validate one thread action's request shape and return (item, request)."""
+    fields = {"action", "item", "expected_rev", "reason"}
+    if action in ("doing", "open", "bind", "blocked", "done", "dropped"):
+        fields.add("smoke_refs")
+    if action == "read":
+        fields = {"action", "item", "event"}
+    elif action in ("resolve", "pin_merge", "pin_ci", "ci_result"):
+        fields = {"action", "item", "expected_rev", "expected_event"}
+    elif action in ("doing", "open"):
+        fields.update(("scope", "expected_event"))
+    elif action in work_view.TERMINAL:
+        fields.add("expected_event")
+        if action == "done":
+            fields.update(("evidence", "snapshot_id"))
+    elif action == "bind":
+        fields.update(("snapshot_id", "expected_event"))
+    elif action in ("blocked", "wait"):
+        fields.add("wait_smoke_refs")
+        selector = set(request) - fields
+        if selector not in ({"target_item"}, {"code_change"},
+                            {"publication_id", "proposal_id"}, {"publication_id", "checks"},
+                            {"snapshot_id", "checks"}):
+            raise ValueError
+        fields.update(selector)
+    elif action != "reopen":
+        raise ValueError
+    if set(request) - fields or not work_records.ITEM_ID.fullmatch(request["item"]):
+        raise ValueError
+    # Evidence pins do not append to the work thread.
+    if request.get("expected_rev") == work_view.MAX_REVISIONS:
+        if action == "dropped" and "smoke_refs" not in request:
+            reason = work_records.text_field(request.get("reason"), "retirement reason").strip()
+            request = dict(request, reason=reason)
+        elif action not in ("pin_merge", "pin_ci", "ci_result"):
+            raise ValueError
+    return request["item"], request
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None, observation=None):
     action = request["action"]
     if action in LIST_ACTIONS:
@@ -914,41 +953,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         title = work_records.text_field(request["title"], "title", limit=work_records.MAX_TITLE)
         item = work_writer._item_id(actor, key)
     else:
-        fields = {"action", "item", "expected_rev", "reason"}
-        if action in ("doing", "open", "bind", "blocked", "done", "dropped"):
-            fields.add("smoke_refs")
-        if action == "read":
-            fields = {"action", "item", "event"}
-        elif action in ("resolve", "pin_merge", "pin_ci", "ci_result"):
-            fields = {"action", "item", "expected_rev", "expected_event"}
-        elif action in ("doing", "open"):
-            fields.update(("scope", "expected_event"))
-        elif action in work_view.TERMINAL:
-            fields.add("expected_event")
-            if action == "done":
-                fields.update(("evidence", "snapshot_id"))
-        elif action == "bind":
-            fields.update(("snapshot_id", "expected_event"))
-        elif action in ("blocked", "wait"):
-            fields.add("wait_smoke_refs")
-            selector = set(request) - fields
-            if selector not in ({"target_item"}, {"code_change"},
-                                {"publication_id", "proposal_id"}, {"publication_id", "checks"},
-                                {"snapshot_id", "checks"}):
-                raise ValueError
-            fields.update(selector)
-        elif action != "reopen":
-            raise ValueError
-        if set(request) - fields or not work_records.ITEM_ID.fullmatch(request["item"]):
-            raise ValueError
-        item = request["item"]
-        # Evidence pins do not append to the work thread.
-        if request.get("expected_rev") == work_view.MAX_REVISIONS:
-            if action == "dropped" and "smoke_refs" not in request:
-                reason = work_records.text_field(request.get("reason"), "retirement reason").strip()
-                request = dict(request, reason=reason)
-            elif action not in ("pin_merge", "pin_ci", "ci_result"):
-                raise ValueError
+        item, request = admitted_target(action, request)
 
     if action in ("create", "reopen", "done", "dropped"):
         catalog_access(store, "role:" + actor, creating=action in ("create", "reopen"))
