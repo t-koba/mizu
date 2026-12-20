@@ -321,6 +321,27 @@ def _epoch_text(epoch) -> str:
         return str(epoch)
 
 
+@dataclasses.dataclass
+class _RunState:
+    """Run-scoped values the finish settlement reads."""
+    context: object
+    project: Project
+    role_name: str
+    role: object
+    run_id: str
+    run_dir: object
+    workspace: object
+    snapshot: object
+    continuation: object
+    decision: object
+    model_result: object
+    selection_attempt: int
+    session_dir: object
+    role_cursor: object
+    ci_present: list
+    _ci_wake_branches: object
+
+
 class EngineRunMixin:
     def _maintain(self, project: Project) -> None:
         """Run the due background maintenance a top-level run owns before admission."""
@@ -453,6 +474,148 @@ class EngineRunMixin:
                 raise
             return None, exc, None
         return probed, None, None
+
+    def _settle_finish(self, state) -> dict:
+        """Publish, record and settle a finished unit; return its result record."""
+        from . import continuations
+        from .runtime import now, publish, write_json
+        snapshot = state.snapshot
+        if state.context.host_cancelled():
+            raise Cancelled("Run stopped before publication")
+        if state.context.finished is None:
+            if state.context.bound_hit == "deadline" or state.context.wall_expired():
+                raise RunDeadlineExceeded("Deadline-bounded run ended without finish")
+            if state.context.bound_hit == "drain" and state.context.wrap_up_attempted:
+                raise DrainYieldExceeded("Drain-bounded run ended without finish")
+            raise Denied("Missing finish intent")
+        finished = state.context.finished
+        effects = recorded_finish_effects(finished)
+        check_wait = None
+        if finished.get("wait_for_check"):
+            # The unit's own wait bound ends the deferral: a check
+            # wait holds the role for as long as the wait it sealed
+            # with, never longer, so it cannot outlive the bound the
+            # operator configured for that wait.
+            check_wait = {"id": finished["wait_for_check"],
+                          "wait_until": time.time() + float(
+                              finished.get("wait_seconds")
+                              or self.config.limits.default_wait_seconds)}
+        if state.role.workspace == "write":
+            delegation_gates.refuse_live_tree(state.context._reservation_view,
+                                             "Final workspace capture")
+        state.context.close_exec()
+        if state.role.workspace == "write":
+            captured = state.project.snapshots.capture_files(state.workspace)
+            verification = state.context.verification
+            if verification and (verification["code_digest"] != captured["code_digest"] or captured["skipped"]):
+                verification = {**verification, "passed": False, "invalidated": "code changed or final snapshot is unrepresentable"}
+            if effects["terminal"] and not (
+                    verification and verification["passed"]):
+                raise Denied("Code changed after verification; completion refused")
+            progress = finish_progress(state.context, state.context.snapshot, finished, captured=captured)
+            snapshot = state.project.snapshots.create(
+                captured, goal=state.context.goal, state=finished["state"], run=state.run_id,
+                outcome=finished["outcome"], summary=finished["summary"], verification=verification,
+                wake_at=(time.time() + finished["wait_seconds"]
+                         if (effects["waiting"] and finished.get("wait_seconds")) else None),
+                wake_generation=state.context.wake_generation, progress=progress,
+                next_step=finished.get("next_step"), author=state.role.name,
+                finish_effects=effects,
+                parent=state.context.snapshot["id"])
+            if state.context.safe_point_yield_requested:
+                safe_point.target(state.project.snapshots, state.run_id, snapshot["id"])
+            if (state.context.safe_point_yield_requested and "bound" not in finished
+                    and effects["continuation"]):
+                continuations.prepare(state.project.snapshots, role=state.role_name, source_run=state.run_id,
+                                      snapshot=snapshot["id"])
+        review_snapshot = reviews.record(state.context, finished)
+        if review_snapshot is not None:
+            snapshot = review_snapshot
+        if state.decision:
+            from .selection import State
+            State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
+        result = {"run": state.run_id, "role": state.role_name, "status": "prepared", "finished_at": now(),
+                  "finish": finished, "model": state.model_result, "snapshot": snapshot["id"],
+                  "activity": state.context.activity_summary(),
+                  "ci_requests": state.context.ci_request_summary(),
+                  **({"continuation": continuations.identity(state.continuation)}
+                     if state.continuation is not None else {}),
+                  **({"selection": state.decision} if state.decision else {})}
+        write_json(state.run_dir / "result.json", result)
+        if state.role.workspace == "write":
+            state.project.snapshots.publish(snapshot)
+            if state.context.safe_point_yield_requested:
+                safe_point.guard(state.project.snapshots, state.role_name)
+            # Own publication moves the head without new CI facts: refresh
+            # the wake record to the published head so this run does not
+            # re-wake itself; a new sha/check or a later head still wakes.
+            try:
+                _refresh_present = state.ci_present
+                _refresh_branch = state._ci_wake_branches
+            except Exception:
+                _refresh_present = []
+                _refresh_branch = None
+            if _refresh_present:
+                try:
+                    write_ci_wake(state.project, state.role_name, _refresh_branch, _refresh_present,
+                                  snapshot["id"] if isinstance(snapshot, dict) else None,
+                                  time.time())
+                except Exception:
+                    pass
+        # Advisory hint: a failed routing write must not flip an
+        # already-published unit to interrupted, like the other
+        # best-effort post-publication records below.
+        with contextlib.suppress(OSError):
+            from .routing import record as record_routing
+            record_routing(state.project, state.role_name, finished, snapshot, state.context.goal_digest, state.run_id)
+        if state.context.commentary is not None:
+            result["artifact"] = publish(state.project, snapshot, state.context.commentary, run_id=state.run_id)
+        # A retained host seal does not confirm session settlement.
+        if state.session_dir is not None and state.model_result.get("settled") is not False:
+            with contextlib.suppress(OSError, ValueError, TypeError, ConfigError):
+                from . import prompt_sections
+                from .engine_config import session_generation, write_prompt_state
+                from .unit_prompts import session_grant_evidence, session_row_evidence
+                grant = session_grant_evidence(state.context, state.session_dir)
+                generation = session_generation(state.session_dir)
+                write_prompt_state(
+                    state.session_dir, snapshot=snapshot["id"], generation=generation,
+                    note_snapshot=(snapshot["id"] if state.role.workspace == "write"
+                                   or review_snapshot is not None else None),
+                                   broker_grant=grant,
+                                   sections=sorted(prompt_sections.included(state.context.role)),
+                                   row_details=session_row_evidence(state.context, state.session_dir, grant))
+        result["status"] = "waiting" if finished.get("wait_for_check") else "completed"
+        if check_wait is not None:
+            result["next_evaluation_at"] = check_wait["wait_until"]
+            result["waiting_for_check"] = check_wait
+        if getattr(state.context, "wrap_up_attempted", False):
+            result["wrap_up"] = {"bound": state.context.bound_hit}
+        write_json(state.run_dir / "result.json", result)
+        if "bound" not in finished and not state.context.bound_hit:
+            self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
+        if not finished.get("wait_for_check"):
+            source = state.context.snapshot if review_snapshot is not None else snapshot
+            observed = {"snapshot": source["id"], "code_digest": source["code_digest"]}
+            if review_snapshot is not None:
+                observed["review_receipt"] = review_snapshot["id"]
+                observed["review"] = finished["review"]
+            if state.role.workspace != "write":
+                state_digest = digest(finished.get("state", "").encode())
+                observed.update(
+                    wake_generation_digest=_wake_generation_digest(state.context.wake_generation),
+                    state_digest=state_digest, outcome=finished["outcome"],
+                    finish_effects=effects,
+                    progress=finish_progress(
+                        state.context, state.role_cursor, finished, state_digest=state_digest))
+            if state.role.workspace == "write":
+                write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+        self._settle_delivery(state.context, state.project, state.role_name, state.run_id, snapshot, finished, check_wait)
+        # Do not consume a read-only observation until finalization
+        # succeeds: an interrupted finish must remain runnable.
+        if state.role.workspace != "write" and not finished.get("wait_for_check"):
+            write_json(state.project.root / "observed" / f"{state.role_name}.json", observed)
+        return result
 
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
                 enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
@@ -1024,142 +1187,18 @@ class EngineRunMixin:
                             context.turn_continuation = previous_continuation
                             context.session_identity_capabilities = previous_session_capabilities
                     break
-                if context.host_cancelled():
-                    raise Cancelled("Run stopped before publication")
-                if context.finished is None:
-                    if context.bound_hit == "deadline" or context.wall_expired():
-                        raise RunDeadlineExceeded("Deadline-bounded run ended without finish")
-                    if context.bound_hit == "drain" and context.wrap_up_attempted:
-                        raise DrainYieldExceeded("Drain-bounded run ended without finish")
-                    raise Denied("Missing finish intent")
-                finished = context.finished
-                effects = recorded_finish_effects(finished)
-                check_wait = None
-                if finished.get("wait_for_check"):
-                    # The unit's own wait bound ends the deferral: a check
-                    # wait holds the role for as long as the wait it sealed
-                    # with, never longer, so it cannot outlive the bound the
-                    # operator configured for that wait.
-                    check_wait = {"id": finished["wait_for_check"],
-                                  "wait_until": time.time() + float(
-                                      finished.get("wait_seconds")
-                                      or self.config.limits.default_wait_seconds)}
-                if role.workspace == "write":
-                    delegation_gates.refuse_live_tree(context._reservation_view,
-                                                     "Final workspace capture")
-                context.close_exec()
-                if role.workspace == "write":
-                    captured = project.snapshots.capture_files(workspace)
-                    verification = context.verification
-                    if verification and (verification["code_digest"] != captured["code_digest"] or captured["skipped"]):
-                        verification = {**verification, "passed": False, "invalidated": "code changed or final snapshot is unrepresentable"}
-                    if effects["terminal"] and not (
-                            verification and verification["passed"]):
-                        raise Denied("Code changed after verification; completion refused")
-                    progress = finish_progress(context, context.snapshot, finished, captured=captured)
-                    snapshot = project.snapshots.create(
-                        captured, goal=context.goal, state=finished["state"], run=run_id,
-                        outcome=finished["outcome"], summary=finished["summary"], verification=verification,
-                        wake_at=(time.time() + finished["wait_seconds"]
-                                 if (effects["waiting"] and finished.get("wait_seconds")) else None),
-                        wake_generation=context.wake_generation, progress=progress,
-                        next_step=finished.get("next_step"), author=role.name,
-                        finish_effects=effects,
-                        parent=context.snapshot["id"])
-                    if context.safe_point_yield_requested:
-                        safe_point.target(project.snapshots, run_id, snapshot["id"])
-                    if (context.safe_point_yield_requested and "bound" not in finished
-                            and effects["continuation"]):
-                        continuations.prepare(project.snapshots, role=role_name, source_run=run_id,
-                                              snapshot=snapshot["id"])
-                review_snapshot = reviews.record(context, finished)
-                if review_snapshot is not None:
-                    snapshot = review_snapshot
-                if decision:
-                    from .selection import State
-                    State(self.config).result(decision, run=run_id, attempt=selection_attempt)
-                result = {"run": run_id, "role": role_name, "status": "prepared", "finished_at": now(),
-                          "finish": finished, "model": model_result, "snapshot": snapshot["id"],
-                          "activity": context.activity_summary(),
-                          "ci_requests": context.ci_request_summary(),
-                          **({"continuation": continuations.identity(continuation)}
-                             if continuation is not None else {}),
-                          **({"selection": decision} if decision else {})}
-                write_json(run_dir / "result.json", result)
-                if role.workspace == "write":
-                    project.snapshots.publish(snapshot)
-                    if context.safe_point_yield_requested:
-                        safe_point.guard(project.snapshots, role_name)
-                    # Own publication moves the head without new CI facts: refresh
-                    # the wake record to the published head so this run does not
-                    # re-wake itself; a new sha/check or a later head still wakes.
-                    try:
-                        _refresh_present = ci_present
-                        _refresh_branch = _ci_wake_branches
-                    except Exception:
-                        _refresh_present = []
-                        _refresh_branch = None
-                    if _refresh_present:
-                        try:
-                            write_ci_wake(project, role_name, _refresh_branch, _refresh_present,
-                                          snapshot["id"] if isinstance(snapshot, dict) else None,
-                                          time.time())
-                        except Exception:
-                            pass
-                # Advisory hint: a failed routing write must not flip an
-                # already-published unit to interrupted, like the other
-                # best-effort post-publication records below.
-                with contextlib.suppress(OSError):
-                    from .routing import record as record_routing
-                    record_routing(project, role_name, finished, snapshot, context.goal_digest, run_id)
-                if context.commentary is not None:
-                    result["artifact"] = publish(project, snapshot, context.commentary, run_id=run_id)
-                # A retained host seal does not confirm session settlement.
-                if session_dir is not None and model_result.get("settled") is not False:
-                    with contextlib.suppress(OSError, ValueError, TypeError, ConfigError):
-                        from . import prompt_sections
-                        from .engine_config import session_generation, write_prompt_state
-                        from .unit_prompts import session_grant_evidence, session_row_evidence
-                        grant = session_grant_evidence(context, session_dir)
-                        generation = session_generation(session_dir)
-                        write_prompt_state(
-                            session_dir, snapshot=snapshot["id"], generation=generation,
-                            note_snapshot=(snapshot["id"] if role.workspace == "write"
-                                           or review_snapshot is not None else None),
-                                           broker_grant=grant,
-                                           sections=sorted(prompt_sections.included(context.role)),
-                                           row_details=session_row_evidence(context, session_dir, grant))
-                result["status"] = "waiting" if finished.get("wait_for_check") else "completed"
-                if check_wait is not None:
-                    result["next_evaluation_at"] = check_wait["wait_until"]
-                    result["waiting_for_check"] = check_wait
-                if getattr(context, "wrap_up_attempted", False):
-                    result["wrap_up"] = {"bound": context.bound_hit}
-                write_json(run_dir / "result.json", result)
-                if "bound" not in finished and not context.bound_hit:
-                    self._release_finish_checks(project, role_name, context, finished, snapshot)
-                if not finished.get("wait_for_check"):
-                    source = context.snapshot if review_snapshot is not None else snapshot
-                    observed = {"snapshot": source["id"], "code_digest": source["code_digest"]}
-                    if review_snapshot is not None:
-                        observed["review_receipt"] = review_snapshot["id"]
-                        observed["review"] = finished["review"]
-                    if role.workspace != "write":
-                        state_digest = digest(finished.get("state", "").encode())
-                        observed.update(
-                            wake_generation_digest=_wake_generation_digest(context.wake_generation),
-                            state_digest=state_digest, outcome=finished["outcome"],
-                            finish_effects=effects,
-                            progress=finish_progress(
-                                context, role_cursor, finished, state_digest=state_digest))
-                    if role.workspace == "write":
-                        write_json(project.root / "observed" / f"{role_name}.json", observed)
-                self._settle_delivery(context, project, role_name, run_id, snapshot, finished, check_wait)
-                # Do not consume a read-only observation until finalization
-                # succeeds: an interrupted finish must remain runnable.
-                if role.workspace != "write" and not finished.get("wait_for_check"):
-                    write_json(project.root / "observed" / f"{role_name}.json", observed)
-                return result
+                # Reassignments inside _settle_finish stay local to it: when it
+                # raises, the error path below classifies the run from the
+                # pre-settlement snapshot and result.
+                state = _RunState(
+                    context=context, project=project, role_name=role_name,
+                    role=role, run_id=run_id, run_dir=run_dir, workspace=workspace,
+                    snapshot=snapshot,
+                    continuation=continuation, decision=decision,
+                    model_result=model_result, selection_attempt=selection_attempt,
+                    session_dir=session_dir, role_cursor=role_cursor,
+                    ci_present=ci_present, _ci_wake_branches=_ci_wake_branches)
+                return self._settle_finish(state)
             except BaseException as exc:
                 if continuation is not None and context is None:
                     # Before model setup, leave only the create-only start
