@@ -4159,39 +4159,7 @@ class QueueStore:
             cutoff = stamp - dt.timedelta(days=declaration.retain_days)
         except OverflowError:
             return
-        def retirement_status(message: dict, seq: int) -> str:
-            try:
-                if _instant(message["at"], "message time") > cutoff:
-                    return "later"
-            except (Denied, KeyError):
-                return "corrupt"
-            if declaration.expire_unread:
-                return "ready"
-            if any(reader == "role:*" for reader in declaration.read):
-                return "unknown"
-            if (self._replaced_by(queue, seq) is None
-                    and any(self._awaits(message, reader, declaration.pending_ack(reader))
-                            for reader in declaration.read)):
-                return "undelivered"
-            return "ready"
 
-        def held(message: dict) -> bool:
-            if self._refs_to(message["id"]):
-                return True
-            if not declaration.expire_with_ref_targets:
-                return False
-            releasing = (message["id"], queue, message["seq"])
-            for ref in self._refs(message.get("refs", [])):
-                pointer = self._id_pointer(ref)
-                if pointer is not None and pointer["queue"] not in declaration.expire_with_ref_targets:
-                    continue
-                if pointer is None:
-                    continue
-                target = pointer["queue"]
-                if not self._tombstone_eligible(ref, pointer, self._operation_state(target),
-                                                releasing=releasing):
-                    return True
-            return False
 
         new_prefix = prefix
         prefix_examined = prefix
@@ -4211,11 +4179,11 @@ class QueueStore:
                     break
                 new_prefix = prefix_examined = seq
                 continue
-            status = retirement_status(message, seq)
+            status = self._retirement_status(queue, declaration, message, seq, cutoff)
             if status != "ready":
                 hard_stop = True
                 break
-            if held(message):
+            if self._retention_held(queue, declaration, message):
                 prefix_examined = seq
                 break
             deletable.append(self._retirable(message))
@@ -4240,11 +4208,11 @@ class QueueStore:
                         break
                     sweep_cursor = seq + 1
                     continue
-                status = retirement_status(message, seq)
+                status = self._retirement_status(queue, declaration, message, seq, cutoff)
                 if status == "corrupt":
                     hard_stop = True
                     break
-                if status == "ready" and not held(message):
+                if status == "ready" and not self._retention_held(queue, declaration, message):
                     deletable.append(self._retirable(message))
                 sweep_cursor = seq + 1
 
@@ -4262,10 +4230,10 @@ class QueueStore:
                         tail_examined = seq
                         continue
                     break  # unexplained gap holds progress
-                status = retirement_status(message, seq)
+                status = self._retirement_status(queue, declaration, message, seq, cutoff)
                 if status != "ready":
                     break
-                if held(message):
+                if self._retention_held(queue, declaration, message):
                     tail_blocked = True
                     tail_examined = seq
                     continue
@@ -4282,3 +4250,38 @@ class QueueStore:
             final_sweep = new_prefix + 1
         if (new_prefix, tail_examined, final_sweep) != (prefix, scanned, sweep):
             self._finish_retention(queue, new_prefix, tail_examined, final_sweep)
+
+    def _retirement_status(self, queue: str, declaration: Queue, message: dict, seq: int,
+                           cutoff: dt.datetime) -> str:
+        try:
+            if _instant(message["at"], "message time") > cutoff:
+                return "later"
+        except (Denied, KeyError):
+            return "corrupt"
+        if declaration.expire_unread:
+            return "ready"
+        if any(reader == "role:*" for reader in declaration.read):
+            return "unknown"
+        if (self._replaced_by(queue, seq) is None
+                and any(self._awaits(message, reader, declaration.pending_ack(reader))
+                        for reader in declaration.read)):
+            return "undelivered"
+        return "ready"
+
+    def _retention_held(self, queue: str, declaration: Queue, message: dict) -> bool:
+        if self._refs_to(message["id"]):
+            return True
+        if not declaration.expire_with_ref_targets:
+            return False
+        releasing = (message["id"], queue, message["seq"])
+        for ref in self._refs(message.get("refs", [])):
+            pointer = self._id_pointer(ref)
+            if pointer is not None and pointer["queue"] not in declaration.expire_with_ref_targets:
+                continue
+            if pointer is None:
+                continue
+            target = pointer["queue"]
+            if not self._tombstone_eligible(ref, pointer, self._operation_state(target),
+                                            releasing=releasing):
+                return True
+        return False
