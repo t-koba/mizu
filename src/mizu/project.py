@@ -326,7 +326,7 @@ class Project(ProjectSettings):
                                  "coverage_complete": False, "diagnostic": "native_frozen"},
                 "work_order": {"status": "unavailable", "rev": None, "generation": None}}
         else:
-            work_status = {"blocked_work": open_pages.blocked_state(
+            work_status = {"blocked_work": open_pages.blocked_liveness(
                 self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),
                 "work_order": self.work_order_status()}
         try:

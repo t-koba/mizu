@@ -275,44 +275,26 @@ class BlockedSelection:
                 "diagnostic": None if complete else "incomplete"}
 
 
-def blocked_liveness(store, *, limit=25) -> dict:
+def blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
     """Bounded diagnostic only; unknown inventory never becomes a zero.
 
     Uses the open-page row/byte limits and read-only scan (no lock,
     recovery or writes). Counts cover the full seeded scan, even when
     rows truncate. Problem/actionable rows precede pending/receipt-bound rows,
-    with ledger order within each group. Unknown
-    observations invalidate counts/total; malformed or unsafe inventory
-    invalidates the whole view.
+    with ledger order within each group. Optional configured writer names
+    annotate the ``self_resolvable`` witness on still-blocked rows without
+    changing their liveness states, status, wait diagnostics or ordering.
+    Unknown observations invalidate counts/total; malformed or unsafe
+    inventory invalidates the whole view.
     The ledger, not this live projection, remains authoritative.
-    """
-    work_bounds.validate_page_limit(limit)
-    try:
-        selection = BlockedSelection(store)
-        return page(store, cursor=None, limit=limit, readonly=True, selection=selection)
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-        return {"items": [], "total": None, "counts": None, "overflow_count": None,
-                "truncated": None,
-                "coverage_complete": False, "diagnostic": "unreadable"}
-
-
-def blocked_state(store, *, limit=25, writer_roles=None) -> dict:
-    """Return blocked liveness from one read-only scan.
-
-    The caller gets the same fail-closed diagnostic shape as
-    :func:`blocked_liveness`. Optional configured writer names annotate the
-    ``self_resolvable`` witness on still-blocked rows without changing
-    their liveness states, status, wait diagnostics or ordering.
-    A read error reports the page as unavailable;
-    it never falls back to a zero or an unvalidated cache.
     """
     work_bounds.validate_page_limit(limit)
     try:
         selection = BlockedSelection(store, writer_roles=writer_roles)
         return page(store, cursor=None, limit=limit, readonly=True, selection=selection)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-        return {"items": [], "total": None, "counts": None,
-                "overflow_count": None, "truncated": None,
+        return {"items": [], "total": None, "counts": None, "overflow_count": None,
+                "truncated": None,
                 "coverage_complete": False, "diagnostic": "unreadable"}
 
 
@@ -334,7 +316,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
     CI request evidence is read by exact publication/SHA through its bounded
     index, using configured limits; this probe never scans the global request
     listing or infers remote completion. The blocked diagnostic itself is
-    read through ``blocked_state``, which evaluates each row with
+    read through ``blocked_liveness``, which evaluates each row with
     ``waits.liveness`` and so may query ``ci_reachable`` for pinned CI
     revisions via ``ci_waits.unreachable``. Incomplete inventories can prove
     positive liveness, never absence.
@@ -354,7 +336,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
             unknown = bool(invalid)
         store = project.work_items
         writers = wait_writer_roles(project.config, project.roles)
-        status = blocked_state(
+        status = blocked_liveness(
             store, limit=project.config.limits.work_items_prompt, writer_roles=writers)
         blocked = status if isinstance(status, dict) else None
         if not isinstance(blocked, dict) or not isinstance(blocked.get("items"), list):

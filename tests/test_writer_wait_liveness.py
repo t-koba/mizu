@@ -134,13 +134,13 @@ class WriterWaitTests(Fixture):
     def test_self_wait_inventory_must_be_complete_and_safe(self):
         item = self.block('self code', {'kind': 'code_change'})
         Engine(self.config, driver=ScriptDriver()).run(self.project, 'worker')
-        status = open_pages.blocked_state(
+        status = open_pages.blocked_liveness(
             self.project.work_items, limit=self.config.limits.work_items_prompt,
             writer_roles={'worker'})
         for field, value in (('coverage_complete', False), ('truncated', True)):
             blocked = {**status, field: value}
             with self.subTest(field=field), patch.object(
-                    open_pages, 'blocked_state', return_value=blocked):
+                    open_pages, 'blocked_liveness', return_value=blocked):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
         corrupt_history_record(self.project, item['id'], 1, raw='{')
         self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
@@ -192,14 +192,14 @@ class WriterWaitTests(Fixture):
         self.assertFalse(_progress_self_admits(
             {**snapshot, 'outcome': 'continue', 'progress': {}}, self.config, 'worker', due))
         for key in ('truncated', 'coverage_complete'):
-            status = open_pages.blocked_state(
+            status = open_pages.blocked_liveness(
                 self.project.work_items, limit=self.config.limits.work_items_prompt,
                 writer_roles={'worker'})
             status[key] = key == 'truncated'
-            with patch.object(open_pages, 'blocked_state', return_value=status):
+            with patch.object(open_pages, 'blocked_liveness', return_value=status):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
         for error in (OSError, Busy, LimitExceeded):
-            with patch.object(open_pages, 'blocked_state', side_effect=error('fixture')):
+            with patch.object(open_pages, 'blocked_liveness', side_effect=error('fixture')):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
 
     def test_code_wait_requires_exact_writer_authority_and_current_evidence(self):
