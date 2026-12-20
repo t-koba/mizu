@@ -3051,6 +3051,238 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
     }
 
 
+def _validate_view_options(args, cli_parser):
+    """Reject conflicting or incomplete view selections before dispatch."""
+    if args.terminal_rows:
+        if (args.item is not None or args.catalog or args.catalog_summary
+                or args.status is not None or args.deliveries
+                or args.deliveries_for is not None or args.delivery_audit
+                or args.global_delivery_audit or args.summary_only
+                or args.inventory_summary or args.thread_audit
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.open_requests
+                or args.open_request_result is not None or args.changes
+                or args.change_cursor is not None or args.limit is not None):
+            raise ConversionError(
+                "--terminal-rows cannot be combined with another view mode")
+    if args.open_requests:
+        if args.item is None:
+            raise ConversionError("--open-requests requires --item")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None or args.delivery_audit
+                or args.global_delivery_audit or args.summary_only or args.inventory_summary
+                or args.thread_audit or args.object_wait_liveness
+                or args.object_wait_resolution_plan or args.code_change_resolution_plan
+                or args.current_snapshot is not None or args.wait_results
+                or args.open_request_result is not None):
+            raise ConversionError("--open-requests cannot be combined with another view mode")
+    if args.summary_only and not args.global_delivery_audit:
+        raise ConversionError("--summary-only requires --global-delivery-audit")
+    if args.audit_cursor is not None and args.audit_limit is None:
+        raise ConversionError("--audit-cursor requires --audit-limit")
+    if args.audit_limit is not None:
+        if not args.global_delivery_audit:
+            raise ConversionError("--audit-limit requires --global-delivery-audit")
+        if args.summary_only or args.pages is not None:
+            raise ConversionError("--audit-limit cannot be combined with --summary-only or --pages")
+        integer(args.audit_limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "--audit-limit")
+    if args.inventory_summary:
+        if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
+                or args.deliveries or args.deliveries_for is not None
+                or args.delivery_audit or args.global_delivery_audit
+                or args.summary_only or args.thread_audit
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.open_request_result is not None):
+            raise ConversionError(
+                "--inventory-summary cannot be combined with --item, --catalog, --catalog-summary, "
+                "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --thread-audit, "
+                "--object-wait-liveness, --object-wait-resolution-plan, "
+                "--code-change-resolution-plan, --current-snapshot, "
+                "--wait-results or --open-request-result")
+    if args.global_delivery_audit:
+        if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
+                or args.deliveries or args.deliveries_for is not None
+                or args.delivery_audit or args.thread_audit
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.open_request_result is not None):
+            raise ConversionError(
+                "--global-delivery-audit cannot be combined with --item, --catalog, --catalog-summary, "
+                "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                "--thread-audit, --object-wait-liveness, "
+                "--object-wait-resolution-plan, --code-change-resolution-plan, "
+                "--current-snapshot, --wait-results or --open-request-result")
+    if args.thread_audit:
+        if args.item is None:
+            raise ConversionError("--thread-audit requires --item")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None or args.pages is not None
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results):
+            raise ConversionError(
+                "--thread-audit cannot be combined with another view mode")
+    if args.open_request_result is not None:
+        if (not isinstance(args.open_request_result, str)
+                or not MESSAGE_ID.fullmatch(args.open_request_result)):
+            raise ConversionError("invalid open request message id")
+        if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
+                or args.deliveries or args.deliveries_for is not None or args.pages is not None
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.thread_audit):
+            raise ConversionError(
+                "--open-request-result cannot be combined with another view mode")
+    if args.object_wait_resolution_plan:
+        if args.item is None:
+            raise ConversionError("--object-wait-resolution-plan requires --item")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None
+                or args.pages is not None or args.object_wait_liveness
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results):
+            raise ConversionError(
+                "--object-wait-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
+                "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
+                "--code-change-resolution-plan, --current-snapshot or --wait-results")
+    if args.object_wait_liveness:
+        if args.item is None:
+            raise ConversionError("--object-wait-liveness requires --item")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None
+                or args.object_wait_resolution_plan or args.code_change_resolution_plan
+                or args.current_snapshot is not None or args.wait_results):
+            raise ConversionError(
+                "--object-wait-liveness cannot be combined with --catalog, --catalog-summary, --status, "
+                "--deliveries, --deliveries-for, --delivery-audit, --object-wait-resolution-plan, "
+                "--code-change-resolution-plan, --current-snapshot or --wait-results")
+    if args.code_change_resolution_plan:
+        if args.item is None:
+            raise ConversionError("--code-change-resolution-plan requires --item")
+        if args.current_snapshot is None:
+            raise ConversionError("--code-change-resolution-plan requires --current-snapshot")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None
+                or args.pages is not None or args.object_wait_liveness
+                or args.object_wait_resolution_plan or args.wait_results):
+            raise ConversionError(
+                "--code-change-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
+                "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
+                "--object-wait-resolution-plan, "
+                " or --wait-results")
+    if args.current_snapshot is not None and not args.code_change_resolution_plan:
+        raise ConversionError("--current-snapshot requires --code-change-resolution-plan")
+    if args.wait_results:
+        if args.item is None:
+            raise ConversionError("--wait-results requires --item")
+        if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
+                or args.deliveries_for is not None
+                or args.pages is not None or args.object_wait_liveness
+                or args.object_wait_resolution_plan or args.code_change_resolution_plan
+                or args.current_snapshot is not None):
+            raise ConversionError(
+                "--wait-results cannot be combined with --catalog, --catalog-summary, --status, "
+                "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
+                "--object-wait-resolution-plan, "
+                "--code-change-resolution-plan "
+                "or --current-snapshot")
+    if args.deliveries and args.item is None:
+        raise ConversionError("--deliveries requires --item")
+    if args.deliveries_for is not None and not args.deliveries:
+        raise ConversionError("--deliveries-for requires --deliveries")
+    if args.deliveries_for is not None and args.item is None:
+        raise ConversionError("--deliveries-for requires --item")
+    if args.delivery_audit and not args.deliveries:
+        raise ConversionError("--delivery-audit requires --deliveries")
+    if args.delivery_audit and args.deliveries_for is not None:
+        raise ConversionError("--delivery-audit cannot be combined with --deliveries-for")
+    if args.deliveries_for is not None:
+        from mizu.kernel.queues import PRINCIPAL as _CLI_PRINCIPAL
+        if (not isinstance(args.deliveries_for, str)
+                or _CLI_PRINCIPAL.fullmatch(args.deliveries_for) is None
+                or args.deliveries_for == "role:*"):
+            raise ConversionError("invalid delivery audit principal")
+        if args.deliveries_for == "operator":
+            raise ConversionError(
+                "work delivery audit target must differ from the requester")
+    if args.item is not None and not is_item_id(args.item):
+        raise ConversionError("invalid work item id")
+    if args.item is not None and args.status is not None:
+        raise ConversionError("--status cannot be combined with --item")
+    if args.catalog_summary:
+        if (args.catalog or args.status is not None or args.deliveries
+                or args.deliveries_for is not None or args.delivery_audit
+                or args.global_delivery_audit or args.summary_only
+                or args.inventory_summary or args.thread_audit
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.open_requests
+                or args.open_request_result is not None):
+            raise ConversionError(
+                "--catalog-summary cannot be combined with --catalog, --status, "
+                "--deliveries, --deliveries-for, --delivery-audit, "
+                "--global-delivery-audit, --summary-only, --inventory-summary, "
+                "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
+                "--code-change-resolution-plan, --current-snapshot, --wait-results, "
+                "--open-requests or --open-request-result")
+    if args.catalog and (args.status is not None or args.deliveries
+                         or args.deliveries_for is not None or args.delivery_audit
+                         or args.catalog_summary):
+        raise ConversionError(
+            "--catalog cannot be combined with --status, --deliveries, --deliveries-for, "
+            "--delivery-audit or --catalog-summary")
+    if (args.item is not None and args.pages is not None
+            and not args.catalog and not args.catalog_summary and not args.open_requests):
+        raise ConversionError(
+            "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
+    changes_mode = bool(args.changes or args.change_cursor is not None)
+    if args.change_cursor is not None and not args.changes:
+        raise ConversionError("--change-cursor requires --changes")
+    if args.limit is not None and not changes_mode:
+        raise ConversionError("--limit requires --changes")
+    if args.integrity_audit and not args.changes:
+        raise ConversionError("--integrity-audit requires --changes")
+    if changes_mode:
+        if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
+                or args.deliveries or args.deliveries_for is not None or args.delivery_audit
+                or args.global_delivery_audit or args.summary_only
+                or args.inventory_summary or args.thread_audit
+                or args.object_wait_liveness or args.object_wait_resolution_plan
+                or args.code_change_resolution_plan or args.current_snapshot is not None
+                or args.wait_results or args.open_requests
+                or args.open_request_result is not None or args.pages is not None):
+            raise ConversionError(
+                "--changes cannot be combined with --item, --catalog, --catalog-summary, "
+                "--status, --deliveries, --deliveries-for, --delivery-audit, "
+                "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --inventory-summary, "
+                "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
+                "--code-change-resolution-plan, --current-snapshot, --wait-results, "
+                "--open-requests, --open-request-result or --pages")
+        if args.limit is not None and (
+                type(args.limit) is not int or not CHANGES_LIMIT_MIN <= args.limit <= CHANGES_LIMIT_MAX):
+            raise ConversionError(
+                f"--limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
+    max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
+    pages = integer(args.pages if args.pages is not None else MAX_PAGES,
+                    1, max_history_pages, "--pages")
+    if (pages > MAX_PAGES and (args.catalog or args.catalog_summary or args.global_delivery_audit or args.open_requests)):
+        raise ConversionError(
+            f"--pages must be at most {MAX_PAGES} with --catalog, --catalog-summary, --global-delivery-audit "
+            "or --open-requests")
+    schema = declaration()
+    if args.status is not None:
+        choices = status_choices(schema)
+        if args.status not in choices:
+            choices_text = ", ".join(repr(choice) for choice in choices)
+            cli_parser.error(
+                f"argument --status: invalid choice: {args.status!r} "
+                f"(choose from {choices_text})")
+    return changes_mode, pages, schema
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         arguments = sys.argv[1:] if argv is None else argv
@@ -3068,233 +3300,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError(f"{repeated_item_view} accepts only one --item")
         if not IDENTIFIER.fullmatch(args.project):
             raise ConversionError("invalid project name")
-        if args.terminal_rows:
-            if (args.item is not None or args.catalog or args.catalog_summary
-                    or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or args.summary_only
-                    or args.inventory_summary or args.thread_audit
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.open_requests
-                    or args.open_request_result is not None or args.changes
-                    or args.change_cursor is not None or args.limit is not None):
-                raise ConversionError(
-                    "--terminal-rows cannot be combined with another view mode")
-        if args.open_requests:
-            if args.item is None:
-                raise ConversionError("--open-requests requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or args.summary_only or args.inventory_summary
-                    or args.thread_audit or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
-                    or args.current_snapshot is not None or args.wait_results
-                    or args.open_request_result is not None):
-                raise ConversionError("--open-requests cannot be combined with another view mode")
-        if args.summary_only and not args.global_delivery_audit:
-            raise ConversionError("--summary-only requires --global-delivery-audit")
-        if args.audit_cursor is not None and args.audit_limit is None:
-            raise ConversionError("--audit-cursor requires --audit-limit")
-        if args.audit_limit is not None:
-            if not args.global_delivery_audit:
-                raise ConversionError("--audit-limit requires --global-delivery-audit")
-            if args.summary_only or args.pages is not None:
-                raise ConversionError("--audit-limit cannot be combined with --summary-only or --pages")
-            integer(args.audit_limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "--audit-limit")
-        if args.inventory_summary:
-            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
-                    or args.deliveries or args.deliveries_for is not None
-                    or args.delivery_audit or args.global_delivery_audit
-                    or args.summary_only or args.thread_audit
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.open_request_result is not None):
-                raise ConversionError(
-                    "--inventory-summary cannot be combined with --item, --catalog, --catalog-summary, "
-                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
-                    "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --thread-audit, "
-                    "--object-wait-liveness, --object-wait-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot, "
-                    "--wait-results or --open-request-result")
-        if args.global_delivery_audit:
-            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
-                    or args.deliveries or args.deliveries_for is not None
-                    or args.delivery_audit or args.thread_audit
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.open_request_result is not None):
-                raise ConversionError(
-                    "--global-delivery-audit cannot be combined with --item, --catalog, --catalog-summary, "
-                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
-                    "--thread-audit, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, --code-change-resolution-plan, "
-                    "--current-snapshot, --wait-results or --open-request-result")
-        if args.thread_audit:
-            if args.item is None:
-                raise ConversionError("--thread-audit requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None or args.pages is not None
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results):
-                raise ConversionError(
-                    "--thread-audit cannot be combined with another view mode")
-        if args.open_request_result is not None:
-            if (not isinstance(args.open_request_result, str)
-                    or not MESSAGE_ID.fullmatch(args.open_request_result)):
-                raise ConversionError("invalid open request message id")
-            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
-                    or args.deliveries or args.deliveries_for is not None or args.pages is not None
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.thread_audit):
-                raise ConversionError(
-                    "--open-request-result cannot be combined with another view mode")
-        if args.object_wait_resolution_plan:
-            if args.item is None:
-                raise ConversionError("--object-wait-resolution-plan requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results):
-                raise ConversionError(
-                    "--object-wait-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--code-change-resolution-plan, --current-snapshot or --wait-results")
-        if args.object_wait_liveness:
-            if args.item is None:
-                raise ConversionError("--object-wait-liveness requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
-                    or args.current_snapshot is not None or args.wait_results):
-                raise ConversionError(
-                    "--object-wait-liveness cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --object-wait-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot or --wait-results")
-        if args.code_change_resolution_plan:
-            if args.item is None:
-                raise ConversionError("--code-change-resolution-plan requires --item")
-            if args.current_snapshot is None:
-                raise ConversionError("--code-change-resolution-plan requires --current-snapshot")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.wait_results):
-                raise ConversionError(
-                    "--code-change-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, "
-                    " or --wait-results")
-        if args.current_snapshot is not None and not args.code_change_resolution_plan:
-            raise ConversionError("--current-snapshot requires --code-change-resolution-plan")
-        if args.wait_results:
-            if args.item is None:
-                raise ConversionError("--wait-results requires --item")
-            if (args.catalog or args.catalog_summary or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None
-                    or args.pages is not None or args.object_wait_liveness
-                    or args.object_wait_resolution_plan or args.code_change_resolution_plan
-                    or args.current_snapshot is not None):
-                raise ConversionError(
-                    "--wait-results cannot be combined with --catalog, --catalog-summary, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                    "--object-wait-resolution-plan, "
-                    "--code-change-resolution-plan "
-                    "or --current-snapshot")
-        if args.deliveries and args.item is None:
-            raise ConversionError("--deliveries requires --item")
-        if args.deliveries_for is not None and not args.deliveries:
-            raise ConversionError("--deliveries-for requires --deliveries")
-        if args.deliveries_for is not None and args.item is None:
-            raise ConversionError("--deliveries-for requires --item")
-        if args.delivery_audit and not args.deliveries:
-            raise ConversionError("--delivery-audit requires --deliveries")
-        if args.delivery_audit and args.deliveries_for is not None:
-            raise ConversionError("--delivery-audit cannot be combined with --deliveries-for")
-        if args.deliveries_for is not None:
-            from mizu.kernel.queues import PRINCIPAL as _CLI_PRINCIPAL
-            if (not isinstance(args.deliveries_for, str)
-                    or _CLI_PRINCIPAL.fullmatch(args.deliveries_for) is None
-                    or args.deliveries_for == "role:*"):
-                raise ConversionError("invalid delivery audit principal")
-            if args.deliveries_for == "operator":
-                raise ConversionError(
-                    "work delivery audit target must differ from the requester")
-        if args.item is not None and not is_item_id(args.item):
-            raise ConversionError("invalid work item id")
-        if args.item is not None and args.status is not None:
-            raise ConversionError("--status cannot be combined with --item")
-        if args.catalog_summary:
-            if (args.catalog or args.status is not None or args.deliveries
-                    or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or args.summary_only
-                    or args.inventory_summary or args.thread_audit
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.open_requests
-                    or args.open_request_result is not None):
-                raise ConversionError(
-                    "--catalog-summary cannot be combined with --catalog, --status, "
-                    "--deliveries, --deliveries-for, --delivery-audit, "
-                    "--global-delivery-audit, --summary-only, --inventory-summary, "
-                    "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot, --wait-results, "
-                    "--open-requests or --open-request-result")
-        if args.catalog and (args.status is not None or args.deliveries
-                             or args.deliveries_for is not None or args.delivery_audit
-                             or args.catalog_summary):
-            raise ConversionError(
-                "--catalog cannot be combined with --status, --deliveries, --deliveries-for, "
-                "--delivery-audit or --catalog-summary")
-        if (args.item is not None and args.pages is not None
-                and not args.catalog and not args.catalog_summary and not args.open_requests):
-            raise ConversionError(
-                "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
-        changes_mode = bool(args.changes or args.change_cursor is not None)
-        if args.change_cursor is not None and not args.changes:
-            raise ConversionError("--change-cursor requires --changes")
-        if args.limit is not None and not changes_mode:
-            raise ConversionError("--limit requires --changes")
-        if args.integrity_audit and not args.changes:
-            raise ConversionError("--integrity-audit requires --changes")
-        if changes_mode:
-            if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
-                    or args.deliveries or args.deliveries_for is not None or args.delivery_audit
-                    or args.global_delivery_audit or args.summary_only
-                    or args.inventory_summary or args.thread_audit
-                    or args.object_wait_liveness or args.object_wait_resolution_plan
-                    or args.code_change_resolution_plan or args.current_snapshot is not None
-                    or args.wait_results or args.open_requests
-                    or args.open_request_result is not None or args.pages is not None):
-                raise ConversionError(
-                    "--changes cannot be combined with --item, --catalog, --catalog-summary, "
-                    "--status, --deliveries, --deliveries-for, --delivery-audit, "
-                    "--global-delivery-audit, --summary-only, --audit-cursor, --audit-limit, --inventory-summary, "
-                    "--thread-audit, --object-wait-liveness, --object-wait-resolution-plan, "
-                    "--code-change-resolution-plan, --current-snapshot, --wait-results, "
-                    "--open-requests, --open-request-result or --pages")
-            if args.limit is not None and (
-                    type(args.limit) is not int or not CHANGES_LIMIT_MIN <= args.limit <= CHANGES_LIMIT_MAX):
-                raise ConversionError(
-                    f"--limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
-        max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
-        pages = integer(args.pages if args.pages is not None else MAX_PAGES,
-                        1, max_history_pages, "--pages")
-        if (pages > MAX_PAGES and (args.catalog or args.catalog_summary or args.global_delivery_audit or args.open_requests)):
-            raise ConversionError(
-                f"--pages must be at most {MAX_PAGES} with --catalog, --catalog-summary, --global-delivery-audit "
-                "or --open-requests")
-        schema = declaration()
-        if args.status is not None:
-            choices = status_choices(schema)
-            if args.status not in choices:
-                choices_text = ", ".join(repr(choice) for choice in choices)
-                cli_parser.error(
-                    f"argument --status: invalid choice: {args.status!r} "
-                    f"(choose from {choices_text})")
+        changes_mode, pages, schema = _validate_view_options(args, cli_parser)
+
 
         @cache
         def fact_project():
