@@ -473,8 +473,17 @@ class EngineRunMixin:
                   if role.workspace == "write" else None)
         lock_diagnostics.phase("editor-ingestion")
         editor.ingest(project)
-        lock_diagnostics.phase("pre-admission-dispatch")
         return intent
+
+    def _preflight_skip(self, project, role, role_name, event_trigger, intent):
+        """Skip a change-triggered run with nothing to do, before admission."""
+        preflight = (event_trigger or role.on_change) and not (
+            role.workspace == "write" and safe_point.pending_hint(project.snapshots))
+        if not preflight:
+            return preflight, None
+        dispatch_state = self._dispatch_state(project, role_name, role, event_trigger=event_trigger,
+                                              continuation=intent is not None)
+        return preflight, dispatch_state.get("skip")
 
     def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,
                           snapshot: dict, finished: dict, check_wait) -> None:
@@ -717,13 +726,10 @@ class EngineRunMixin:
             self._service_probes(project)
         with contextlib.ExitStack() as continuation_owner, contextlib.ExitStack() as stack:
             intent = self._begin_run(project, role, role_name)
-            preflight = (event_trigger or role.on_change) and not (
-                role.workspace == "write" and safe_point.pending_hint(project.snapshots))
-            if preflight:
-                dispatch_state = self._dispatch_state(project, role_name, role, event_trigger=event_trigger,
-                                                      continuation=intent is not None)
-                if dispatch_state.get("skip"):
-                    return dispatch_state["skip"]
+            lock_diagnostics.phase("pre-admission-dispatch")
+            preflight, skip = self._preflight_skip(project, role, role_name, event_trigger, intent)
+            if skip:
+                return skip
             # Bounded run-local evidence, not a scheduling input. Keep the
             # configured number of contended admissions, then trim the sample to
             # the started.json retained-read cap; count every dropped row.
