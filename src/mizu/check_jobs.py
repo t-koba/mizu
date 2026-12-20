@@ -861,6 +861,7 @@ class _Demand:
     fresh: bool
     request_identity: dict
     cache_request: str
+    scratch_paths: list
 
 
 def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _Demand:
@@ -908,7 +909,8 @@ def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _
     return _Demand(context=context, project=project, owner=owner, custom=custom,
                    purpose=purpose, job_commands=job_commands, capture=capture,
                    env=env, env_bounds=env_bounds, fresh=fresh,
-                   request_identity=request_identity, cache_request=cache_request)
+                   request_identity=request_identity, cache_request=cache_request,
+                   scratch_paths=scratch_paths)
 
 
 def _request_slot(demand: _Demand):
@@ -1004,6 +1006,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     env = demand.env
     env_bounds = demand.env_bounds
     cache_request = demand.cache_request
+    scratch_paths = demand.scratch_paths
     cache_configured = not custom and bool(project.config.sandbox.check_cache_paths)
     with contextlib.ExitStack() as stack:
         pending_binding = False
