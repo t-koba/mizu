@@ -128,6 +128,35 @@ def _number(value: Any, where: str, low: int, high: int, *, integral: bool = Fal
     return int(value) if integral else float(value)
 
 
+def _schema_bounds(node, path, suffix, default, limit) -> None:
+    minimum, maximum = "min" + suffix, "max" + suffix
+    for bound in (minimum, maximum):
+        if bound in node:
+            value = node[bound]
+            if type(value) is not int or not 0 <= value <= limit:
+                raise ConfigError(f"{path}.{bound} must be an integer in [0, {limit}]")
+    if node.get(minimum, 0) > node.get(maximum, default):
+        raise ConfigError(f"{path}.{minimum} exceeds {maximum}")
+
+
+def _normalize_schema(node: dict) -> None:
+    """Make Mizu's bounded validator rules explicit in provider schemas."""
+    kind = node["type"]
+    if kind in ("object", ["object", "null"]):
+        node.setdefault("additionalProperties", False)
+        node.setdefault("maxProperties", TOOL_SCHEMA_MAX_PROPERTIES)
+        for child in node.get("properties", {}).values():
+            _normalize_schema(child)
+    elif kind == "string":
+        node.setdefault("maxLength", TOOL_SCHEMA_STRING_MAX)
+    elif kind == "integer":
+        node.setdefault("minimum", -(1 << 63))
+        node.setdefault("maximum", (1 << 63) - 1)
+    elif kind == "array":
+        node.setdefault("maxItems", TOOL_SCHEMA_ARRAY_MAX)
+        _normalize_schema(node["items"])
+
+
 def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     """Validate one typed tool schema; return a deep copy. Fail closed."""
     if not isinstance(raw, Mapping):
@@ -140,15 +169,6 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
         raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_CHARS} bytes")
     nodes = [0]
 
-    def bounds(node, path, suffix, default, limit):
-        minimum, maximum = "min" + suffix, "max" + suffix
-        for bound in (minimum, maximum):
-            if bound in node:
-                value = node[bound]
-                if type(value) is not int or not 0 <= value <= limit:
-                    raise ConfigError(f"{path}.{bound} must be an integer in [0, {limit}]")
-        if node.get(minimum, 0) > node.get(maximum, default):
-            raise ConfigError(f"{path}.{minimum} exceeds {maximum}")
 
     def check(node: Any, path: str, depth: int) -> None:
         if depth > TOOL_SCHEMA_MAX_DEPTH:
@@ -227,11 +247,11 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
             additional = node.get("additionalProperties", False)
             if type(additional) is not bool:
                 raise ConfigError(f"{path}.additionalProperties must be boolean")
-            bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
+            _schema_bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
             for key, child in props.items():
                 check(child, f"{path}.properties.{key}", depth + 1)
         elif kind == "string":
-            bounds(node, path, "Length", TOOL_SCHEMA_STRING_MAX, TOOL_LENGTH_LIMIT)
+            _schema_bounds(node, path, "Length", TOOL_SCHEMA_STRING_MAX, TOOL_LENGTH_LIMIT)
         elif kind == "integer":
             for bound in ("minimum", "maximum"):
                 if bound in node:
@@ -247,7 +267,7 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
             items = node.get("items")
             if items is None:
                 raise ConfigError(f"{path}.items is required for array schemas")
-            bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
+            _schema_bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
             unique = node.get("uniqueItems", False)
             if type(unique) is not bool:
                 raise ConfigError(f"{path}.uniqueItems must be boolean")
@@ -256,24 +276,7 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     check(dict(raw), where, 0)
     schema = copy.deepcopy(dict(raw))
 
-    def normalize(node: dict) -> None:
-        """Make Mizu's bounded validator rules explicit in provider schemas."""
-        kind = node["type"]
-        if kind in ("object", ["object", "null"]):
-            node.setdefault("additionalProperties", False)
-            node.setdefault("maxProperties", TOOL_SCHEMA_MAX_PROPERTIES)
-            for child in node.get("properties", {}).values():
-                normalize(child)
-        elif kind == "string":
-            node.setdefault("maxLength", TOOL_SCHEMA_STRING_MAX)
-        elif kind == "integer":
-            node.setdefault("minimum", -(1 << 63))
-            node.setdefault("maximum", (1 << 63) - 1)
-        elif kind == "array":
-            node.setdefault("maxItems", TOOL_SCHEMA_ARRAY_MAX)
-            normalize(node["items"])
-
-    normalize(schema)
+    _normalize_schema(schema)
     try:
         normalized_size = len(canonical(schema))
     except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
