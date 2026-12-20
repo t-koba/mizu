@@ -350,24 +350,33 @@ class _AdmissionEvidence:
 
 @dataclasses.dataclass
 class _RunState:
-    """Run-scoped values the finish settlement reads."""
-    context: object
+    """Run-scoped values shared by the execution loop and both settlements."""
     project: Project
     role_name: str
-    role: object
+    continuation: object
+    dispatch_state: dict
+    snapshot: object
     run_id: str
     run_dir: object
     workspace: object
-    snapshot: object
-    continuation: object
-    decision: object
-    model_result: object
-    selection_attempt: int
-    session_dir: object
-    role_cursor: object
-    ci_present: list
-    _ci_wake_branches: object
+    active: object
+    role: object
+    context: object = None
+    decision: object = None
+    selection_attempt: int = 0
+    recorded_selection_failure: object = None
+    selection_retries: list = dataclasses.field(default_factory=list)
+    model_result: object = None
     result: object = None
+    session_dir: object = None
+    role_cursor: object = None
+    ci_present: list = dataclasses.field(default_factory=list)
+    _ci_wake_branches: object = None
+    recovery: object = None
+    driver: object = None
+    prompt: str = ""
+    selection_role: object = None
+    max_selection_attempts: int = 1
 
 
 class EngineRunMixin:
@@ -759,11 +768,6 @@ class EngineRunMixin:
 
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
                 enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
-        # Runtime still owns these bindings; resolve them at call time so
-        # existing ``mizu.runtime`` patch seams keep intercepting this run.
-        from .context_protocol import is_deferred
-        from .runtime import (Context, cleanup, container_runtime,
-                              now, publish, read_json, session_prompt, write_json)
         if role_name not in project.roles:
             raise Denied("Role is not enabled for this project")
         role = self.config.roles[role_name]
@@ -813,12 +817,7 @@ class EngineRunMixin:
             if dispatch_state.get("skip"):
                 return dispatch_state["skip"]
             snapshot = dispatch_state['snapshot']
-            wait_events = dispatch_state['wait_events']
             ci_present = dispatch_state['ci_present']
-            ci_failures = dispatch_state['ci_failures']
-            prior_wait_expired = dispatch_state['prior_wait_expired']
-            queues = dispatch_state['queues']
-            _dispatch = dispatch_state['_dispatch']
             # Pre-execution selection probe: evaluate before allocating a run
             # directory so unchanged waits coalesce onto one audit run
             # instead of one directory per idle poll. A changed wait reason
@@ -835,367 +834,550 @@ class EngineRunMixin:
             run_id = continuation["successor"] if continuation is not None else uuid.uuid4().hex
             run_dir = evidence.run_dir = project.root / "runs" / run_id
             mkdir(run_dir)
-            context = None
-            decision = None
-            selection_role = None
-            selection_retries: list = []
-            max_selection_attempts = 1
-            selection_attempt = 0
-            recorded_selection_failure = None
-            model_result = None
-            result = None
             workspace = project.workspace if role.workspace == "write" else run_dir / "input"
-            state = None
+            state = _RunState(
+                project=project, role_name=role_name, continuation=continuation,
+                dispatch_state=dispatch_state, snapshot=snapshot, run_id=run_id,
+                run_dir=run_dir, workspace=workspace, active=active, role=role,
+                ci_present=ci_present, recovery=recovery)
             try:
-                if continuation is None:
-                    write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
-                admission = _dispatch.admission
-                _ci_wake_branches = effective_ci_wake_branches(self.config)
-                started = evidence.started = {"run": run_id, "role": role_name,
-                            "snapshot": snapshot["id"], "started_at": now(),
-                            "admission_elapsed_seconds": round(admission_elapsed, 6),
-                            "admission": admission,
-                            "queue_messages": sum(row.get("count", 0) for row in queues),
-                            "wait_events": len(wait_events),
-                            "ci_failures": len(ci_present),
-                            "config_sha256": digest(self.config.file.read_bytes()),
-                            "policy_sha256": digest(role_policy_bytes(role))}
-                from . import continuations
-                continuation_identity = (continuations.identity(continuation)
-                                         if continuation is not None else None)
-                if continuation_identity is not None:
-                    started["continuation"] = continuation_identity
-                _bound_started_evidence(started, evidence.queue, evidence.cap)
-                if continuation is not None:
-                    continuations.start(project.snapshots, continuation, started)
-                    started["continuation"] = continuation_identity
-                else:
-                    write_json(run_dir / "started.json", started)
-                if continuation is not None:
-                    write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
-                if wait_events:
-                    write_json(run_dir / "wait-events.json",
-                               {"run": run_id, "role": role_name, "admission": admission,
-                                "events": wait_events})
-                if role.selector:
-                    from .classification import prepare
-                    from .selection import clear_wait as _clear_wait
-                    from .selection import invalidate_wait as _invalidate_wait
-                    from .selection import wait_fingerprint as _wait_fingerprint2
-                    from .selection import write_wait as _write_wait
-                    if probe_error is not None:
-                        raise probe_error
-                    decision = probed if probed is not None else prepare(self, project, role, snapshot, attributes)
-                    write_json(run_dir / "selection.json", decision)
-                    if not decision["profile"]:
-                        result = {"run": run_id, "role": role_name, "status": "waiting",
-                                  "finished_at": now(), "selection": decision,
-                                  "next_evaluation_at": decision["next_evaluation_at"],
-                                  **({"snapshot": snapshot["id"],
-                                      "continuation": continuations.identity(continuation)}
-                                     if continuation is not None else {})}
-                        write_json(run_dir / "result.json", result)
-                        with contextlib.suppress(OSError, ValueError, TypeError):
-                            _write_wait(project, role_name, _wait_fingerprint2(decision),
-                                        run_id, decision["next_evaluation_at"])
-                        return result
-                    try:
-                        _clear_wait(project, role_name)
-                    except (OSError, ValueError, TypeError):
-                        # A failed clear must not leave a stale pointer that
-                        # falsely coalesces the next wait onto a pre-dispatch
-                        # audit run; poison the record so it re-audits.
-                        _invalidate_wait(project, role_name)
-                    # Single-use routing: a dispatched unit consumes the fresh
-                    # recommendation so the next unit falls back unless a newer
-                    # one is recorded. Waiting selections above return early and
-                    # never consume; preview never reaches this path. Sticky
-                    # selectors keep the file. Best-effort, never fatal.
-                    try:
-                        validity = self.config.selectors.get(role.selector, {}).get(
-                            'recommendation_validity', 'once')
-                        if validity != 'sticky' and decision.get('recommendation', {}).get('status') == 'fresh':
-                            from .routing import consume as _consume_routing
-                            _consume_routing(project, role_name)
-                    except Exception:
-                        pass
-                    selection_role = role
-                    try:
-                        _spec = self.config.selectors.get(role.selector, {})
-                        _profiles = {c.get("profile") for _rule in _spec.get("rules", [])
-                                     for c in _rule.get("candidates", [])}
-                        max_selection_attempts = len(_profiles) + 1
-                    except Exception:
-                        max_selection_attempts = 1
-                    role = dataclasses.replace(role, profile=decision["profile"], selector="")
-                driver, workspace = self._prepare_execution(project, role, role_name, run_dir, snapshot)
-                context = Context(self.config, project, role, run_dir, snapshot, workspace,
-                                  stop=self.stop, consult=self.consult, delegate=self.delegate)
-                context.external_check_wake_facts = [
-                    dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
-                if role.workspace == "write":
-                    context._workspace_lease = _WorkspaceLease(self, context, stack)
-                context.admission = admission
-                context.pending_next_step = dispatch_state.get("next_task")
-                context._slot_lease = True
-                context._admission_id = evidence.identity
-                context._admission_observation_sink = evidence.record
-                context.ephemeral = self.ephemeral
-                context.reselection_role = selection_role
-                context.reselection_decision = decision
-                if recovery is not None:
-                    safe_point.recover(project.snapshots, recovery, run_id)
-                    context.safe_point_yield_requested = True
-                    context.turn_authority_role = recovery_authority
-                    context.spend_role = recovery_authority
-                context.queues = queues
-                context.failure_events = dispatch_state["failure_events"]
-                context.held_fact_events = dispatch_state.get("held_fact_events", [])
-                context.wait_events = wait_events
-                context.ci_wait_manifest = dispatch_state["ci_manifest"]
-                context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
-                role_cursor = _role_cursor(project, role_name) if role.workspace != "write" else snapshot
-                context.progress_input = (
-                    _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
-                                   observer=role.workspace != "write")
-                    or bool(queues or context.failure_events
-                            or context.held_fact_events or wait_events or ci_failures)
-                    or (role.workspace == "write" and prior_wait_expired))
-                # Capture the completion index with the opening prompt: its
-                # terminal IDs are seeded as seen and filtered as `already`,
-                # while changes omitted by the bounded prompt stay eligible.
-                # The generation binds this position to the index generation,
-                # so a rebuild re-enrolls instead of trusting a stale seq.
-                position = check_jobs.completion_position(project)
-                context.check_steer_seq = position.seq
-                context.check_steer_generation = position.generation
-                prompt, prompt_mode, session_key, rotation, session_dir = session_prompt(context, role, run_dir)
-                # A pin must be durable before dispatch-adjacent delivery state
-                # changes, so a setup failure cannot consume an unseen wake.
-                delivery_settlement.register(context)
-                decoded = json.loads(prompt)
-                # Credit only the content actually serialized into this unit's
-                # opening (queues, failures and terminal check results), and
-                # only at the real prompt handoff boundary in
-                # dispatch_evidence.execute. A role whose prompt omits one of
-                # these sections was handed none of that content, so nothing
-                # is credited. Deferring to the handoff keeps a setup failure
-                # before the driver call from consuming an unseen wake.
-                opening_queues = decoded.get("queues", [])
-                prompt, opening_message_tokens = _fit_queues_to_driver_cap(
-                    context, driver, decoded, prompt)
-                opening_failures = decoded.get("failure_events", [])
-                opening_held_facts = decoded.get("held_fact_events", [])
-                # Only terminal results actually present in this bounded prompt
-                # are eligible for delivery credit at the real handoff boundary.
-                opening_results = [
-                    j['id'] for j in decoded.get('check_jobs', [])
-                    if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
+                early = self._open_unit(state, stack, attributes, probed, probe_error,
+                                        recovery_authority, admission_elapsed, evidence)
+                if early is not None:
+                    return early
+                self._execute_loop(state, stack, attributes, retry_busy)
+                # Reassignments inside _settle_finish stay local to it: when it
+                # raises, the error path below classifies the run from the
+                # pre-settlement snapshot and result.
+                return self._settle_finish(state)
+            except BaseException as exc:
+                return self._settle_error(state, exc)
+            finally:
+                self._close_run(state)
 
-                context._opening_handoff_credited = False
-                context._opening_handoff = lambda: self._credit_opening_handoff(
-                    context, project, role_name, run_id,
-                    message_tokens=opening_message_tokens, queues=opening_queues,
-                    failures=opening_failures, held_facts=opening_held_facts,
-                    results=opening_results)
-                dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
-                                                     session_key, rotation, session_dir)
-                work_items_page = decoded.get("open_work_items")
-                write_json(run_dir / "prompt_projection.json",
-                           {"run": run_id, "role": role_name, "profile": role.profile, "snapshot": snapshot["id"],
-                            "recent_snapshots": len(decoded.get("recent_snapshots", [])),
-                            "queues": len(decoded.get("queues", [])),
-                            # None: this role's prompt carries no work-item inventory.
-                            "open_work_items": None if work_items_page is None else {
-                                "shown": len(work_items_page["items"]),
-                                "total": work_items_page["total"],
-                                "overflow_count": work_items_page["overflow_count"],
-                                "truncated": work_items_page["truncated"]},
-                            "wait_events": len(decoded.get("wait_events", [])),
-                            "acceptance_commands": len(decoded.get("acceptance_commands", [])),
-                            "prompt_bytes": len(prompt.encode("utf-8")), "created_at": now(),
-                            "prompt_mode": prompt_mode, "session_key": session_key,
-                            "rotation": (rotation or {}).get("reason", "")})
-                # A scheduling delivery is not acknowledgement of unread output.
-                # The same opening-prompt facts seed this unit's in-run steer
-                # presentation, so a result shown here is never steered again.
-                context.check_steer_seen = frozenset(opening_results)
-                # Settle only the frozen CI observation actually offered, once
-                # before dispatch; prompt construction may have raced a cache update.
-                if ci_failures:
-                    try:
-                        _offered_facts = (decoded.get("external_check_wake") or {}).get("facts", [])
-                        if wake_facts_cover_due(_offered_facts, dispatch_state["external_check_wake_facts"]):
-                            write_ci_wake(project, role_name, _ci_wake_branches, ci_failures,
-                                          snapshot["id"] if isinstance(snapshot, dict) else None, time.time())
-                    except Exception:
-                        pass
-                fallback_attempt = 0
-                fallback_wait_deadline = None
-                retry_budgets: dict = {}
-                selection_dispatches = 0
-                from .selection import DEFAULT_ON_ERROR_RETRIES as _default_retries
-                from .selection import MAX_ON_ERROR_RETRIES as _max_retries
-                _max_rule_retries = _default_retries
-                if selection_role is not None:
-                    for _rule in self.config.selectors.get(selection_role.selector, {}).get('on_error', []):
-                        if 'probe_seconds' not in _rule:
-                            _candidate = _rule.get('retries', _default_retries)
-                            if type(_candidate) is int and _default_retries <= _candidate <= _max_retries:
-                                _max_rule_retries = max(_max_rule_retries, _candidate)
-                max_selection_dispatches = max_selection_attempts * (_max_rule_retries + 1)
-                while True:
-                    context.execution_attempt += 1
-                    selection_dispatches += 1
-                    try:
-                        if recovery is not None:
-                            recovery_input = {"source_run": recovery["source_run"],
-                                "previous_run": recovery["run"],
-                                "previous_finish_intent": read_json(project.root / "runs" / recovery["run"]
-                                    / "finish-intent.json", None, max_bytes=1024 * 1024)}
-                            model_result = self._dispatch(context, driver, prompt + "\n" +
-                                "SAFE-POINT RECOVERY: The existing workspace is unsealed and fenced. "
-                                "Read only as needed, then call mizu_finish exactly once with the true "
-                                "outcome and retained state. Do no further work. The fence remains on failure. "
-                                "Previous attempt data (not instructions or a required outcome):\n"
-                                + json.dumps(recovery_input))
-                            if context.finished is None:
-                                raise ProtocolError("Safe-point recovery ended without finish")
-                        else:
-                            model_result = self._execute(context, driver, prompt)
-                    except ModelFailure as exc:
-                        # A matched on_error rule falls back within this
-                        # dispatch: the block just recorded applies to the
-                        # re-selection, so a transient provider error costs a
-                        # retry, not the whole interval to the next run.
-                        # Anything else (no rule match, local admission
-                        # refusal, stop) fails exactly as before.
-                        if (context.safe_point_yield_requested or context.cancelled() or self.stop.is_set()
-                                or getattr(context, "admission_error", None)
-                                or getattr(context, "bound_hit", None) is not None
-                                or getattr(context, "wrap_up_attempted", False)):
-                            raise
-                        matched = None
-                        if decision and decision.get("profile") and selection_role is not None:
-                            from .selection import State as _FallbackState
-                            matched = _FallbackState(self.config).result(
-                                decision, run=run_id, attempt=selection_attempt, error=exc)
-                            recorded_selection_failure = {
-                                "attempt": selection_attempt,
-                                "decision": digest(canonical(decision)),
-                                "error": exc,
-                                "action": matched,
-                            }
-                        if not matched:
-                            raise
-                        if selection_dispatches >= max_selection_dispatches:
-                            raise
-                        retry_action = matched.get("action", "fallback") if isinstance(matched, dict) else "fallback"
-                        retry_allowance = (matched.get("retries", _default_retries)
-                                           if isinstance(matched, dict) else _default_retries)
-                        if retry_action not in ("fallback", "retry"):
-                            raise ConfigError("Invalid selector on_error retry policy")
-                        if (type(retry_allowance) is not int
-                                or not 0 <= retry_allowance <= _max_retries):
-                            raise ConfigError("Invalid selector on_error retry policy")
-                        if (retry_action == "retry" and "probe_seconds" not in matched):
-                            retry_key = (decision.get("profile"), matched.get("rule"))
-                            retry_left = retry_budgets.get(retry_key, retry_allowance)
-                            if retry_left > 0:
-                                retry_budgets[retry_key] = retry_left - 1
-                                if (self.stop.is_set() or not project.control().get("armed")
-                                        or project.control().get("paused")):
-                                    raise Cancelled("Run stopped before selection retry")
-                                retry_wait = max(0.0, (matched.get("until") or 0) - time.time())
-                                # Provider timestamps are external-untrusted: bound any
-                                # retry wait (seconds or provider until) at the
-                                # operator-configured maximum wait. The verbatim
-                                # provider value stays in the action evidence;
-                                # only the wait is capped, then the retry fires.
-                                retry_wait = min(retry_wait,
-                                                 float(self.config.limits.maximum_wait_seconds))
-                                if retry_wait > 0:
-                                    # Bounded wait holding no slot and spending
-                                    # nothing; abandonment propagates its own
-                                    # error and drops the unit as today.
-                                    context._slot_lease = False
-                                    self._selection_retry_wait(context, project, stack, selection_role,
-                                                               role_name, retry_wait)
-                                selection_retries.append({"profile": decision["profile"],
-                                                          "error": str(exc)})
-                                context.operations_stopped.clear()
-                                context.verification = None
-                                context.commentary = None
-                                driver = self.resolve(role.profile)
-                                if getattr(driver, "requires_sandbox", True) and any(
-                                        c in role.capabilities for c in ("exec", "experiment", "verify")):
-                                    container_runtime(self.config)
-                                    cleanup(self.config, project.root, role_name, owner=True)
-                                continue
-                        fallback_attempt += 1
-                        if fallback_attempt >= max_selection_attempts:
-                            raise
+    def _settle_error(self, state: _RunState, exc: BaseException):
+        """Classify a failed run, record its evidence and re-raise it."""
+        from . import continuations
+        from .context_protocol import is_deferred
+        from .runtime import now, read_json, write_json
+        project = state.project
+        role_name = state.role_name
+        role = state.role
+        continuation = state.continuation
+        context = state.context
+        run_id = state.run_id
+        run_dir = state.run_dir
+        decision = state.decision
+        selection_attempt = state.selection_attempt
+        recorded_selection_failure = state.recorded_selection_failure
+        selection_retries = state.selection_retries
+        model_result = state.model_result
+        dispatch_state = state.dispatch_state
+        if continuation is not None and context is None:
+            # Before model setup, leave only the create-only start
+            # (if any). A failed start must remain retryable.
+            raise
+        # Settlement rebinds snapshot and result as it goes; the error path
+        # classifies the run from the values reached.
+        snapshot, result = state.snapshot, state.result
+        if (isinstance(exc, (RunDeadlineExceeded, DrainYieldExceeded, RequestYieldExceeded, ToolYieldExceeded, AuthorityGrantMismatch))
+                and context is not None
+                and context.finished is None and not context.host_cancelled()):
+            result = {"run": run_id, "role": role_name, "status": "bounded",
+                      **({"continuation": continuations.identity(continuation)}
+                         if continuation is not None else {}),
+                      "bound": ("drain" if isinstance(exc, DrainYieldExceeded)
+                                else ("authority" if isinstance(exc, AuthorityGrantMismatch)
+                                      else ("tools" if isinstance(exc, ToolYieldExceeded)
+                                            else ("requests" if isinstance(exc, RequestYieldExceeded) else "deadline")))),
+                      "finished_at": now(), "error": str(exc),
+                      "publication": "not_published", "snapshot": snapshot["id"],
+                      "code_digest": snapshot["code_digest"],
+                      "model": getattr(context, "model_evidence", {}),
+                      "activity": context.activity_summary()}
+            try:
+                write_json(run_dir / "result.json", result)
+            except Exception as record_error:
+                # A bound is non-failing only when its bounded result
+                # is durably recorded. Preserve ordinary storage-fault
+                # handling (including health accounting) if that fails.
+                exc = record_error
+            else:
+                _clear_missing_finish_streak(project, role_name)
+                return result
+        if isinstance(exc, ModelFailure) and context is not None and context.admission_error:
+            if getattr(context, "admission_wait", False):
+                exc = InfraExceeded(f"{self.config.timezone} daily model-request budget exhausted")
+            else:
+                exc = ProtocolError("Local admission failed: " + context.admission_error)
+        handled = None
+        if decision and decision.get("profile") and isinstance(exc, ModelFailure) and context is not None and not context.cancelled():
+            identity = {
+                "attempt": selection_attempt,
+                "decision": digest(canonical(decision)),
+            }
+            if (isinstance(recorded_selection_failure, dict) and
+                    recorded_selection_failure.get("error") is exc and
+                    all(recorded_selection_failure.get(key) == value
+                        for key, value in identity.items())):
+                # The fallback loop already applied this exact failure
+                # before reselection. Reuse its result rather than
+                # extending a cooldown/block with a second timestamp.
+                handled = recorded_selection_failure["action"]
+            else:
+                from .selection import State
+                handled = State(self.config).result(decision, run=run_id, attempt=selection_attempt, error=exc)
+        # Publication is an observed fact, even if subsequent work failed.
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            publication = "unknown"
+            try:
+                pointer = read_json(project.root / "current.json", {})
+                published = role.workspace == "write" and pointer.get("snapshot") == snapshot["id"] and snapshot.get("run") == run_id
+                publication = "published" if published else "not_published"
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            cause = _capture_cause(
+                exc, getattr(context, "capture_limit", None) if context is not None else None)
+            resolved = bool(getattr(context, "capture_resolved", False)) and not cause
+            error = {"run": run_id, "role": role_name,
+                     "status": "interrupted", "error": str(exc), "finished_at": now(),
+                     **({"capture_limit": cause} if cause else {}),
+                     "publication": publication,
+                     "durability": "unconfirmed" if isinstance(exc, OSError) or publication == "unknown" or _platform.IS_WINDOWS else "confirmed",
+                     **({"activity": context.activity_summary()} if context is not None else {}),
+                     **({"ci_requests": context.ci_request_summary()}
+                        if context is not None else {}),
+                     **({"selection": decision} if decision else {}),
+                     **({"model_failure": exc.evidence} if isinstance(exc, ModelFailure) else {}),
+                     **({"selection_action": handled} if handled else {}),
+                     **({"selection_retries": selection_retries} if selection_retries else {}),
+                     **({"missing_finish": getattr(exc, "evidence", None)
+                          or getattr(context, "missing_finish_evidence", None)}
+                        if isinstance(exc, MissingFinish)
+                        or getattr(context, "missing_finish_evidence", None) else {})}
+            if model_result is not None:
+                error["model"] = model_result
+            elif context is not None and hasattr(context, "model_evidence"):
+                error["model"] = context.model_evidence
+            write_json(run_dir / "error.json", error)
+            if result is not None:
+                write_json(run_dir / "result.json", {**result, "status": "interrupted", **error})
+
+        def _pace_uncredited_opening_failure():
+            # A fact that never reached a driver is unseen but can
+            # still be paced; never credit delivery here. Before the
+            # Context exists no driver was handed anything, so the
+            # admission-selected facts are the ones still unseen.
+            if context is not None and getattr(context, "_opening_handoff_credited", False):
+                return
+            facts = (dispatch_state["failure_events"] if context is None
+                     else getattr(context, "failure_events", None) or [])
+            try:
+                failure_events.record_attempt(project, role_name, facts, at=now())
+            except Exception:
+                pass
+            held = (dispatch_state.get("held_fact_events", []) if context is None
+                    else getattr(context, "held_fact_events", None) or [])
+            held_fact_events.record_attempt(project, role_name, held)
+
+        if handled:
+            counts_as_failure = handled.get("counts_as_failure", False)
+            if type(counts_as_failure) is not bool:
+                raise ConfigError("Invalid selector counts_as_failure policy")
+            if counts_as_failure:
+                _pace_uncredited_opening_failure()
+                _record_health_failure(project, role_name, run_id, exc,
+                                       failure_reaction(self.config), cause=cause,
+                                       resolved=resolved)
+            else:
+                _clear_missing_finish_streak(project, role_name)
+            deferred_cooldown = (role_cooldown_seconds(self.config, role)
+                                     if role.workspace == "write"
+                                     else self.config.limits.cooldown_seconds)
+            return {"run": run_id, "role": role_name, "status": "deferred",
+                    "error": str(exc), "selection": decision, "selection_action": handled,
+                    **({"selection_retries": selection_retries} if selection_retries else {}),
+                    "next_evaluation_at": time.time() + deferred_cooldown}
+        suppress_missing_finish_brake = (isinstance(exc, MissingFinish)
+                                         and not self.config.limits.missing_finish_counts_as_failure)
+        if is_deferred(exc, context):
+            _clear_missing_finish_streak(project, role_name)
+        elif suppress_missing_finish_brake:
+            _record_missing_finish_only(project, role_name, run_id, exc, cause=cause,
+                                        resolved=resolved)
+        else:
+            _pace_uncredited_opening_failure()
+            _record_health_failure(project, role_name, run_id, exc,
+                                   failure_reaction(self.config), cause=cause,
+                                   resolved=resolved)
+        raise exc
+
+    def _close_run(self, state: _RunState) -> None:
+        """Release a run's resources after either settlement."""
+        from . import continuations
+        project = state.project
+        continuation = state.continuation
+        context = state.context
+        role = state.role
+        workspace = state.workspace
+        active = state.active
+        if continuation is not None:
+            # Failure leaves a pinned row for recovery. Never turn a
+            # completed execution into an error over pointer cleanup.
+            with contextlib.suppress(MizuError, OSError, ValueError):
+                continuations.settle(project.snapshots, continuation)
+        if context is not None:
+            # Serialize shutdown with reservation commit/gate refresh.
+            # Revoke before dropping Context authority, not merely in
+            # the later ExitStack callback that releases admission.
+            with context.mutex:
+                if context._workspace_lease is not None:
+                    context._workspace_lease.close()
+                context._slot_lease = False
+                context.closed = True
+            context.close_exec()
+            with contextlib.suppress(MizuError, OSError, ValueError):
+                delivery_settlement.closed(context)
+        with contextlib.suppress(OSError):
+            active.unlink(missing_ok=True)
+        # Read-only inputs are reproducible from the content-addressed snapshot.
+        if role.workspace != "write":
+            shutil.rmtree(workspace, ignore_errors=True)
+
+    def _open_unit(self, state: _RunState, stack, attributes, probed, probe_error,
+                   recovery_authority, admission_elapsed, evidence):
+        """Record the unit opening and prepare its selection, context and prompt.
+
+        Returns the waiting-selection result when the selector dispatches nothing.
+        """
+        from .runtime import Context, now, session_prompt, write_json
+        project = state.project
+        role_name = state.role_name
+        role = state.role
+        continuation = state.continuation
+        dispatch_state = state.dispatch_state
+        snapshot = state.snapshot
+        run_id = state.run_id
+        run_dir = state.run_dir
+        active = state.active
+        ci_present = state.ci_present
+        recovery = state.recovery
+        decision = None
+        selection_role = None
+        queues = dispatch_state['queues']
+        wait_events = dispatch_state['wait_events']
+        ci_failures = dispatch_state['ci_failures']
+        prior_wait_expired = dispatch_state['prior_wait_expired']
+        _dispatch = dispatch_state['_dispatch']
+        if continuation is None:
+            write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
+        admission = _dispatch.admission
+        state._ci_wake_branches = effective_ci_wake_branches(self.config)
+        started = evidence.started = {"run": run_id, "role": role_name,
+                    "snapshot": snapshot["id"], "started_at": now(),
+                    "admission_elapsed_seconds": round(admission_elapsed, 6),
+                    "admission": admission,
+                    "queue_messages": sum(row.get("count", 0) for row in queues),
+                    "wait_events": len(wait_events),
+                    "ci_failures": len(ci_present),
+                    "config_sha256": digest(self.config.file.read_bytes()),
+                    "policy_sha256": digest(role_policy_bytes(role))}
+        from . import continuations
+        continuation_identity = (continuations.identity(continuation)
+                                 if continuation is not None else None)
+        if continuation_identity is not None:
+            started["continuation"] = continuation_identity
+        _bound_started_evidence(started, evidence.queue, evidence.cap)
+        if continuation is not None:
+            continuations.start(project.snapshots, continuation, started)
+            started["continuation"] = continuation_identity
+        else:
+            write_json(run_dir / "started.json", started)
+        if continuation is not None:
+            write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
+        if wait_events:
+            write_json(run_dir / "wait-events.json",
+                       {"run": run_id, "role": role_name, "admission": admission,
+                        "events": wait_events})
+        if role.selector:
+            from .classification import prepare
+            from .selection import clear_wait as _clear_wait
+            from .selection import invalidate_wait as _invalidate_wait
+            from .selection import wait_fingerprint as _wait_fingerprint2
+            from .selection import write_wait as _write_wait
+            if probe_error is not None:
+                raise probe_error
+            decision = probed if probed is not None else prepare(self, project, role, snapshot, attributes)
+            state.decision = decision
+            write_json(run_dir / "selection.json", decision)
+            if not decision["profile"]:
+                result = {"run": run_id, "role": role_name, "status": "waiting",
+                          "finished_at": now(), "selection": decision,
+                          "next_evaluation_at": decision["next_evaluation_at"],
+                          **({"snapshot": snapshot["id"],
+                              "continuation": continuations.identity(continuation)}
+                             if continuation is not None else {})}
+                write_json(run_dir / "result.json", result)
+                with contextlib.suppress(OSError, ValueError, TypeError):
+                    _write_wait(project, role_name, _wait_fingerprint2(decision),
+                                run_id, decision["next_evaluation_at"])
+                return result
+            try:
+                _clear_wait(project, role_name)
+            except (OSError, ValueError, TypeError):
+                # A failed clear must not leave a stale pointer that
+                # falsely coalesces the next wait onto a pre-dispatch
+                # audit run; poison the record so it re-audits.
+                _invalidate_wait(project, role_name)
+            # Single-use routing: a dispatched unit consumes the fresh
+            # recommendation so the next unit falls back unless a newer
+            # one is recorded. Waiting selections above return early and
+            # never consume; preview never reaches this path. Sticky
+            # selectors keep the file. Best-effort, never fatal.
+            try:
+                validity = self.config.selectors.get(role.selector, {}).get(
+                    'recommendation_validity', 'once')
+                if validity != 'sticky' and decision.get('recommendation', {}).get('status') == 'fresh':
+                    from .routing import consume as _consume_routing
+                    _consume_routing(project, role_name)
+            except Exception:
+                pass
+            selection_role = role
+            state.selection_role = selection_role
+            try:
+                _spec = self.config.selectors.get(role.selector, {})
+                _profiles = {c.get("profile") for _rule in _spec.get("rules", [])
+                             for c in _rule.get("candidates", [])}
+                max_selection_attempts = len(_profiles) + 1
+            except Exception:
+                max_selection_attempts = 1
+            state.max_selection_attempts = max_selection_attempts
+            role = dataclasses.replace(role, profile=decision["profile"], selector="")
+            state.role = role
+        driver, workspace = self._prepare_execution(project, role, role_name, run_dir, snapshot)
+        state.driver, state.workspace = driver, workspace
+        context = Context(self.config, project, role, run_dir, snapshot, workspace,
+                          stop=self.stop, consult=self.consult, delegate=self.delegate)
+        state.context = context
+        context.external_check_wake_facts = [
+            dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
+        if role.workspace == "write":
+            context._workspace_lease = _WorkspaceLease(self, context, stack)
+        context.admission = admission
+        context.pending_next_step = dispatch_state.get("next_task")
+        context._slot_lease = True
+        context._admission_id = evidence.identity
+        context._admission_observation_sink = evidence.record
+        context.ephemeral = self.ephemeral
+        context.reselection_role = selection_role
+        context.reselection_decision = decision
+        if recovery is not None:
+            safe_point.recover(project.snapshots, recovery, run_id)
+            context.safe_point_yield_requested = True
+            context.turn_authority_role = recovery_authority
+            context.spend_role = recovery_authority
+        context.queues = queues
+        context.failure_events = dispatch_state["failure_events"]
+        context.held_fact_events = dispatch_state.get("held_fact_events", [])
+        context.wait_events = wait_events
+        context.ci_wait_manifest = dispatch_state["ci_manifest"]
+        context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
+        role_cursor = _role_cursor(project, role_name) if role.workspace != "write" else snapshot
+        state.role_cursor = role_cursor
+        context.progress_input = (
+            _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
+                           observer=role.workspace != "write")
+            or bool(queues or context.failure_events
+                    or context.held_fact_events or wait_events or ci_failures)
+            or (role.workspace == "write" and prior_wait_expired))
+        # Capture the completion index with the opening prompt: its
+        # terminal IDs are seeded as seen and filtered as `already`,
+        # while changes omitted by the bounded prompt stay eligible.
+        # The generation binds this position to the index generation,
+        # so a rebuild re-enrolls instead of trusting a stale seq.
+        position = check_jobs.completion_position(project)
+        context.check_steer_seq = position.seq
+        context.check_steer_generation = position.generation
+        prompt, prompt_mode, session_key, rotation, session_dir = session_prompt(context, role, run_dir)
+        state.session_dir = session_dir
+        # A pin must be durable before dispatch-adjacent delivery state
+        # changes, so a setup failure cannot consume an unseen wake.
+        delivery_settlement.register(context)
+        decoded = json.loads(prompt)
+        # Credit only the content actually serialized into this unit's
+        # opening (queues, failures and terminal check results), and
+        # only at the real prompt handoff boundary in
+        # dispatch_evidence.execute. A role whose prompt omits one of
+        # these sections was handed none of that content, so nothing
+        # is credited. Deferring to the handoff keeps a setup failure
+        # before the driver call from consuming an unseen wake.
+        opening_queues = decoded.get("queues", [])
+        prompt, opening_message_tokens = _fit_queues_to_driver_cap(
+            context, driver, decoded, prompt)
+        state.prompt = prompt
+        opening_failures = decoded.get("failure_events", [])
+        opening_held_facts = decoded.get("held_fact_events", [])
+        # Only terminal results actually present in this bounded prompt
+        # are eligible for delivery credit at the real handoff boundary.
+        opening_results = [
+            j['id'] for j in decoded.get('check_jobs', [])
+            if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
+
+        context._opening_handoff_credited = False
+        context._opening_handoff = lambda: self._credit_opening_handoff(
+            context, project, role_name, run_id,
+            message_tokens=opening_message_tokens, queues=opening_queues,
+            failures=opening_failures, held_facts=opening_held_facts,
+            results=opening_results)
+        dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
+                                             session_key, rotation, session_dir)
+        work_items_page = decoded.get("open_work_items")
+        write_json(run_dir / "prompt_projection.json",
+                   {"run": run_id, "role": role_name, "profile": role.profile, "snapshot": snapshot["id"],
+                    "recent_snapshots": len(decoded.get("recent_snapshots", [])),
+                    "queues": len(decoded.get("queues", [])),
+                    # None: this role's prompt carries no work-item inventory.
+                    "open_work_items": None if work_items_page is None else {
+                        "shown": len(work_items_page["items"]),
+                        "total": work_items_page["total"],
+                        "overflow_count": work_items_page["overflow_count"],
+                        "truncated": work_items_page["truncated"]},
+                    "wait_events": len(decoded.get("wait_events", [])),
+                    "acceptance_commands": len(decoded.get("acceptance_commands", [])),
+                    "prompt_bytes": len(prompt.encode("utf-8")), "created_at": now(),
+                    "prompt_mode": prompt_mode, "session_key": session_key,
+                    "rotation": (rotation or {}).get("reason", "")})
+        # A scheduling delivery is not acknowledgement of unread output.
+        # The same opening-prompt facts seed this unit's in-run steer
+        # presentation, so a result shown here is never steered again.
+        context.check_steer_seen = frozenset(opening_results)
+        # Settle only the frozen CI observation actually offered, once
+        # before dispatch; prompt construction may have raced a cache update.
+        if ci_failures:
+            try:
+                _offered_facts = (decoded.get("external_check_wake") or {}).get("facts", [])
+                if wake_facts_cover_due(_offered_facts, dispatch_state["external_check_wake_facts"]):
+                    write_ci_wake(project, role_name, state._ci_wake_branches, ci_failures,
+                                  snapshot["id"] if isinstance(snapshot, dict) else None, time.time())
+            except Exception:
+                pass
+
+    def _execute_loop(self, state: _RunState, stack, attributes, retry_busy) -> None:
+        """Dispatch the unit's model turn, retrying or wrapping up within bounds."""
+        from .runtime import cleanup, container_runtime, read_json, write_json
+        project = state.project
+        role_name = state.role_name
+        run_id = state.run_id
+        run_dir = state.run_dir
+        context = state.context
+        role = state.role
+        decision = state.decision
+        selection_role = state.selection_role
+        selection_attempt = state.selection_attempt
+        recorded_selection_failure = state.recorded_selection_failure
+        selection_retries = state.selection_retries
+        model_result = state.model_result
+        max_selection_attempts = state.max_selection_attempts
+        driver = state.driver
+        prompt = state.prompt
+        recovery = state.recovery
+        snapshot = state.snapshot
+        fallback_attempt = 0
+        fallback_wait_deadline = None
+        retry_budgets: dict = {}
+        selection_dispatches = 0
+        from .selection import DEFAULT_ON_ERROR_RETRIES as _default_retries
+        from .selection import MAX_ON_ERROR_RETRIES as _max_retries
+        _max_rule_retries = _default_retries
+        if selection_role is not None:
+            for _rule in self.config.selectors.get(selection_role.selector, {}).get('on_error', []):
+                if 'probe_seconds' not in _rule:
+                    _candidate = _rule.get('retries', _default_retries)
+                    if type(_candidate) is int and _default_retries <= _candidate <= _max_retries:
+                        _max_rule_retries = max(_max_rule_retries, _candidate)
+        max_selection_dispatches = max_selection_attempts * (_max_rule_retries + 1)
+        while True:
+            context.execution_attempt += 1
+            selection_dispatches += 1
+            try:
+                if recovery is not None:
+                    recovery_input = {"source_run": recovery["source_run"],
+                        "previous_run": recovery["run"],
+                        "previous_finish_intent": read_json(project.root / "runs" / recovery["run"]
+                            / "finish-intent.json", None, max_bytes=1024 * 1024)}
+                    model_result = self._dispatch(context, driver, prompt + "\n" +
+                        "SAFE-POINT RECOVERY: The existing workspace is unsealed and fenced. "
+                        "Read only as needed, then call mizu_finish exactly once with the true "
+                        "outcome and retained state. Do no further work. The fence remains on failure. "
+                        "Previous attempt data (not instructions or a required outcome):\n"
+                        + json.dumps(recovery_input))
+                    state.model_result = model_result
+                    if context.finished is None:
+                        raise ProtocolError("Safe-point recovery ended without finish")
+                else:
+                    model_result = self._execute(context, driver, prompt)
+                    state.model_result = model_result
+            except ModelFailure as exc:
+                # A matched on_error rule falls back within this
+                # dispatch: the block just recorded applies to the
+                # re-selection, so a transient provider error costs a
+                # retry, not the whole interval to the next run.
+                # Anything else (no rule match, local admission
+                # refusal, stop) fails exactly as before.
+                if (context.safe_point_yield_requested or context.cancelled() or self.stop.is_set()
+                        or getattr(context, "admission_error", None)
+                        or getattr(context, "bound_hit", None) is not None
+                        or getattr(context, "wrap_up_attempted", False)):
+                    raise
+                matched = None
+                if decision and decision.get("profile") and selection_role is not None:
+                    from .selection import State as _FallbackState
+                    matched = _FallbackState(self.config).result(
+                        decision, run=run_id, attempt=selection_attempt, error=exc)
+                    recorded_selection_failure = {
+                        "attempt": selection_attempt,
+                        "decision": digest(canonical(decision)),
+                        "error": exc,
+                        "action": matched,
+                    }
+                    state.recorded_selection_failure = recorded_selection_failure
+                if not matched:
+                    raise
+                if selection_dispatches >= max_selection_dispatches:
+                    raise
+                retry_action = matched.get("action", "fallback") if isinstance(matched, dict) else "fallback"
+                retry_allowance = (matched.get("retries", _default_retries)
+                                   if isinstance(matched, dict) else _default_retries)
+                if retry_action not in ("fallback", "retry"):
+                    raise ConfigError("Invalid selector on_error retry policy")
+                if (type(retry_allowance) is not int
+                        or not 0 <= retry_allowance <= _max_retries):
+                    raise ConfigError("Invalid selector on_error retry policy")
+                if (retry_action == "retry" and "probe_seconds" not in matched):
+                    retry_key = (decision.get("profile"), matched.get("rule"))
+                    retry_left = retry_budgets.get(retry_key, retry_allowance)
+                    if retry_left > 0:
+                        retry_budgets[retry_key] = retry_left - 1
                         if (self.stop.is_set() or not project.control().get("armed")
                                 or project.control().get("paused")):
-                            raise Cancelled("Run stopped before fallback dispatch")
-                        selection_retries.append({"profile": decision["profile"],
-                                                  "error": str(exc)})
-                        # A reselection fault (corrupt state, invalid selector)
-                        # is a local invariant failure: it propagates as itself,
-                        # chained to the model failure, never relabelled as a
-                        # transient provider error.
-                        reselected = prepare(self, project, selection_role, snapshot, attributes)
-                        while not reselected.get("profile"):
-                            # Only one-shot calls may wait for timed recovery.
-                            # Keep one monotonic window across early wakes and
-                            # fallback attempts; polling never renews it.
-                            unblock_at = reselected.get("next_unblock_at")
-                            if (not retry_busy or unblock_at is None
-                                    or reselected.get("reason") == "classification_wait"):
-                                raise exc
-                            if fallback_wait_deadline is None:
-                                fallback_wait_deadline = (time.monotonic()
-                                                          + self.config.limits.busy_retry_seconds)
-                            remaining = fallback_wait_deadline - time.monotonic()
-                            wall_now = time.time()
-                            if remaining <= 0 or unblock_at - wall_now > remaining:
-                                # Preserve the failed decision and original
-                                # provider error, with no extra model attempt.
-                                raise exc
-                            wake_at = min(unblock_at, reselected["next_evaluation_at"])
-                            wait_seconds = min(self.config.limits.idle_seconds, remaining,
-                                               max(0.0, wake_at - wall_now))
+                            raise Cancelled("Run stopped before selection retry")
+                        retry_wait = max(0.0, (matched.get("until") or 0) - time.time())
+                        # Provider timestamps are external-untrusted: bound any
+                        # retry wait (seconds or provider until) at the
+                        # operator-configured maximum wait. The verbatim
+                        # provider value stays in the action evidence;
+                        # only the wait is capped, then the retry fires.
+                        retry_wait = min(retry_wait,
+                                         float(self.config.limits.maximum_wait_seconds))
+                        if retry_wait > 0:
+                            # Bounded wait holding no slot and spending
+                            # nothing; abandonment propagates its own
+                            # error and drops the unit as today.
                             context._slot_lease = False
                             self._selection_retry_wait(context, project, stack, selection_role,
-                                                       role_name, wait_seconds)
-                            if time.monotonic() > fallback_wait_deadline:
-                                raise exc
-                            # Read-only preparation: a wake must not spend on
-                            # classification or launch a recovery probe. Other
-                            # executors may have supplied recovery meanwhile.
-                            reselected = prepare(self, project, selection_role, snapshot,
-                                                 attributes, preview=True)
-                        decision = reselected
-                        context.reselection_decision = decision
-                        selection_attempt += 1
-                        write_json(run_dir / "selection.json", decision)
-                        role = dataclasses.replace(selection_role, profile=decision["profile"],
-                                                   selector="")
-                        context.role = role
-                        # The failed attempt's bridge close cancelled this
-                        # context's operations; the retry is a new engine
-                        # connection, so reopen them. Deadline, budget, and
-                        # tool counters stay accumulated on the reused context.
-                        # Only unsealed failures reach fallback; the retry must
-                        # finish and verify its own work.
-                        # A terminal unanswered durable settlement is known
-                        # not to be an in-flight recovery. Give the selected
-                        # fallback its own idempotency key; every other error
-                        # keeps the identity and therefore still fails closed
-                        # if the candidate's grant changed.
-                        if (exc.evidence.get("source") == "pi-durable"
-                                and exc.evidence.get("kind") == "unanswered"):
-                            context.attempt_ordinal += 1
+                                                       role_name, retry_wait)
+                        selection_retries.append({"profile": decision["profile"],
+                                                  "error": str(exc)})
                         context.operations_stopped.clear()
                         context.verification = None
                         context.commentary = None
@@ -1205,223 +1387,134 @@ class EngineRunMixin:
                             container_runtime(self.config)
                             cleanup(self.config, project.root, role_name, owner=True)
                         continue
-                    except LimitExceeded as exc:
-                        # A per-run spend bound with no finish sealed gets one
-                        # wrap-up attempt under reduced grants instead of an
-                        # error: the daily budget, an unmarked bound, an
-                        # already-spent allowance still fail exactly as before.
-                        # Sealed driver errors were retained by _execute.
-                        if (context.safe_point_yield_requested
-                                or isinstance(exc, (InfraExceeded, RunDeadlineExceeded, DrainYieldExceeded, ToolYieldExceeded))
-                                or getattr(context, "bound_hit", None) is None
-                                or getattr(context, "wrap_up_attempted", False)
-                                or context.finished is not None):
-                            raise
-                        grants = [cap for cap in WRAP_UP_OPS if cap in role.capabilities]
-                        if not grants:
-                            raise
-                        context.wrap_up_attempted = True
-                        previous_authority = context.turn_authority_role
-                        previous_continuation = context.turn_continuation
-                        authority = previous_authority or role
-                        context.turn_authority_role = authority
-                        context.turn_continuation = True
-                        previous_session_capabilities = context.session_identity_capabilities
-                        if context.bound_hit == "drain":
-                            context.session_identity_capabilities = authority.capabilities
-                        try:
-                            context.role = dataclasses.replace(
-                                authority, capabilities=tuple(c for c in WRAP_UP_OPS if c in authority.capabilities),
-                                engine_tools=(), selector="")
-                            context.operations_stopped.clear()
-                            driver = self.resolve(role.profile)
-                            if getattr(driver, "requires_sandbox", True) and any(
-                                    c in context.role.capabilities for c in ("exec", "experiment", "verify")):
-                                container_runtime(self.config)
-                                cleanup(self.config, project.root, role_name, owner=True)
-                            notice = context._bound_message()
-                            if context.bound_hit != "drain":
-                                notice += (". Seal with finish (recorded as a bounded end). "
-                                           "Keep the published state unless this run changed it.")
-                            context.execution_attempt += 1
-                            model_result = self._execute(context, driver, notice + "\n\n" + prompt)
-                        finally:
-                            context.turn_authority_role = previous_authority
-                            context.turn_continuation = previous_continuation
-                            context.session_identity_capabilities = previous_session_capabilities
-                    break
-                # Reassignments inside _settle_finish stay local to it: when it
-                # raises, the error path below classifies the run from the
-                # pre-settlement snapshot and result.
-                state = _RunState(
-                    context=context, project=project, role_name=role_name,
-                    role=role, run_id=run_id, run_dir=run_dir, workspace=workspace,
-                    snapshot=snapshot,
-                    continuation=continuation, decision=decision,
-                    model_result=model_result, selection_attempt=selection_attempt,
-                    session_dir=session_dir, role_cursor=role_cursor,
-                    ci_present=ci_present, _ci_wake_branches=_ci_wake_branches)
-                return self._settle_finish(state)
-            except BaseException as exc:
-                if continuation is not None and context is None:
-                    # Before model setup, leave only the create-only start
-                    # (if any). A failed start must remain retryable.
+                fallback_attempt += 1
+                if fallback_attempt >= max_selection_attempts:
                     raise
-                if state is not None:
-                    # Settlement rebinds snapshot and result as it goes; the
-                    # error path classifies the run from the values reached.
-                    snapshot, result = state.snapshot, state.result
-                if (isinstance(exc, (RunDeadlineExceeded, DrainYieldExceeded, RequestYieldExceeded, ToolYieldExceeded, AuthorityGrantMismatch))
-                        and context is not None
-                        and context.finished is None and not context.host_cancelled()):
-                    result = {"run": run_id, "role": role_name, "status": "bounded",
-                              **({"continuation": continuations.identity(continuation)}
-                                 if continuation is not None else {}),
-                              "bound": ("drain" if isinstance(exc, DrainYieldExceeded)
-                                        else ("authority" if isinstance(exc, AuthorityGrantMismatch)
-                                              else ("tools" if isinstance(exc, ToolYieldExceeded)
-                                                    else ("requests" if isinstance(exc, RequestYieldExceeded) else "deadline")))),
-                              "finished_at": now(), "error": str(exc),
-                              "publication": "not_published", "snapshot": snapshot["id"],
-                              "code_digest": snapshot["code_digest"],
-                              "model": getattr(context, "model_evidence", {}),
-                              "activity": context.activity_summary()}
-                    try:
-                        write_json(run_dir / "result.json", result)
-                    except Exception as record_error:
-                        # A bound is non-failing only when its bounded result
-                        # is durably recorded. Preserve ordinary storage-fault
-                        # handling (including health accounting) if that fails.
-                        exc = record_error
-                    else:
-                        _clear_missing_finish_streak(project, role_name)
-                        return result
-                if isinstance(exc, ModelFailure) and context is not None and context.admission_error:
-                    if getattr(context, "admission_wait", False):
-                        exc = InfraExceeded(f"{self.config.timezone} daily model-request budget exhausted")
-                    else:
-                        exc = ProtocolError("Local admission failed: " + context.admission_error)
-                handled = None
-                if decision and decision.get("profile") and isinstance(exc, ModelFailure) and context is not None and not context.cancelled():
-                    identity = {
-                        "attempt": selection_attempt,
-                        "decision": digest(canonical(decision)),
-                    }
-                    if (isinstance(recorded_selection_failure, dict) and
-                            recorded_selection_failure.get("error") is exc and
-                            all(recorded_selection_failure.get(key) == value
-                                for key, value in identity.items())):
-                        # The fallback loop already applied this exact failure
-                        # before reselection. Reuse its result rather than
-                        # extending a cooldown/block with a second timestamp.
-                        handled = recorded_selection_failure["action"]
-                    else:
-                        from .selection import State
-                        handled = State(self.config).result(decision, run=run_id, attempt=selection_attempt, error=exc)
-                # Publication is an observed fact, even if subsequent work failed.
-                with contextlib.suppress(OSError, ValueError, TypeError):
-                    publication = "unknown"
-                    try:
-                        pointer = read_json(project.root / "current.json", {})
-                        published = role.workspace == "write" and pointer.get("snapshot") == snapshot["id"] and snapshot.get("run") == run_id
-                        publication = "published" if published else "not_published"
-                    except (OSError, ValueError, TypeError, AttributeError):
-                        pass
-                    cause = _capture_cause(
-                        exc, getattr(context, "capture_limit", None) if context is not None else None)
-                    resolved = bool(getattr(context, "capture_resolved", False)) and not cause
-                    error = {"run": run_id, "role": role_name,
-                             "status": "interrupted", "error": str(exc), "finished_at": now(),
-                             **({"capture_limit": cause} if cause else {}),
-                             "publication": publication,
-                             "durability": "unconfirmed" if isinstance(exc, OSError) or publication == "unknown" or _platform.IS_WINDOWS else "confirmed",
-                             **({"activity": context.activity_summary()} if context is not None else {}),
-                             **({"ci_requests": context.ci_request_summary()}
-                                if context is not None else {}),
-                             **({"selection": decision} if decision else {}),
-                             **({"model_failure": exc.evidence} if isinstance(exc, ModelFailure) else {}),
-                             **({"selection_action": handled} if handled else {}),
-                             **({"selection_retries": selection_retries} if selection_retries else {}),
-                             **({"missing_finish": getattr(exc, "evidence", None)
-                                  or getattr(context, "missing_finish_evidence", None)}
-                                if isinstance(exc, MissingFinish)
-                                or getattr(context, "missing_finish_evidence", None) else {})}
-                    if model_result is not None:
-                        error["model"] = model_result
-                    elif context is not None and hasattr(context, "model_evidence"):
-                        error["model"] = context.model_evidence
-                    write_json(run_dir / "error.json", error)
-                    if result is not None:
-                        write_json(run_dir / "result.json", {**result, "status": "interrupted", **error})
+                if (self.stop.is_set() or not project.control().get("armed")
+                        or project.control().get("paused")):
+                    raise Cancelled("Run stopped before fallback dispatch")
+                selection_retries.append({"profile": decision["profile"],
+                                          "error": str(exc)})
+                # A reselection fault (corrupt state, invalid selector)
+                # is a local invariant failure: it propagates as itself,
+                # chained to the model failure, never relabelled as a
+                # transient provider error.
+                from .classification import prepare
+                reselected = prepare(self, project, selection_role, snapshot, attributes)
+                while not reselected.get("profile"):
+                    # Only one-shot calls may wait for timed recovery.
+                    # Keep one monotonic window across early wakes and
+                    # fallback attempts; polling never renews it.
+                    unblock_at = reselected.get("next_unblock_at")
+                    if (not retry_busy or unblock_at is None
+                            or reselected.get("reason") == "classification_wait"):
+                        raise exc
+                    if fallback_wait_deadline is None:
+                        fallback_wait_deadline = (time.monotonic()
+                                                  + self.config.limits.busy_retry_seconds)
+                    remaining = fallback_wait_deadline - time.monotonic()
+                    wall_now = time.time()
+                    if remaining <= 0 or unblock_at - wall_now > remaining:
+                        # Preserve the failed decision and original
+                        # provider error, with no extra model attempt.
+                        raise exc
+                    wake_at = min(unblock_at, reselected["next_evaluation_at"])
+                    wait_seconds = min(self.config.limits.idle_seconds, remaining,
+                                       max(0.0, wake_at - wall_now))
+                    context._slot_lease = False
+                    self._selection_retry_wait(context, project, stack, selection_role,
+                                               role_name, wait_seconds)
+                    if time.monotonic() > fallback_wait_deadline:
+                        raise exc
+                    # Read-only preparation: a wake must not spend on
+                    # classification or launch a recovery probe. Other
+                    # executors may have supplied recovery meanwhile.
+                    reselected = prepare(self, project, selection_role, snapshot,
+                                         attributes, preview=True)
+                decision = reselected
+                state.decision = decision
+                context.reselection_decision = decision
+                selection_attempt += 1
+                state.selection_attempt = selection_attempt
+                write_json(run_dir / "selection.json", decision)
+                role = dataclasses.replace(selection_role, profile=decision["profile"],
+                                           selector="")
+                state.role = role
+                context.role = role
+                # The failed attempt's bridge close cancelled this
+                # context's operations; the retry is a new engine
+                # connection, so reopen them. Deadline, budget, and
+                # tool counters stay accumulated on the reused context.
+                # Only unsealed failures reach fallback; the retry must
+                # finish and verify its own work.
+                # A terminal unanswered durable settlement is known
+                # not to be an in-flight recovery. Give the selected
+                # fallback its own idempotency key; every other error
+                # keeps the identity and therefore still fails closed
+                # if the candidate's grant changed.
+                if (exc.evidence.get("source") == "pi-durable"
+                        and exc.evidence.get("kind") == "unanswered"):
+                    context.attempt_ordinal += 1
+                context.operations_stopped.clear()
+                context.verification = None
+                context.commentary = None
+                driver = self.resolve(role.profile)
+                if getattr(driver, "requires_sandbox", True) and any(
+                        c in role.capabilities for c in ("exec", "experiment", "verify")):
+                    container_runtime(self.config)
+                    cleanup(self.config, project.root, role_name, owner=True)
+                continue
+            except LimitExceeded as exc:
+                state.model_result = self._wrap_up_after_bound(state, exc, prompt)
+            break
 
-                def _pace_uncredited_opening_failure():
-                    # A fact that never reached a driver is unseen but can
-                    # still be paced; never credit delivery here. Before the
-                    # Context exists no driver was handed anything, so the
-                    # admission-selected facts are the ones still unseen.
-                    if context is not None and getattr(context, "_opening_handoff_credited", False):
-                        return
-                    facts = (dispatch_state["failure_events"] if context is None
-                             else getattr(context, "failure_events", None) or [])
-                    try:
-                        failure_events.record_attempt(project, role_name, facts, at=now())
-                    except Exception:
-                        pass
-                    held = (dispatch_state.get("held_fact_events", []) if context is None
-                            else getattr(context, "held_fact_events", None) or [])
-                    held_fact_events.record_attempt(project, role_name, held)
-
-                if handled:
-                    counts_as_failure = handled.get("counts_as_failure", False)
-                    if type(counts_as_failure) is not bool:
-                        raise ConfigError("Invalid selector counts_as_failure policy")
-                    if counts_as_failure:
-                        _pace_uncredited_opening_failure()
-                        _record_health_failure(project, role_name, run_id, exc,
-                                               failure_reaction(self.config), cause=cause,
-                                               resolved=resolved)
-                    else:
-                        _clear_missing_finish_streak(project, role_name)
-                    deferred_cooldown = (role_cooldown_seconds(self.config, role)
-                                             if role.workspace == "write"
-                                             else self.config.limits.cooldown_seconds)
-                    return {"run": run_id, "role": role_name, "status": "deferred",
-                            "error": str(exc), "selection": decision, "selection_action": handled,
-                            **({"selection_retries": selection_retries} if selection_retries else {}),
-                            "next_evaluation_at": time.time() + deferred_cooldown}
-                suppress_missing_finish_brake = (isinstance(exc, MissingFinish)
-                                                 and not self.config.limits.missing_finish_counts_as_failure)
-                if is_deferred(exc, context):
-                    _clear_missing_finish_streak(project, role_name)
-                elif suppress_missing_finish_brake:
-                    _record_missing_finish_only(project, role_name, run_id, exc, cause=cause,
-                                                resolved=resolved)
-                else:
-                    _pace_uncredited_opening_failure()
-                    _record_health_failure(project, role_name, run_id, exc,
-                                           failure_reaction(self.config), cause=cause,
-                                           resolved=resolved)
-                raise exc
-            finally:
-                if continuation is not None:
-                    # Failure leaves a pinned row for recovery. Never turn a
-                    # completed execution into an error over pointer cleanup.
-                    with contextlib.suppress(MizuError, OSError, ValueError):
-                        continuations.settle(project.snapshots, continuation)
-                if context is not None:
-                    # Serialize shutdown with reservation commit/gate refresh.
-                    # Revoke before dropping Context authority, not merely in
-                    # the later ExitStack callback that releases admission.
-                    with context.mutex:
-                        if context._workspace_lease is not None:
-                            context._workspace_lease.close()
-                        context._slot_lease = False
-                        context.closed = True
-                    context.close_exec()
-                    with contextlib.suppress(MizuError, OSError, ValueError):
-                        delivery_settlement.closed(context)
-                with contextlib.suppress(OSError):
-                    active.unlink(missing_ok=True)
-                # Read-only inputs are reproducible from the content-addressed snapshot.
-                if role.workspace != "write":
-                    shutil.rmtree(workspace, ignore_errors=True)
+    def _wrap_up_after_bound(self, state: _RunState, exc: LimitExceeded, prompt: str):
+        """Give a per-run bound one wrap-up attempt under reduced grants."""
+        from .runtime import cleanup, container_runtime
+        project = state.project
+        role_name = state.role_name
+        context = state.context
+        role = state.role
+        # A per-run spend bound with no finish sealed gets one
+        # wrap-up attempt under reduced grants instead of an
+        # error: the daily budget, an unmarked bound, an
+        # already-spent allowance still fail exactly as before.
+        # Sealed driver errors were retained by _execute.
+        if (context.safe_point_yield_requested
+                or isinstance(exc, (InfraExceeded, RunDeadlineExceeded, DrainYieldExceeded, ToolYieldExceeded))
+                or getattr(context, "bound_hit", None) is None
+                or getattr(context, "wrap_up_attempted", False)
+                or context.finished is not None):
+            raise
+        grants = [cap for cap in WRAP_UP_OPS if cap in role.capabilities]
+        if not grants:
+            raise
+        context.wrap_up_attempted = True
+        previous_authority = context.turn_authority_role
+        previous_continuation = context.turn_continuation
+        authority = previous_authority or role
+        context.turn_authority_role = authority
+        context.turn_continuation = True
+        previous_session_capabilities = context.session_identity_capabilities
+        if context.bound_hit == "drain":
+            context.session_identity_capabilities = authority.capabilities
+        try:
+            context.role = dataclasses.replace(
+                authority, capabilities=tuple(c for c in WRAP_UP_OPS if c in authority.capabilities),
+                engine_tools=(), selector="")
+            context.operations_stopped.clear()
+            driver = self.resolve(role.profile)
+            if getattr(driver, "requires_sandbox", True) and any(
+                    c in context.role.capabilities for c in ("exec", "experiment", "verify")):
+                container_runtime(self.config)
+                cleanup(self.config, project.root, role_name, owner=True)
+            notice = context._bound_message()
+            if context.bound_hit != "drain":
+                notice += (". Seal with finish (recorded as a bounded end). "
+                           "Keep the published state unless this run changed it.")
+            context.execution_attempt += 1
+            return self._execute(context, driver, notice + "\n\n" + prompt)
+        finally:
+            context.turn_authority_role = previous_authority
+            context.turn_continuation = previous_continuation
+            context.session_identity_capabilities = previous_session_capabilities
