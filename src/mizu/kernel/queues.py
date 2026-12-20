@@ -2473,6 +2473,58 @@ class QueueStore:
         mkdir(wake.parent)
         atomic_write(wake, canonical({"at": clock()}))
 
+    def _publish_replacement(self, message: dict) -> None:
+        """Link a replacement to its predecessor and record the retroactive fact."""
+        queue, message_id = message["queue"], message["id"]
+        replaced = message.get("replaces")
+        if replaced is None:
+            return
+        target = self._id_pointer(replaced)
+        if target is None or target["queue"] != queue:
+            raise Denied("Corrupt replacement target pointer")
+        if type(target.get("seq")) is int and target["seq"] > self._retained(queue):
+            # The predecessor's ``replaced_by`` changes retroactively.
+            self._bump_query_generation(queue)
+        self._link_replacement(replaced, "next", message)
+        self._link_replacement(message_id, "previous", {**target, "id": replaced})
+        self._write_once(self._replaced_path(queue, target["seq"]), {"by": message_id})
+
+    def _credit_author(self, declaration: Queue | None, message: dict) -> None:
+        """Credit an immediate message to its author when the author may read it.
+
+        First write wins; a retry or crash replay cannot add a second credit.
+        Delayed messages are not credited: their author asked to be woken when
+        they become due.
+        """
+        if declaration is None or message.get("deliver_at") is not None:
+            return
+        try:
+            author = self._actor(message.get("author"))
+            at = _instant(message.get("at"), "message time").isoformat(timespec="seconds")
+        except Denied:
+            author, at = None, None
+        if author is not None and allows(declaration.read, author):
+            self._write_delivery(message["queue"], message["seq"], author, "append", at,
+                                 replay=True, message=message)
+
+    def _wake_readers(self, declaration: Queue | None, message: dict, stamp: dt.datetime) -> None:
+        """Touch the wake files of every principal a due message wakes."""
+        if declaration is None or not self._due(message, stamp):
+            return
+        woken = [principal for principal in declaration.wake
+                 if self._wakes(declaration, message, principal)]
+        for ref in message["refs"]:
+            target = self._message_by_id(ref)
+            if target and len(message["refs"]) == 1:
+                self._index_ack(target, message)
+            author = target.get("author") if target else None
+            if (isinstance(author, str) and author.startswith("role:") and author not in woken
+                    and allows(declaration.read, author)
+                    and self._wakes(declaration, message, author)):
+                woken.append(author)
+        for principal in woken:
+            self._touch_wake(principal)
+
     def _publish(self, message: dict, stamp: dt.datetime, operation: dict, *,
                  id_generated: bool) -> None:
         queue, seq, message_id = message["queue"], message["seq"], message["id"]
@@ -2485,17 +2537,7 @@ class QueueStore:
         atomic_write(path, canonical(message), exclusive=True)
         for ref in message["refs"]:
             self._add_ref(ref, message)
-        replaced = message.get("replaces")
-        if replaced is not None:
-            target = self._id_pointer(replaced)
-            if target is None or target["queue"] != queue:
-                raise Denied("Corrupt replacement target pointer")
-            if type(target.get("seq")) is int and target["seq"] > self._retained(queue):
-                # The predecessor's ``replaced_by`` changes retroactively.
-                self._bump_query_generation(queue)
-            self._link_replacement(replaced, "next", message)
-            self._link_replacement(message_id, "previous", {**target, "id": replaced})
-            self._write_once(self._replaced_path(queue, target["seq"]), {"by": message_id})
+        self._publish_replacement(message)
         pointer = {"queue": queue, "seq": seq, "operation": operation["operation"]}
         if id_generated:
             pointer["id_generated"] = True
@@ -2506,18 +2548,7 @@ class QueueStore:
             atomic_write(self.root / self._relative(queue, "head.json"), canonical({"seq": seq}))
         if citing:
             self._update_citations(declaration, message, before, append=True)
-        if declaration is not None and message.get("deliver_at") is None:
-            # An immediate message credits its author when the author may read
-            # the queue. First write wins; a retry or crash replay cannot add
-            # a second credit. Delayed messages are not credited: their author
-            # asked to be woken when they become due.
-            try:
-                author = self._actor(message.get("author"))
-                at = _instant(message.get("at"), "message time").isoformat(timespec="seconds")
-            except Denied:
-                author, at = None, None
-            if author is not None and allows(declaration.read, author):
-                self._write_delivery(queue, seq, author, "append", at, replay=True, message=message)
+        self._credit_author(declaration, message)
         if not self._due(message, stamp):
             # A future delivery writes no role wake, so a daemon caching its
             # next deadline would otherwise sleep through it. Bump the wake
@@ -2525,20 +2556,7 @@ class QueueStore:
             pending = self.root / "wake" / "delivery-pending"
             mkdir(pending.parent)
             atomic_write(pending, canonical({"at": clock()}))
-        if self._due(message, stamp) and declaration is not None:
-            woken = [principal for principal in declaration.wake
-                     if self._wakes(declaration, message, principal)]
-            for ref in message["refs"]:
-                target = self._message_by_id(ref)
-                if target and len(message["refs"]) == 1:
-                    self._index_ack(target, message)
-                author = target.get("author") if target else None
-                if (isinstance(author, str) and author.startswith("role:") and author not in woken
-                        and allows(declaration.read, author)
-                        and self._wakes(declaration, message, author)):
-                    woken.append(author)
-            for principal in woken:
-                self._touch_wake(principal)
+        self._wake_readers(declaration, message, stamp)
 
     def _recover_remove(self, intent: Mapping) -> None:
         """Finish a removal committed to the shared operation intent."""
