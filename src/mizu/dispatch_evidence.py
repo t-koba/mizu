@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 
 from . import platform
-from .fs import _same_file, canonical, digest, loads_finite, now, safe_read, write_json
+from .fs import _same_file, canonical, digest, loads_finite, now, safe_read, unique_object, write_json
 from .usage import attempt_usage
 
 #: Fixed safety ceiling for persisted text labels; not a retention budget.
@@ -37,22 +37,13 @@ def _optional_read(directory, name, maximum):
     return safe_read(directory, name, maximum)
 
 
-def _unique_object(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError("Duplicate JSON member")
-        value[key] = item
-    return value
-
-
 def _generation(directory):
     # Observation must not turn an unsafe/special generation file into a
     # blocking read. Match session_generation's schema, not its physical path.
     raw = _optional_read(directory, "generation.json", 128)
     if raw is None:
         return 0
-    value = loads_finite(raw, object_pairs_hook=_unique_object)
+    value = loads_finite(raw, object_pairs_hook=unique_object)
     if (not isinstance(value, dict) or set(value) != {"generation"}
             or type(value["generation"]) is not int or not 0 <= value["generation"] <= 2**31
             or canonical(value) != raw):

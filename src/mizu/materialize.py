@@ -43,7 +43,7 @@ import re
 from pathlib import Path
 
 from .errors import Denied
-from .fs import DIGEST, canonical, digest, loads_finite, relative_parts, safe_read, safe_write, write_json
+from .fs import DIGEST, canonical, digest, loads_finite, relative_parts, safe_read, safe_write, unique_object, write_json
 from .process import (
     ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_failure_diagnostic, run,
 )
@@ -137,17 +137,8 @@ _STARTED_MAX = 65536
 #: Longest allowed output path spelling (exact workspace-relative path).
 _OUTPUT_MAX = 4096
 
-def _no_duplicates(pairs: list) -> dict:
-    seen: dict = {}
-    for key, value in pairs:
-        if key in seen:
-            raise ValueError("Duplicate key")
-        seen[key] = value
-    return seen
-
-
 def _loads(raw: str | bytes):
-    return loads_finite(raw, object_pairs_hook=_no_duplicates)
+    return loads_finite(raw, object_pairs_hook=unique_object)
 
 
 def _utf8_size(text: str) -> int:

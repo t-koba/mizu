@@ -641,7 +641,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     from pathlib import Path
 
     from .errors import Denied, LimitExceeded
-    from .fs import ID, loads_finite, safe_read
+    from .fs import ID, loads_finite, safe_read, unique_object
 
     end = as_of if as_of is not None else dt.datetime.now(dt.timezone.utc)
     if end.tzinfo is None or end.utcoffset() is None:
@@ -656,14 +656,6 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     def issue(code, role=None):
         for row in ([roles[role]] if role in roles else roles.values()):
             row["reasons"][code] = row["reasons"].get(code, 0) + 1
-
-    def unique_object(pairs):
-        obj = {}
-        for key, value in pairs:
-            if key in obj:
-                raise ValueError("duplicate key")
-            obj[key] = value
-        return obj
 
     def real_dir(path):
         try:

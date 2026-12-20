@@ -45,7 +45,7 @@ from types import MappingProxyType
 from typing import Any
 
 from ..errors import ConfigError, Denied
-from ..fs import ID, canonical, loads_finite
+from ..fs import ID, canonical, loads_finite, unique_object
 from ..process import (
     ADAPTER_DIAGNOSTIC_BYTES_MAX, adapter_failure_diagnostic, run,
 )
@@ -465,17 +465,8 @@ def _has_nul(value: Any) -> bool:
     return False
 
 
-def _no_duplicates(pairs: list) -> dict:
-    seen: dict = {}
-    for key, value in pairs:
-        if key in seen:
-            raise ValueError("Duplicate key")
-        seen[key] = value
-    return seen
-
-
 def _loads(raw: str) -> Any:
-    return loads_finite(raw, object_pairs_hook=_no_duplicates)
+    return loads_finite(raw, object_pairs_hook=unique_object)
 
 
 def invoke(driver: Driver, request: dict, *, cancel=lambda: False,

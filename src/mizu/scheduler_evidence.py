@@ -22,7 +22,7 @@ from .config import MAX_QUEUE_OBSERVATIONS
 from .dispatch_evidence import MAX_ORDINAL, _sequence_id
 from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .errors import LimitExceeded, MizuError
-from .fs import canonical, loads_finite, safe_read
+from .fs import canonical, loads_finite, safe_read, unique_object
 from .usage import cache_read_share, prompt_input_tokens
 
 SPARSE_BELOW = 5
@@ -32,15 +32,6 @@ REASONS = ("invalid_record", "unknown_session", "invalid_interval",
            "unfinished", "unknown_model", "unknown_denominator")
 PAIR_REASONS = ("unsequenced", "ordinal_gap", "duplicate_ordinal", "overlap", "ineligible",
                 "different_model_or_engine")
-
-
-def _unique_object(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError("Duplicate JSON member")
-        value[key] = item
-    return value
 
 
 def _timestamp(value):
@@ -224,7 +215,7 @@ def _sequence_state(project, sequence, rows):
         if witness != b"00":
             return False
         raw = safe_read(project.root, f"{prefix}/dispatch-order.json", 256)
-        state = loads_finite(raw, object_pairs_hook=_unique_object)
+        state = loads_finite(raw, object_pairs_hook=unique_object)
         if (not isinstance(state, dict)
                 or set(state) != {"generation", "ordinal", "sequence_id"}
                 or type(state["generation"]) is not int
@@ -341,7 +332,7 @@ def summarize(project):
             raw = safe_read(project.root, f"runs/{name}/started.json", started_maximum)
             if expired():
                 break
-            started = loads_finite(raw, object_pairs_hook=_unique_object)
+            started = loads_finite(raw, object_pairs_hook=unique_object)
             if not isinstance(started, dict) or started.get("run") != name:
                 raise ValueError("Invalid record")
             admission["files_read"] += 1
@@ -363,7 +354,7 @@ def summarize(project):
             raw = safe_read(project.root, f"runs/{name}/dispatch-attempts.json", dispatch.max_bytes)
             if expired():
                 break
-            record = loads_finite(raw, object_pairs_hook=_unique_object)
+            record = loads_finite(raw, object_pairs_hook=unique_object)
             if (not isinstance(record, dict) or type(record.get("schema")) is not int or record["schema"] != 1
                     or not isinstance(record.get("attempts"), list)
                     or type(record.get("dropped_attempts")) is not int

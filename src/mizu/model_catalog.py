@@ -13,7 +13,7 @@ from pathlib import Path
 from .config import Role
 from .engine_config import effective, resource_digest
 from .errors import ConfigError, Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, lock, mkdir, now, safe_read, safe_write, write_json
+from .fs import DIGEST, canonical, digest, lock, mkdir, now, safe_read, safe_write, unique_object, write_json
 from .pi import credentials
 from .process import environment, run
 
@@ -56,7 +56,7 @@ def _read_observations(data):
     raw = _local_read(data, OBSERVATIONS, OBSERVATION_BYTES)
     if raw is None:
         return {}
-    store = json.loads(raw, object_pairs_hook=_unique_object)
+    store = json.loads(raw, object_pairs_hook=unique_object)
     if (not isinstance(store, dict) or set(store) != {'version', 'observations', 'checksum'}
             or type(store['version']) is not int or store['version'] != 1):
         raise ValueError('invalid observation store')
@@ -188,15 +188,6 @@ def _observe(data, entries, key, report, refresh):
                     raise
                 del entries[_oldest_key(entries, key)]
     return _decorate(report, entry, listing, moment)
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key")
-        result[key] = value
-    return result
 
 
 def _validate_report(report, base, selected):
@@ -347,7 +338,7 @@ def _invoke(config, settings, selected, base, agent_dir, refresh):
     if result.reason != 'exited' or result.exit_code != 0:
         return {**base, 'status': 'error', 'error': 'catalog_process_failed', 'refresh': 'unknown' if refresh else 'not_requested'}
     try:
-        report = json.loads(result.stdout, object_pairs_hook=_unique_object)
+        report = json.loads(result.stdout, object_pairs_hook=unique_object)
         return _validate_report(report, base, selected)
     except (ValueError, TypeError, UnicodeError):
         raise ConfigError('Invalid model catalog response') from None

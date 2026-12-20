@@ -30,7 +30,7 @@ from .config import (DEFAULT_SMOKE_RETENTION_ENTRIES, DEFAULT_SMOKE_RETENTION_ME
 from .errors import Busy, Denied, LimitExceeded
 from . import lock_diagnostics
 from .fs import (canonical, digest, identifier, loads_finite, lock, now, safe_read, safe_read_stream,
-                 safe_write, sync_dir, write_json)
+                 safe_write, sync_dir, unique_object, write_json)
 from mizu_development import lifecycle
 from .smoke_refs import SMOKE_ID, project_record_lock, shared_lock, validate_refs
 
@@ -136,14 +136,7 @@ class Metadata:
         self.count += 1
         try:
             loads_finite(raw)  # Depth and finite-number guard before the hook.
-            def unique(pairs):
-                result = {}
-                for key, value in pairs:
-                    if key in result:
-                        raise ValueError("Duplicate metadata key")
-                    result[key] = value
-                return result
-            record = json.loads(raw, object_pairs_hook=unique)
+            record = json.loads(raw, object_pairs_hook=unique_object)
         except (ValueError, UnicodeError) as exc:
             raise Denied("Malformed smoke retention metadata") from exc
         if not isinstance(record, dict):
@@ -371,14 +364,7 @@ def _report(metadata: Metadata, smoke_id: str, pair: Path, manifest: dict) -> di
         raise Denied("Smoke report identity mismatch")
     try:
         loads_finite(raw)  # Depth and finite-number guard before duplicate-key validation.
-        def unique_report_keys(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("Duplicate report key")
-                result[key] = value
-            return result
-        report = json.loads(raw, object_pairs_hook=unique_report_keys)
+        report = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as exc:
         raise Denied("Malformed smoke report") from exc
     if (not isinstance(report, dict) or report.get("status") != manifest["status"]

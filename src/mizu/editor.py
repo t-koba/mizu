@@ -16,7 +16,7 @@ from pathlib import Path
 from .config import Editor, editor_settings
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import (MAX_FRAME, PREVIEW_BYTES, loads_finite, atomic_write, canonical,
-                 digest, mkdir, now, relative_parts, safe_read, touch_directory, write_json, page, lock)
+                 digest, mkdir, now, relative_parts, safe_read, touch_directory, unique_object, write_json, page, lock)
 from .project import Project
 from .protocol import MCP_VERSIONS, PAGE_FIELDS, obj, text, validate
 assert MCP_VERSIONS is not None  # re-exported: single-sourced in protocol.py, framed in mcp_loop.py
@@ -118,15 +118,10 @@ class Capsule:
         # settings. A missing, unsafe, unreadable, oversized or malformed
         # file fails closed. Both files are read directly with safe_read,
         # which pins/validates each entry and propagates every refusal.
-        def unique(pairs):
-            result = dict(pairs)
-            if len(result) != len(pairs):
-                raise ValueError("Duplicate bundle key")
-            return result
         try:
             candidate = loads_finite(
                 safe_read(self.bundle, "public_source.json", BUNDLE_MANIFEST_BYTES),
-                object_pairs_hook=unique)
+                object_pairs_hook=unique_object)
         except ValueError as exc:
             raise Denied("Bundle public-source integrity failure") from exc
         expected = export_public_source(self.snapshot)
@@ -139,7 +134,7 @@ class Capsule:
         try:
             settings = loads_finite(
                 safe_read(self.bundle, "editor-search.json", EDITOR_SEARCH_SETTINGS_BYTES),
-                object_pairs_hook=unique)
+                object_pairs_hook=unique_object)
             if not isinstance(settings, dict) or set(settings) != set(dataclasses.asdict(Editor())):
                 raise ValueError("Expected all editor-search settings")
             self.editor = editor_settings(settings)

@@ -108,6 +108,18 @@ def loads_finite(raw: bytes | bytearray | str, *, object_pairs_hook=None) -> Any
     return json.loads(raw, parse_constant=_reject_nonfinite_constant,
                       parse_float=_reject_nonfinite_number,
                       object_pairs_hook=object_pairs_hook)
+
+
+def unique_object(pairs):
+    """Reject duplicate members in a decoded JSON object (an object_pairs_hook)."""
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("Duplicate JSON object member")
+        value[key] = item
+    return value
+
+
 #: Shell-input bound shared by the tool contract and the sandbox executor.
 SCRIPT_MAX = 65536
 
