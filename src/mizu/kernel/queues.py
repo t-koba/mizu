@@ -3926,37 +3926,6 @@ class QueueStore:
                 else:
                     self._unlink_synced(marker)
 
-        def rotate(path: Path, destination: Path) -> None:
-            """Move one unresolved entry without replacing any stored evidence."""
-            conflict_path = conflicts / path.name
-
-            def evidence_copy() -> Path:
-                token = secrets.token_hex(16)
-                if path.suffix == ".json" and _ID.fullmatch(path.stem):
-                    return conflicts / (path.stem + ".evidence-" + token + ".json")
-                return conflicts / ("evidence-" + token) / path.name
-
-            if self._present(destination):
-                if not self._present(conflict_path):
-                    destination = conflict_path
-                else:
-                    destination = evidence_copy()
-            mkdir(destination.parent)
-            sync_dir(destination.parent.parent)
-            try:
-                rename_exclusive(path, destination)
-            except FileExistsError:
-                # Another durable copy appeared after the presence check.
-                # Preserve this copy under a fresh name instead of replacing
-                # either one or pinning the bounded scan head.
-                if not self._present(conflict_path):
-                    destination = conflict_path
-                else:
-                    destination = evidence_copy()
-                rename_exclusive(path, destination)
-            sync_dir(destination.parent)
-            sync_dir(path.parent)
-
         for name in names:
             path, other, conflict = (directory / name for directory in (active, deferred, conflicts))
             staging = name.startswith(ATOMIC_WRITE_TEMP_PREFIX)
@@ -3965,7 +3934,7 @@ class QueueStore:
                 # unresolved copy outside both scan buckets so they never
                 # starve independent intents; the canonical conflict path
                 # keeps the ID reserved for point lookups and future writes.
-                rotate(path, conflict)
+                self._rotate_retirement(path, conflict, conflicts)
                 continue
             try:
                 self._replay_retirement(path)
@@ -3973,8 +3942,40 @@ class QueueStore:
                 pass  # unsafe state licenses no further cleanup
             if not self._present(path):
                 continue
-            rotate(path, other)
+            self._rotate_retirement(path, other, conflicts)
         return len(names)
+
+
+    def _rotate_retirement(self, path: Path, destination: Path, conflicts: Path) -> None:
+        """Move one unresolved entry without replacing any stored evidence."""
+        conflict_path = conflicts / path.name
+
+        def evidence_copy() -> Path:
+            token = secrets.token_hex(16)
+            if path.suffix == ".json" and _ID.fullmatch(path.stem):
+                return conflicts / (path.stem + ".evidence-" + token + ".json")
+            return conflicts / ("evidence-" + token) / path.name
+
+        if self._present(destination):
+            if not self._present(conflict_path):
+                destination = conflict_path
+            else:
+                destination = evidence_copy()
+        mkdir(destination.parent)
+        sync_dir(destination.parent.parent)
+        try:
+            rename_exclusive(path, destination)
+        except FileExistsError:
+            # Another durable copy appeared after the presence check.
+            # Preserve this copy under a fresh name instead of replacing
+            # either one or pinning the bounded scan head.
+            if not self._present(conflict_path):
+                destination = conflict_path
+            else:
+                destination = evidence_copy()
+            rename_exclusive(path, destination)
+        sync_dir(destination.parent)
+        sync_dir(path.parent)
 
     def _clear_pruned(self, queue: str, seq: int) -> None:
         if self._pruned(queue, seq):
