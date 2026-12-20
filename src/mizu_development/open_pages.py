@@ -338,6 +338,7 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
             body = message.get("body")
             if isinstance(body, dict) and isinstance(body.get("item"), str):
                 last_at[body["item"]] = message.get("at")
+        snapshot = waits.current_snapshot_once(store)
         counts = {state: 0 for state in _BLOCKED_STATES}
         selected = []
         total = 0
@@ -349,8 +350,7 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
                 holder = holder[5:]
             item = {**view, "id": view["item"], "holder": holder,
                     "updated_at": last_at.get(view["item"]) or view.get("created_at")}
-            state = waits.liveness(store, view.get("wait"),
-                                   waits.current_snapshot_once(store), item=item,
+            state = waits.liveness(store, view.get("wait"), snapshot, item=item,
                                    writer_roles=writer_roles)
             counts[state["state"]] += 1
             total += 1
