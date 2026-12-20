@@ -841,7 +841,26 @@ def _scratch_paths(project, scratch_paths, custom, kind):
     return scratch_paths
 
 
-def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Demand:
+    """One submission's validated identity, reused by its request steps."""
+
+    context: object
+    project: object
+    owner: str
+    custom: bool
+    purpose: str | None
+    job_commands: list
+    capture: dict
+    env: dict | None
+    env_bounds: dict
+    fresh: bool
+    request_identity: dict
+    cache_request: str
+
+
+def _demand(context, script, commands, kind, fresh, purpose, scratch_paths) -> _Demand:
+    """Validate one submission and derive the identity of what it asks for."""
     project = context.project
     has_script = script is not None
     has_commands = commands is not None
@@ -882,83 +901,105 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                         'input_bounds': env_bounds, 'reuse': project.config.sandbox.check_reuse,
                         'cache_paths': list(project.config.sandbox.check_cache_paths)}
     cache_request = digest(canonical(request_identity))
+    return _Demand(context=context, project=project, owner=owner, custom=custom,
+                   purpose=purpose, job_commands=job_commands, capture=capture,
+                   env=env, env_bounds=env_bounds, fresh=fresh,
+                   request_identity=request_identity, cache_request=cache_request)
 
-    def request_slot():
-        # Query only this exact request and its active physical source. Records
-        # persist their sequence so future allocation is one indexed lookup.
-        from . import acceptance
-        from .acceptance import _jobs
-        with _jobs(project, locked=True) as db:
-            if db.execute('SELECT 1 FROM check_jobs WHERE valid=0 LIMIT 1').fetchone():
-                raise Denied('Invalid acceptance producer entry')
-            active = db.execute(
-                "SELECT j.id, j.job, j.request_sequence FROM check_jobs j "
-                "LEFT JOIN check_jobs source ON source.id=j.shared_job AND source.valid=1 "
-                "WHERE j.valid=1 AND j.cache_request=? AND j.detached=0 AND j.cancel_requested=0 AND "
-                "((j.shared_job IS NULL AND j.status IN ('queued','running')) OR "
-                "(j.shared_job IS NOT NULL AND (source.status IN ('queued','running') OR source.id IS NULL))) "
-                "ORDER BY j.created_at,j.id LIMIT 2", (cache_request,)).fetchall()
-            latest = db.execute(
-                "SELECT request_sequence FROM check_jobs WHERE valid=1 AND cache_request=? "
-                "ORDER BY request_sequence DESC LIMIT 1",
-                (cache_request,)).fetchone()
 
-        matches = []
-        for job_id, raw, sequence in active:
-            record = acceptance.read_job(project, job_id)
-            if not isinstance(raw, str) or record.get('id') != job_id:
-                raise Denied('Invalid check request record')
-            # Every decomposed request field is compared so a changed fresh,
-            # bounds, owner, source or configuration cannot coalesce with an
-            # unrelated demand. The request identity survives binding/start.
-            if (record.get('cache_request') != cache_request
-                    or record.get('role') != owner or record.get('producer_role') != context.role.name
-                    or record.get('run') != context.run_dir.name
-                    or record.get('code_digest') != capture['code_digest']
-                    or record.get('execution') != request_identity['execution']
-                    or record.get('commands') != job_commands or record.get('environment') != env
-                    or record.get('fresh') != fresh
-                    or record.get('environment_bounds') != env_bounds
-                    or record.get('inputs_bound_required') != project.config.sandbox.check_reuse):
-                raise Denied('Invalid check request identity')
-            if acceptance._present(project.root, f"check-jobs/{job_id}/cancel.json"):
+def _request_slot(demand: _Demand):
+    project, context = demand.project, demand.context
+    owner, capture = demand.owner, demand.capture
+    request_identity, job_commands = demand.request_identity, demand.job_commands
+    env, env_bounds, fresh = demand.env, demand.env_bounds, demand.fresh
+    cache_request = demand.cache_request
+    # Query only this exact request and its active physical source. Records
+    # persist their sequence so future allocation is one indexed lookup.
+    from . import acceptance
+    from .acceptance import _jobs
+    with _jobs(project, locked=True) as db:
+        if db.execute('SELECT 1 FROM check_jobs WHERE valid=0 LIMIT 1').fetchone():
+            raise Denied('Invalid acceptance producer entry')
+        active = db.execute(
+            "SELECT j.id, j.job, j.request_sequence FROM check_jobs j "
+            "LEFT JOIN check_jobs source ON source.id=j.shared_job AND source.valid=1 "
+            "WHERE j.valid=1 AND j.cache_request=? AND j.detached=0 AND j.cancel_requested=0 AND "
+            "((j.shared_job IS NULL AND j.status IN ('queued','running')) OR "
+            "(j.shared_job IS NOT NULL AND (source.status IN ('queued','running') OR source.id IS NULL))) "
+            "ORDER BY j.created_at,j.id LIMIT 2", (cache_request,)).fetchall()
+        latest = db.execute(
+            "SELECT request_sequence FROM check_jobs WHERE valid=1 AND cache_request=? "
+            "ORDER BY request_sequence DESC LIMIT 1",
+            (cache_request,)).fetchone()
+
+    matches = []
+    for job_id, raw, sequence in active:
+        record = acceptance.read_job(project, job_id)
+        if not isinstance(raw, str) or record.get('id') != job_id:
+            raise Denied('Invalid check request record')
+        # Every decomposed request field is compared so a changed fresh,
+        # bounds, owner, source or configuration cannot coalesce with an
+        # unrelated demand. The request identity survives binding/start.
+        if (record.get('cache_request') != cache_request
+                or record.get('role') != owner or record.get('producer_role') != context.role.name
+                or record.get('run') != context.run_dir.name
+                or record.get('code_digest') != capture['code_digest']
+                or record.get('execution') != request_identity['execution']
+                or record.get('commands') != job_commands or record.get('environment') != env
+                or record.get('fresh') != fresh
+                or record.get('environment_bounds') != env_bounds
+                or record.get('inputs_bound_required') != project.config.sandbox.check_reuse):
+            raise Denied('Invalid check request identity')
+        if acceptance._present(project.root, f"check-jobs/{job_id}/cancel.json"):
+            continue
+        if ('cache_input' not in record and 'cache_binding_pending' not in record
+                and not record.get('shared_job')):
+            raise Denied('Existing check lacks matching cache inputs')
+        if record.get('shared_job'):
+            original = acceptance.read_job(project, record['shared_job'])
+            if original.get('shared_job'):
+                raise Denied('Invalid check subscription')
+            if original.get('cache_binding_pending'):
+                raise Denied('Invalid check subscription')
+            if (original.get('kind') == 'verify' and project.config.sandbox.check_cache_paths
+                    and 'cache_input' not in original):
+                raise Denied('Invalid check subscription')
+            if acceptance._present(project.root, f"check-jobs/{original['id']}/cancel.json"):
                 continue
-            if ('cache_input' not in record and 'cache_binding_pending' not in record
-                    and not record.get('shared_job')):
-                raise Denied('Existing check lacks matching cache inputs')
-            if record.get('shared_job'):
-                original = acceptance.read_job(project, record['shared_job'])
-                if original.get('shared_job'):
-                    raise Denied('Invalid check subscription')
-                if original.get('cache_binding_pending'):
-                    raise Denied('Invalid check subscription')
-                if (original.get('kind') == 'verify' and project.config.sandbox.check_cache_paths
-                        and 'cache_input' not in original):
-                    raise Denied('Invalid check subscription')
-                if acceptance._present(project.root, f"check-jobs/{original['id']}/cancel.json"):
-                    continue
-                status = original.get('status')
-            else:
-                status = record.get('status')
-            if status not in ('queued', 'running', 'completed', 'refused', 'cancelled', 'interrupted', 'cleanup_failed'):
-                raise Denied('Invalid check request status')
-            if status in ('queued', 'running'):
-                matches.append((job_id, sequence))
-        if len(matches) > 1:
-            raise Denied('Ambiguous check request identity')
-        if matches:
-            return matches[0][0], True, matches[0][1]
+            status = original.get('status')
+        else:
+            status = record.get('status')
+        if status not in ('queued', 'running', 'completed', 'refused', 'cancelled', 'interrupted', 'cleanup_failed'):
+            raise Denied('Invalid check request status')
+        if status in ('queued', 'running'):
+            matches.append((job_id, sequence))
+    if len(matches) > 1:
+        raise Denied('Ambiguous check request identity')
+    if matches:
+        return matches[0][0], True, matches[0][1]
 
-        if latest and (type(latest[0]) is not int or latest[0] < 0):
-            raise Denied('Invalid check request sequence')
-        sequence = latest[0] + 1 if latest else 0
-        if sequence > MAX_CHECK_REQUEST_SEQUENCE:
-            raise Busy('Check request sequence exhausted')
-        job_id = digest(canonical({'cache_request': cache_request, 'sequence': sequence}))
-        if acceptance._present(project.root, f'check-jobs/{job_id}'):
-            raise Denied('Incomplete check request record')
-        return job_id, False, sequence
+    if latest and (type(latest[0]) is not int or latest[0] < 0):
+        raise Denied('Invalid check request sequence')
+    sequence = latest[0] + 1 if latest else 0
+    if sequence > MAX_CHECK_REQUEST_SEQUENCE:
+        raise Busy('Check request sequence exhausted')
+    job_id = digest(canonical({'cache_request': cache_request, 'sequence': sequence}))
+    if acceptance._present(project.root, f'check-jobs/{job_id}'):
+        raise Denied('Incomplete check request record')
+    return job_id, False, sequence
 
+
+def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
+    demand = _demand(context, script, commands, kind, fresh, purpose, scratch_paths)
+    project = demand.project
+    custom = demand.custom
+    job_commands = demand.job_commands
+    owner = demand.owner
+    purpose = demand.purpose
+    capture = demand.capture
+    env = demand.env
+    env_bounds = demand.env_bounds
+    cache_request = demand.cache_request
     cache_configured = not custom and bool(project.config.sandbox.check_cache_paths)
     with contextlib.ExitStack() as stack:
         pending_binding = False
@@ -970,7 +1011,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
         # Pending retries have priority even after the owner releases the lock.
         if cache_configured:
             with lock(project.root / 'locks/check-jobs.lock'):
-                pending_id, exists, _ = request_slot()
+                pending_id, exists, _ = _request_slot(demand)
                 if exists:
                     return _resume_pending(context, project, pending_id, purpose, owner)
         current = cache_input(project) if not custom and not pending_binding else None
@@ -999,7 +1040,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 _release_stale(project, capture['code_digest'], identity['execution'], env, current,
                                protect={job_id})
             if cache_configured:
-                pending_id, exists, request_sequence = request_slot()
+                pending_id, exists, request_sequence = _request_slot(demand)
                 if exists:
                     return _resume_pending(context, project, pending_id, purpose, owner)
                 # Every configured-cache submission has its own durable
