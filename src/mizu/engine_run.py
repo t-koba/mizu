@@ -339,6 +339,18 @@ class EngineRunMixin:
         except (MizuError, OSError, ValueError):
             pass
 
+    def _release_finish_checks(self, project: Project, role_name: str, context, finished: dict,
+                               snapshot: dict) -> None:
+        """Cancel released checks and acknowledge every check result the run consumed."""
+        released = set(finished.get("release_checks", []))
+        for job_id in released:
+            check_jobs.cancel(context, job_id)
+        with contextlib.suppress(OSError, ValueError, Denied):
+            check_jobs.acknowledge(project, role_name,
+                                   set(getattr(context, "check_results_read", set())) | released)
+        with contextlib.suppress(Exception):
+            check_jobs.apply_result_lifecycle(project, role_name, snapshot)
+
     def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
                                 message_tokens, queues, failures, held_facts, results) -> None:
         """Credit the opening prompt's deliveries once the handoff boundary is reached."""
@@ -1087,14 +1099,7 @@ class EngineRunMixin:
                     result["wrap_up"] = {"bound": context.bound_hit}
                 write_json(run_dir / "result.json", result)
                 if "bound" not in finished and not context.bound_hit:
-                    released = set(finished.get("release_checks", []))
-                    for job_id in released:
-                        check_jobs.cancel(context, job_id)
-                    with contextlib.suppress(OSError, ValueError, Denied):
-                        check_jobs.acknowledge(project, role_name,
-                                               set(getattr(context, "check_results_read", set())) | released)
-                    with contextlib.suppress(Exception):
-                        check_jobs.apply_result_lifecycle(project, role_name, snapshot)
+                    self._release_finish_checks(project, role_name, context, finished, snapshot)
                 if not finished.get("wait_for_check"):
                     source = context.snapshot if review_snapshot is not None else snapshot
                     observed = {"snapshot": source["id"], "code_digest": source["code_digest"]}
