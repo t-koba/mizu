@@ -250,17 +250,14 @@ def ready_work_projection(page: dict) -> dict:
 
 
 class BlockedSelection:
-    def __init__(self, store, *, writer_roles=None, include_open_count=False):
+    def __init__(self, store, *, writer_roles=None):
         self.store = store
         self.writer_roles = writer_roles
-        self.include_open_count = include_open_count
-        self.open_count = 0
         self.snapshot = waits.current_snapshot_once(store)
         self.counts = {state: 0 for state in ("absent", "pending", "due", "impossible",
                                               "receipt_bound", "terminal", "unknown")}
 
     def project(self, item, view):
-        self.open_count += 1
         if item["status"] != "blocked":
             return None
         state = waits.liveness(self.store, item.get("wait"), self.snapshot, item=item,
@@ -273,8 +270,6 @@ class BlockedSelection:
     def finish(self, result):
         complete = self.counts["unknown"] == 0
         diagnostic = {key: result[key] for key in ("items", "overflow_count", "truncated")}
-        if self.include_open_count:
-            diagnostic["open_count"] = self.open_count
         return {**diagnostic, "total": result["total"] if complete else None,
                 "counts": self.counts if complete else None, "coverage_complete": complete,
                 "diagnostic": None if complete else "incomplete"}
@@ -302,28 +297,23 @@ def blocked_liveness(store, *, limit=25) -> dict:
 
 
 def blocked_state(store, *, limit=25, writer_roles=None) -> dict:
-    """Return the seeded open count and blocked liveness from one scan.
+    """Return blocked liveness from one read-only scan.
 
     The caller gets the same fail-closed diagnostic shape as
-    :func:`blocked_liveness` and an ``open_count`` derived from the
-    same validated projections. Optional configured writer names annotate the
+    :func:`blocked_liveness`. Optional configured writer names annotate the
     ``self_resolvable`` witness on still-blocked rows without changing
     their liveness states, status, wait diagnostics or ordering.
-    A read error reports both as unavailable;
+    A read error reports the page as unavailable;
     it never falls back to a zero or an unvalidated cache.
     """
     work_bounds.validate_page_limit(limit)
     try:
-        selection = BlockedSelection(store, writer_roles=writer_roles,
-                                     include_open_count=True)
-        blocked = page(store, cursor=None, limit=limit, readonly=True, selection=selection)
+        selection = BlockedSelection(store, writer_roles=writer_roles)
+        return page(store, cursor=None, limit=limit, readonly=True, selection=selection)
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError):
-        return {"open_count": None,
-                "blocked_work": {"items": [], "total": None, "counts": None,
-                                 "overflow_count": None, "truncated": None,
-                                 "coverage_complete": False, "diagnostic": "unreadable"}}
-    open_count = blocked.pop("open_count")
-    return {"open_count": open_count, "blocked_work": blocked}
+        return {"items": [], "total": None, "counts": None,
+                "overflow_count": None, "truncated": None,
+                "coverage_complete": False, "diagnostic": "unreadable"}
 
 
 def _has_ready_work(project, role=None) -> bool:
@@ -366,7 +356,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
         writers = wait_writer_roles(project.config, project.roles)
         status = blocked_state(
             store, limit=project.config.limits.work_items_prompt, writer_roles=writers)
-        blocked = status.get("blocked_work") if isinstance(status, dict) else None
+        blocked = status if isinstance(status, dict) else None
         if not isinstance(blocked, dict) or not isinstance(blocked.get("items"), list):
             return None
         page_complete = (blocked.get("coverage_complete") is True

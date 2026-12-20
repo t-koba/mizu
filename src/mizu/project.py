@@ -326,9 +326,9 @@ class Project(ProjectSettings):
                                  "coverage_complete": False, "diagnostic": "native_frozen"},
                 "work_order": {"status": "unavailable", "rev": None, "generation": None}}
         else:
-            open_state = open_pages.blocked_state(
-                self.work_items, writer_roles=wait_writer_roles(self.config, self.roles))
-            work_status = {"blocked_work": open_state["blocked_work"], "work_order": self.work_order_status()}
+            work_status = {"blocked_work": open_pages.blocked_state(
+                self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),
+                "work_order": self.work_order_status()}
         try:
             scoped_pauses = [
                 {**record, "ended": _scoped_pause.pause_ended(

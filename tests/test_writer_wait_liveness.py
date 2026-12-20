@@ -138,10 +138,9 @@ class WriterWaitTests(Fixture):
             self.project.work_items, limit=self.config.limits.work_items_prompt,
             writer_roles={'worker'})
         for field, value in (('coverage_complete', False), ('truncated', True)):
-            blocked = {**status['blocked_work'], field: value}
+            blocked = {**status, field: value}
             with self.subTest(field=field), patch.object(
-                    open_pages, 'blocked_state',
-                    return_value={**status, 'blocked_work': blocked}):
+                    open_pages, 'blocked_state', return_value=blocked):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
         corrupt_history_record(self.project, item['id'], 1, raw='{')
         self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
@@ -196,7 +195,7 @@ class WriterWaitTests(Fixture):
             status = open_pages.blocked_state(
                 self.project.work_items, limit=self.config.limits.work_items_prompt,
                 writer_roles={'worker'})
-            status['blocked_work'][key] = key == 'truncated'
+            status[key] = key == 'truncated'
             with patch.object(open_pages, 'blocked_state', return_value=status):
                 self.assertIsNone(_writer_wait_liveness(self.project, self.role()))
         for error in (OSError, Busy, LimitExceeded):
