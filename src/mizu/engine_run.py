@@ -360,6 +360,24 @@ class EngineRunMixin:
         except (MizuError, OSError, ValueError):
             pass
 
+    def _prepare_execution(self, project: Project, role, role_name: str, run_dir, snapshot) -> tuple:
+        """Check the run is still wanted, then prepare the sandbox and the input workspace."""
+        from .runtime import cleanup, container_runtime
+        if self.stop.is_set() or not project.control().get("armed") or project.control().get("paused"):
+            raise Cancelled("Run stopped before model dispatch")
+        driver = self.resolve(role.profile)
+        if getattr(driver, "requires_sandbox", True) and any(c in role.capabilities for c in ("exec", "experiment", "verify")):
+            container_runtime(self.config)
+            cleanup(self.config, project.root, role_name, owner=True)
+        workspace = project.workspace
+        if role.workspace != "write":
+            workspace = run_dir / "input"
+            if role.workspace == "none":
+                mkdir(workspace)
+            else:
+                project.snapshots.materialize(snapshot, workspace)
+        return driver, workspace
+
     def _release_finish_checks(self, project: Project, role_name: str, context, finished: dict,
                                snapshot: dict) -> None:
         """Cancel released checks and acknowledge every check result the run consumed."""
@@ -853,19 +871,7 @@ class EngineRunMixin:
                     except Exception:
                         max_selection_attempts = 1
                     role = dataclasses.replace(role, profile=decision["profile"], selector="")
-                if self.stop.is_set() or not project.control().get("armed") or project.control().get("paused"):
-                    raise Cancelled("Run stopped before model dispatch")
-                driver = self.resolve(role.profile)
-                if getattr(driver, "requires_sandbox", True) and any(c in role.capabilities for c in ("exec", "experiment", "verify")):
-                    container_runtime(self.config)
-                    cleanup(self.config, project.root, role_name, owner=True)
-                workspace = project.workspace
-                if role.workspace != "write":
-                    workspace = run_dir / "input"
-                    if role.workspace == "none":
-                        mkdir(workspace)
-                    else:
-                        project.snapshots.materialize(snapshot, workspace)
+                driver, workspace = self._prepare_execution(project, role, role_name, run_dir, snapshot)
                 context = Context(self.config, project, role, run_dir, snapshot, workspace,
                                   stop=self.stop, consult=self.consult, delegate=self.delegate)
                 context.external_check_wake_facts = [
