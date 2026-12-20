@@ -934,6 +934,23 @@ def reconcile_target(store, schema, actor, request, snapshots, config):
     return resolved, resolved["action"], summary
 
 
+def normalize_vcs_wait(store, config, actor, action, value, *, snapshots=None, stored=False):
+    """Validate one VCS-backed wait for the actor performing this action."""
+    if config is None or "vcs_read" not in config.roles[actor].capabilities:
+        raise ValueError
+    if action not in ("read", "ci_result"):
+        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+    if value["kind"] == proposal_waits.KIND:
+        source = proposal_source(store, config, actor, inspect=not stored or action in ("read", "ci_result"))
+        return proposal_waits.normalize(source, value, stored=stored)
+    if value["kind"] == "publication_ci":
+        if snapshots is None:
+            raise ValueError
+        return ci_waits.normalize_publication(value, snapshots=snapshots, stored=stored,
+                                              branch=config.vcs["ci_branch"])
+    return ci_waits.normalize(store.root, value, stored=stored)
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None, observation=None):
     action = request["action"]
     if action in LIST_ACTIONS:
@@ -987,19 +1004,8 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             raise ValueError
 
     def vcs_wait(value, *, stored=False):
-        if config is None or "vcs_read" not in config.roles[actor].capabilities:
-            raise ValueError
-        if action not in ("read", "ci_result"):
-            store._grant(work_view.QUEUE, "role:" + actor, write=True)
-        if value["kind"] == proposal_waits.KIND:
-            source = proposal_source(store, config, actor, inspect=not stored or action in ("read", "ci_result"))
-            return proposal_waits.normalize(source, value, stored=stored)
-        if value["kind"] == "publication_ci":
-            if snapshots is None:
-                raise ValueError
-            return ci_waits.normalize_publication(value, snapshots=snapshots, stored=stored,
-                                                  branch=config.vcs["ci_branch"])
-        return ci_waits.normalize(store.root, value, stored=stored)
+        return normalize_vcs_wait(store, config, actor, action, value,
+                                  snapshots=snapshots, stored=stored)
 
     def receipt(key):
         return acceptance.get(store.root, key)
