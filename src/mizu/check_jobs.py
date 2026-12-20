@@ -813,6 +813,24 @@ def _resume_pending(context, project, pending_id, purpose, owner):
     return _delivered_summary(context, pending_id, owner)
 
 
+def _normalized_commands(commands):
+    """Validate one explicit command list before it becomes job input."""
+    if not isinstance(commands, (list, tuple)) or not 1 <= len(commands) <= 32:
+        raise Denied('commands must list 1-32 commands')
+    normalized = []
+    for entry in commands:
+        if not isinstance(entry, str):
+            raise Denied('Invalid check commands')
+        try:
+            encoded = entry.encode('utf-8')
+        except UnicodeEncodeError as exc:
+            raise Denied('Invalid check commands') from exc
+        if chr(0) in entry or not entry.strip() or len(encoded) > SCRIPT_MAX:
+            raise Denied('Invalid check commands')
+        normalized.append(entry)
+    return normalized
+
+
 def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
     project = context.project
     has_script = script is not None
@@ -820,20 +838,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     if has_script and has_commands:
         raise Denied('script and commands are exclusive')
     if has_commands:
-        if not isinstance(commands, (list, tuple)) or not 1 <= len(commands) <= 32:
-            raise Denied('commands must list 1-32 commands')
-        normalized = []
-        for entry in commands:
-            if not isinstance(entry, str):
-                raise Denied('Invalid check commands')
-            try:
-                encoded = entry.encode('utf-8')
-            except UnicodeEncodeError as exc:
-                raise Denied('Invalid check commands') from exc
-            if chr(0) in entry or not entry.strip() or len(encoded) > SCRIPT_MAX:
-                raise Denied('Invalid check commands')
-            normalized.append(entry)
-        commands = normalized
+        commands = _normalized_commands(commands)
     custom = has_script or has_commands
     scratch_paths = scratch_selection(project.config, scratch_paths)
     if scratch_paths and (not custom or kind != 'experiment'):
