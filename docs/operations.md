@@ -1397,7 +1397,8 @@ terminal evidence or acknowledgement token. If a replacement run targets a
 new receipt, use the CAS transitions above to rebind to that receipt and its
 exact check names; the old wait never follows a new head.
 `observed_checks` lists up to 32 validated check/SHA/state/run identities
-from the same response, including other SHAs; both lists have truncation flags.
+from the same response, including other SHAs and the adapter's `terminal`
+declaration when it supplies one; both lists have truncation flags.
 A selected item with safely read malformed or invalid acknowledgement content
 reports `"acknowledgement":"corrupt"`; valid and absent acknowledgements omit
 that field. This does not say that an event was acknowledged. The projection

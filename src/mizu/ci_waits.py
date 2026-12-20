@@ -545,7 +545,8 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
                           if _shared_ack_corrupt(store, item) else {})}
                       for item in selected[:MAX_DIAGNOSTIC_ITEMS]],
             "items_truncated": len(selected) > MAX_DIAGNOSTIC_ITEMS,
-            "observed_checks": [{key: row[key] for key in ("check", "sha", "state", "run")
+            "observed_checks": [{key: row[key]
+                                 for key in ("check", "sha", "state", "run", "terminal")
                                  if key in row} for row in rows[:MAX_DIAGNOSTIC_ROWS]],
             "observed_checks_truncated": len(rows) > MAX_DIAGNOSTIC_ROWS,
             "ci_request_state": request_state}
