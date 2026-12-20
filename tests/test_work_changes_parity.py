@@ -1,7 +1,7 @@
 """Stage-3 evidence: the advisory changes feed is not the store change scan.
 
 Both feeds coalesce current items, but they are different facts: the store's
-`page_changes_readonly` carries the full record plus live-index timestamps,
+`work_changes.page` carries the full record plus live-index timestamps,
 while the queue-backed `changes_page` carries a validated projection and
 explicit advisory coverage labels. This pins the mapping so a
 consumer never treats the queue page as parity or as an acknowledgement.
@@ -15,6 +15,7 @@ from unittest.mock import patch
 import support  # noqa: F401  (puts src on the path)
 from support import DevelopmentWorkFixture, retired_store
 from mizu.kernel.queue_query import query_queue
+from mizu_development import work_changes
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = tomllib.loads(
@@ -31,7 +32,7 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         alpha = store.create(actor="worker", idempotency_key="alpha", title="Alpha")["record"]["work_item"]
         beta = store.create(actor="worker", idempotency_key="beta", title="Beta")["record"]["work_item"]
         store.transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
-        store_page = store.page_changes_readonly(limit=64)
+        store_page = work_changes.page(store, limit=64)
         self.assertEqual(set(store_page), {"items", "cursor", "next_cursor", "has_more"})
 
         seeds = {}

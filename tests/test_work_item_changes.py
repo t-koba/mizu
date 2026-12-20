@@ -13,7 +13,7 @@ from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, lock
 from mizu.work_item_index import ITEMS
 from mizu.work_items import WorkItems
-from mizu_development import open_pages
+from mizu_development import open_pages, work_changes
 
 
 class WorkItemChangesTests(Fixture):
@@ -28,7 +28,7 @@ class WorkItemChangesTests(Fixture):
                                  actor="worker", **kwargs)["record"]["work_item"]
 
     def page(self, **kwargs):
-        return self.store.page_changes_readonly(**kwargs)
+        return work_changes.page(self.store, **kwargs)
 
     @contextlib.contextmanager
     def db(self):
@@ -42,7 +42,7 @@ class WorkItemChangesTests(Fixture):
         self.assertEqual(page["items"][0]["item"], first)
         self.assertEqual(page, self.page(limit=1))  # Deterministic with no intervening write.
         restarted = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
-        page = restarted.page_changes_readonly(cursor=page["next_cursor"], limit=1)
+        page = work_changes.page(restarted, cursor=page["next_cursor"], limit=1)
         self.assertFalse(page["has_more"])
         self.assertEqual(page["items"][0]["item"], second)
         cursor = page["next_cursor"]
@@ -272,7 +272,7 @@ else:
                 page = self.page(cursor=page["next_cursor"], limit=100)
                 seen += len(page["items"])
             self.assertEqual(seen, 4)
-        with patch("mizu.work_items.MAX_PROJECTION_BYTES", 1), self.assertRaises(LimitExceeded):
+        with patch("mizu_development.work_changes.MAX_PROJECTION_BYTES", 1), self.assertRaises(LimitExceeded):
             self.page()
 
     def test_cli_readonly_contract_and_mode_exclusions(self):

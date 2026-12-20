@@ -612,7 +612,8 @@ def _cmd_work_items(config, project, args):
     store = project.work_items
     page_size = {"limit": args.limit} if args.limit is not None else {}
     if args.changes or args.change_cursor is not None:
-        return store.page_changes_readonly(cursor=args.change_cursor, **page_size)
+        from mizu_development import work_changes
+        return work_changes.page(store, cursor=args.change_cursor, **page_size)
     from mizu_development import closed_pages, open_pages
     open_page = open_pages.page(store, cursor=args.cursor,
                                 limit=args.limit if args.limit is not None else 25,
