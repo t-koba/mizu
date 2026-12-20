@@ -661,6 +661,35 @@ def _id(value: Any, where: str) -> str:
     return value
 
 
+def _append_guards(ref_ids: tuple, expected_ref, expected_tail, expected_referrers) -> None:
+    """Validate the internal conditional-append guards of one append."""
+    if expected_ref is not None and len(ref_ids) != 1:
+        raise Denied("A conditional append requires exactly one reference")
+    if expected_tail is not None and (
+            not isinstance(expected_tail, tuple) or len(expected_tail) != 2
+            or ref_ids != (expected_tail[1],)
+            or not isinstance(expected_ref, tuple) or len(expected_ref) != 3
+            or expected_ref[0] != expected_tail[0]):
+        raise Denied("A tail guard requires the exact reference in the guarded queue")
+    if expected_referrers is not None:
+        if (expected_tail is not None or not isinstance(expected_referrers, tuple)
+                or len(expected_referrers) != 3):
+            raise Denied("An incoming-referrer guard requires one exact reference")
+        guarded_queue, guarded_id, expected_ids = expected_referrers
+        if (not isinstance(guarded_queue, str) or not NAME.fullmatch(guarded_queue)
+                or ref_ids != (guarded_id,)
+                or not isinstance(expected_ref, tuple) or len(expected_ref) != 3
+                or expected_ref[0] != guarded_queue
+                or not isinstance(expected_ids, tuple) or len(expected_ids) > MAX_REFS):
+            raise Denied("An incoming-referrer guard requires one exact reference")
+        for referrer_id in expected_ids:
+            _id(referrer_id, "expected referrer id")
+            if referrer_id == guarded_id:
+                raise Denied("An incoming-referrer guard cannot name its target")
+        if len(set(expected_ids)) != len(expected_ids):
+            raise Denied("An incoming-referrer guard cannot repeat a referrer")
+
+
 @dataclasses.dataclass(frozen=True)
 class _Retention:
     seq: int = 0
@@ -2580,6 +2609,24 @@ class QueueStore:
                           id_generated=not caller)
         self._unlink_synced(path)
 
+    def _replacement(self, declaration: Queue, replaces: str | None, actor: str) -> dict | None:
+        """Resolve the message a replacement targets, refusing a stale or foreign one."""
+        if replaces is None:
+            return None
+        if declaration.retain_last is not None:
+            raise Denied(f"Queue {declaration.name} with retain_last does not accept "
+                         "replacements")
+        target = self._message_by_id(replaces)
+        author = self._actor(target.get("author")) if target is not None else None
+        if (target is None or target["queue"] != declaration.name
+                or not allows_authority(declaration.replace, actor, author)):
+            raise Denied(f"{actor} may not replace {replaces} in {declaration.name}")
+        by = self._replaced_by(declaration.name, target["seq"])
+        if by is not None:
+            raise Denied(f"Message {replaces} was already replaced by {by}; "
+                         "replace the latest version")
+        return target
+
     def append(self, queue: str, body: Mapping, actor: str, *, refs=None, deliver_at=None,
                id=None, replaces=None, now=None, _expected_ref=None, _expected_tail=None,
                _expected_referrers=None) -> dict:
@@ -2610,31 +2657,7 @@ class QueueStore:
         if declaration.publication_refs:
             tuple(declaration.reference_ids(values, publications=True))
         ref_ids = self._refs(refs)
-        if _expected_ref is not None and len(ref_ids) != 1:
-            raise Denied("A conditional append requires exactly one reference")
-        if _expected_tail is not None and (
-                not isinstance(_expected_tail, tuple) or len(_expected_tail) != 2
-                or ref_ids != (_expected_tail[1],)
-                or not isinstance(_expected_ref, tuple) or len(_expected_ref) != 3
-                or _expected_ref[0] != _expected_tail[0]):
-            raise Denied("A tail guard requires the exact reference in the guarded queue")
-        if _expected_referrers is not None:
-            if (_expected_tail is not None or not isinstance(_expected_referrers, tuple)
-                    or len(_expected_referrers) != 3):
-                raise Denied("An incoming-referrer guard requires one exact reference")
-            guarded_queue, guarded_id, expected_ids = _expected_referrers
-            if (not isinstance(guarded_queue, str) or not NAME.fullmatch(guarded_queue)
-                    or ref_ids != (guarded_id,)
-                    or not isinstance(_expected_ref, tuple) or len(_expected_ref) != 3
-                    or _expected_ref[0] != guarded_queue
-                    or not isinstance(expected_ids, tuple) or len(expected_ids) > MAX_REFS):
-                raise Denied("An incoming-referrer guard requires one exact reference")
-            for referrer_id in expected_ids:
-                _id(referrer_id, "expected referrer id")
-                if referrer_id == guarded_id:
-                    raise Denied("An incoming-referrer guard cannot name its target")
-            if len(set(expected_ids)) != len(expected_ids):
-                raise Denied("An incoming-referrer guard cannot repeat a referrer")
+        _append_guards(ref_ids, _expected_ref, _expected_tail, _expected_referrers)
         deliver = None if deliver_at is None else _instant(deliver_at, "deliver_at")
         stamp = _instant(now, "now") if now is not None else _instant(clock(), "now")
         if id is not None:
@@ -2663,21 +2686,7 @@ class QueueStore:
             elif _expected_tail is None and _expected_referrers is None:
                 # An exact-reference-only append can still retry by receipt.
                 self._check_expected_ref(ref_ids[0], _expected_ref, actor)
-            target = None
-            if replaces is not None:
-                if declaration.retain_last is not None:
-                    raise Denied(f"Queue {declaration.name} with retain_last does not accept "
-                                 "replacements")
-                target = self._message_by_id(replaces)
-                author = self._actor(target.get("author")) if target is not None else None
-                if (target is None or target["queue"] != declaration.name
-                        or not allows_authority(declaration.replace, actor, author)):
-                    raise Denied(f"{actor} may not replace {replaces} in {declaration.name}")
-            if replaces is not None:
-                by = self._replaced_by(declaration.name, target["seq"])
-                if by is not None:
-                    raise Denied(f"Message {replaces} was already replaced by {by}; "
-                                 "replace the latest version")
+            target = self._replacement(declaration, replaces, actor)
             id_generated = id is None
             message_id = id or secrets.token_hex(16)
             while (self._id_pointer(message_id) is not None or self._retire_pending(message_id)
