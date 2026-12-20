@@ -239,9 +239,8 @@ Mapping each store step onto queue facts:
    kernel enforces both under the append lock
    ([conditional append guards](kernel.md#internal-conditional-append-guards)).
    History IDs are item-and-ordinal derived, so the predecessor tail is the
-   observed head revision. Once the record lock is gone, that existing guard is
-   the fence, and its `ExpectedReferenceUnavailable` maps to the current
-   stale-CAS denial; no new fence is needed.
+   observed head revision. `ExpectedReferenceUnavailable` is already a
+   `Denied`, so a lost race surfaces as the current stale-CAS denial.
 3. Lost race: the loser appends nothing and keeps returning the current
    denial, including CI delivery retirement replay on a stale CAS.
 4. Validation: `lifecycle` replay and policy checks run in the userland before
@@ -249,11 +248,16 @@ Mapping each store step onto queue facts:
 5. Publication and receipts: terminal notices and work receipts stay in the
    same committing block as the append so they remain end to end.
 
-Cutover order and verification: first serve head and history reads from the
-queue alone (existing offline suites, plus an audit comparing every indexed row
-with a queue replay); then drop the record lock and prove with a
-concurrent-writer test that the tail guard yields exactly one winner, the mapped
-denial for the loser and no partial append; only then delete the store CAS.
+Cutover order and verification: head and history reads already come from the
+queue (history through `_history_get`, the index from `history_inventory`), so
+the audit comparing indexed rows with a queue replay is
+`WorkItems.audit(repair=True)`. The record lock is kept: `Ledger.write`
+documents that the caller holds it and replays pending intents from the records
+under locked use, so dropping it from the transition path would weaken the
+index's crash-consistency rather than remove redundant code. The
+one-winner/no-partial-append contract is already pinned by
+`test_concurrent_same_revision_has_one_winner`. What remains is the
+authoritative queue writer that replaces the native `WorkItems` writer.
 
 ## Why
 
