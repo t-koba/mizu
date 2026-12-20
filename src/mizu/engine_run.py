@@ -597,6 +597,30 @@ class EngineRunMixin:
             return None, exc, None
         return probed, None, None
 
+    def _publish_snapshot(self, state, snapshot):
+        """Publish the run's snapshot and refresh the wake record to it."""
+        if state.role.workspace != "write":
+            return
+        state.project.snapshots.publish(snapshot)
+        if state.context.safe_point_yield_requested:
+            safe_point.guard(state.project.snapshots, state.role_name)
+        # Own publication moves the head without new CI facts: refresh
+        # the wake record to the published head so this run does not
+        # re-wake itself; a new sha/check or a later head still wakes.
+        try:
+            _refresh_present = state.ci_present
+            _refresh_branch = state._ci_wake_branches
+        except Exception:
+            _refresh_present = []
+            _refresh_branch = None
+        if _refresh_present:
+            try:
+                write_ci_wake(state.project, state.role_name, _refresh_branch, _refresh_present,
+                              snapshot["id"] if isinstance(snapshot, dict) else None,
+                              time.time())
+            except Exception:
+                pass
+
     def _write_result(self, state):
         """Build and persist the prepared result record."""
         from . import continuations
@@ -676,26 +700,7 @@ class EngineRunMixin:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
         result = self._write_result(state)
-        if state.role.workspace == "write":
-            state.project.snapshots.publish(snapshot)
-            if state.context.safe_point_yield_requested:
-                safe_point.guard(state.project.snapshots, state.role_name)
-            # Own publication moves the head without new CI facts: refresh
-            # the wake record to the published head so this run does not
-            # re-wake itself; a new sha/check or a later head still wakes.
-            try:
-                _refresh_present = state.ci_present
-                _refresh_branch = state._ci_wake_branches
-            except Exception:
-                _refresh_present = []
-                _refresh_branch = None
-            if _refresh_present:
-                try:
-                    write_ci_wake(state.project, state.role_name, _refresh_branch, _refresh_present,
-                                  snapshot["id"] if isinstance(snapshot, dict) else None,
-                                  time.time())
-                except Exception:
-                    pass
+        self._publish_snapshot(state, snapshot)
         # Advisory hint: a failed routing write must not flip an
         # already-published unit to interrupted, like the other
         # best-effort post-publication records below.
