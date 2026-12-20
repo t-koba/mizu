@@ -339,6 +339,34 @@ class EngineRunMixin:
         except (MizuError, OSError, ValueError):
             pass
 
+    def _probe_selection(self, project: Project, role_name: str, role, snapshot, attributes,
+                         *, continuation):
+        """Evaluate the pre-execution selection probe; return (probed, error, coalesced run)."""
+        if not role.selector:
+            return None, None, None
+        from .runtime import now
+        probed = None
+        try:
+            from .classification import prepare as _prepare_selection
+            from .selection import read_wait as _read_wait
+            from .selection import wait_fingerprint as _wait_fingerprint
+            probed = _prepare_selection(self, project, role, snapshot, attributes)
+            if not probed["profile"]:
+                _fingerprint = _wait_fingerprint(probed)
+                _last = _read_wait(project, role_name)
+                if (continuation is None and isinstance(_last, dict) and _last.get("fingerprint") == _fingerprint
+                        and isinstance(_last.get("run"), str)):
+                    return probed, None, {"run": _last["run"], "role": role_name, "status": "waiting",
+                            "finished_at": now(), "selection": probed,
+                            "next_evaluation_at": probed["next_evaluation_at"],
+                            "coalesced": True, "snapshot": snapshot["id"],
+                            "code_digest": snapshot["code_digest"]}
+        except Exception as exc:
+            if probed is not None:
+                raise
+            return None, exc, None
+        return probed, None, None
+
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
                 enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
         # Runtime still owns these bindings; resolve them at call time so
@@ -472,28 +500,10 @@ class EngineRunMixin:
             # directory so unchanged waits coalesce onto one audit run
             # instead of one directory per idle poll. A changed wait reason
             # still audits as a new run; a dispatch clears the record.
-            probed = None
-            probe_error = None
-            if role.selector:
-                try:
-                    from .classification import prepare as _prepare_selection
-                    from .selection import read_wait as _read_wait
-                    from .selection import wait_fingerprint as _wait_fingerprint
-                    probed = _prepare_selection(self, project, role, snapshot, attributes)
-                    if not probed["profile"]:
-                        _fingerprint = _wait_fingerprint(probed)
-                        _last = _read_wait(project, role_name)
-                        if (continuation is None and isinstance(_last, dict) and _last.get("fingerprint") == _fingerprint
-                                and isinstance(_last.get("run"), str)):
-                            return {"run": _last["run"], "role": role_name, "status": "waiting",
-                                    "finished_at": now(), "selection": probed,
-                                    "next_evaluation_at": probed["next_evaluation_at"],
-                                    "coalesced": True, "snapshot": snapshot["id"],
-                                    "code_digest": snapshot["code_digest"]}
-                except Exception as exc:
-                    if probed is not None:
-                        raise
-                    probe_error = exc
+            probed, probe_error, coalesced = self._probe_selection(
+                project, role_name, role, snapshot, attributes, continuation=continuation)
+            if coalesced is not None:
+                return coalesced
             if continuation is not None:
                 captured = project.snapshots.capture_files(project.workspace)
                 if captured["skipped"] or captured["code_digest"] != snapshot["code_digest"]:
