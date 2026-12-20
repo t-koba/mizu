@@ -217,6 +217,44 @@ Work creation, successors and completion evidence (transferred):
   retention and effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
 
+### Write-path cutover: from store CAS to queue facts
+
+A transition is already one immutable message on the `work_history` queue, and
+the item index is a derived domain of that source (`Ledger.rebuild("items")`
+discards it and rebuilds from the records under the record lock).
+`WorkItems._transition_cas` is the shared host write point - manual
+transitions, wait resolutions and exhaustion retirement all reach it: the
+shipped development policy builds the record, and the host re-reads the head,
+enforces the exact revision CAS, replays the recorded contract, checks live
+pairs and liveness, and appends. So what the store still owns is serialization
+and lost-race reporting, not durability.
+
+Mapping each store step onto queue facts:
+
+1. Head read: `_current_hold` reads the derived head under the record lock.
+   With the queue authoritative it is a read of each item's latest message;
+   the index stays as a cache.
+2. Revision fence: the append already carries `_expected_ref` (queue, body
+   digest, refs digest) and `_expected_tail` (queue, predecessor id), and the
+   kernel enforces both under the append lock
+   ([conditional append guards](kernel.md#internal-conditional-append-guards)).
+   History IDs are item-and-ordinal derived, so the predecessor tail is the
+   observed head revision. Once the record lock is gone, that existing guard is
+   the fence, and its `ExpectedReferenceUnavailable` maps to the current
+   stale-CAS denial; no new fence is needed.
+3. Lost race: the loser appends nothing and keeps returning the current
+   denial, including CI delivery retirement replay on a stale CAS.
+4. Validation: `lifecycle` replay and policy checks run in the userland before
+   the append; the host keeps only integrity, chain, reference and size checks.
+5. Publication and receipts: terminal notices and work receipts stay in the
+   same committing block as the append so they remain end to end.
+
+Cutover order and verification: first serve head and history reads from the
+queue alone (existing offline suites, plus an audit comparing every indexed row
+with a queue replay); then drop the record lock and prove with a
+concurrent-writer test that the tail guard yields exactly one winner, the mapped
+denial for the loser and no partial append; only then delete the store CAS.
+
 ## Why
 
 An inventory of `src/mizu` at 1322c64f (127 modules, 57,460 lines) found that
