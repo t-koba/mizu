@@ -340,6 +340,7 @@ class _RunState:
     role_cursor: object
     ci_present: list
     _ci_wake_branches: object
+    result: object = None
 
 
 class EngineRunMixin:
@@ -529,6 +530,7 @@ class EngineRunMixin:
         from . import continuations
         from .runtime import now, publish, write_json
         snapshot = state.snapshot
+        state.snapshot = snapshot
         if state.context.host_cancelled():
             raise Cancelled("Run stopped before publication")
         if state.context.finished is None:
@@ -571,6 +573,7 @@ class EngineRunMixin:
                 next_step=finished.get("next_step"), author=state.role.name,
                 finish_effects=effects,
                 parent=state.context.snapshot["id"])
+            state.snapshot = snapshot
             if state.context.safe_point_yield_requested:
                 safe_point.target(state.project.snapshots, state.run_id, snapshot["id"])
             if (state.context.safe_point_yield_requested and "bound" not in finished
@@ -580,6 +583,7 @@ class EngineRunMixin:
         review_snapshot = reviews.record(state.context, finished)
         if review_snapshot is not None:
             snapshot = review_snapshot
+            state.snapshot = snapshot
         if state.decision:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
@@ -590,6 +594,7 @@ class EngineRunMixin:
                   **({"continuation": continuations.identity(state.continuation)}
                      if state.continuation is not None else {}),
                   **({"selection": state.decision} if state.decision else {})}
+        state.result = result
         write_json(state.run_dir / "result.json", result)
         if state.role.workspace == "write":
             state.project.snapshots.publish(snapshot)
@@ -801,6 +806,7 @@ class EngineRunMixin:
             model_result = None
             result = None
             workspace = project.workspace if role.workspace == "write" else run_dir / "input"
+            state = None
             try:
                 if continuation is None:
                     write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
@@ -1221,6 +1227,10 @@ class EngineRunMixin:
                     # Before model setup, leave only the create-only start
                     # (if any). A failed start must remain retryable.
                     raise
+                if state is not None:
+                    # Settlement rebinds snapshot and result as it goes; the
+                    # error path classifies the run from the values reached.
+                    snapshot, result = state.snapshot, state.result
                 if (isinstance(exc, (RunDeadlineExceeded, DrainYieldExceeded, RequestYieldExceeded, ToolYieldExceeded, AuthorityGrantMismatch))
                         and context is not None
                         and context.finished is None and not context.host_cancelled()):
