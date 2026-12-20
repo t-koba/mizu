@@ -256,6 +256,17 @@ def writer_name(data) -> str | None:
     return name
 
 
+def blocked_work_source(data) -> str:
+    """Which source the blocked-work status diagnostic reads."""
+    from mizu.errors import ConfigError
+
+    raw = data.get("work_tools")
+    value = raw.get("blocked_work", "work_history") if isinstance(raw, dict) else "work_history"
+    if value not in ("work_history", "work"):
+        raise ConfigError("work_tools.blocked_work must be work_history or work")
+    return value
+
+
 def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
     from mizu.errors import ConfigError
@@ -264,7 +275,7 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     if "work_tools" not in data:
         return ()
     raw = data["work_tools"]
-    keys(raw, set(TOOLS) | {"source", "writer"}, "work_tools")
+    keys(raw, set(TOOLS) | {"source", "writer", "blocked_work"}, "work_tools")
     if raw.get("source") != HISTORY_QUEUE or HISTORY_QUEUE not in queues:
         raise ConfigError("work_tools.source must name the declared work_history queue")
 
@@ -275,7 +286,7 @@ def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
         return list(names)
 
     result = []
-    for name in sorted(raw.keys() - {"source", "writer"}):
+    for name in sorted(raw.keys() - {"source", "writer", "blocked_work"}):
         spec, path = raw[name], f"work_tools.{name}"
         keys(spec, {"help", "optional", "required", "enums"}, path)
         help_text, base = definition(name)

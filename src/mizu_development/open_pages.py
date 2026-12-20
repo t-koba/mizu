@@ -249,13 +249,16 @@ def ready_work_projection(page: dict) -> dict:
                                          "held_pending_waits")}}
 
 
+_BLOCKED_STATES = ("absent", "pending", "due", "impossible",
+                   "receipt_bound", "terminal", "unknown")
+
+
 class BlockedSelection:
     def __init__(self, store, *, writer_roles=None):
         self.store = store
         self.writer_roles = writer_roles
         self.snapshot = waits.current_snapshot_once(store)
-        self.counts = {state: 0 for state in ("absent", "pending", "due", "impossible",
-                                              "receipt_bound", "terminal", "unknown")}
+        self.counts = {state: 0 for state in _BLOCKED_STATES}
 
     def project(self, item, view):
         if item["status"] != "blocked":
@@ -296,6 +299,88 @@ def blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
         return {"items": [], "total": None, "counts": None, "overflow_count": None,
                 "truncated": None,
                 "coverage_complete": False, "diagnostic": "unreadable"}
+
+
+def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
+    """Blocked diagnostic replayed from the declared work queue.
+
+    Same bounded page, ordering, counts and summary semantics as
+    ``blocked_liveness``, but item state comes from the queue's validated
+    current views. An undeclared work queue keeps the native page and marks
+    the fallback; any bounded replay failure invalidates the whole view.
+    """
+    if "work" not in getattr(store, "queues", {}):
+        return {**blocked_liveness(store, limit=limit, writer_roles=writer_roles),
+                "diagnostic": "queue_undeclared"}
+    from mizu.kernel.queue_query import query_queue
+    from mizu.kernel.queues import QueueStore
+    from . import work_records, work_view
+
+    try:
+        work_bounds.validate_page_limit(limit)
+        schema = work_records.schema_of(store.queues)
+        queue = QueueStore(store.root, store.queues)
+        actor = "host"
+
+        def queue_query(request):
+            return query_queue(queue, request["queue"], actor,
+                               query=request["query"], cursor=request.get("cursor"))
+
+        def message_lookup(key):
+            return queue.message(key, actor, no_recovery=True)
+
+        messages = work_view.read_global_messages(queue_query, work_view.MAX_PAGES)
+        views = work_view.project(messages, schema,
+                                  snapshot_lookup=store.snapshots.binding,
+                                  message_lookup=message_lookup, queue_query=queue_query)
+        last_at = {}
+        for message in messages:
+            body = message.get("body")
+            if isinstance(body, dict) and isinstance(body.get("item"), str):
+                last_at[body["item"]] = message.get("at")
+        counts = {state: 0 for state in _BLOCKED_STATES}
+        selected = []
+        total = 0
+        for view in views:
+            if view.get("status") != "blocked":
+                continue
+            holder = view.get("holder")
+            if isinstance(holder, str) and holder.startswith("role:"):
+                holder = holder[5:]
+            item = {**view, "id": view["item"], "holder": holder,
+                    "updated_at": last_at.get(view["item"]) or view.get("created_at")}
+            state = waits.liveness(store, view.get("wait"),
+                                   waits.current_snapshot_once(store), item=item,
+                                   writer_roles=writer_roles)
+            counts[state["state"]] += 1
+            total += 1
+            key = (state["state"] in ("pending", "receipt_bound"),
+                   lifecycle.OPEN_STATUS_ORDER["blocked"],
+                   work_rows.timestamp_order(item["created_at"]),
+                   int(item["id"][3:], 16))
+            row = {"id": item["id"], "rev": item["rev"], "holder": holder, **state,
+                   **waits.blocked_age(view.get("blocked_since"))}
+            candidate = (_ReverseKey(key), key, row)
+            if len(selected) < limit:
+                heapq.heappush(selected, candidate)
+            elif key < selected[0][1]:
+                heapq.heapreplace(selected, candidate)
+        rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
+        overflow = max(0, total - len(rows))
+        complete = counts["unknown"] == 0
+        result = {"items": rows, "overflow_count": overflow, "truncated": overflow > 0,
+                  "total": total if complete else None,
+                  "counts": counts if complete else None,
+                  "coverage_complete": complete,
+                  "diagnostic": None if complete else "incomplete"}
+        if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
+            raise LimitExceeded("Work-item page exceeds byte bound")
+        return result
+    except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
+            work_records.ConversionError):
+        return {"items": [], "total": None, "counts": None, "overflow_count": None,
+                "truncated": None, "coverage_complete": False,
+                "diagnostic": "unreadable"}
 
 
 def _has_ready_work(project, role=None) -> bool:

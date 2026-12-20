@@ -472,6 +472,48 @@ class WorkView(DevelopmentWorkFixture):
             wait={"kind": "code_change", "digest": digest})
         self.assert_store_and_replay_agree(overlay, same_rev=False)
 
+    def test_queue_backed_blocked_liveness_matches_the_store_page(self):
+        from mizu_development import open_pages, waits, work_writer
+        queue = self.project.kernel_queues
+        digest = self.project.snapshots.get()["code_digest"]
+        item = self.make_item("queue-blocked", "Queue blocked", "Description")
+        seed = work_writer.append_seed(
+            queue, SCHEMA, actor="worker", idempotency_key="queue-blocked",
+            title="Queue blocked", description="Description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        doing = work_writer.append_transition(
+            queue, SCHEMA, previous=self.replayed_items()[item],
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Claimed")
+        blocked = self.store.transition(item, expected_rev=2, status="blocked",
+                                        actor="worker", reason="Waiting",
+                                        wait={"kind": "code_change"})
+        work_writer.append_blocked(
+            queue, SCHEMA, previous=self.replayed_items()[item],
+            previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
+            reason="Waiting", wait={"kind": "code_change", "digest": digest},
+            now=blocked["blocked_since"])
+        # One pinned clock makes both pages' display ages exactly comparable.
+        fixed = (dt.datetime.fromisoformat(blocked["blocked_since"])
+                 + dt.timedelta(minutes=5)).isoformat(timespec="seconds")
+        with patch.object(waits, "now", return_value=fixed):
+            native = open_pages.blocked_liveness(self.store, writer_roles={"worker"})
+            queued = open_pages.queue_blocked_liveness(self.store, writer_roles={"worker"})
+        self.assertIsNone(native["diagnostic"])
+        self.assertIsNone(queued["diagnostic"])
+        self.assertEqual(queued["items"], native["items"])
+        self.assertEqual(queued["counts"], native["counts"])
+        self.assertEqual(queued["total"], native["total"])
+        self.assertEqual(queued["overflow_count"], native["overflow_count"])
+        self.assertEqual(queued["truncated"], native["truncated"])
+        self.assertEqual(queued["coverage_complete"], native["coverage_complete"])
+        from dataclasses import replace
+        with patch.object(self.project, "config",
+                          replace(self.project.config, blocked_work="work")):
+            selected = self.project.status()["blocked_work"]
+        self.assertEqual([row["id"] for row in selected["items"]], [item])
+
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
         self.make_snapshot("view-retire-baseline")

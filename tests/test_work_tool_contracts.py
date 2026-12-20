@@ -21,7 +21,9 @@ class WorkToolContracts(Fixture):
         for op in work_protocol.TOOLS:
             self.assertEqual(grant_aware_definition(op, DEFINITIONS, installed), DEFINITIONS[op])
         self.assertIsNone(installed.work_writer)
+        self.assertEqual(installed.blocked_work, "work_history")
         for bad in ('', 'source = "work"', 'source = "work_history"\nexec = {}',
+                    'source = "work_history"\nblocked_work = "work_items"',
                     'source = "work_history"\nwork_items_create.required = ["title"]',
                     'source = "work_history"\nwriter = ""', 'source = "work_history"\nwriter = {}'):
             self.file.write_text(text[:start] + '[work_tools]\n' + bad + text[end:])
@@ -29,6 +31,8 @@ class WorkToolContracts(Fixture):
                 load(self.file)
         self.file.write_text(text[:start] + '[work_tools]\nsource = "work_history"\nwriter = "work_action"\n' + text[end:])
         self.assertEqual(load(self.file).work_writer, "work_action")
+        self.file.write_text(text[:start] + '[work_tools]\nsource = "work_history"\nblocked_work = "work"\n' + text[end:])
+        self.assertEqual(load(self.file).blocked_work, "work")
         for bad in ('help = " "', 'command = []', 'optional = ["actor"]',
                     'required = ["id", "id"]', 'optional = []\nrequired = ["limit"]',
                     'enums.status = []', 'enums.status = ["open"]', 'enums.limit = ["1"]'):
