@@ -1,5 +1,6 @@
 """Writer explicit work order: bounded CAS record with review-gated display."""
 import copy
+from unittest import mock
 import dataclasses
 import json
 import os
@@ -134,7 +135,7 @@ class WorkOrderTests(Fixture):
         self.project.config = self.config
         for key in ("off-a", "off-b"):
             self.project.work_items.create(idempotency_key=key, title=key, actor="worker")
-        page, fingerprint = self.project.work_items.page_open_for_order(limit=1)
+        page, fingerprint = open_pages.page_order(self.project.work_items, limit=1)
         self.assertEqual(page, self.project.work_items.page_open(limit=1))
         all_ids = {row["id"] for row in self.project.work_items.page_open(limit=100)["items"]}
         off_page = (all_ids - {page["items"][0]["id"]}).pop()
@@ -147,7 +148,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(self.project.work_order_status()["status"], "current")
         self.project.work_items.transition(off_page, expected_rev=1, actor="worker",
                                            status="open", scope="new off-page scope", reason="revise scope")
-        new_page, new_fingerprint = self.project.work_items.page_open_for_order(limit=1)
+        new_page, new_fingerprint = open_pages.page_order(self.project.work_items, limit=1)
         self.assertEqual(page, new_page)
         self.assertNotEqual(fingerprint, new_fingerprint)
         self.assertEqual(ready, open_pages.page_ready(self.project.work_items, limit=1, role_name="worker"))
@@ -162,13 +163,36 @@ class WorkOrderTests(Fixture):
         self.assertEqual(json.loads(prompt_delta_for(fresh))["work_order"]["status"], "review_due")
         self.assertEqual(self.project.work_order_status()["status"], "review_due")
 
+    def test_order_page_reads_under_the_records_lock(self):
+        events = []
+
+        class RecordingLock:
+            def __init__(self, path):
+                events.append(("lock", path))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def page(*args, **kwargs):
+            events.append(("page", kwargs.get("order_fingerprint")))
+            return {}, ""
+
+        with mock.patch.object(open_pages, "lock", RecordingLock), \
+                mock.patch.object(open_pages, "page", page):
+            open_pages.page_order(self.project.work_items, limit=1)
+        self.assertEqual(events, [("lock", self.project.root / "locks" / "records.lock"),
+                                  ("page", True)])
+
     def test_truncated_scope_tail_changes_inventory_fingerprint(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for
         item = self.project.work_items.create(idempotency_key="tail", title="Tail", actor="worker")["record"]["work_item"]
         prefix = "x" * 1100
         self.project.work_items.transition(item["id"], expected_rev=1, actor="worker",
                                            status="open", scope=prefix + " first", reason="scope")
-        page, fingerprint = self.project.work_items.page_open_for_order(limit=1)
+        page, fingerprint = open_pages.page_order(self.project.work_items, limit=1)
         self.assertTrue(page["items"][0]["scope_truncated"])
         ready_signature = open_pages.page_ready(self.project.work_items, limit=1, role_name="worker")["signature"]
         ctx = self.context("worker")
@@ -177,7 +201,7 @@ class WorkOrderTests(Fixture):
                                   "expected_rev": 0, "expected_generation": opening})
         self.project.work_items.transition(item["id"], expected_rev=2, actor="worker",
                                            status="open", scope=prefix + " second", reason="scope")
-        next_page, next_fingerprint = self.project.work_items.page_open_for_order(limit=1)
+        next_page, next_fingerprint = open_pages.page_order(self.project.work_items, limit=1)
         self.assertEqual(next_page, self.project.work_items.page_open(limit=1))
         self.assertEqual(page["items"][0]["scope_preview"], next_page["items"][0]["scope_preview"])
         self.assertEqual(list(page), list(next_page))

@@ -58,7 +58,7 @@ class WorkItemTests(Fixture):
     def status_readers(self):
         return (self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
                 lambda: open_pages.page_ready(self.store),
-                self.blocked_liveness, self.store.page_open_for_order)
+                self.blocked_liveness, lambda: open_pages.page_order(self.store))
 
     def blocked_liveness(self):
         return open_pages.blocked_liveness(self.store)

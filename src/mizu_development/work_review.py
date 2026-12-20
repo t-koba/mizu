@@ -103,7 +103,7 @@ def generation_from_captured(inputs: dict) -> str:
 def _pages(store, config, role, *, review: bool) -> dict:
     limit = config.limits.work_items_prompt
     if review:
-        opened, inventory = store.page_open_for_order(limit=limit)
+        opened, inventory = open_pages.page_order(store, limit=limit)
     else:
         opened, inventory = store.page_open(limit=limit), None
     _check_open(opened)

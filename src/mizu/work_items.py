@@ -817,16 +817,6 @@ class WorkItems:
         with lock(self.root / "locks" / "records.lock"):
             return open_pages.page(self, cursor=cursor, limit=limit, readonly=False)
 
-    def page_open_for_order(self, *, limit=25) -> tuple[dict, str]:
-        """Return the normal open page and an order-only full-inventory fingerprint.
-
-        The same locked scan folds bounded scopes into constant-size, order-independent evidence. No page or ready-set
-        signature is changed, and no bodies or history are retained.
-        """
-        with lock(self.root / "locks" / "records.lock"):
-            return open_pages.page(self, cursor=None, limit=limit, readonly=False,
-                                        order_fingerprint=True)
-
     def _project(self, entry):
         """Decode and project one active row within the protocol byte bound."""
         item, since = self._decode(*entry)

@@ -110,6 +110,17 @@ def page_ready(store, *, limit=25, role_name=None, writer_roles=None) -> dict:
                     selection=selection)
 
 
+def page_order(store, *, limit=25) -> tuple[dict, str]:
+    """Return the normal open page and an order-only full-inventory fingerprint.
+
+    The same locked scan folds bounded scopes into constant-size, order-independent
+    evidence. No page or ready-set signature is changed, and no bodies or history
+    are retained.
+    """
+    with lock(store.root / "locks" / "records.lock"):
+        return page(store, cursor=None, limit=limit, readonly=False, order_fingerprint=True)
+
+
 def page(store, *, cursor, limit, readonly: bool,
          selection=None, order_fingerprint: bool = False):
     """Scan once under the caller's records lock or a read-only view.

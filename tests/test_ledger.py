@@ -428,7 +428,7 @@ for cycle in range({rounds}):
         self.store.page_open()  # The index exists and is current.
         readers = {
             "page_open": self.store.page_open, "open_pages.page": lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
-            "page_ready": lambda: open_pages.page_ready(self.store), "page_open_for_order": self.store.page_open_for_order,
+            "page_ready": lambda: open_pages.page_ready(self.store), "open_pages.page_order": lambda: open_pages.page_order(self.store),
             "closed_pages.page_readonly": lambda: closed_pages.page_readonly(self.store),
             "blocked_state": lambda: open_pages.blocked_state(self.store),
             "get": lambda: self.store.get(item["id"]), "current": lambda: self.store.current(item["id"]),
