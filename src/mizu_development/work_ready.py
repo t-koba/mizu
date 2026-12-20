@@ -950,6 +950,13 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             return True
         return False
 
+    def consume(row, wait_map, remaining):
+        """Take one validated wait for ``row`` within the remaining budget."""
+        validated_wait = wait_map.get(row["id"])
+        if validated_wait is None or remaining < 1:
+            return None, remaining
+        return validated_wait, remaining - 1
+
     def select(row, key):
         nonlocal total, eligible
         if row["status"] == "open" and doing_in_use >= capacity_limit:
@@ -1030,14 +1037,10 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "ci":
-            validated_wait = validated_ci_waits.get(row["id"])
+            validated_wait, remaining_ci = consume(row, validated_ci_waits, remaining_ci)
             if validated_wait is None:
                 unsupported += 1
                 continue
-            if remaining_ci < 1:
-                unsupported += 1
-                continue
-            remaining_ci -= 1
             try:
                 evidence = ci_status_lookup(validated_wait["publication_id"])
             except Exception:
@@ -1049,17 +1052,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "publication_ci":
-            validated_wait = validated_publication_ci_waits.get(row["id"])
-            if validated_wait is None:
+            validated_wait, remaining_publication_ci = consume(
+                row, validated_publication_ci_waits, remaining_publication_ci)
+            if validated_wait is None or validated_wait["branch"] != publication_ci_branch:
                 unsupported += 1
                 continue
-            if validated_wait["branch"] != publication_ci_branch:
-                unsupported += 1
-                continue
-            if remaining_publication_ci < 1:
-                unsupported += 1
-                continue
-            remaining_publication_ci -= 1
             request = {"snapshot_id": validated_wait["snapshot_id"],
                        "code_digest": validated_wait["code_digest"],
                        "branch": validated_wait["branch"], "work_item": row["id"],
@@ -1082,14 +1079,11 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "proposal_merged":
-            validated_wait = validated_proposal_merged_waits.get(row["id"])
+            validated_wait, remaining_proposal_merged = consume(
+                row, validated_proposal_merged_waits, remaining_proposal_merged)
             if validated_wait is None:
                 unsupported += 1
                 continue
-            if remaining_proposal_merged < 1:
-                unsupported += 1
-                continue
-            remaining_proposal_merged -= 1
             request = proposal_request(row, validated_wait)
             if event is not None:
                 request["wait_event"] = event
