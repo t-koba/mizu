@@ -831,6 +831,16 @@ def _normalized_commands(commands):
     return normalized
 
 
+def _scratch_paths(project, scratch_paths, custom, kind):
+    """Bound scratch mounts to a custom experiment over excluded source."""
+    scratch_paths = scratch_selection(project.config, scratch_paths)
+    if scratch_paths and (not custom or kind != 'experiment'):
+        raise Denied('Scratch requires a custom queued experiment')
+    if any(not project.snapshots.excluded(name) for name in scratch_paths):
+        raise Denied('Build cache must be excluded from source')
+    return scratch_paths
+
+
 def submit(context, script=None, *, commands=None, kind="experiment", fresh=False, purpose=None, scratch_paths=None):
     project = context.project
     has_script = script is not None
@@ -840,11 +850,7 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
     if has_commands:
         commands = _normalized_commands(commands)
     custom = has_script or has_commands
-    scratch_paths = scratch_selection(project.config, scratch_paths)
-    if scratch_paths and (not custom or kind != 'experiment'):
-        raise Denied('Scratch requires a custom queued experiment')
-    if any(not project.snapshots.excluded(name) for name in scratch_paths):
-        raise Denied('Build cache must be excluded from source')
+    scratch_paths = _scratch_paths(project, scratch_paths, custom, kind)
     owner = _demand_owner(context)
     if context.role.workspace == 'none':
         raise Denied('Check jobs require visible source')
