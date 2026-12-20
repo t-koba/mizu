@@ -627,12 +627,8 @@ class EngineRunMixin:
         # Own publication moves the head without new CI facts: refresh
         # the wake record to the published head so this run does not
         # re-wake itself; a new sha/check or a later head still wakes.
-        try:
-            _refresh_present = state.ci_present
-            _refresh_branch = state._ci_wake_branches
-        except Exception:
-            _refresh_present = []
-            _refresh_branch = None
+        _refresh_present = state.ci_present
+        _refresh_branch = state._ci_wake_branches
         if _refresh_present:
             try:
                 write_ci_wake(state.project, state.role_name, _refresh_branch, _refresh_present,
@@ -662,7 +658,6 @@ class EngineRunMixin:
         from . import continuations
         from .runtime import now, publish, write_json
         snapshot = state.snapshot
-        state.snapshot = snapshot
         if state.context.host_cancelled():
             raise Cancelled("Run stopped before publication")
         if state.context.finished is None:
