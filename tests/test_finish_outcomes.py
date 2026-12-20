@@ -871,7 +871,8 @@ class BareWaitExternalInflightTests(Fixture):
         self.assertEqual(record["conclusion"], "success")
         self.assertEqual(other["conclusion"], "failure")
         self.assertEqual(record["request_coverage"][0]["checks"], status_rows)
-        self.assertEqual(record["request_coverage"][1]["checks"], [])
+        self.assertEqual(record["request_coverage"][1]["checks"], [
+            {"check": "unit-b", "sha": sha, "state": "missing", "terminal": True}])
         self.assertEqual(other["request_coverage"], record["request_coverage"])
         with self.assertRaisesRegex(Denied, "every request waiter"):
             ci_waits._validate_request_evidence(
