@@ -3594,6 +3594,24 @@ class ReplayRules(unittest.TestCase):
         doing_view = VIEW.project([seed, doing, doing_wait], SCHEMA)[0]
         self.assertEqual(doing_view["wait"], {"kind": "code_change"})
 
+    def test_blocked_episode_binds_its_start_and_ends_at_an_open_revision(self):
+        baseline, changed, snapshot_id = "a" * 64, "b" * 64, "c" * 64
+        wait = {"kind": "code_change", "digest": baseline}
+        events = resolution_thread(wait, {"snapshot_id": snapshot_id, "code_digest": changed})
+        events = [{**event, "at": event_time(event["seq"])} for event in events]
+        lookup = {snapshot_id: {"id": snapshot_id, "code_digest": changed}}.get
+        resolved, = VIEW.project(events, SCHEMA, snapshot_lookup=lookup)
+        self.assertNotIn("blocked_since", resolved)
+        events += [
+            {**row("transition", ITEM_A, 4, 5, author="role:worker",
+                   status="blocked", holder="role:worker"), "at": event_time(5)},
+            {**row("wait", ITEM_A, 4, 6, author="role:worker", status="blocked",
+                   body=json.dumps(wait)), "at": event_time(6)},
+        ]
+        repair_refs(events)
+        view, = VIEW.project(events, SCHEMA, snapshot_lookup=lookup)
+        self.assertEqual(view["blocked_since"], event_time(5))
+
     def test_replay_rejects_malformed_item_and_wait_smoke_refs(self):
         for refs in (["g" * 32], ["a" * 32, "a" * 32]):
             seed = row("item", ITEM_A, 1, 1, smoke_refs=refs, author="role:worker")

@@ -1290,6 +1290,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
     closing_receipt_pending = False
     previous_status = None
     wait_event = None
+    blocked_since = None
     for index, (row, body) in enumerate(events):
         kind, rev = body["kind"], body["rev"]
         if closing_receipt_pending and kind != "completion":
@@ -1307,6 +1308,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
                 checked_instant(created_at, "work seed created_at")
                 current["created_at"] = created_at
             blocked_wait_pending = current["status"] == "blocked"
+            blocked_since = row.get("at") if blocked_wait_pending else None
             wait_event = None
         elif kind == "transition":
             if current is None:
@@ -1432,6 +1434,12 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
         else:
             current = apply_completion(current, row, body, previous_status=previous_status)
             closing_receipt_pending = False
+        # Only an explicit open revision ends the episode: doing and
+        # immediate reblocking keep its start, and terminal state retains it.
+        if current["status"] == "open":
+            blocked_since = None
+        elif current["status"] == "blocked":
+            blocked_since = blocked_since or row.get("at")
         if state_timeline is not None:
             # A provisional transition cannot prove closure before its receipt.
             status = current["status"]
@@ -1444,6 +1452,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
         raise ConversionError("terminal transition is missing its immediate completion")
     if current is None:
         raise ConversionError("work candidate has no state")
+    if blocked_since is not None:
+        current = {**current, "blocked_since": blocked_since}
     return current
 
 
