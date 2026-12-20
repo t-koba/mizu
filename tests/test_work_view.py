@@ -342,7 +342,7 @@ class WorkView(DevelopmentWorkFixture):
                 for view in VIEW.project(VIEW.read_global_messages(queue_query, 8), SCHEMA,
                                          snapshot_lookup=self.project.snapshots.binding)}
 
-    def assert_store_and_replay_agree(self, item):
+    def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
 
         The models differ only in representation: the queue names a principal
@@ -352,8 +352,14 @@ class WorkView(DevelopmentWorkFixture):
         view = self.replayed_items()[item]
         stored = self.store.get(item)
         self.assertEqual(view["item"], stored["id"])
-        for name in ("title", "scope", "status", "rev"):
+        for name in ("title", "scope", "status"):
             self.assertEqual(view.get(name), stored.get(name), name)
+        if same_rev:
+            self.assertEqual(view.get("rev"), stored.get("rev"), "rev")
+        else:
+            # A doing wait is one same-revision overlay in the queue, while
+            # the store records it as another revision.
+            self.assertEqual(view.get("rev") + 1, stored.get("rev"), "rev")
         holder = stored.get("holder")
         self.assertEqual(view.get("holder"), None if holder is None else "role:" + holder)
         for name in ("origin", "wait"):
@@ -444,6 +450,27 @@ class WorkView(DevelopmentWorkFixture):
             previous_event_id=completed["message"]["id"],
             expected_rev=4, actor="worker", reason="Reconsider")
         self.assert_store_and_replay_agree(bound)
+
+        overlay = self.make_item("parity-wait", "Parity wait", "Description")
+        seed = work_writer.append_seed(
+            queue, SCHEMA, actor="worker", idempotency_key="parity-wait",
+            title="Parity wait", description="Description")
+        self.store.transition(overlay, expected_rev=1, status="doing", actor="worker",
+                              scope="Wider scope")
+        doing = work_writer.append_transition(
+            queue, SCHEMA, previous=self.replayed_items()[overlay],
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", scope="Wider scope")
+        self.assert_store_and_replay_agree(overlay)
+
+        # A doing wait keeps the held slot and the revision: one overlay event.
+        self.store.transition(overlay, expected_rev=2, status="doing", actor="worker",
+                              wait={"kind": "code_change"})
+        work_writer.append_wait(
+            queue, SCHEMA, previous=self.replayed_items()[overlay],
+            previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
+            wait={"kind": "code_change", "digest": digest})
+        self.assert_store_and_replay_agree(overlay, same_rev=False)
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
