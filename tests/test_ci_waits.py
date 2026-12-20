@@ -386,6 +386,7 @@ class CiWaitTests(CiWaitFixture):
             ([{**exact, "state": "running"}], "nonterminal", 1, 0),
             ([{**exact, "sha": "d" * 40}], "wrong_sha", 1, 1),
             ([{**exact, "state": "cancelled"}], "cancelled", 1, 0),
+            ([{**exact, "state": "cancelled", "terminal": False}], "nonterminal", 1, 0),
             ([{**exact, "state": "skipped", "terminal": True}], "terminal", 1, 0),
             ([{**exact, "state": "queued", "terminal": True}], "terminal", 1, 0),
             ([{**exact, "state": "success", "terminal": False}], "nonterminal", 1, 0),
@@ -403,6 +404,13 @@ class CiWaitTests(CiWaitFixture):
                 self.assertEqual(ci_waits.terminal(wait, data) is not None,
                                  observation in ("terminal", "cancelled"))
                 self.assertEqual(canonical([wait, data]), before)
+        # A declared conclusion survives the recorded-evidence round trip:
+        # the selected rows are re-validated by terminal() on read-back.
+        declared = {**exact, "state": "skipped", "terminal": True}
+        selected = ci_waits._terminal_rows(wait, vcs.parse_status_checks({"checks": [declared]}))
+        self.assertEqual(selected, [declared])
+        self.assertEqual(ci_waits.terminal(wait, {"checks": selected}), selected)
+        self.assertEqual(ci_waits._covered_checks(selected), selected)
         mismatch, = ci_waits.diagnose(wait, {"checks": [exact], "branch": "other"})
         self.assertEqual(mismatch["observation"], "branch_mismatch")
         self.assertNotIn("state", mismatch)

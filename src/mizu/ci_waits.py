@@ -467,6 +467,7 @@ def _terminal_rows(wait, rows):
             return None
         selected.append({"check": name, "sha": row["sha"], "state": row["state"],
                          **({"run": row["run"]} if "run" in row else {}),
+                         **({"terminal": row["terminal"]} if "terminal" in row else {}),
                          **{key: row[key] for key in ("started_at", "completed_at", "job_seconds")
                             if key in row}})
     return selected
@@ -796,7 +797,8 @@ def _notice_observation(store, item, *, receipt_keys=None):
 def _cancellation(item, row):
     wait = item["wait"]
     if (row["check"] not in wait["checks"] or row["sha"] != wait["sha"]
-            or row["state"] != "cancelled" or "completed_at" not in row):
+            or row["state"] != "cancelled" or "completed_at" not in row
+            or not concluded(row)):
         return None
     return _envelope(item, {"kind": "ci_cancelled", "trust": "external-untrusted",
                             "work_item": item["id"], "rev": item["rev"], "holder": item["holder"],
@@ -1145,7 +1147,7 @@ def _request_waits(root, batch):
 
 
 def _covered_checks(rows):
-    return [{key: row[key] for key in ("check", "sha", "state", "run") if key in row}
+    return [{key: row[key] for key in ("check", "sha", "state", "run", "terminal") if key in row}
             for row in rows]
 
 
@@ -1218,9 +1220,9 @@ def _validate_request_evidence(store, item, wait, record):
         if not isinstance(rows, list) or len(rows) not in (0, len(covered_wait["checks"])):
             raise Denied("CI evidence does not cover every request check")
         for name, row in zip(covered_wait["checks"], rows):
-            if (not isinstance(row, dict) or set(row) - {"check", "sha", "state", "run"}
+            if (not isinstance(row, dict) or set(row) - {"check", "sha", "state", "run", "terminal"}
                     or row.get("check") != name or row.get("sha") != wait["sha"]
-                    or row.get("state") not in ("success", "failure", "cancelled")
+                    or not concluded(row)
                     or ("run" in row and row["run"] not in expected_runs)):
                 raise Denied("CI evidence does not prove a covered check is terminal")
         if entry["id"] == item["id"]:
