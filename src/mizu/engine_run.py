@@ -597,6 +597,26 @@ class EngineRunMixin:
             return None, exc, None
         return probed, None, None
 
+    def _write_prompt_state(self, state, review_snapshot):
+        """Record the published snapshot in the session's prompt state."""
+        # A retained host seal does not confirm session settlement.
+        if state.session_dir is None or state.model_result.get("settled") is False:
+            return
+        with contextlib.suppress(OSError, ValueError, TypeError, ConfigError):
+            from . import prompt_sections
+            from .engine_config import session_generation, write_prompt_state
+            from .unit_prompts import session_grant_evidence, session_row_evidence
+            snapshot_id = state.snapshot["id"]
+            grant = session_grant_evidence(state.context, state.session_dir)
+            generation = session_generation(state.session_dir)
+            write_prompt_state(
+                state.session_dir, snapshot=snapshot_id, generation=generation,
+                note_snapshot=(snapshot_id if state.role.workspace == "write"
+                               or review_snapshot is not None else None),
+                               broker_grant=grant,
+                               sections=sorted(prompt_sections.included(state.context.role)),
+                               row_details=session_row_evidence(state.context, state.session_dir, grant))
+
     def _publish_snapshot(self, state, snapshot):
         """Publish the run's snapshot and refresh the wake record to it."""
         if state.role.workspace != "write":
@@ -709,21 +729,7 @@ class EngineRunMixin:
             record_routing(state.project, state.role_name, finished, snapshot, state.context.goal_digest, state.run_id)
         if state.context.commentary is not None:
             result["artifact"] = publish(state.project, snapshot, state.context.commentary, run_id=state.run_id)
-        # A retained host seal does not confirm session settlement.
-        if state.session_dir is not None and state.model_result.get("settled") is not False:
-            with contextlib.suppress(OSError, ValueError, TypeError, ConfigError):
-                from . import prompt_sections
-                from .engine_config import session_generation, write_prompt_state
-                from .unit_prompts import session_grant_evidence, session_row_evidence
-                grant = session_grant_evidence(state.context, state.session_dir)
-                generation = session_generation(state.session_dir)
-                write_prompt_state(
-                    state.session_dir, snapshot=snapshot["id"], generation=generation,
-                    note_snapshot=(snapshot["id"] if state.role.workspace == "write"
-                                   or review_snapshot is not None else None),
-                                   broker_grant=grant,
-                                   sections=sorted(prompt_sections.included(state.context.role)),
-                                   row_details=session_row_evidence(state.context, state.session_dir, grant))
+        self._write_prompt_state(state, review_snapshot)
         result["status"] = "waiting" if finished.get("wait_for_check") else "completed"
         if check_wait is not None:
             result["next_evaluation_at"] = check_wait["wait_until"]
