@@ -597,6 +597,22 @@ class EngineRunMixin:
             return None, exc, None
         return probed, None, None
 
+    def _write_result(self, state):
+        """Build and persist the prepared result record."""
+        from . import continuations
+        from .runtime import now, write_json
+        result = {"run": state.run_id, "role": state.role_name, "status": "prepared", "finished_at": now(),
+                  "finish": state.context.finished, "model": state.model_result,
+                  "snapshot": state.snapshot["id"],
+                  "activity": state.context.activity_summary(),
+                  "ci_requests": state.context.ci_request_summary(),
+                  **({"continuation": continuations.identity(state.continuation)}
+                     if state.continuation is not None else {}),
+                  **({"selection": state.decision} if state.decision else {})}
+        state.result = result
+        write_json(state.run_dir / "result.json", result)
+        return result
+
     def _settle_finish(self, state) -> dict:
         """Publish, record and settle a finished unit; return its result record."""
         from . import continuations
@@ -659,15 +675,7 @@ class EngineRunMixin:
         if state.decision:
             from .selection import State
             State(self.config).result(state.decision, run=state.run_id, attempt=state.selection_attempt)
-        result = {"run": state.run_id, "role": state.role_name, "status": "prepared", "finished_at": now(),
-                  "finish": finished, "model": state.model_result, "snapshot": snapshot["id"],
-                  "activity": state.context.activity_summary(),
-                  "ci_requests": state.context.ci_request_summary(),
-                  **({"continuation": continuations.identity(state.continuation)}
-                     if state.continuation is not None else {}),
-                  **({"selection": state.decision} if state.decision else {})}
-        state.result = result
-        write_json(state.run_dir / "result.json", result)
+        result = self._write_result(state)
         if state.role.workspace == "write":
             state.project.snapshots.publish(snapshot)
             if state.context.safe_point_yield_requested:
