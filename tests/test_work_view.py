@@ -339,7 +339,8 @@ class WorkView(DevelopmentWorkFixture):
             return query_queue(self.project.kernel_queues, request["queue"], "operator",
                                query=request["query"], cursor=request.get("cursor"))
         return {view["item"]: view
-                for view in VIEW.project(VIEW.read_global_messages(queue_query, 8), SCHEMA)}
+                for view in VIEW.project(VIEW.read_global_messages(queue_query, 8), SCHEMA,
+                                         snapshot_lookup=self.project.snapshots.binding)}
 
     def assert_store_and_replay_agree(self, item):
         """The queue writer and the store describe the same item state.
@@ -364,12 +365,17 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(view.get("body"), stored.get("description"))
             # The store's item projection names no creator at the seed.
             self.assertEqual(view.get("creator"), "worker")
-        self.assertEqual(VIEW.delivery_value(view), stored.get("delivery"))
+        delivered = VIEW.delivery_value(view)
+        if delivered is not None and delivered.get("scope_digest") is None:
+            # The queue projects an explicit null where the store omits the key.
+            delivered = {key: value for key, value in delivered.items()
+                         if key != "scope_digest"}
+        self.assertEqual(delivered, stored.get("delivery"))
         self.assertEqual(view.get("blocked_since") is not None,
                          stored.get("blocked_since") is not None)
 
     def test_queue_writer_and_store_record_the_same_lifecycle(self):
-        from mizu_development import work_writer
+        from mizu_development import lifecycle, work_writer
         queue = self.project.kernel_queues
         digest = self.project.snapshots.get()["code_digest"]
         item = self.make_item("parity", "Parity", "Description",
@@ -395,6 +401,49 @@ class WorkView(DevelopmentWorkFixture):
             previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
             reason="Waiting", wait={"kind": "code_change", "digest": digest})
         self.assert_store_and_replay_agree(item)
+
+        snapshot = self.make_snapshot("parity-run")
+        bound = self.make_item("parity-done", "Parity done", "Description")
+        seed = work_writer.append_seed(
+            queue, SCHEMA, actor="worker", idempotency_key="parity-done",
+            title="Parity done", description="Description")
+        self.store.transition(bound, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        doing = work_writer.append_transition(
+            queue, SCHEMA, previous=self.replayed_items()[bound],
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Claimed")
+        self.assert_store_and_replay_agree(bound)
+
+        self.store.transition(bound, expected_rev=2, status="doing", actor="worker",
+                              snapshot_id=snapshot["id"])
+        delivery = work_writer.append_binding(
+            queue, SCHEMA, previous=self.replayed_items()[bound],
+            previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"]},
+            snapshot_lookup=self.project.snapshots.binding)
+        self.assert_store_and_replay_agree(bound)
+
+        self.store.transition(bound, expected_rev=3, status="done", actor="worker",
+                              reason="Finished", snapshot_id=snapshot["id"])
+        completed = work_writer.append_completion(
+            queue, SCHEMA, previous=self.replayed_items()[bound],
+            previous_event_id=delivery["message"]["id"], expected_rev=3, actor="worker",
+            reason="Finished",
+            snapshot={"id": snapshot["id"], "code_digest": snapshot["code_digest"],
+                      "verification": snapshot["verification"]},
+            snapshot_lookup=self.project.snapshots.binding,
+            completion_evidence=self.config.completion_evidence)
+        self.assert_store_and_replay_agree(bound)
+
+        self.store.append_successor(
+            bound, expected_rev=4,
+            build=lambda current: lifecycle.reopen(current, "worker", "Reconsider"))
+        work_writer.append_reopen(
+            queue, SCHEMA, previous=self.replayed_items()[bound],
+            previous_event_id=completed["message"]["id"],
+            expected_rev=4, actor="worker", reason="Reconsider")
+        self.assert_store_and_replay_agree(bound)
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
