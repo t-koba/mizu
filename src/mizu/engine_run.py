@@ -360,6 +360,37 @@ class EngineRunMixin:
         except (MizuError, OSError, ValueError):
             pass
 
+    def _admit_run(self, project: Project, role_name: str, role, stack, continuation_owner, intent,
+                   *, retry_busy: bool, enqueue_busy: bool, record_admission, bind_admission) -> tuple:
+        """Acquire the run's admission slot, resuming a continuation when one is ready."""
+        from . import continuations
+        if intent is not None:
+            continuation = stack.enter_context(continuations.reservation(
+                self, project, role_name, wait=retry_busy, enqueue=enqueue_busy,
+                observation_sink=record_admission, identity_sink=bind_admission,
+                expected=intent, owner_stack=continuation_owner))
+            if continuation is None:
+                return None, None, {"skipped": "stale-continuation"}
+            admission_elapsed = continuation["admission_elapsed_seconds"]
+            recovered = continuations.recover(project.snapshots, continuation)
+            if recovered is not None:
+                return continuation, admission_elapsed, recovered
+            return continuation, admission_elapsed, None
+        admission_elapsed = self._admit(project, role_name, role, stack, wait=retry_busy,
+                                       enqueue=enqueue_busy, observation_sink=record_admission,
+                                       identity_sink=bind_admission)
+        # A yield may have committed while this ordinary wake queued.
+        # Do not allocate a different identity for the same demand.
+        if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
+            return None, admission_elapsed, {"skipped": "continuation-pending"}
+        if role.workspace == "write" and safe_point.read(project.snapshots) is None:
+            # Admission already owns role/workspace exclusions. Cleanup
+            # takes publication last; ambiguous evidence cannot hold up
+            # this ordinary writer or discard its unsealed workspace.
+            with contextlib.suppress(MizuError, OSError, ValueError):
+                continuations.reconcile_prepared(project.snapshots, role_name)
+        return None, admission_elapsed, None
+
     def _prepare_execution(self, project: Project, role, role_name: str, run_dir, snapshot) -> tuple:
         """Check the run is still wanted, then prepare the sandbox and the input workspace."""
         from .runtime import cleanup, container_runtime
@@ -707,33 +738,13 @@ class EngineRunMixin:
             def bind_admission(identity):
                 nonlocal admission_identity
                 admission_identity = identity
-            continuation = None
             lock_diagnostics.phase("admission")
-            if intent is not None:
-                continuation = stack.enter_context(continuations.reservation(
-                    self, project, role_name, wait=retry_busy, enqueue=enqueue_busy,
-                    observation_sink=record_admission, identity_sink=bind_admission,
-                    expected=intent, owner_stack=continuation_owner))
-                if continuation is None:
-                    return {"skipped": "stale-continuation"}
-                admission_elapsed = continuation["admission_elapsed_seconds"]
-                recovered = continuations.recover(project.snapshots, continuation)
-                if recovered is not None:
-                    return recovered
-            else:
-                admission_elapsed = self._admit(project, role_name, role, stack, wait=retry_busy,
-                                               enqueue=enqueue_busy, observation_sink=record_admission,
-                                               identity_sink=bind_admission)
-                # A yield may have committed while this ordinary wake queued.
-                # Do not allocate a different identity for the same demand.
-                if role.workspace == "write" and continuations.ready(project.snapshots, role_name):
-                    return {"skipped": "continuation-pending"}
-                if role.workspace == "write" and safe_point.read(project.snapshots) is None:
-                    # Admission already owns role/workspace exclusions. Cleanup
-                    # takes publication last; ambiguous evidence cannot hold up
-                    # this ordinary writer or discard its unsealed workspace.
-                    with contextlib.suppress(MizuError, OSError, ValueError):
-                        continuations.reconcile_prepared(project.snapshots, role_name)
+            continuation, admission_elapsed, early = self._admit_run(
+                project, role_name, role, stack, continuation_owner, intent,
+                retry_busy=retry_busy, enqueue_busy=enqueue_busy,
+                record_admission=record_admission, bind_admission=bind_admission)
+            if early is not None:
+                return early
             recovery = (safe_point.guard(project.snapshots, role_name)
                         if role.workspace == "write" else None)
             recovery_authority = role
