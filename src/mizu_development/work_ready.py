@@ -631,6 +631,82 @@ def _optional_string(value, name: str) -> None:
         raise ConversionError(f"invalid ready-work {name}")
 
 
+class _WaitSummary:
+    """Wait evidence collected from the parsed catalog for one role."""
+
+    def __init__(self):
+        self.has_relevant = False
+        self.has_code_change = False
+        self.has_ci = False
+        self.has_publication_ci = False
+        self.has_proposal_merged = False
+        self.ci_waits = {}
+        self.publication_ci_waits = {}
+        self.proposal_merged_waits = {}
+
+
+def _summarize_waits(parsed, role, local_report, proposal_merged_status_lookup,
+                     proposal_merged_budget, visible):
+    """Collect the visible wait kinds and validated waits from ``parsed``."""
+    summary = _WaitSummary()
+    for view, row, key, event in parsed:
+        status, holder = row["status"], row["holder"]
+        if not visible(status, holder):
+            continue
+        if status != "blocked" and view.get("wait") is None:
+            continue
+        wait_value = view.get("wait")
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
+            if status in ("blocked", "doing"):
+                summary.has_code_change = True
+            continue
+        if local_report and isinstance(wait_value, dict):
+            kind = wait_value.get("kind")
+            if kind in ("ci", "publication_ci") or (kind == "proposal_merged" and (
+                    proposal_merged_status_lookup is None or not proposal_merged_budget)):
+                continue  # No local reader: keep this waiter unknown.
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "ci":
+            if status in ("blocked", "doing"):
+                try:
+                    validated_ci = _validate_ci_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_ci != wait_value:
+                    continue
+                summary.has_ci = True
+                summary.ci_waits[row["id"]] = validated_ci
+            continue
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "publication_ci":
+            if status in ("blocked", "doing"):
+                try:
+                    validated_wait = _validate_publication_ci_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_wait != wait_value:
+                    continue
+                summary.has_publication_ci = True
+                summary.publication_ci_waits[row["id"]] = validated_wait
+            continue
+        if isinstance(wait_value, dict) and wait_value.get("kind") == "proposal_merged":
+            if status in ("blocked", "doing") and holder == role:
+                try:
+                    validated_wait = _validate_proposal_merged_wait(wait_value)
+                except Exception:
+                    continue
+                if validated_wait != wait_value:
+                    continue
+                summary.has_proposal_merged = True
+                summary.proposal_merged_waits[row["id"]] = validated_wait
+            continue
+        try:
+            target = object_wait_target(view.get("wait"))
+        except ConversionError:
+            continue
+        if target is not None and target != row["id"]:
+            summary.has_relevant = True
+    return summary
+
+
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                   limit: int = 25, cursor: str | None = None,
                   queue_query=None, schema: dict | None = None,
@@ -774,69 +850,16 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         if status == "doing":
             return holder == role
         return holder in (None, role)
-    has_relevant = False
-    has_code_change = False
-    has_ci = False
-    has_publication_ci = False
-    has_proposal_merged = False
-    validated_ci_waits = {}
-    validated_publication_ci_waits = {}
-    validated_proposal_merged_waits = {}
-    for view, row, key, event in parsed:
-        status, holder = row["status"], row["holder"]
-        if not _visible(status, holder):
-            continue
-        if status != "blocked" and view.get("wait") is None:
-            continue
-        wait_value = view.get("wait")
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "code_change":
-            if status in ("blocked", "doing"):
-                has_code_change = True
-            continue
-        if local_report and isinstance(wait_value, dict):
-            kind = wait_value.get("kind")
-            if kind in ("ci", "publication_ci") or (kind == "proposal_merged" and (
-                    proposal_merged_status_lookup is None or not proposal_merged_budget)):
-                continue  # No local reader: keep this waiter unknown.
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "ci":
-            if status in ("blocked", "doing"):
-                try:
-                    validated_ci = _validate_ci_wait(wait_value)
-                except Exception:
-                    continue
-                if validated_ci != wait_value:
-                    continue
-                has_ci = True
-                validated_ci_waits[row["id"]] = validated_ci
-            continue
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "publication_ci":
-            if status in ("blocked", "doing"):
-                try:
-                    validated_wait = _validate_publication_ci_wait(wait_value)
-                except Exception:
-                    continue
-                if validated_wait != wait_value:
-                    continue
-                has_publication_ci = True
-                validated_publication_ci_waits[row["id"]] = validated_wait
-            continue
-        if isinstance(wait_value, dict) and wait_value.get("kind") == "proposal_merged":
-            if status in ("blocked", "doing") and holder == role:
-                try:
-                    validated_wait = _validate_proposal_merged_wait(wait_value)
-                except Exception:
-                    continue
-                if validated_wait != wait_value:
-                    continue
-                has_proposal_merged = True
-                validated_proposal_merged_waits[row["id"]] = validated_wait
-            continue
-        try:
-            target = object_wait_target(view.get("wait"))
-        except ConversionError:
-            continue
-        if target is not None and target != row["id"]:
-            has_relevant = True
+    waits = _summarize_waits(parsed, role, local_report, proposal_merged_status_lookup,
+                             proposal_merged_budget, _visible)
+    has_relevant = waits.has_relevant
+    has_code_change = waits.has_code_change
+    has_ci = waits.has_ci
+    has_publication_ci = waits.has_publication_ci
+    has_proposal_merged = waits.has_proposal_merged
+    validated_ci_waits = waits.ci_waits
+    validated_publication_ci_waits = waits.publication_ci_waits
+    validated_proposal_merged_waits = waits.proposal_merged_waits
     object_statuses = frozenset()
     if has_relevant:
         if replay_budget is None or type(replay_budget) is not int or replay_budget < 1:
