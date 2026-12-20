@@ -4110,6 +4110,12 @@ class QueueStore:
         if prefix != state.seq:
             self._finish_retention(queue, prefix, max(state.scanned, prefix), prefix + 1)
 
+    @staticmethod
+    def _retirable(message: Mapping) -> dict:
+        """The exact summary a retirement needs; every scan phase retires through this shape."""
+        return {key: message[key] for key in ("queue", "seq", "id", "refs", "replaces")
+                if key in message}
+
     def _retain(self, queue: str, declaration: Queue, stamp: dt.datetime,
                 allowance: int | None = None) -> None:
         """Revisit a pinned prefix and scan new work, never using scan progress as proof."""
@@ -4182,8 +4188,7 @@ class QueueStore:
             if held(message):
                 prefix_examined = seq
                 break
-            deletable.append({key: message[key] for key in
-                              ("queue", "seq", "id", "refs", "replaces") if key in message})
+            deletable.append(self._retirable(message))
             new_prefix = prefix_examined = seq
 
         # The prefix phase already examined everything through this point.
@@ -4210,8 +4215,7 @@ class QueueStore:
                     hard_stop = True
                     break
                 if status == "ready" and not held(message):
-                    deletable.append({"queue": queue, "seq": seq, "id": message["id"],
-                                      "refs": message.get("refs", [])})
+                    deletable.append(self._retirable(message))
                 sweep_cursor = seq + 1
 
         tail_examined = scanned
@@ -4235,8 +4239,7 @@ class QueueStore:
                     tail_blocked = True
                     tail_examined = seq
                     continue
-                deletable.append({key: message[key] for key in
-                                  ("queue", "seq", "id", "refs", "replaces") if key in message})
+                deletable.append(self._retirable(message))
                 if not tail_blocked:
                     new_prefix = seq
                 tail_examined = seq

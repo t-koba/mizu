@@ -599,6 +599,25 @@ class QueueStoreTests(unittest.TestCase):
         bodies = sorted(p.name for p in (self.root / "queues" / "tasks" / "messages").glob("*.json"))
         self.assertEqual(bodies, [f"{new['seq']:020d}.json"])
 
+    def test_sweep_retirement_releases_replacement_dependency(self):
+        # A held message stops the prefix scan; the circular sweep then retires
+        # the rest, a replacement among them. Every phase must retire with the
+        # same summary, so the target's next link is released wherever it runs.
+        held = self.store.append("tasks", BODY, "operator", now=OLD)
+        old = self.store.append("tasks", BODY, "operator", now=OLD)
+        replacement = self.store.append("tasks", BODY, "operator", replaces=old["id"], now=OLD)
+        referrer = self.store.append("tasks", BODY, "role:alpha", refs=[held["id"]], now=OLD)
+        for message in (held, old, replacement, referrer):
+            for reader in ("role:alpha", "role:beta"):
+                self.store.record_delivery("tasks", message["seq"], reader, "test", now=NOW)
+        with self.store._locked():
+            # A previous pass scanned the range without advancing the prefix.
+            self.store._finish_retention("tasks", 0, 4, 1)
+            self.store._retain("tasks", parse_queues(DECLARATIONS)["tasks"],
+                               _instant(NOW, "now"), allowance=100)
+        # A released dependency leaves the retired id free to be appended again.
+        self.store.append("tasks", BODY, "operator", id=old["id"])
+
     def test_replace_retry_after_target_removal_is_idempotent(self):
         old = self.store.append("notes", {}, "role:alpha", now=OLD)
         for reader in ("role:alpha", "operator"):
