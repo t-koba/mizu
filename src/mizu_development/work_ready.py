@@ -939,6 +939,17 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
     snapshot_lookup_attempted = False
     snapshot_code_digest = None
 
+    def settle(verdict, row, key, status, wait):
+        """Record one wait verdict and select the row when it is actionable."""
+        if verdict == "due":
+            record_wait_outcome("due", status)
+            select(dict(row, wait=wait), key)
+            return True
+        if verdict == "pending":
+            record_wait_outcome("pending", status)
+            return True
+        return False
+
     def select(row, key):
         nonlocal total, eligible
         if row["status"] == "open" and doing_in_use >= capacity_limit:
@@ -1034,16 +1045,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             verdict = _ci_verdict(validated_wait, evidence)
-            if verdict == "due":
-                record_wait_outcome("due", status)
-                due_row = dict(row)
-                due_row["wait"] = wait
-                select(due_row, key)
-                continue
-            if verdict == "pending":
-                record_wait_outcome("pending", status)
-                continue
-            unsupported += 1
+            if not settle(verdict, row, key, status, wait):
+                unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "publication_ci":
             validated_wait = validated_publication_ci_waits.get(row["id"])
@@ -1075,16 +1078,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 validated_wait, row, evidence,
                 ci_wait_descendants=ci_wait_descendants,
                 descendant_budget=publication_ci_descendant_budget)
-            if verdict == "due":
-                record_wait_outcome("due", status)
-                due_row = dict(row)
-                due_row["wait"] = wait
-                select(due_row, key)
-                continue
-            if verdict == "pending":
-                record_wait_outcome("pending", status)
-                continue
-            unsupported += 1
+            if not settle(verdict, row, key, status, wait):
+                unsupported += 1
             continue
         if isinstance(wait, dict) and wait.get("kind") == "proposal_merged":
             validated_wait = validated_proposal_merged_waits.get(row["id"])
@@ -1104,16 +1099,8 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 unsupported += 1
                 continue
             verdict = _proposal_merged_verdict(validated_wait, row, evidence, local_report=local_report, event=event)
-            if verdict == "due":
-                record_wait_outcome("due", status)
-                due_row = dict(row)
-                due_row["wait"] = wait
-                select(due_row, key)
-                continue
-            if verdict == "pending":
-                record_wait_outcome("pending", status)
-                continue
-            unsupported += 1
+            if not settle(verdict, row, key, status, wait):
+                unsupported += 1
             continue
         try:
             target = object_wait_target(wait)
@@ -1180,15 +1167,12 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
                 target_hops += 1
                 target_status = target_view.get("status")
                 if target_hops == 1 and target_status in work_view.TERMINAL:
-                    record_wait_outcome("due", status)
-                    due_row = dict(row)
-                    due_row["wait"] = wait
-                    select(due_row, key)
+                    settle("due", row, key, status, wait)
                     break
                 follow = current_object_target(target_view)
                 if follow is None:
                     if isinstance(target_status, str) and target_status in object_statuses:
-                        record_wait_outcome("pending", status)
+                        settle("pending", row, key, status, wait)
                     else:
                         unsupported += 1
                     break
