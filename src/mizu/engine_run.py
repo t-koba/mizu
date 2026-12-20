@@ -388,6 +388,44 @@ class EngineRunMixin:
             pass
         context._opening_handoff_credited = True
 
+    def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,
+                          snapshot: dict, finished: dict, check_wait) -> None:
+        """Acknowledge delivered events, complete selected waits and record run health."""
+        from .runtime import now, write_json
+        delivery_settlement.begin(context, finished)
+        selected_tokens = set(finished.get("ack_events", []))
+        selected_failures = [e for e in context.failure_events
+                             if e["ack_token"] in selected_tokens]
+        selected_held = [e for e in context.held_fact_events
+                         if e["ack_token"] in selected_tokens]
+        if selected_failures:
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
+                failure_events.acknowledge(project, role_name, selected_failures)
+        if selected_held:
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
+                held_fact_events.acknowledge(project, role_name, selected_held)
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
+            ci_waits.complete(context, finished)
+            delivery_settlement.succeeded(context, "ci")
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
+            proposal_waits.complete(context, finished)
+            delivery_settlement.succeeded(context, "proposal")
+        if check_wait is not None:
+            check_jobs.set_wait(project, role_name, check_wait["id"], check_wait["wait_until"], continuation={
+                "run": run_id, "snapshot": snapshot["id"], "code_digest": snapshot["code_digest"],
+                "summary": finished["summary"], "state": finished.get("state", "")})
+        else:
+            with contextlib.suppress(OSError):
+                check_jobs.clear_wait(project, role_name)
+        write_json(project.root / "health" / f"{role_name}.json",
+                   {"consecutive_failures": 0, "consecutive_missing_finish": 0,
+                    "last_run": run_id, "updated_at": now()})
+        # A sealed unit is the durable success fact that a fact-ended
+        # scoped pause waits for. Best-effort: bookkeeping never fails
+        # the run it observes.
+        emit_success_event(project, role_name, run_id)
+        delivery_settlement.finalized(context)
+
     def _probe_selection(self, project: Project, role_name: str, role, snapshot, attributes,
                          *, continuation):
         """Evaluate the pre-execution selection probe; return (probed, error, coalesced run)."""
@@ -1116,39 +1154,7 @@ class EngineRunMixin:
                                 context, role_cursor, finished, state_digest=state_digest))
                     if role.workspace == "write":
                         write_json(project.root / "observed" / f"{role_name}.json", observed)
-                delivery_settlement.begin(context, finished)
-                selected_tokens = set(finished.get("ack_events", []))
-                selected_failures = [e for e in context.failure_events
-                                     if e["ack_token"] in selected_tokens]
-                selected_held = [e for e in context.held_fact_events
-                                 if e["ack_token"] in selected_tokens]
-                if selected_failures:
-                    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
-                        failure_events.acknowledge(project, role_name, selected_failures)
-                if selected_held:
-                    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied):
-                        held_fact_events.acknowledge(project, role_name, selected_held)
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
-                    ci_waits.complete(context, finished)
-                    delivery_settlement.succeeded(context, "ci")
-                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, Denied, LimitExceeded):
-                    proposal_waits.complete(context, finished)
-                    delivery_settlement.succeeded(context, "proposal")
-                if check_wait is not None:
-                    check_jobs.set_wait(project, role_name, check_wait["id"], check_wait["wait_until"], continuation={
-                        "run": run_id, "snapshot": snapshot["id"], "code_digest": snapshot["code_digest"],
-                        "summary": finished["summary"], "state": finished.get("state", "")})
-                else:
-                    with contextlib.suppress(OSError):
-                        check_jobs.clear_wait(project, role_name)
-                write_json(project.root / "health" / f"{role_name}.json",
-                           {"consecutive_failures": 0, "consecutive_missing_finish": 0,
-                            "last_run": run_id, "updated_at": now()})
-                # A sealed unit is the durable success fact that a fact-ended
-                # scoped pause waits for. Best-effort: bookkeeping never fails
-                # the run it observes.
-                emit_success_event(project, role_name, run_id)
-                delivery_settlement.finalized(context)
+                self._settle_delivery(context, project, role_name, run_id, snapshot, finished, check_wait)
                 # Do not consume a read-only observation until finalization
                 # succeeds: an interrupted finish must remain runnable.
                 if role.workspace != "write" and not finished.get("wait_for_check"):
