@@ -157,6 +157,38 @@ def _normalize_schema(node: dict) -> None:
         _normalize_schema(node["items"])
 
 
+def _schema_object(node, path, depth, check) -> None:
+    props = node.get("properties", {})
+    if not isinstance(props, dict):
+        raise ConfigError(f"{path}.properties must be a table")
+    if len(props) > TOOL_SCHEMA_MAX_PROPERTIES:
+        raise ConfigError(f"{path}.properties exceeds {TOOL_SCHEMA_MAX_PROPERTIES} entries")
+    for key in props:
+        if not isinstance(key, str) or not key or len(key) > 128 or "\x00" in key:
+            raise ConfigError(f"{path}.properties keys must be bounded nonempty strings")
+    required = node.get("required", [])
+    if not isinstance(required, list) or any(not isinstance(r, str) for r in required):
+        raise ConfigError(f"{path}.required must be an array of strings")
+    if len(set(required)) != len(required) or any(r not in props for r in required):
+        raise ConfigError(f"{path}.required must name distinct declared properties")
+    additional = node.get("additionalProperties", False)
+    if type(additional) is not bool:
+        raise ConfigError(f"{path}.additionalProperties must be boolean")
+    _schema_bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
+    for key, child in props.items():
+        check(child, f"{path}.properties.{key}", depth + 1)
+
+def _schema_array(node, path, depth, check) -> None:
+    items = node.get("items")
+    if items is None:
+        raise ConfigError(f"{path}.items is required for array schemas")
+    _schema_bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
+    unique = node.get("uniqueItems", False)
+    if type(unique) is not bool:
+        raise ConfigError(f"{path}.uniqueItems must be boolean")
+    check(items, f"{path}.items", depth + 1)
+
+
 def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     """Validate one typed tool schema; return a deep copy. Fail closed."""
     if not isinstance(raw, Mapping):
@@ -168,7 +200,6 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
     if size > TOOL_SCHEMA_MAX_CHARS:
         raise ConfigError(f"{where} exceeds {TOOL_SCHEMA_MAX_CHARS} bytes")
     nodes = [0]
-
 
     def check(node: Any, path: str, depth: int) -> None:
         if depth > TOOL_SCHEMA_MAX_DEPTH:
@@ -231,25 +262,7 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
                     raise ConfigError(f"{path}.enum must not repeat values")
                 seen.append(value)
         if kind == "object":
-            props = node.get("properties", {})
-            if not isinstance(props, dict):
-                raise ConfigError(f"{path}.properties must be a table")
-            if len(props) > TOOL_SCHEMA_MAX_PROPERTIES:
-                raise ConfigError(f"{path}.properties exceeds {TOOL_SCHEMA_MAX_PROPERTIES} entries")
-            for key in props:
-                if not isinstance(key, str) or not key or len(key) > 128 or "\x00" in key:
-                    raise ConfigError(f"{path}.properties keys must be bounded nonempty strings")
-            required = node.get("required", [])
-            if not isinstance(required, list) or any(not isinstance(r, str) for r in required):
-                raise ConfigError(f"{path}.required must be an array of strings")
-            if len(set(required)) != len(required) or any(r not in props for r in required):
-                raise ConfigError(f"{path}.required must name distinct declared properties")
-            additional = node.get("additionalProperties", False)
-            if type(additional) is not bool:
-                raise ConfigError(f"{path}.additionalProperties must be boolean")
-            _schema_bounds(node, path, "Properties", TOOL_SCHEMA_MAX_PROPERTIES, TOOL_PROPERTY_LIMIT)
-            for key, child in props.items():
-                check(child, f"{path}.properties.{key}", depth + 1)
+            _schema_object(node, path, depth, check)
         elif kind == "string":
             _schema_bounds(node, path, "Length", TOOL_SCHEMA_STRING_MAX, TOOL_LENGTH_LIMIT)
         elif kind == "integer":
@@ -264,14 +277,7 @@ def _parse_tool_schema(raw: Any, where: str, *, response=False) -> dict:
             if low > high:
                 raise ConfigError(f"{path}.minimum exceeds maximum")
         elif kind == "array":
-            items = node.get("items")
-            if items is None:
-                raise ConfigError(f"{path}.items is required for array schemas")
-            _schema_bounds(node, path, "Items", TOOL_SCHEMA_ARRAY_MAX, TOOL_ITEM_LIMIT)
-            unique = node.get("uniqueItems", False)
-            if type(unique) is not bool:
-                raise ConfigError(f"{path}.uniqueItems must be boolean")
-            check(items, f"{path}.items", depth + 1)
+            _schema_array(node, path, depth, check)
 
     check(dict(raw), where, 0)
     schema = copy.deepcopy(dict(raw))
