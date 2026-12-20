@@ -3171,8 +3171,7 @@ def _validate_view_options(args, cli_parser):
             raise ConversionError(
                 "--code-change-resolution-plan cannot be combined with --catalog, --catalog-summary, --status, "
                 "--deliveries, --deliveries-for, --delivery-audit, --pages, --object-wait-liveness, "
-                "--object-wait-resolution-plan, "
-                " or --wait-results")
+                "--object-wait-resolution-plan or --wait-results")
     if args.current_snapshot is not None and not args.code_change_resolution_plan:
         raise ConversionError("--current-snapshot requires --code-change-resolution-plan")
     if args.wait_results:
