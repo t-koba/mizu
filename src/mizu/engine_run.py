@@ -459,6 +459,23 @@ class EngineRunMixin:
             pass
         context._opening_handoff_credited = True
 
+    def _begin_run(self, project, role, role_name):
+        """Hold a deferred check job, then admit and ingest the run inputs."""
+        if "check_job" in role.capabilities:
+            hold = check_jobs.deferral(project, role_name)
+            if hold is not None:
+                raise Busy("Waiting for sandbox check " + hold["id"]
+                           + " until " + _epoch_text(hold["wait_until"])
+                           + "; no model slot acquired")
+        self._check_admission(project)
+        from . import continuations
+        intent = (continuations.ready(project.snapshots, role_name)
+                  if role.workspace == "write" else None)
+        lock_diagnostics.phase("editor-ingestion")
+        editor.ingest(project)
+        lock_diagnostics.phase("pre-admission-dispatch")
+        return intent
+
     def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,
                           snapshot: dict, finished: dict, check_wait) -> None:
         """Acknowledge delivered events, complete selected waits and record run health."""
@@ -699,19 +716,7 @@ class EngineRunMixin:
         if not probes_serviced:
             self._service_probes(project)
         with contextlib.ExitStack() as continuation_owner, contextlib.ExitStack() as stack:
-            if "check_job" in role.capabilities:
-                hold = check_jobs.deferral(project, role_name)
-                if hold is not None:
-                    raise Busy("Waiting for sandbox check " + hold["id"]
-                               + " until " + _epoch_text(hold["wait_until"])
-                               + "; no model slot acquired")
-            self._check_admission(project)
-            from . import continuations
-            intent = (continuations.ready(project.snapshots, role_name)
-                      if role.workspace == "write" else None)
-            lock_diagnostics.phase("editor-ingestion")
-            editor.ingest(project)
-            lock_diagnostics.phase("pre-admission-dispatch")
+            intent = self._begin_run(project, role, role_name)
             preflight = (event_trigger or role.on_change) and not (
                 role.workspace == "write" and safe_point.pending_hint(project.snapshots))
             if preflight:
@@ -821,6 +826,7 @@ class EngineRunMixin:
                             "ci_failures": len(ci_present),
                             "config_sha256": digest(self.config.file.read_bytes()),
                             "policy_sha256": digest(role_policy_bytes(role))}
+                from . import continuations
                 continuation_identity = (continuations.identity(continuation)
                                          if continuation is not None else None)
                 if continuation_identity is not None:
