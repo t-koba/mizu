@@ -631,6 +631,15 @@ def _optional_string(value, name: str) -> None:
         raise ConversionError(f"invalid ready-work {name}")
 
 
+def _visible(status, holder, role):
+    """Whether ``role`` may act on a row with this status and holder."""
+    if status == "open":
+        return holder in (None, role)
+    if status == "doing":
+        return holder == role
+    return holder in (None, role)
+
+
 class _WaitSummary:
     """Wait evidence collected from the parsed catalog for one role."""
 
@@ -646,12 +655,12 @@ class _WaitSummary:
 
 
 def _summarize_waits(parsed, role, local_report, proposal_merged_status_lookup,
-                     proposal_merged_budget, visible):
+                     proposal_merged_budget):
     """Collect the visible wait kinds and validated waits from ``parsed``."""
     summary = _WaitSummary()
     for view, row, key, event in parsed:
         status, holder = row["status"], row["holder"]
-        if not visible(status, holder):
+        if not _visible(status, holder, role):
             continue
         if status != "blocked" and view.get("wait") is None:
             continue
@@ -705,6 +714,333 @@ def _summarize_waits(parsed, role, local_report, proposal_merged_status_lookup,
         if target is not None and target != row["id"]:
             summary.has_relevant = True
     return summary
+
+
+class _ReadyScan:
+    """One bounded ready-work projection over a parsed catalog.
+
+    The scan owns the selection heap, counters and per-kind evidence budgets so
+    that each wait kind is classified in its own method instead of one loop
+    body with nested closures.
+    """
+
+    def __init__(self, parsed, *, role, capacity_limit, limit, after, local_report,
+                 doing_in_use, writer_roles, current_snapshot_id, read_item,
+                 object_statuses, ci_waits, publication_ci_waits,
+                 proposal_merged_waits, replay_budget, ci_budget,
+                 publication_ci_budget, proposal_merged_budget, schema,
+                 snapshot_lookup, message_lookup, ci_status_lookup,
+                 publication_ci_status_lookup, publication_ci_branch,
+                 ci_wait_descendants, publication_ci_descendant_budget,
+                 proposal_merged_status_lookup, local_ci_due,
+                 object_wait_chain_limit):
+        self.parsed = parsed
+        self.role = role
+        self.capacity_limit = capacity_limit
+        self.limit = limit
+        self.after = after
+        self.local_report = local_report
+        self.doing_in_use = doing_in_use
+        self.writer_roles = writer_roles
+        self.current_snapshot_id = current_snapshot_id
+        self.read_item = read_item
+        self.object_statuses = object_statuses
+        self.ci_waits = ci_waits
+        self.publication_ci_waits = publication_ci_waits
+        self.proposal_merged_waits = proposal_merged_waits
+        self.remaining = replay_budget if replay_budget is not None else 0
+        self.remaining_ci = ci_budget if ci_budget is not None else 0
+        self.remaining_publication_ci = (
+            publication_ci_budget if publication_ci_budget is not None else 0)
+        self.remaining_proposal_merged = (
+            proposal_merged_budget if proposal_merged_budget is not None else 0)
+        self.schema = schema
+        self.snapshot_lookup = snapshot_lookup
+        self.message_lookup = message_lookup
+        self.ci_status_lookup = ci_status_lookup
+        self.publication_ci_status_lookup = publication_ci_status_lookup
+        self.publication_ci_branch = publication_ci_branch
+        self.ci_wait_descendants = ci_wait_descendants
+        self.publication_ci_descendant_budget = publication_ci_descendant_budget
+        self.proposal_merged_status_lookup = proposal_merged_status_lookup
+        self.local_ci_due = local_ci_due
+        self.object_wait_chain_limit = object_wait_chain_limit
+        self.unsupported = self.total = self.eligible = 0
+        self.wait_outcomes = {"due": 0, "pending": 0}
+        self.doing_waiters = 0
+        self.doing_wait_outcomes = {"due": 0, "pending": 0}
+        self.unknown = {}
+        self.selected = []
+        self.snapshot_lookup_attempted = False
+        self.snapshot_code_digest = None
+
+    def visible(self, status, holder):
+        return _visible(status, holder, self.role)
+
+    def select(self, row, key):
+        if row["status"] == "open" and self.doing_in_use >= self.capacity_limit:
+            return
+        self.total += 1
+        if self.after is not None and key <= self.after:
+            return
+        self.eligible += 1
+        candidate = (_ReverseKey(key), key, row)
+        if len(self.selected) < self.limit:
+            heapq.heappush(self.selected, candidate)
+        elif key < self.selected[0][1]:
+            heapq.heapreplace(self.selected, candidate)
+
+    def record_wait_outcome(self, row, outcome, status):
+        if self.local_report:
+            del self.unknown[row["id"]]
+        self.wait_outcomes[outcome] += 1
+        if status == "doing":
+            self.doing_wait_outcomes[outcome] += 1
+
+    def settle(self, verdict, row, key, status, wait):
+        """Record one wait verdict and select the row when it is actionable."""
+        if verdict == "due":
+            self.record_wait_outcome(row, "due", status)
+            self.select(dict(row, wait=wait), key)
+            return True
+        if verdict == "pending":
+            self.record_wait_outcome(row, "pending", status)
+            return True
+        return False
+
+    def consume(self, row, wait_map, remaining):
+        """Take one validated wait for ``row`` within the remaining budget."""
+        validated_wait = wait_map.get(row["id"])
+        if validated_wait is None or remaining < 1:
+            return None, remaining
+        return validated_wait, remaining - 1
+
+    def scan(self):
+        for view, row, key, event in self.parsed:
+            status, holder = row["status"], row["holder"]
+            if not self.visible(status, holder):
+                continue
+            wait = view.get("wait")
+            if status == "doing" and wait is not None:
+                self.doing_waiters += 1
+            if status != "blocked" and wait is None:
+                self.select(row, key)
+                continue
+            if self.local_report:
+                self.unknown[row["id"]] = status
+            kind = wait.get("kind") if isinstance(wait, dict) else None
+            if kind == "code_change":
+                self.code_change(row, key, status, holder, wait)
+            elif self.local_report and kind in ("ci", "publication_ci"):
+                self.local_ci(row, key, status, wait, event)
+            elif kind == "ci":
+                self.ci(row, key, status, wait)
+            elif kind == "publication_ci":
+                self.publication_ci(row, key, status, wait)
+            elif kind == "proposal_merged":
+                self.proposal_merged(row, key, status, wait, event)
+            else:
+                self.object_resolved(view, row, key, status, holder, wait)
+
+    def code_change(self, row, key, status, holder, wait):
+        try:
+            validated_wait = validate_code_change_wait(wait)
+        except Exception:
+            self.unsupported += 1
+            return
+        if validated_wait != wait:
+            self.unsupported += 1
+            return
+        baseline = validated_wait["digest"]
+        if not is_digest(baseline) or not is_digest(self.current_snapshot_id):
+            self.unsupported += 1
+            return
+        if self.snapshot_lookup is None or not callable(self.snapshot_lookup):
+            self.unsupported += 1
+            return
+        if not self.snapshot_lookup_attempted:
+            self.snapshot_lookup_attempted = True
+            try:
+                binding = self.snapshot_lookup(self.current_snapshot_id)
+            except Exception:
+                binding = None
+            if (isinstance(binding, dict)
+                    and binding.get("id") == self.current_snapshot_id
+                    and is_digest(binding.get("code_digest"))):
+                self.snapshot_code_digest = binding["code_digest"]
+        if self.snapshot_code_digest is None:
+            self.unsupported += 1
+            return
+        pending = self.snapshot_code_digest == baseline
+        self.record_wait_outcome(row, "pending" if pending else "due", status)
+        if pending and not (status == "blocked" and holder == self.role
+                            and self.writer_roles == {self.role[len("role:"):]}
+                            and self.doing_in_use < self.capacity_limit):
+            return
+        self.select(dict(row, wait=wait), key)
+
+    def local_ci(self, row, key, status, wait, event):
+        if self.remaining_ci and self.local_ci_due is not None:
+            self.remaining_ci -= 1
+            try:
+                validate = (_validate_ci_wait if wait["kind"] == "ci"
+                            else _validate_publication_ci_wait)
+                due = validate(wait) == wait and self.local_ci_due(row, wait, event) is True
+            except Exception:
+                due = False
+            if due:
+                self.record_wait_outcome(row, "due", status)
+                self.select(dict(row, wait=wait), key)
+                return
+        self.unsupported += 1
+
+    def ci(self, row, key, status, wait):
+        validated_wait, self.remaining_ci = self.consume(
+            row, self.ci_waits, self.remaining_ci)
+        if validated_wait is None:
+            self.unsupported += 1
+            return
+        try:
+            evidence = self.ci_status_lookup(validated_wait["publication_id"])
+        except Exception:
+            # Unreadable status evidence never promotes a waiter; keep known rows.
+            self.unsupported += 1
+            return
+        verdict = _ci_verdict(validated_wait, evidence)
+        if not self.settle(verdict, row, key, status, wait):
+            self.unsupported += 1
+
+    def publication_ci(self, row, key, status, wait):
+        validated_wait, self.remaining_publication_ci = self.consume(
+            row, self.publication_ci_waits, self.remaining_publication_ci)
+        if validated_wait is None or validated_wait["branch"] != self.publication_ci_branch:
+            self.unsupported += 1
+            return
+        request = {"snapshot_id": validated_wait["snapshot_id"],
+                   "code_digest": validated_wait["code_digest"],
+                   "branch": validated_wait["branch"], "work_item": row["id"],
+                   "rev": row["rev"], "holder": row["holder"],
+                   "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest(),
+                   "ci_wait_descendants": self.ci_wait_descendants}
+        if self.ci_wait_descendants is True:
+            request["publication_ci_descendant_budget"] = (
+                self.publication_ci_descendant_budget)
+        try:
+            evidence = self.publication_ci_status_lookup(request)
+        except Exception:
+            self.unsupported += 1
+            return
+        verdict = _publication_ci_verdict(
+            validated_wait, row, evidence,
+            ci_wait_descendants=self.ci_wait_descendants,
+            descendant_budget=self.publication_ci_descendant_budget)
+        if not self.settle(verdict, row, key, status, wait):
+            self.unsupported += 1
+
+    def proposal_merged(self, row, key, status, wait, event):
+        validated_wait, self.remaining_proposal_merged = self.consume(
+            row, self.proposal_merged_waits, self.remaining_proposal_merged)
+        if validated_wait is None:
+            self.unsupported += 1
+            return
+        request = proposal_request(row, validated_wait)
+        if event is not None:
+            request["wait_event"] = event
+        try:
+            evidence = self.proposal_merged_status_lookup(request)
+        except Exception:
+            self.unsupported += 1
+            return
+        verdict = _proposal_merged_verdict(
+            validated_wait, row, evidence, local_report=self.local_report, event=event)
+        if not self.settle(verdict, row, key, status, wait):
+            self.unsupported += 1
+
+    def object_resolved(self, view, row, key, status, holder, wait):
+        try:
+            target = object_wait_target(wait)
+        except ConversionError:
+            self.unsupported += 1
+            return
+        if target is None or target == row["id"]:
+            self.unsupported += 1
+            return
+        if self.remaining < 1:
+            self.unsupported += 1
+            return
+        self.remaining -= 1
+        try:
+            waiter_thread = work_view.project_thread(
+                self.read_item, row["id"], self.schema,
+                snapshot_lookup=self.snapshot_lookup,
+                message_lookup=self.message_lookup)
+            if waiter_thread is None:
+                self.unsupported += 1
+                return
+            waiter_view = waiter_thread.get("item")
+            if (not isinstance(waiter_view, dict) or waiter_view.get("item") != row["id"]
+                    or waiter_view.get("status") != status
+                    or waiter_view.get("rev") != row["rev"]
+                    or waiter_view.get("title") != row["title"]
+                    or waiter_view.get("holder") != holder
+                    or waiter_view.get("origin") != view.get("origin")
+                    or waiter_view.get("created_at") != view.get("created_at")
+                    or waiter_view.get("wait") != wait
+                    or waiter_view.get("wait_resolution") != view.get("wait_resolution")):
+                self.unsupported += 1
+                return
+            try:
+                replay_target = object_wait_target(waiter_view.get("wait"))
+            except ConversionError:
+                self.unsupported += 1
+                return
+            if replay_target != target:
+                self.unsupported += 1
+                return
+            # Bounded wait chain mirroring check_object_wait_registration:
+            # one exact replay per target, no re-reads, one replay_budget unit
+            # per waiter regardless of chain length.
+            seen = {row["id"]}
+            target_hops = 0
+            current = target
+            while True:
+                if current in seen:
+                    self.unsupported += 1
+                    break
+                if target_hops >= self.object_wait_chain_limit:
+                    self.unsupported += 1
+                    break
+                target_thread = work_view.project_thread(
+                    self.read_item, current, self.schema,
+                    snapshot_lookup=self.snapshot_lookup,
+                    message_lookup=self.message_lookup)
+                if target_thread is None:
+                    self.unsupported += 1
+                    break
+                target_view = target_thread.get("item")
+                if not isinstance(target_view, dict) or target_view.get("item") != current:
+                    self.unsupported += 1
+                    break
+                target_hops += 1
+                target_status = target_view.get("status")
+                if target_hops == 1 and target_status in work_view.TERMINAL:
+                    self.settle("due", row, key, status, wait)
+                    break
+                follow = current_object_target(target_view)
+                if follow is None:
+                    if (isinstance(target_status, str)
+                            and target_status in self.object_statuses):
+                        self.settle("pending", row, key, status, wait)
+                    else:
+                        self.unsupported += 1
+                    break
+                seen.add(current)
+                current = follow
+        except ConversionError:
+            self.unsupported += 1
+        except Exception:
+            # Unreadable replay evidence never promotes a waiter; keep known rows.
+            self.unsupported += 1
 
 
 def project_ready(catalog: dict, *, role: str, capacity_limit: int,
@@ -844,14 +1180,9 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
         seen_items.add(item_id)
         seen_candidates.add(candidate_id)
         parsed.append((view, row, key, entry.get("tail_event") if local_report else None))
-    def _visible(status, holder):
-        if status == "open":
-            return holder in (None, role)
-        if status == "doing":
-            return holder == role
-        return holder in (None, role)
+
     waits = _summarize_waits(parsed, role, local_report, proposal_merged_status_lookup,
-                             proposal_merged_budget, _visible)
+                             proposal_merged_budget)
     has_relevant = waits.has_relevant
     has_code_change = waits.has_code_change
     has_ci = waits.has_ci
@@ -915,294 +1246,50 @@ def project_ready(catalog: dict, *, role: str, capacity_limit: int,
             or has_ci or has_publication_ci or has_proposal_merged):
         parsed.sort(key=lambda candidate: candidate[2])
     read_item = exact_work_reader(queue_query) if has_relevant else None
-    remaining = replay_budget if replay_budget is not None else 0
-    remaining_ci = ci_budget if ci_budget is not None else 0
-    remaining_publication_ci = (publication_ci_budget
-                                if publication_ci_budget is not None else 0)
-    remaining_proposal_merged = (proposal_merged_budget
-                                  if proposal_merged_budget is not None else 0)
-    unsupported = total = eligible = 0
-    wait_outcomes = {"due": 0, "pending": 0}
-    doing_waiters = 0
-    doing_wait_outcomes = {"due": 0, "pending": 0}
+    scan = _ReadyScan(
+        parsed, role=role, capacity_limit=capacity_limit, limit=limit,
+        after=after, local_report=local_report, doing_in_use=doing_in_use,
+        writer_roles=writer_roles, current_snapshot_id=current_snapshot_id,
+        read_item=read_item, object_statuses=object_statuses,
+        ci_waits=validated_ci_waits,
+        publication_ci_waits=validated_publication_ci_waits,
+        proposal_merged_waits=validated_proposal_merged_waits,
+        replay_budget=replay_budget, ci_budget=ci_budget,
+        publication_ci_budget=publication_ci_budget,
+        proposal_merged_budget=proposal_merged_budget, schema=schema,
+        snapshot_lookup=snapshot_lookup, message_lookup=message_lookup,
+        ci_status_lookup=ci_status_lookup,
+        publication_ci_status_lookup=publication_ci_status_lookup,
+        publication_ci_branch=publication_ci_branch,
+        ci_wait_descendants=ci_wait_descendants,
+        publication_ci_descendant_budget=publication_ci_descendant_budget,
+        proposal_merged_status_lookup=proposal_merged_status_lookup,
+        local_ci_due=local_ci_due,
+        object_wait_chain_limit=object_wait_chain_limit)
+    scan.scan()
 
-    unknown = {}
-
-    def record_wait_outcome(outcome, status):
-        if local_report:
-            del unknown[row["id"]]
-        wait_outcomes[outcome] += 1
-        if status == "doing":
-            doing_wait_outcomes[outcome] += 1
-
-    selected = []
-    snapshot_lookup_attempted = False
-    snapshot_code_digest = None
-
-    def settle(verdict, row, key, status, wait):
-        """Record one wait verdict and select the row when it is actionable."""
-        if verdict == "due":
-            record_wait_outcome("due", status)
-            select(dict(row, wait=wait), key)
-            return True
-        if verdict == "pending":
-            record_wait_outcome("pending", status)
-            return True
-        return False
-
-    def consume(row, wait_map, remaining):
-        """Take one validated wait for ``row`` within the remaining budget."""
-        validated_wait = wait_map.get(row["id"])
-        if validated_wait is None or remaining < 1:
-            return None, remaining
-        return validated_wait, remaining - 1
-
-    def select(row, key):
-        nonlocal total, eligible
-        if row["status"] == "open" and doing_in_use >= capacity_limit:
-            return
-        total += 1
-        if after is not None and key <= after:
-            return
-        eligible += 1
-        candidate = (_ReverseKey(key), key, row)
-        if len(selected) < limit:
-            heapq.heappush(selected, candidate)
-        elif key < selected[0][1]:
-            heapq.heapreplace(selected, candidate)
-
-    for view, row, key, event in parsed:
-        status, holder = row["status"], row["holder"]
-        visible = _visible(status, holder)
-        if not visible:
-            continue
-        wait = view.get("wait")
-        if status == "doing" and wait is not None:
-            doing_waiters += 1
-        is_wait_bearing = (status == "blocked" or wait is not None)
-        if not is_wait_bearing:
-            select(row, key)
-            continue
-        if local_report:
-            unknown[row["id"]] = status
-        if isinstance(wait, dict) and wait.get("kind") == "code_change":
-            try:
-                validated_wait = validate_code_change_wait(wait)
-            except Exception:
-                unsupported += 1
-                continue
-            if validated_wait != wait:
-                unsupported += 1
-                continue
-            baseline = validated_wait["digest"]
-            if not is_digest(baseline) or not is_digest(current_snapshot_id):
-                unsupported += 1
-                continue
-            if snapshot_lookup is None or not callable(snapshot_lookup):
-                unsupported += 1
-                continue
-            if not snapshot_lookup_attempted:
-                snapshot_lookup_attempted = True
-                try:
-                    binding = snapshot_lookup(current_snapshot_id)
-                except Exception:
-                    binding = None
-                if (isinstance(binding, dict)
-                        and binding.get("id") == current_snapshot_id
-                        and is_digest(binding.get("code_digest"))):
-                    snapshot_code_digest = binding["code_digest"]
-            if snapshot_code_digest is None:
-                unsupported += 1
-                continue
-            pending = snapshot_code_digest == baseline
-            record_wait_outcome("pending" if pending else "due", status)
-            if pending and not (status == "blocked" and holder == role
-                                and writer_roles == {role[len("role:"):]}
-                                and doing_in_use < capacity_limit):
-                continue
-            select(dict(row, wait=wait), key)
-            continue
-        if local_report and isinstance(wait, dict) and wait.get("kind") in ("ci", "publication_ci"):
-            if remaining_ci and local_ci_due is not None:
-                remaining_ci -= 1
-                try:
-                    validate = _validate_ci_wait if wait["kind"] == "ci" else _validate_publication_ci_wait
-                    due = validate(wait) == wait and local_ci_due(row, wait, event) is True
-                except Exception:
-                    due = False
-                if due:
-                    record_wait_outcome("due", status)
-                    select(dict(row, wait=wait), key)
-                    continue
-            unsupported += 1
-            continue
-        if isinstance(wait, dict) and wait.get("kind") == "ci":
-            validated_wait, remaining_ci = consume(row, validated_ci_waits, remaining_ci)
-            if validated_wait is None:
-                unsupported += 1
-                continue
-            try:
-                evidence = ci_status_lookup(validated_wait["publication_id"])
-            except Exception:
-                # Unreadable status evidence never promotes a waiter; keep known rows.
-                unsupported += 1
-                continue
-            verdict = _ci_verdict(validated_wait, evidence)
-            if not settle(verdict, row, key, status, wait):
-                unsupported += 1
-            continue
-        if isinstance(wait, dict) and wait.get("kind") == "publication_ci":
-            validated_wait, remaining_publication_ci = consume(
-                row, validated_publication_ci_waits, remaining_publication_ci)
-            if validated_wait is None or validated_wait["branch"] != publication_ci_branch:
-                unsupported += 1
-                continue
-            request = {"snapshot_id": validated_wait["snapshot_id"],
-                       "code_digest": validated_wait["code_digest"],
-                       "branch": validated_wait["branch"], "work_item": row["id"],
-                       "rev": row["rev"], "holder": row["holder"],
-                       "wait_digest": hashlib.sha256(canonical(validated_wait)).hexdigest(),
-                       "ci_wait_descendants": ci_wait_descendants}
-            if ci_wait_descendants is True:
-                request["publication_ci_descendant_budget"] = (
-                    publication_ci_descendant_budget)
-            try:
-                evidence = publication_ci_status_lookup(request)
-            except Exception:
-                unsupported += 1
-                continue
-            verdict = _publication_ci_verdict(
-                validated_wait, row, evidence,
-                ci_wait_descendants=ci_wait_descendants,
-                descendant_budget=publication_ci_descendant_budget)
-            if not settle(verdict, row, key, status, wait):
-                unsupported += 1
-            continue
-        if isinstance(wait, dict) and wait.get("kind") == "proposal_merged":
-            validated_wait, remaining_proposal_merged = consume(
-                row, validated_proposal_merged_waits, remaining_proposal_merged)
-            if validated_wait is None:
-                unsupported += 1
-                continue
-            request = proposal_request(row, validated_wait)
-            if event is not None:
-                request["wait_event"] = event
-            try:
-                evidence = proposal_merged_status_lookup(request)
-            except Exception:
-                unsupported += 1
-                continue
-            verdict = _proposal_merged_verdict(validated_wait, row, evidence, local_report=local_report, event=event)
-            if not settle(verdict, row, key, status, wait):
-                unsupported += 1
-            continue
-        try:
-            target = object_wait_target(wait)
-        except ConversionError:
-            unsupported += 1
-            continue
-        if target is None or target == row["id"]:
-            unsupported += 1
-            continue
-        if remaining < 1:
-            unsupported += 1
-            continue
-        remaining -= 1
-        try:
-            waiter_thread = work_view.project_thread(
-                read_item, row["id"], schema,
-                snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-            if waiter_thread is None:
-                unsupported += 1
-                continue
-            waiter_view = waiter_thread.get("item")
-            if (not isinstance(waiter_view, dict) or waiter_view.get("item") != row["id"]
-                    or waiter_view.get("status") != status
-                    or waiter_view.get("rev") != row["rev"]
-                    or waiter_view.get("title") != row["title"]
-                    or waiter_view.get("holder") != holder
-                    or waiter_view.get("origin") != view.get("origin")
-                    or waiter_view.get("created_at") != view.get("created_at")
-                    or waiter_view.get("wait") != wait
-                    or waiter_view.get("wait_resolution") != view.get("wait_resolution")):
-                unsupported += 1
-                continue
-            try:
-                replay_target = object_wait_target(waiter_view.get("wait"))
-            except ConversionError:
-                unsupported += 1
-                continue
-            if replay_target != target:
-                unsupported += 1
-                continue
-            # Bounded wait chain mirroring check_object_wait_registration:
-            # one exact replay per target, no re-reads, one replay_budget unit
-            # per waiter regardless of chain length.
-            seen = {row["id"]}
-            target_hops = 0
-            current = target
-            while True:
-                if current in seen:
-                    unsupported += 1
-                    break
-                if target_hops >= object_wait_chain_limit:
-                    unsupported += 1
-                    break
-                target_thread = work_view.project_thread(
-                    read_item, current, schema,
-                    snapshot_lookup=snapshot_lookup, message_lookup=message_lookup)
-                if target_thread is None:
-                    unsupported += 1
-                    break
-                target_view = target_thread.get("item")
-                if not isinstance(target_view, dict) or target_view.get("item") != current:
-                    unsupported += 1
-                    break
-                target_hops += 1
-                target_status = target_view.get("status")
-                if target_hops == 1 and target_status in work_view.TERMINAL:
-                    settle("due", row, key, status, wait)
-                    break
-                follow = current_object_target(target_view)
-                if follow is None:
-                    if isinstance(target_status, str) and target_status in object_statuses:
-                        settle("pending", row, key, status, wait)
-                    else:
-                        unsupported += 1
-                    break
-                seen.add(current)
-                current = follow
-                continue
-            continue
-        except ConversionError:
-            unsupported += 1
-            continue
-        except Exception:
-            # Unreadable replay evidence never promotes a waiter; keep known rows.
-            unsupported += 1
-            continue
-    ordered = sorted(selected, key=lambda value: value[1])
+    ordered = sorted(scan.selected, key=lambda value: value[1])
     rows = [value[2] for value in ordered]
-    overflow = max(0, eligible - len(rows))
+    overflow = max(0, scan.eligible - len(rows))
     truncated = overflow > 0
     next_cursor = _cursor_token(rows[-1], role) if truncated and rows else None
     local = {}
     if local_report:
-        local = dict(unknown=unknown)
+        local = dict(unknown=scan.unknown)
     return {**local,
-            "items": rows, "total": total, "cursor": cursor,
+            "items": rows, "total": scan.total, "cursor": cursor,
             "next_cursor": next_cursor, "overflow_count": overflow,
-            "truncated": truncated, "coverage_complete": unsupported == 0,
+            "truncated": truncated, "coverage_complete": scan.unsupported == 0,
             "source_coverage_proved": False,
             "wait_outcomes": {"scope": "role_visible_supplied_catalog_waiters",
-                              "due": wait_outcomes["due"],
-                              "pending": wait_outcomes["pending"],
-                              "unsupported": unsupported},
+                              "due": scan.wait_outcomes["due"],
+                              "pending": scan.wait_outcomes["pending"],
+                              "unsupported": scan.unsupported},
             "capacity_wait_outcomes": {
                 "scope": "role_held_doing_waiters_in_supplied_active_catalog",
-                "pending": doing_wait_outcomes["pending"],
-                "unsupported": (doing_waiters - doing_wait_outcomes["due"]
-                                - doing_wait_outcomes["pending"])},
-            "unsupported_count": unsupported, "capacity_in_use": doing_in_use,
+                "pending": scan.doing_wait_outcomes["pending"],
+                "unsupported": (scan.doing_waiters - scan.doing_wait_outcomes["due"]
+                                - scan.doing_wait_outcomes["pending"])},
+            "unsupported_count": scan.unsupported, "capacity_in_use": doing_in_use,
             "capacity_scope": "role_held_doing_items_in_supplied_active_catalog",
             "capacity_limit": capacity_limit, "runtime_parity": False}
