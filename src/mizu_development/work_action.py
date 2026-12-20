@@ -918,24 +918,32 @@ def admitted_target(action, request):
     return request["item"], request
 
 
+def reconcile_target(store, schema, actor, request, snapshots, config):
+    """Validate a reconcile request and resolve its target in the live catalog."""
+    if set(request) - {"action", "target_item"} or snapshots is None or config is None:
+        raise ValueError
+    hint = request.get("target_item")
+    if "target_item" in request and (type(hint) is not str or not work_records.ITEM_ID.fullmatch(hint)):
+        raise ValueError
+    require_listing(store, actor)
+    view, _, summary = live_catalog(store, schema, snapshots, config)
+    resolved = reconcile_request(view, snapshots, hint)
+    if resolved is None:
+        return None, None, summary
+    # Continue through ordinary resolve admission and replay under the same locks.
+    return resolved, resolved["action"], summary
+
+
 def apply(store, schema, actor, request, *, snapshots=None, config=None, observation=None):
     action = request["action"]
     if action in LIST_ACTIONS:
         return discover(store, schema, actor, request, snapshots, config)
     pulse = action == "reconcile"
     if pulse:
-        if set(request) - {"action", "target_item"} or snapshots is None or config is None:
-            raise ValueError
-        hint = request.get("target_item")
-        if "target_item" in request and (type(hint) is not str or not work_records.ITEM_ID.fullmatch(hint)):
-            raise ValueError
-        require_listing(store, actor)
-        view, _, summary = live_catalog(store, schema, snapshots, config)
-        request = reconcile_request(view, snapshots, hint)
+        request, action, summary = reconcile_target(
+            store, schema, actor, request, snapshots, config)
         if request is None:
             return dict(summary, outcome="missing")
-        # Continue through ordinary resolve admission and replay under the same locks.
-        action = request["action"]
     if action == "open_request":
         if actor != "worker" or set(request) != {"action", "request_id"}:
             raise ValueError
