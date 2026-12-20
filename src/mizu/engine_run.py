@@ -475,6 +475,25 @@ class EngineRunMixin:
         editor.ingest(project)
         return intent
 
+    def _recover_safe_point(self, project, role, role_name):
+        """Resolve a pending safe point, enforcing original-writer finish authority."""
+        recovery = (safe_point.guard(project.snapshots, role_name)
+                    if role.workspace == "write" else None)
+        if recovery is not None:
+            recovery_profiles = {role.profile}
+            if role.selector:
+                recovery_profiles.update(c["profile"]
+                    for rule in self.config.selectors[role.selector].get("rules", [])
+                    for c in rule.get("candidates", []))
+            if (self.ephemeral or "finish" not in role.capabilities or role.engine_tools
+                    or recovery["profile"] not in self.config.profiles
+                    or recovery["profile"] not in recovery_profiles
+                    or self.config.engine(recovery["profile"]) not in ("claude", "codex")):
+                raise Denied("Safe-point recovery requires original writer finish authority")
+            role = dataclasses.replace(role, profile=recovery["profile"], selector="", engine_tools=(),
+                capabilities=tuple(c for c in role.capabilities if c in ("files", "read", "diff", "finish")))
+        return recovery, role
+
     def _preflight_skip(self, project, role, role_name, event_trigger, intent):
         """Skip a change-triggered run with nothing to do, before admission."""
         preflight = (event_trigger or role.on_change) and not (
@@ -761,22 +780,8 @@ class EngineRunMixin:
                 record_admission=record_admission, bind_admission=bind_admission)
             if early is not None:
                 return early
-            recovery = (safe_point.guard(project.snapshots, role_name)
-                        if role.workspace == "write" else None)
             recovery_authority = role
-            if recovery is not None:
-                recovery_profiles = {role.profile}
-                if role.selector:
-                    recovery_profiles.update(c["profile"]
-                        for rule in self.config.selectors[role.selector].get("rules", [])
-                        for c in rule.get("candidates", []))
-                if (self.ephemeral or "finish" not in role.capabilities or role.engine_tools
-                        or recovery["profile"] not in self.config.profiles
-                        or recovery["profile"] not in recovery_profiles
-                        or self.config.engine(recovery["profile"]) not in ("claude", "codex")):
-                    raise Denied("Safe-point recovery requires original writer finish authority")
-                role = dataclasses.replace(role, profile=recovery["profile"], selector="", engine_tools=(),
-                    capabilities=tuple(c for c in role.capabilities if c in ("files", "read", "diff", "finish")))
+            recovery, role = self._recover_safe_point(project, role, role_name)
             dispatch_state = self._dispatch_state(
                 project, role_name, role, event_trigger=event_trigger,
                 # Recheck queue state after waiting for locks, not the append budget.
