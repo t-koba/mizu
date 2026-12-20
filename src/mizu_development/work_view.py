@@ -3051,8 +3051,8 @@ def catalog_summary_report(catalog: dict, scope: str, page_limit: int) -> dict:
     }
 
 
-def _validate_view_options(args, cli_parser):
-    """Reject conflicting or incomplete view selections before dispatch."""
+
+def _validate_terminal_rows(args):
     if args.terminal_rows:
         if (args.item is not None or args.catalog or args.catalog_summary
                 or args.status is not None or args.deliveries
@@ -3066,6 +3066,8 @@ def _validate_view_options(args, cli_parser):
                 or args.change_cursor is not None or args.limit is not None):
             raise ConversionError(
                 "--terminal-rows cannot be combined with another view mode")
+
+def _validate_open_requests(args):
     if args.open_requests:
         if args.item is None:
             raise ConversionError("--open-requests requires --item")
@@ -3077,6 +3079,8 @@ def _validate_view_options(args, cli_parser):
                 or args.current_snapshot is not None or args.wait_results
                 or args.open_request_result is not None):
             raise ConversionError("--open-requests cannot be combined with another view mode")
+
+def _validate_audit_views(args):
     if args.summary_only and not args.global_delivery_audit:
         raise ConversionError("--summary-only requires --global-delivery-audit")
     if args.audit_cursor is not None and args.audit_limit is None:
@@ -3087,6 +3091,8 @@ def _validate_view_options(args, cli_parser):
         if args.summary_only or args.pages is not None:
             raise ConversionError("--audit-limit cannot be combined with --summary-only or --pages")
         integer(args.audit_limit, CHANGES_LIMIT_MIN, CHANGES_LIMIT_MAX, "--audit-limit")
+
+def _validate_inventory_summary(args):
     if args.inventory_summary:
         if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                 or args.deliveries or args.deliveries_for is not None
@@ -3102,6 +3108,8 @@ def _validate_view_options(args, cli_parser):
                 "--object-wait-liveness, --object-wait-resolution-plan, "
                 "--code-change-resolution-plan, --current-snapshot, "
                 "--wait-results or --open-request-result")
+
+def _validate_global_delivery_audit(args):
     if args.global_delivery_audit:
         if (args.item is not None or args.catalog or args.catalog_summary or args.status is not None
                 or args.deliveries or args.deliveries_for is not None
@@ -3115,6 +3123,8 @@ def _validate_view_options(args, cli_parser):
                 "--thread-audit, --object-wait-liveness, "
                 "--object-wait-resolution-plan, --code-change-resolution-plan, "
                 "--current-snapshot, --wait-results or --open-request-result")
+
+def _validate_thread_audit(args):
     if args.thread_audit:
         if args.item is None:
             raise ConversionError("--thread-audit requires --item")
@@ -3125,6 +3135,8 @@ def _validate_view_options(args, cli_parser):
                 or args.wait_results):
             raise ConversionError(
                 "--thread-audit cannot be combined with another view mode")
+
+def _validate_open_request_result(args):
     if args.open_request_result is not None:
         if (not isinstance(args.open_request_result, str)
                 or not MESSAGE_ID.fullmatch(args.open_request_result)):
@@ -3136,6 +3148,8 @@ def _validate_view_options(args, cli_parser):
                 or args.wait_results or args.thread_audit):
             raise ConversionError(
                 "--open-request-result cannot be combined with another view mode")
+
+def _validate_wait_views(args):
     if args.object_wait_resolution_plan:
         if args.item is None:
             raise ConversionError("--object-wait-resolution-plan requires --item")
@@ -3188,6 +3202,8 @@ def _validate_view_options(args, cli_parser):
                 "--object-wait-resolution-plan, "
                 "--code-change-resolution-plan "
                 "or --current-snapshot")
+
+def _validate_delivery_selectors(args):
     if args.deliveries and args.item is None:
         raise ConversionError("--deliveries requires --item")
     if args.deliveries_for is not None and not args.deliveries:
@@ -3207,10 +3223,14 @@ def _validate_view_options(args, cli_parser):
         if args.deliveries_for == "operator":
             raise ConversionError(
                 "work delivery audit target must differ from the requester")
+
+def _validate_item_selector(args):
     if args.item is not None and not is_item_id(args.item):
         raise ConversionError("invalid work item id")
     if args.item is not None and args.status is not None:
         raise ConversionError("--status cannot be combined with --item")
+
+def _validate_catalog_views(args):
     if args.catalog_summary:
         if (args.catalog or args.status is not None or args.deliveries
                 or args.deliveries_for is not None or args.delivery_audit
@@ -3237,6 +3257,8 @@ def _validate_view_options(args, cli_parser):
             and not args.catalog and not args.catalog_summary and not args.open_requests):
         raise ConversionError(
             "--item cannot be combined with --pages outside catalog, catalog-summary or open-requests mode")
+
+def _validate_changes_views(args):
     changes_mode = bool(args.changes or args.change_cursor is not None)
     if args.change_cursor is not None and not args.changes:
         raise ConversionError("--change-cursor requires --changes")
@@ -3264,6 +3286,23 @@ def _validate_view_options(args, cli_parser):
                 type(args.limit) is not int or not CHANGES_LIMIT_MIN <= args.limit <= CHANGES_LIMIT_MAX):
             raise ConversionError(
                 f"--limit must be an integer in [{CHANGES_LIMIT_MIN}, {CHANGES_LIMIT_MAX}]")
+    return changes_mode
+
+def _validate_view_options(args, cli_parser):
+    """Reject conflicting or incomplete view selections before dispatch."""
+    _validate_terminal_rows(args)
+    _validate_open_requests(args)
+    _validate_audit_views(args)
+    _validate_inventory_summary(args)
+    _validate_global_delivery_audit(args)
+    _validate_thread_audit(args)
+    _validate_open_request_result(args)
+    _validate_wait_views(args)
+    _validate_delivery_selectors(args)
+    _validate_item_selector(args)
+    _validate_catalog_views(args)
+    changes_mode = _validate_changes_views(args)
+
     max_history_pages = sys.maxsize // MAX_QUERY_PAGES_PER_BUDGET
     pages = integer(args.pages if args.pages is not None else MAX_PAGES,
                     1, max_history_pages, "--pages")
