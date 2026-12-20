@@ -321,6 +321,33 @@ def _epoch_text(epoch) -> str:
         return str(epoch)
 
 
+class _AdmissionEvidence:
+    """Run-local admission sample and identity shared with the model turn."""
+
+    def __init__(self, limit, cap):
+        self.run_dir = None
+        self.limit = limit
+        self.cap = cap
+        self.queue = {"version": 1, "observations": [], "omitted": 0}
+        self.started = None
+        self.identity = None
+
+    def record(self, row):
+        # Patches installed during the model turn replace the runtime
+        # binding, so re-resolve it at write time, not at method entry.
+        from .runtime import write_json
+        if len(self.queue["observations"]) < self.limit:
+            self.queue["observations"].append(row)
+        else:
+            self.queue["omitted"] += 1
+        if self.started is not None:
+            _bound_started_evidence(self.started, self.queue, self.cap)
+            write_json(self.run_dir / "started.json", self.started)
+
+    def bind(self, identity):
+        self.identity = identity
+
+
 @dataclasses.dataclass
 class _RunState:
     """Run-scoped values the finish settlement reads."""
@@ -752,32 +779,14 @@ class EngineRunMixin:
             # Bounded run-local evidence, not a scheduling input. Keep the
             # configured number of contended admissions, then trim the sample to
             # the started.json retained-read cap; count every dropped row.
-            queue_observations = {"version": 1, "observations": [], "omitted": 0}
-            queue_observation_limit = self.config.limits.queue_observations
-            started_evidence_cap = min(self.config.limits.file_bytes,
-                                       MAX_STARTED_EVIDENCE_BYTES)
-            started = None
-            def record_admission(row):
-                # Patches installed during the model turn replace the runtime
-                # binding, so re-resolve it at write time, not at method entry.
-                from .runtime import write_json
-                if len(queue_observations["observations"]) < queue_observation_limit:
-                    queue_observations["observations"].append(row)
-                else:
-                    queue_observations["omitted"] += 1
-                if started is not None:
-                    _bound_started_evidence(started, queue_observations,
-                                             started_evidence_cap)
-                    write_json(run_dir / "started.json", started)
-            admission_identity = None
-            def bind_admission(identity):
-                nonlocal admission_identity
-                admission_identity = identity
+            evidence = _AdmissionEvidence(
+                self.config.limits.queue_observations,
+                min(self.config.limits.file_bytes, MAX_STARTED_EVIDENCE_BYTES))
             lock_diagnostics.phase("admission")
             continuation, admission_elapsed, early = self._admit_run(
                 project, role_name, role, stack, continuation_owner, intent,
                 retry_busy=retry_busy, enqueue_busy=enqueue_busy,
-                record_admission=record_admission, bind_admission=bind_admission)
+                record_admission=evidence.record, bind_admission=evidence.bind)
             if early is not None:
                 return early
             recovery_authority = role
@@ -810,7 +819,7 @@ class EngineRunMixin:
                     raise Denied("Continuation requires the current published workspace tree")
             active = project.root / "active" / f"{role_name}.json"
             run_id = continuation["successor"] if continuation is not None else uuid.uuid4().hex
-            run_dir = project.root / "runs" / run_id
+            run_dir = evidence.run_dir = project.root / "runs" / run_id
             mkdir(run_dir)
             context = None
             decision = None
@@ -828,7 +837,7 @@ class EngineRunMixin:
                     write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
                 admission = _dispatch.admission
                 _ci_wake_branches = effective_ci_wake_branches(self.config)
-                started = {"run": run_id, "role": role_name,
+                started = evidence.started = {"run": run_id, "role": role_name,
                             "snapshot": snapshot["id"], "started_at": now(),
                             "admission_elapsed_seconds": round(admission_elapsed, 6),
                             "admission": admission,
@@ -842,7 +851,7 @@ class EngineRunMixin:
                                          if continuation is not None else None)
                 if continuation_identity is not None:
                     started["continuation"] = continuation_identity
-                _bound_started_evidence(started, queue_observations, started_evidence_cap)
+                _bound_started_evidence(started, evidence.queue, evidence.cap)
                 if continuation is not None:
                     continuations.start(project.snapshots, continuation, started)
                     started["continuation"] = continuation_identity
@@ -915,8 +924,8 @@ class EngineRunMixin:
                 context.admission = admission
                 context.pending_next_step = dispatch_state.get("next_task")
                 context._slot_lease = True
-                context._admission_id = admission_identity
-                context._admission_observation_sink = record_admission
+                context._admission_id = evidence.identity
+                context._admission_observation_sink = evidence.record
                 context.ephemeral = self.ephemeral
                 context.reselection_role = selection_role
                 context.reselection_decision = decision
