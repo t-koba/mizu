@@ -890,17 +890,6 @@ class WorkItems:
             reason = None
         return {waits.ci_wait_identity(item): reason}
 
-    def ci_invalidation_head(self) -> tuple[str, int]:
-        """Durable item head for CI-wait invalidation, without enumerating items.
-
-        Both an index rebuild (new token key) and any item change (new
-        sequence) invalidate a caught-up waiter scan. A non-durable index is
-        refused rather than replaced by a private in-memory generation.
-        """
-        with self._ledger.read("items", locked=False, durable=True) as db:
-            key, _, high = ITEMS.change_position(db, None)
-        return key.hex(), high
-
     def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
         """Run one userland-built successor against the locked head and append it.
 

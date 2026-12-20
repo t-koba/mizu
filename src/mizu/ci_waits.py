@@ -28,6 +28,7 @@ from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from mizu_development import lifecycle
 from .work_items import _directory, _timestamp
+from .work_item_index import ITEMS
 
 KINDS = ("ci", "publication_ci")
 MAX_CHECK_SET_BYTES = 2048
@@ -1492,10 +1493,22 @@ def _change_page(config, state, limit, changes_reader):
             "branches": sorted(branches), "after": []}
 
 
+def _items_head(store) -> tuple[str, int]:
+    """Durable item head for CI-wait invalidation, without enumerating items.
+
+    Both an index rebuild (new token key) and any item change (new
+    sequence) invalidate a caught-up waiter scan. A non-durable index is
+    refused rather than replaced by a private in-memory generation.
+    """
+    with store._ledger.read("items", locked=False, durable=True) as db:
+        key, _, high = ITEMS.change_position(db, None)
+    return key.hex(), high
+
+
 def _invalidation_fingerprint(store, epoch, receipt_keys, quiet, proofs, descendants):
     """Cheap heads of every source that can change a waiter scan."""
     try:
-        token, seq = store.ci_invalidation_head()
+        token, seq = _items_head(store)
         retry = _Enrollment.retry_generation(store)
         if retry is None:
             return None
