@@ -57,7 +57,7 @@ class WorkItemTests(Fixture):
 
     def status_readers(self):
         return (self.store.count_open, self.store.count_open_readonly,
-                self.store.page_open, self.store.page_open_readonly,
+                self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
                 lambda: open_pages.page_ready(self.store),
                 self.blocked_liveness, self.store.page_open_for_order)
 
@@ -73,15 +73,15 @@ class WorkItemTests(Fixture):
 
     def test_readonly_rebuild_detects_changed_revision_message(self):
         self.change("doing")
-        self.store.page_open_readonly(limit=100)
+        open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         corrupt_history_record(self.project, self.item_id, 2, raw="{")
         with self.assertRaises(Denied):
-            self.store.page_open_readonly(limit=100)
+            open_pages.page(self.store, limit=100, cursor=None, readonly=True)
 
     def test_readonly_page_invalidates_projection_on_new_revision(self):
-        self.store.page_open_readonly(limit=100)
+        open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         changed = self.change("doing")
-        page = self.store.page_open_readonly(limit=100)
+        page = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", changed["rev"]))
 
@@ -117,7 +117,7 @@ class WorkItemTests(Fixture):
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
         with patch.object(fresh.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
-                fresh.page_open_readonly(limit=100)
+                open_pages.page(fresh, limit=100, cursor=None, readonly=True)
             get.assert_called_once_with(current_snapshot["id"])
 
         with patch.object(self.store.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
@@ -665,7 +665,7 @@ class WorkItemTests(Fixture):
         sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
         self.assertFalse(sidecar.exists())
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
-        page = fresh.page_open_readonly(limit=100)
+        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 3))
         self.assertEqual(row["doing_since"], first["updated_at"])
@@ -678,7 +678,7 @@ class WorkItemTests(Fixture):
                               wait={"kind": "code_change"})
         expected = self.store.get(self.item_id)
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
-        page = fresh.page_open_readonly(limit=100)
+        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("blocked", 3))
         self.assertEqual(row["wait"], expected["wait"])
@@ -688,10 +688,10 @@ class WorkItemTests(Fixture):
 
     def test_sidecar_invalidated_by_new_transition(self):
         self.change("doing")
-        first = self.store.page_open_readonly(limit=100)
+        first = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         self.assertEqual(next(row for row in first["items"] if row["id"] == self.item_id)["status"], "doing")
         self.store.transition(self.item_id, expected_rev=2, status="open", actor="worker", reason="pause")
-        second = self.store.page_open_readonly(limit=100)
+        second = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         row = next(row for row in second["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("open", 3))
 
@@ -700,7 +700,7 @@ class WorkItemTests(Fixture):
         sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
         sidecar.unlink(missing_ok=True)
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
-        page = fresh.page_open_readonly(limit=100)
+        page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 2))
         self.assertEqual(fresh.get(self.item_id)["status"], "doing")

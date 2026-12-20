@@ -13,6 +13,7 @@ from mizu.fs import canonical
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES
 from mizu_development.work_rows import MAX_ROW_BYTES
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_OPEN_PAGE_BYTES
+from mizu_development import closed_pages, open_pages
 
 
 class WorkItemsCliViewTests(Fixture):
@@ -181,7 +182,7 @@ class WorkItemsCliViewTests(Fixture):
         seen = []
         cursor = None
         for _ in range(2):
-            expected = self.store.page_closed(cursor=cursor, limit=2)
+            expected = closed_pages.page(self.store, cursor=cursor, limit=2)
             argv = ["--config", str(self.file), "work-items", "sample", "--closed", "2"]
             argv += ["--closed-cursor", cursor or ""]
             args = parser().parse_args(argv)
@@ -252,7 +253,7 @@ class WorkItemsCliViewTests(Fixture):
                 self.store.transition(item_id, expected_rev=1, status="dropped",
                                       actor="worker", reason=f"Drop {title}")
         # Read-only page with limit 2 over 3 closed items: newest two only.
-        page = self.store.page_closed_readonly(limit=2)
+        page = closed_pages.page_readonly(self.store, limit=2)
         self.assertEqual(page["total"], 3)
         self.assertEqual([row["id"] for row in page["items"]], list(reversed(ids))[0:2])
         self.assertEqual(page["overflow_count"], 1)
@@ -294,34 +295,33 @@ class WorkItemsCliViewTests(Fixture):
         from mizu_development.open_pages import cursor_token as _open_cursor_token
         cursor_walk, seen_walk, page = None, [], None
         while True:
-            page = self.store.page_open_readonly(cursor=cursor_walk, limit=2)
+            page = open_pages.page(self.store, cursor=cursor_walk, limit=2, readonly=True)
             seen_walk.extend(row["id"] for row in page["items"])
             if not page["truncated"]:
                 break
             cursor_walk = page["next_cursor"]
         self.assertEqual(sorted(seen_walk), sorted(ids))
-        past = self.store.page_open_readonly(
-            cursor=_open_cursor_token(page["items"][-1]), limit=2)
+        past = open_pages.page(self.store, cursor=_open_cursor_token(page["items"][-1]), limit=2, readonly=True)
         self.assertEqual(past["items"], [])
         self.assertEqual(past["total"], 4)
 
     def test_invalid_limits_fail_closed(self):
         for limit in (0, 101, True, "2"):
             with self.subTest(limit=limit), self.assertRaises(Denied):
-                self.store.page_open_readonly(limit=limit)
+                open_pages.page(self.store, limit=limit, cursor=None, readonly=True)
         for limit in (-1, 101, True, "1"):
             with self.subTest(limit=limit), self.assertRaises(Denied):
-                self.store.page_closed_readonly(limit=limit)
-        self.assertEqual(self.store.page_closed_readonly(limit=0)["items"], [])
+                closed_pages.page_readonly(self.store, limit=limit)
+        self.assertEqual(closed_pages.page_readonly(self.store, limit=0)["items"], [])
         with self.assertRaises(Denied):
-            self.store.page_open_readonly(cursor="bad-cursor")
+            open_pages.page(self.store, cursor="bad-cursor", limit=25, readonly=True)
 
     def test_readonly_does_not_acquire_lock(self):
         self.make_open("Locked check")
         import mizu.work_items as wi
         with patch.object(wi, "lock", side_effect=AssertionError("lock must not be acquired")):
-            opened = self.store.page_open_readonly()
-            closed = self.store.page_closed_readonly(limit=10)
+            opened = open_pages.page(self.store, cursor=None, limit=25, readonly=True)
+            closed = closed_pages.page_readonly(self.store, limit=10)
         self.assertEqual(opened["total"], 1)
         self.assertEqual(closed["total"], 0)
 
@@ -333,8 +333,8 @@ class WorkItemsCliViewTests(Fixture):
         except FileNotFoundError:
             pass
         self.assertFalse(lock_path.exists())
-        self.store.page_open_readonly()
-        self.store.page_closed_readonly(limit=5)
+        open_pages.page(self.store, cursor=None, limit=25, readonly=True)
+        closed_pages.page_readonly(self.store, limit=5)
         self.assertFalse(lock_path.exists())
 
     def _archive_origin(self, insight_id):

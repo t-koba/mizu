@@ -1,7 +1,7 @@
 """Audited completion challenges: opt-in authority, immutable replay and projections."""
 import dataclasses
 
-from mizu_development import lifecycle, open_pages
+from mizu_development import closed_pages, lifecycle, open_pages
 from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT, completion_table
 from support import Fixture, corrupt_history_record, fill_history, forget_ledger
 from support import history_message_path, history_record
@@ -269,9 +269,9 @@ class CompletionReopenTests(Fixture):
         from mizu_development.wait_resolutions import EVALUATORS, resolve_locked
         resolved = resolve_locked(self.store, resolved_waiter['id'], resolved_waiter['rev'], 'worker',
                                   lambda: EVALUATORS)
-        self.assertIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
+        self.assertIn(target['id'], [i['id'] for i in closed_pages.page_readonly(self.store, limit=10)['items']])
         opened = self.reopen(done)
-        self.assertNotIn(target['id'], [i['id'] for i in self.store.page_closed_readonly()['items']])
+        self.assertNotIn(target['id'], [i['id'] for i in closed_pages.page_readonly(self.store, limit=10)['items']])
         for page in (self.store.page_open(), open_pages.page_ready(self.store, role_name='worker', writer_roles=('worker',))):
             row = next(i for i in page['items'] if i['id'] == target['id'])
             self.assertEqual(row['reason_preview'], opened['reason'])
@@ -279,7 +279,7 @@ class CompletionReopenTests(Fixture):
         object_waits.validate(self.store, waiter['wait'], waiter['holder'], proof)
         self.assertEqual(list(self.store.history(resolved['id']))[-1], resolved)
         fresh = self.close(opened, HOLDER_ATTESTATION, 'New checks')
-        closed = self.store.page_closed_readonly()
+        closed = closed_pages.page_readonly(self.store, limit=10)
         self.assertEqual(closed["total"], 1)
         self.assertEqual(closed["items"][0]["id"], fresh["id"])
         self.assertEqual(closed["items"][0]["rev"], fresh["rev"])

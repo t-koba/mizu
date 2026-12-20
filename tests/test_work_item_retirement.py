@@ -8,8 +8,7 @@ from unittest.mock import patch
 
 from support import (Fixture, corrupt_history_record, fill_history, forget_ledger, history_message_path,
                      history_record, remove_history_message)
-from mizu_development import work_notices
-from mizu_development import lifecycle, open_pages
+from mizu_development import closed_pages, lifecycle, open_pages, work_notices
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
@@ -119,10 +118,10 @@ class RetirementTests(Fixture):
         self.assertEqual([r["rev"] for r in history], list(range(1, 257)))
         self.assertEqual(history[-1], self.last)
         self.assertEqual(self.store.explain(self.item_id, after_rev=256)["history"], [])
-        for page in (self.store.page_open(), self.store.page_open_readonly(), open_pages.page_ready(self.store)):
+        for page in (self.store.page_open(), open_pages.page(self.store, cursor=None, limit=25, readonly=True), open_pages.page_ready(self.store)):
             self.assertNotIn(self.item_id, [r["id"] for r in page["items"]])
-        self.assertEqual(self.store.page_closed_readonly()["items"][0]["id"], self.item_id)
-        self.assertEqual(self.store.page_closed_readonly()["total"], 1)
+        self.assertEqual(closed_pages.page_readonly(self.store, limit=10)["items"][0]["id"], self.item_id)
+        self.assertEqual(closed_pages.page_readonly(self.store, limit=10)["total"], 1)
         self.assertEqual(self.store.get(other["id"]), claimed)
         self.assertEqual(claimed["holder"], "worker")
 
@@ -170,7 +169,7 @@ class RetirementTests(Fixture):
         retired = self.change()
         self.assertIsNone(retired["wait"])
         self.assertIsNone(retired["holder"])
-        self.assertFalse(self.store.page_open_readonly()["items"])
+        self.assertFalse(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"])
 
     def test_runtime_grant_and_actor_binding(self):
         self.exhaust()
@@ -193,7 +192,7 @@ class RetirementTests(Fixture):
         with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
             for read in (lambda: list(self.store._iter_chain(self.item_id)),
-                         self.store.page_open_readonly, self.store.page_closed_readonly):
+                         lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True), lambda: closed_pages.page_readonly(self.store)):
                 with self.assertRaises(Denied):
                     read()
             self.assertEqual(audit(self.project)["work_item_events_skipped"], 1)
@@ -311,7 +310,7 @@ class RetirementTests(Fixture):
         intent = self.project.root / "queues/intent.json"
         pending = intent.read_bytes()
         with self.assertRaises(Denied):
-            self.store.page_closed_readonly()
+            closed_pages.page_readonly(self.store, limit=10)
         self.assertEqual(intent.read_bytes(), pending)
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
         self.assertFalse(intent.exists())

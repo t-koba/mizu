@@ -12,6 +12,7 @@ from mizu.storage import backup, restore
 from mizu_development.creation import SEED_FIELDS, make_seed, validate_seed
 from mizu_development.lifecycle import DELIVERY_EVENT_FIELDS
 from mizu_development.work_rows import MAX_ROW_BYTES
+from mizu_development import closed_pages, open_pages
 
 
 class WorkItemDescriptionTests(Fixture):
@@ -107,7 +108,7 @@ class WorkItemDescriptionTests(Fixture):
                     mutations.append(removed)
                 for tampered in mutations:
                     corrupt_history_record(self.project, item_id, 2, record=tampered)
-                    for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
+                    for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
                                  lambda: self.store.explain(item_id)):
                         with self.assertRaises(Denied):
                             read()
@@ -134,7 +135,7 @@ class WorkItemDescriptionTests(Fixture):
         self.assertEqual(read["item"]["description"], description)
         self.assertEqual(read["history"][0]["description"], description)
         row = self.store.page_open()["items"][0]
-        self.assertEqual(row, self.store.page_open_readonly()["items"][0])
+        self.assertEqual(row, open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0])
         for text in (prompt_for(ctx), prompt_delta_for(ctx)):
             prompt_row = json.loads(text)["open_work_items"]["items"][0]
             expected = {key: value for key, value in row.items()
@@ -146,7 +147,7 @@ class WorkItemDescriptionTests(Fixture):
             self.assertEqual(detailed["history"][0]["description"], description)
         dropped = self.store.transition(item_id, expected_rev=1, status="dropped",
                                         actor="worker", reason="Closed")
-        closed = self.store.page_closed_readonly()["items"][0]
+        closed = closed_pages.page_readonly(self.store, limit=10)["items"][0]
         from mizu_development import notices
         payload = notices.detail_payload(self.store, dropped)
         for compact in (row, closed, payload):
@@ -159,7 +160,7 @@ class WorkItemDescriptionTests(Fixture):
         # opaque origin: this item was created by the worker context.
         self.assertEqual(payload["creator"], "worker")
         self.assertEqual(payload["routing"], "known")
-        self.assertEqual(self.store.page_closed_readonly()["total"], 1)
+        self.assertEqual(closed_pages.page_readonly(self.store, limit=10)["total"], 1)
 
     def test_compact_short_preview_and_escaped_byte_bounds(self):
         seed = self.create(description="Brief scope")["record"]["work_item"]
@@ -172,5 +173,5 @@ class WorkItemDescriptionTests(Fixture):
         self.store.transition(seed["id"], expected_rev=1, status="dropped",
                               actor="worker", reason=chr(0) * 2000)
         with self.assertRaises(LimitExceeded):
-            self.store.page_closed_readonly()
+            closed_pages.page_readonly(self.store, limit=10)
 

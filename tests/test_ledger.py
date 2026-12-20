@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from mizu_development import open_pages
+from mizu_development import closed_pages, open_pages
 from support import ROOT, Fixture, forget_ledger, history_ordinals, history_record
 from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
@@ -147,7 +147,7 @@ class LedgerTests(Fixture):
         expected = self.store.page_open()
         forget_ledger(self.project.root)
         # A reader never writes the index: it answers from a private build.
-        self.assertEqual(self.store.page_open_readonly(), expected)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True), expected)
         self.assertFalse((self.project.root / ledger_module.NAME).exists())
         self.assertEqual(self.store.page_open(), expected)
         self.assertTrue((self.project.root / ledger_module.NAME).exists())
@@ -156,7 +156,7 @@ class LedgerTests(Fixture):
             db.execute("CREATE INDEX items_blocked_remaining ON items(holder) WHERE status='blocked'")
             db.execute("CREATE INDEX items_doing_remaining ON items(holder) WHERE status='doing'")
             db.execute("DELETE FROM items")
-        self.assertEqual(self.store.page_open_readonly(), expected)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True), expected)
         self.assertEqual(self.store.page_open(), expected)
         with contextlib.closing(sqlite3.connect(self.project.root / ledger_module.NAME)) as db:
             indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
@@ -272,11 +272,11 @@ project.work_items.transition({item_id!r}, expected_rev={rev - 1}, status="doing
 
     def test_crash_between_queue_and_index_commit_is_repaired(self):
         item = self.item()
-        before = self.store.page_open_readonly()
+        before = open_pages.page(self.store, cursor=None, limit=25, readonly=True)
         self.crash_after_commit(item["id"], 2)
         self.assertEqual(len(index_rows(self.project.root)[1]), 1)
         # A reader replays the announced item privately and sees the commit.
-        page = self.store.page_open_readonly()
+        page = open_pages.page(self.store, cursor=None, limit=25, readonly=True)
         self.assertNotEqual(page, before)
         self.assertEqual([row["status"] for row in page["items"]], ["doing"])
         self.assertEqual(len(index_rows(self.project.root)[1]), 1)
@@ -427,9 +427,9 @@ for cycle in range({rounds}):
         self.store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
         self.store.page_open()  # The index exists and is current.
         readers = {
-            "page_open": self.store.page_open, "page_open_readonly": self.store.page_open_readonly,
+            "page_open": self.store.page_open, "open_pages.page": lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
             "page_ready": lambda: open_pages.page_ready(self.store), "page_open_for_order": self.store.page_open_for_order,
-            "page_closed_readonly": self.store.page_closed_readonly,
+            "closed_pages.page_readonly": lambda: closed_pages.page_readonly(self.store),
             "blocked_state": lambda: open_pages.blocked_state(self.store),
             "count_open": self.store.count_open, "count_open_readonly": self.store.count_open_readonly,
             "get": lambda: self.store.get(item["id"]), "current": lambda: self.store.current(item["id"]),
@@ -463,7 +463,7 @@ for cycle in range({rounds}):
         result = self.store.audit()
         self.assertEqual([entry["id"] for entry in result["corrupt"]], [item["id"]])
         # Reads keep answering from the index; the audit is where tamper shows.
-        self.assertEqual(self.store.page_open_readonly()["total"], 1)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 1)
 
 
 if __name__ == "__main__":

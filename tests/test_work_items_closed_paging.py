@@ -5,7 +5,7 @@ Uses disposable fixtures; no deployment or live ledger is touched.
 from unittest.mock import patch
 
 from support import Fixture, bind_delivery
-from mizu_development import lifecycle
+from mizu_development import closed_pages, lifecycle
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES, MAX_PAGE_ROWS as MAX_CLOSED_PAGE_ROWS
 from mizu.errors import Denied
 from mizu.fs import canonical
@@ -49,7 +49,7 @@ class ClosedPagingTests(Fixture):
         for index in range(6):
             _, item_id = self.make_open(f"Item{index}")
             self.drop(item_id, f"2030-01-{index + 1:02d}T00:00:00+00:00")
-        expected = {row["id"] for row in self.store.page_closed(limit=100)["items"]}
+        expected = {row["id"] for row in closed_pages.page(self.store, limit=100, cursor=None)["items"]}
         self.assertEqual(len(expected), 6)
 
         seen, cursor, pages = [], None, 0

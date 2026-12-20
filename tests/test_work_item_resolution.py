@@ -488,7 +488,7 @@ class WaitResolutionTests(Fixture):
                   for rev in range(1, item['rev'] + 1)}
         open_pages.page_ready(self.store, role_name='worker')
         self.store.page_open()
-        self.store.page_open_readonly()
+        open_pages.page(self.store, cursor=None, limit=25, readonly=True)
         prompt_for(self.context())
         self.store.explain(item['id'])
         self.context().handle('work_items_read', {'id': item['id']})

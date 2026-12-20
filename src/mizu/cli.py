@@ -613,10 +613,13 @@ def _cmd_work_items(config, project, args):
     page_size = {"limit": args.limit} if args.limit is not None else {}
     if args.changes or args.change_cursor is not None:
         return store.page_changes_readonly(cursor=args.change_cursor, **page_size)
-    open_page = store.page_open_readonly(cursor=args.cursor, **page_size)
+    from mizu_development import closed_pages, open_pages
+    open_page = open_pages.page(store, cursor=args.cursor,
+                                limit=args.limit if args.limit is not None else 25,
+                                readonly=True)
     limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS
-    closed = (store.page_closed(cursor=args.closed_cursor or None, limit=limit)
-              if args.closed_cursor is not None else store.page_closed_readonly(limit=limit))
+    closed = (closed_pages.page(store, cursor=args.closed_cursor or None, limit=limit)
+              if args.closed_cursor is not None else closed_pages.page_readonly(store, limit=limit))
     return {"open": open_page, "closed": closed}
 
 

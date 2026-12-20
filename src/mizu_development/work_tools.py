@@ -7,7 +7,7 @@ from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu.work_items import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
 
-from . import lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -55,8 +55,9 @@ def read(context, args: dict) -> dict:
     if closed:
         if "after_rev" in args:
             raise Denied("Work-item closed page cannot use by-ID after_rev")
-        return context.project.work_items.page_closed(
-            cursor=args.get("cursor"), limit=args.get("limit", 25), **filters)
+        return closed_pages.page(
+            context.project.work_items, cursor=args.get("cursor"),
+            limit=args.get("limit", 25), **filters)
     if filters:
         raise Denied("Work-item closed filters require closed=true")
     if "after_rev" in args:

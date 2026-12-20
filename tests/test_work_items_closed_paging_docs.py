@@ -21,13 +21,14 @@ class ClosedPagingDocsTests(unittest.TestCase):
     def test_architecture_lists_three_page_modes(self):
         text = (DOCS / "architecture.md").read_text(encoding="utf-8")
         self.assertIn("the runtime exposes the three\npage modes", text)
-        self.assertIn("`page_closed(cursor=None, limit=25", text)
+        self.assertIn("`closed_pages.page(store, cursor=None, limit=25", text)
 
-    def test_architecture_separates_unlocked_page_closed_from_locked_readers(self):
+    def test_architecture_separates_unlocked_closed_page_from_locked_readers(self):
         text = (DOCS / "architecture.md").read_text(encoding="utf-8")
         self.assertIn("the locked readers\n`page_open(cursor=None, limit=25)`, `projection(item_id)` and\n"
-                      "`explain(item_id, *, after_rev=0, limit=25)`, the unlocked, non-recovering\n"
-                      "read-only `page_closed(cursor=None, limit=25", text)
+                      "`explain(item_id, *, after_rev=0, limit=25)`, and CAS transitions; the shipped\n"
+                      "development policy provides the unlocked, non-recovering read-only\n"
+                      "`closed_pages.page(store, cursor=None, limit=25", text)
 
     def test_architecture_details_the_closed_page_reader(self):
         text = (DOCS / "architecture.md").read_text(encoding="utf-8")
@@ -40,7 +41,7 @@ class ClosedPagingDocsTests(unittest.TestCase):
         self.assertIn("the open-page and by-ID modes of `work_items_read`", text)
         self.assertIn("`page_open` serves the open inventory", text)
         self.assertIn("`explain` the by-ID history", text)
-        self.assertIn("the unlocked, non-recovering `page_closed` reader", text)
+        self.assertIn("the unlocked, non-recovering `closed_pages.page` reader", text)
 
 
 if __name__ == "__main__":

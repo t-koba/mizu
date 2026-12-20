@@ -635,16 +635,6 @@ class WorkItems:
         """Return the closed page and the current records of its rows."""
         return closed_pages.page_readonly(self, limit=limit, include_items=True)
 
-    def page_closed(self, *, cursor=None, limit=25, status=None, origin=None,
-                    closed_after=None, closed_before=None) -> dict:
-        """Bounded terminal-item page; see :func:`mizu_development.closed_pages.page`."""
-        return closed_pages.page(self, cursor=cursor, limit=limit, status=status, origin=origin,
-                                 closed_after=closed_after, closed_before=closed_before)
-
-    def page_closed_readonly(self, *, limit=10) -> dict:
-        """Newest terminal items without a lock; see closed_pages.page_readonly."""
-        return closed_pages.page_readonly(self, limit=limit)
-
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)
 
@@ -973,15 +963,6 @@ class WorkItems:
             if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
                 raise LimitExceeded("Work-item page exceeds byte bound")
             return result
-
-    def page_open_readonly(self, *, cursor=None, limit=25) -> dict:
-        """Return the live open page without acquiring records.lock.
-
-        Same schema, ordering, cursor, overflow and byte bounds as
-        :meth:`page_open`, and never writes the index. A last-key cursor
-        pages a live view and does not freeze membership.
-        """
-        return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
 
     def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
         """Run one userland-built successor against the locked head and append it.

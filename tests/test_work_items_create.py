@@ -13,6 +13,7 @@ from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
 from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, WRAP_UP_OPS,
                           check_consult_role, check_delegate_role, prompt_for, prompt_delta_for)
 from mizu.storage import audit, backup, restore
+from mizu_development import closed_pages, open_pages
 
 
 class DirectWorkItemTests(Fixture):
@@ -63,7 +64,7 @@ class DirectWorkItemTests(Fixture):
         # is listed regardless of role, and an origin string, even one naming
         # another item, never hides a record. Creator routing now lives in
         # work-notice queue declarations (see test_work_item_events.py).
-        closed = self.store.page_closed_readonly()
+        closed = closed_pages.page_readonly(self.store, limit=10)
         self.assertEqual(closed["total"], 3)
         self.assertEqual({r["id"] for r in closed["items"]}, ids)
         self.assertEqual({r["actor"] for r in closed["items"]}, {"worker"})
@@ -80,7 +81,7 @@ class DirectWorkItemTests(Fixture):
         replay = restored.work_items.create(idempotency_key="stable-key", title="Self-directed work", actor="worker")
         self.assertEqual(replay, {"record": first["record"], "created": False})
         self.assertEqual(restored.work_items.get(item_id)["status"], "dropped")
-        self.assertEqual(restored.work_items.page_closed_readonly()["total"], 1)
+        self.assertEqual(closed_pages.page_readonly(restored.work_items, limit=10)["total"], 1)
 
     def test_direct_done_evidence_protects_snapshot_in_storage_audit(self):
         item = self.create()["record"]["work_item"]
@@ -126,7 +127,7 @@ class DirectWorkItemTests(Fixture):
             with self.assertRaises(OSError):
                 self.create()
         forget_ledger(self.project.root)
-        self.assertEqual(self.store.page_open_readonly()["total"], 0)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 0)
         self.assertEqual(self.store.page_open()["total"], 0)
         self.assertTrue(self.create()["created"])
 
@@ -147,7 +148,7 @@ class DirectWorkItemTests(Fixture):
         for changed in mutations:
             corrupt_history_record(self.project, item_id, 1, record=changed)
             for read in (lambda: self.store.get(item_id), self.store.page_open,
-                         self.store.page_closed_readonly, lambda: self.create()):
+                         lambda: closed_pages.page_readonly(self.store), lambda: self.create()):
                 with self.subTest(changed=changed), self.assertRaises(Denied):
                     read()
         corrupt_history_record(self.project, item_id, 1, record={**record, "x": "x" * MAX_EVENT_BYTES})

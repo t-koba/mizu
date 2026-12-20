@@ -14,7 +14,7 @@ from unittest.mock import patch
 import mizu.fs
 
 from support import ci_binding, Fixture, bind_delivery, set_project_target
-from mizu_development import waits
+from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
 from mizu import acceptance, ci_requests, ci_waits, publication_retention
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
@@ -768,7 +768,7 @@ class CollectionTests(RetentionFixture):
         # The stored wait still replays: its exact receipt was never collected.
         self.assertIsNotNone(
             waits.stored(self.project.work_items,
-                self.project.work_items.page_open_readonly(limit=1)["items"][0]["wait"]))
+                open_pages.page(self.project.work_items, limit=1, cursor=None, readonly=True)["items"][0]["wait"]))
 
     def test_promotion_candidate_pins_a_bound_lineage_receipt(self):
         target = _target()

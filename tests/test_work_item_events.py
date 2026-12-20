@@ -6,7 +6,7 @@ from unittest.mock import patch
 from support import Fixture, HOLDER_ATTESTATION, ScriptDriver
 from test_work_notices import queues_for
 from mizu import queue_facts
-from mizu_development import lifecycle, work_notices
+from mizu_development import closed_pages, lifecycle, work_notices
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import write_json
@@ -73,7 +73,7 @@ class TerminalNoticeQueueTests(Fixture):
         [receipt] = self.queues.read("nack", "host", cursor=0)["messages"]
         self.assertEqual((receipt["id"], receipt["body"]["source_id"]), (token[:32], first["id"]))
         self.assertEqual(self.queues.message(first["id"], "host")["body"], first["body"])
-        self.assertEqual(self.items.page_closed_readonly()["items"][0]["id"], item["id"])
+        self.assertEqual(closed_pages.page_readonly(self.items, limit=10)["items"][0]["id"], item["id"])
 
     def test_creator_routes_independently_of_grants(self):
         with self.assertRaises(ConfigError):
@@ -101,7 +101,7 @@ class TerminalNoticeQueueTests(Fixture):
         self.items.append_successor(key, expected_rev=3,
             build=lambda current: lifecycle.reopen(current, "worker", "challenge"))
         self.assert_quiet()
-        self.assertEqual(self.items.page_closed_readonly()["total"], 0)
+        self.assertEqual(closed_pages.page_readonly(self.items, limit=10)["total"], 0)
 
     @patch("mizu.work_items.MAX_REVISIONS", 2)
     def test_retirement_wakes_at_exhausted_revision(self):

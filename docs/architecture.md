@@ -750,9 +750,10 @@ Terminal `done`/`dropped` heads are fanned out as native queue messages to every
 
 The store provides internal `get(item_id)` plus the locked readers
 `page_open(cursor=None, limit=25)`, `projection(item_id)` and
-`explain(item_id, *, after_rev=0, limit=25)`, the unlocked, non-recovering
-read-only `page_closed(cursor=None, limit=25, status=None, origin=None,
-closed_after=None, closed_before=None)`, and CAS transitions; the runtime exposes the three
+`explain(item_id, *, after_rev=0, limit=25)`, and CAS transitions; the shipped
+development policy provides the unlocked, non-recovering read-only
+`closed_pages.page(store, cursor=None, limit=25, status=None, origin=None,
+closed_after=None, closed_before=None)`; the runtime exposes the three
 page modes through the single `work_items_read` grant and exposes transitions only through their
 separately granted operations described below. `get()` stays internal-only. Origins are opaque;
 no reader falls back to a creator, holder or transition actor on routing.
@@ -813,7 +814,7 @@ revisions. This read uses recognized temporary recovery under
 observational: it does not account progress or affect scheduling/wakeup.
 
 The same `work_items_read` grant selects a third mode with `closed=true`:
-`WorkItems.page_closed(cursor=None, limit=25, status=None, origin=None,
+`closed_pages.page(store, cursor=None, limit=25, status=None, origin=None,
 closed_after=None, closed_before=None)` pages seeded terminal items (`done` and
 `dropped`) ordered by status, then newest `updated_at` first, then ascending ID.
 The exclusive `cursor` carries the last row's status, update-order key and ID

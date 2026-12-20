@@ -13,6 +13,7 @@ from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical, lock
 from mizu.work_item_index import ITEMS
 from mizu.work_items import WorkItems
+from mizu_development import open_pages
 
 
 class WorkItemChangesTests(Fixture):
@@ -141,7 +142,7 @@ class WorkItemChangesTests(Fixture):
                 with self.assertRaisesRegex(Denied, "index unavailable"):
                     self.page(cursor=cursor)
                 # The recovery/bootstrap view remains available without persisting an index.
-                self.assertEqual(self.store.page_open_readonly()["total"], 1)
+                self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 1)
                 self.store.audit(repair=True)
             with self.assertRaisesRegex(Denied, "full resync"):
                 self.page(cursor=cursor)
@@ -237,7 +238,7 @@ else:
         self.crash(first["id"], "rebuild")
         with self.assertRaisesRegex(Denied, "index unavailable"):
             self.page(cursor=cursor)
-        self.assertEqual(self.store.page_open_readonly()["total"], 2)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 2)
         self.store.get(first["id"])  # Resume and persist the incomplete build.
         with self.assertRaisesRegex(Denied, "full resync"):
             self.page(cursor=cursor)

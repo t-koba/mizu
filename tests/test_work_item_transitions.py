@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from support import HOLDER_ATTESTATION, VERIFIED_SNAPSHOT
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger
 from mizu import acceptance, storage
-from mizu_development import lifecycle, notices
+from mizu_development import closed_pages, lifecycle, notices
 from mizu_development.completion import MAX_EVIDENCE_BYTES
 from mizu.config import load
 from mizu.errors import Denied
@@ -54,7 +54,7 @@ class CompletionContractTests(Fixture):
             self.assertEqual(view["item"], done)
             self.assertEqual(view["history"][-1], done)
             self.assertEqual(store.get(done["id"]), done)
-            self.assertEqual(store.page_closed_readonly()["items"][0]["completion_policy"], HOLDER_ATTESTATION)
+            self.assertEqual(closed_pages.page_readonly(store, limit=10)["items"][0]["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(done["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(done["completion_evidence"], evidence)
         for key in ("snapshot_id", "verification", "delivered_tree", "verification_scope"):
@@ -155,7 +155,7 @@ class CompletionContractTests(Fixture):
         # Dropping the derived ledger changes its generation; the settings
         # refresh re-pins the event index before the read.
         self.project.refresh_settings()
-        closed = self.project.work_items.page_closed(status="done", limit=10)
+        closed = closed_pages.page(self.project.work_items, status="done", limit=10, cursor=None)
         self.assertEqual(closed["items"][0]["id"], done["id"])
         self.assertEqual(closed["items"][0]["completion_policy"], HOLDER_ATTESTATION)
         self.assertEqual(closed["items"][0]["completion_rule"], done["completion_rule"])
@@ -289,8 +289,8 @@ class CompletionContractTests(Fixture):
         forget_ledger(self.project.root)
         self.assertEqual(items.get(done["id"]), done)
         self.assertEqual(items.explain(done["id"], limit=1)["item"], done)
-        self.assertEqual(items.page_closed_readonly()["items"][0]["completion_policy"], done["completion_policy"])
-        self.assertIsNone(items.page_closed_readonly()["items"][0]["completion_rule"])
+        self.assertEqual(closed_pages.page_readonly(items, limit=10)["items"][0]["completion_policy"], done["completion_policy"])
+        self.assertIsNone(closed_pages.page_readonly(items, limit=10)["items"][0]["completion_rule"])
         detail = notices.detail_payload(items, done)
         self.assertIs(detail["verification"]["passed"], False)
         self.assertEqual(storage.audit(self.project)["references"]["work_item_snapshots"], 1)

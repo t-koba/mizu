@@ -2,6 +2,7 @@
 
 from support import Fixture, bind_delivery
 from mizu.errors import Denied
+from mizu_development import closed_pages, open_pages
 
 
 class WorkItemScopeTests(Fixture):
@@ -145,7 +146,7 @@ class WorkItemScopeTests(Fixture):
         bound = self.change(item_id, 2, snapshot_id=snapshot["id"])
         unexpected = {**bound, "delivery": {**bound["delivery"], "unexpected": True}}
         corrupt_history_record(self.project, item_id, 3, record=unexpected)
-        for read in (lambda: self.store.get(item_id), self.store.page_open_readonly,
+        for read in (lambda: self.store.get(item_id), lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
                      lambda: self.store.explain(item_id)):
             with self.assertRaises(Denied):
                 read()
@@ -174,14 +175,14 @@ class WorkItemScopeTests(Fixture):
         decision = self.decide(scope=scope)
         item_id = decision["work_item"]["id"]
         self.change(item_id, 1, reason="Started")
-        page = self.store.page_open_readonly(limit=10)
+        page = open_pages.page(self.store, limit=10, cursor=None, readonly=True)
         row = next(r for r in page["items"] if r["id"] == item_id)
         self.assertEqual(row["scope_preview"], scope)
         self.assertFalse(row["scope_truncated"])
         snapshot = self.snapshot()
         bind_delivery(self.project, item_id, snapshot["id"], expected_rev=2)
         self.change(item_id, 3, status="done", reason="Verified", snapshot_id=snapshot["id"])
-        closed = self.store.page_closed_readonly(limit=10)
+        closed = closed_pages.page_readonly(self.store, limit=10)
         crow = next(r for r in closed["items"] if r["id"] == item_id)
         self.assertEqual(crow["scope_preview"], scope)
         self.assertFalse(crow["scope_truncated"])

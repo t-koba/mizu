@@ -20,6 +20,7 @@ from mizu.project import Project
 from mizu.role_admission import should_run
 from mizu.runtime import Engine
 from mizu_development.creation import make_seed
+from mizu_development import closed_pages
 
 QUEUES = {
     "notes": {
@@ -1092,7 +1093,7 @@ class ImportedWorkTests(Fixture):
         store.transition(item["id"], expected_rev=1, status="dropped", actor="worker", reason="Not needed")
         from mizu_development import notices
         self.assertEqual(notices.detail_payload(store, store.get(item["id"]))["creator"], "reviewer")
-        closed = store.page_closed(origin="f" * 32)
+        closed = closed_pages.page(store, origin="f" * 32, cursor=None, limit=25)
         self.assertEqual([row["id"] for row in closed["items"]], [item["id"]])
 
 

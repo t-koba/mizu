@@ -1257,7 +1257,7 @@ the record lock and never changes, recovers or deletes records or the index
   Runtime prompt projection and the open-page and by-ID modes of `work_items_read`
   keep their locked, recovering readers: `page_open` serves the open inventory and
   `explain` the by-ID history; the `closed=true` page uses
-  the unlocked, non-recovering `page_closed` reader.
+  the unlocked, non-recovering `closed_pages.page` reader.
 
 #### Work-item history recovery
 
