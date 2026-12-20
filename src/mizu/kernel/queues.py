@@ -405,6 +405,73 @@ def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueFie
     return QueueField(**spec)
 
 
+def _boolean(spec, key, where, default=False):
+    value = spec.get(key, default)
+    if type(value) is not bool:
+        raise ConfigError(f"{where}.{key} must be a boolean")
+    return value
+
+
+def _retention_days(spec, key, default, where, *, allow_zero=False):
+    days = spec.get(key, default)
+    minimum = 0 if allow_zero else 1
+    if type(days) is not int or days < minimum:
+        expectation = "a non-negative integer" if allow_zero else "a positive integer"
+        raise ConfigError(f"{where}.{key} must be {expectation}")
+    try:
+        dt.timedelta(days=days)
+    except OverflowError:
+        raise ConfigError(f"{where}.{key} is out of range") from None
+    return days
+
+
+def _retention_settings(spec, raw, where, wake):
+    """Validate retention knobs together: they constrain each other."""
+    retain_last = None
+    if "retain_last" in spec:
+        if "retain_days" in spec:
+            raise ConfigError(f"{where}: retain_days and retain_last are alternatives")
+        retain_last = _bound(spec["retain_last"], f"{where}.retain_last", 1, MAX_RETAIN_LAST)
+        if wake:
+            raise ConfigError(f"{where}.retain_last cannot be combined with wake")
+    days = _retention_days(spec, "retain_days", DEFAULT_RETAIN_DAYS, where, allow_zero=True)
+    expire_unread = _boolean(spec, "expire_unread", where)
+    if expire_unread and (days == 0 or retain_last is not None):
+        raise ConfigError(f"{where}.expire_unread requires positive retain_days and no retain_last")
+    ref_targets = spec.get("expire_with_ref_targets", [])
+    if (not isinstance(ref_targets, list)
+            or any(not isinstance(target, str) or target not in raw for target in ref_targets)
+            or len(set(ref_targets)) != len(ref_targets)):
+        raise ConfigError(f"{where}.expire_with_ref_targets must list distinct declared queues")
+    if ref_targets and (days == 0 or retain_last is not None):
+        raise ConfigError(f"{where}.expire_with_ref_targets requires positive retain_days and no retain_last")
+    return days, retain_last, expire_unread, ref_targets
+
+
+def _schema_fields(spec, where):
+    schema = spec.get("schema", {})
+    if not isinstance(schema, Mapping):
+        raise ConfigError(f"{where}.schema must be a table")
+    return {_name(_key, f"{where}.schema"): _field(_key, value, f"{where}.schema.{_key}")
+            for _key, value in schema.items()}
+
+
+def _query_indexes(spec, fields, where):
+    indexes = spec.get("query_indexes", [])
+    if (not isinstance(indexes, list) or len(indexes) > MAX_QUERY_INDEXES
+            or any(not isinstance(key, str) or key not in fields or fields[key].type == "list"
+                   for key in indexes)
+            or len(set(indexes)) != len(indexes)):
+        raise ConfigError(f"{where}.query_indexes must list at most {MAX_QUERY_INDEXES} "
+                          "distinct declared scalar fields")
+    live_indexes = spec.get("query_live_indexes", [])
+    if (not isinstance(live_indexes, list) or len(live_indexes) > len(indexes)
+            or any(not isinstance(key, str) or key not in indexes for key in live_indexes)
+            or len(set(live_indexes)) != len(live_indexes)):
+        raise ConfigError(f"{where}.query_live_indexes must be a distinct subset of query_indexes")
+    return indexes, live_indexes
+
+
 def _parse_queue(name, spec, raw):
     """Validate one deployment-declared queue."""
     where = f"queues.{name}"
@@ -422,23 +489,13 @@ def _parse_queue(name, spec, raw):
     replace = (_authorities(spec["replace"], f"{where}.replace")
                if "replace" in spec else ("author",))
     remove = _authorities(spec["remove"], f"{where}.remove") if "remove" in spec else ()
-    remove_wake = spec.get("remove_wake", False)
-    if type(remove_wake) is not bool:
-        raise ConfigError(f"{where}.remove_wake must be a boolean")
+    remove_wake = _boolean(spec, "remove_wake", where)
     if remove_wake and not wake:
         raise ConfigError(f"{where}.remove_wake needs a non-empty wake list")
-    removal_binding = spec.get("removal_binding", False)
-    if type(removal_binding) is not bool:
-        raise ConfigError(f"{where}.removal_binding must be a boolean")
-    generic_write = spec.get("generic_write")
-    if "generic_write" in spec and type(generic_write) is not bool:
-        raise ConfigError(f"{where}.generic_write must be a boolean")
-    independent_delivery = spec.get("independent_delivery", False)
-    if type(independent_delivery) is not bool:
-        raise ConfigError(f"{where}.independent_delivery must be a boolean")
-    until_ack = spec.get("until_ack", False)
-    if type(until_ack) is not bool:
-        raise ConfigError(f"{where}.until_ack must be a boolean")
+    removal_binding = _boolean(spec, "removal_binding", where)
+    generic_write = _boolean(spec, "generic_write", where) if "generic_write" in spec else None
+    independent_delivery = _boolean(spec, "independent_delivery", where)
+    until_ack = _boolean(spec, "until_ack", where)
     # Wake files are named for one concrete role. A wildcard or a
     # non-role principal cannot name one, so refuse it rather than
     # silently never waking anybody.
@@ -446,59 +503,13 @@ def _parse_queue(name, spec, raw):
         if (principal == "role:*" or not principal.startswith("role:")
                 or not allows(read, principal)):
             raise ConfigError(f"{where}.wake must name concrete reader roles")
-    retain_last = None
-    if "retain_last" in spec:
-        if "retain_days" in spec:
-            raise ConfigError(f"{where}: retain_days and retain_last are alternatives")
-        retain_last = _bound(spec["retain_last"], f"{where}.retain_last", 1, MAX_RETAIN_LAST)
-        if wake:
-            raise ConfigError(f"{where}.retain_last cannot be combined with wake")
-    def retention_days(key: str, default: int, *, allow_zero: bool = False) -> int:
-        days = spec.get(key, default)
-        minimum = 0 if allow_zero else 1
-        if type(days) is not int or days < minimum:
-            expectation = "a non-negative integer" if allow_zero else "a positive integer"
-            raise ConfigError(f"{where}.{key} must be {expectation}")
-        try:
-            dt.timedelta(days=days)
-        except OverflowError:
-            raise ConfigError(f"{where}.{key} is out of range") from None
-        return days
-
-    days = retention_days("retain_days", DEFAULT_RETAIN_DAYS, allow_zero=True)
-    expire_unread = spec.get("expire_unread", False)
-    if type(expire_unread) is not bool:
-        raise ConfigError(f"{where}.expire_unread must be a boolean")
-    if expire_unread and (days == 0 or retain_last is not None):
-        raise ConfigError(f"{where}.expire_unread requires positive retain_days and no retain_last")
-    ref_targets = spec.get("expire_with_ref_targets", [])
-    if (not isinstance(ref_targets, list)
-            or any(not isinstance(target, str) or target not in raw for target in ref_targets)
-            or len(set(ref_targets)) != len(ref_targets)):
-        raise ConfigError(f"{where}.expire_with_ref_targets must list distinct declared queues")
-    if ref_targets and (days == 0 or retain_last is not None):
-        raise ConfigError(f"{where}.expire_with_ref_targets requires positive retain_days and no retain_last")
+    days, retain_last, expire_unread, ref_targets = _retention_settings(spec, raw, where, wake)
     ack_queue = spec.get("ack_queue")
     if "ack_queue" in spec and (not isinstance(ack_queue, str) or ack_queue not in raw):
         raise ConfigError(f"{where}.ack_queue must name a declared queue")
-    operation_days = retention_days("operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS)
-    schema = spec.get("schema", {})
-    if not isinstance(schema, Mapping):
-        raise ConfigError(f"{where}.schema must be a table")
-    fields = {_name(_key, f"{where}.schema"): _field(_key, value, f"{where}.schema.{_key}")
-              for _key, value in schema.items()}
-    indexes = spec.get("query_indexes", [])
-    if (not isinstance(indexes, list) or len(indexes) > MAX_QUERY_INDEXES
-            or any(not isinstance(key, str) or key not in fields or fields[key].type == "list"
-                   for key in indexes)
-            or len(set(indexes)) != len(indexes)):
-        raise ConfigError(f"{where}.query_indexes must list at most {MAX_QUERY_INDEXES} "
-                          "distinct declared scalar fields")
-    live_indexes = spec.get("query_live_indexes", [])
-    if (not isinstance(live_indexes, list) or len(live_indexes) > len(indexes)
-            or any(not isinstance(key, str) or key not in indexes for key in live_indexes)
-            or len(set(live_indexes)) != len(live_indexes)):
-        raise ConfigError(f"{where}.query_live_indexes must be a distinct subset of query_indexes")
+    operation_days = _retention_days(spec, "operation_retain_days", DEFAULT_OPERATION_RETAIN_DAYS, where)
+    fields = _schema_fields(spec, where)
+    indexes, live_indexes = _query_indexes(spec, fields, where)
     return Queue(name=name, write=write, read=read, wake=wake, retain_days=days,
                  retain_last=retain_last,
                  snapshot_refs=_references(spec, fields, where, "snapshot_refs"),
