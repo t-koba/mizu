@@ -114,7 +114,7 @@ class LedgerTests(Fixture):
         """Compare incremental rows with a fresh replay of queue history."""
         expected = index_rows(self.project.root)
         forget_ledger(self.project.root)
-        WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.store.queues).count_open()
+        WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.store.queues).page_open()
         return expected, index_rows(self.project.root)
 
     def test_rebuild_equals_incremental_index_on_random_history(self):
@@ -175,7 +175,7 @@ class LedgerTests(Fixture):
             return original(item_id, *args, **kwargs)
 
         with patch.object(self.store, "_ledger_row", side_effect=counted):
-            self.assertEqual(self.store.count_open(), 2)
+            self.assertEqual(self.store.page_open()["total"], 2)
         self.assertEqual(replayed, [other["id"]])
         self.assertEqual(self.store.get(item["id"])["id"], item["id"])
 
@@ -244,7 +244,7 @@ class LedgerTests(Fixture):
                 "SELECT value FROM meta WHERE key='items.complete'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM items").fetchone()[0], 0)
         forget_ledger(self.project.root)
-        self.assertEqual(self.store.count_open(), 2)
+        self.assertEqual(self.store.page_open()["total"], 2)
         self.assertEqual(copied_rows, index_rows(self.project.root)[0])
 
     def crash_after_commit(self, item_id, rev):
@@ -431,11 +431,9 @@ for cycle in range({rounds}):
             "page_ready": lambda: open_pages.page_ready(self.store), "page_open_for_order": self.store.page_open_for_order,
             "closed_pages.page_readonly": lambda: closed_pages.page_readonly(self.store),
             "blocked_state": lambda: open_pages.blocked_state(self.store),
-            "count_open": self.store.count_open, "count_open_readonly": self.store.count_open_readonly,
             "get": lambda: self.store.get(item["id"]), "current": lambda: self.store.current(item["id"]),
             "current_items": self.store.current_items, "projection": lambda: self.store.projection(item["id"]),
-            "creators": self.store.creators,
-            "closed_items": lambda: self.store.closed_items(limit=10),
+            "closed_items": lambda: closed_pages.page_readonly(self.store, limit=10, include_items=True),
         }
         refuse = AssertionError("current-state read touched history")
         with patch.object(self.store, "_history_record", side_effect=refuse), \

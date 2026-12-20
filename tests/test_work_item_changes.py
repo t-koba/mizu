@@ -247,7 +247,7 @@ else:
 
     def test_empty_checkpoint_later_creation_and_cas_still_authoritative(self):
         # A persisted empty index can issue a zero checkpoint; a missing one cannot.
-        self.store.count_open()
+        self.store.page_open()
         empty = self.page()
         self.assertEqual(empty["items"], [])
         self.assertFalse(empty["has_more"])

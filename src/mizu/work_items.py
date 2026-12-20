@@ -326,19 +326,6 @@ class WorkItems:
                      "_expected_tail": (HISTORY_QUEUE, refs[0])}
         store.append(HISTORY_QUEUE, body, actor="host", refs=refs, id=hid, **guard)
 
-    def _count_open(self, *, locked: bool) -> int:
-        with self._ledger.read("items", locked=locked) as db:
-            return _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
-                              f"({open_placeholders})", lifecycle.OPEN_STATUSES)[0][0]
-
-    def count_open(self) -> int:
-        """Count seeded open/doing/blocked work while holding records.lock."""
-        return self._count_open(locked=True)
-
-    def count_open_readonly(self) -> int:
-        """Count seeded open/doing/blocked work without taking the lock or writing."""
-        return self._count_open(locked=False)
-
     def _creation_record(self, item_id: str) -> dict | None:
         record = self._history_record(item_id, 1)
         if record is None:
@@ -625,15 +612,6 @@ class WorkItems:
         with self._ledger.read("items", locked=False) as db:
             found = _rows(db, query + " ORDER BY id", tuple(params))
         return [self._decode(*entry)[0] for entry in found]
-
-    def creators(self) -> dict:
-        """``{item id: creating role or None}``; imported items have no creator."""
-        with self._ledger.read("items", locked=False) as db:
-            return dict(_rows(db, "SELECT id, creator FROM items"))
-
-    def closed_items(self, *, limit: int):
-        """Return the closed page and the current records of its rows."""
-        return closed_pages.page_readonly(self, limit=limit, include_items=True)
 
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)

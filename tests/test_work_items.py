@@ -56,8 +56,7 @@ class WorkItemTests(Fixture):
         return snapshot
 
     def status_readers(self):
-        return (self.store.count_open, self.store.count_open_readonly,
-                self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
+        return (self.store.page_open, lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True),
                 lambda: open_pages.page_ready(self.store),
                 self.blocked_liveness, self.store.page_open_for_order)
 
@@ -98,14 +97,13 @@ class WorkItemTests(Fixture):
         readers = self.status_readers()
         with patch("mizu_development.waits.now", return_value="2030-01-01T00:00:00+00:00"):
             expected = [reader() for reader in readers]
-        self.assertEqual(expected[:2], [1, 1])
-        for page in (*expected[2:6], expected[6][0]):
+        for page in (*expected[0:4], expected[4][0]):
             self.assertEqual(page["total"], 1)
             row = page["items"][0]
             self.assertEqual((row["id"], row["rev"]), (self.item_id, blocked["rev"]))
             self.assertTrue({"delivery", "snapshot_id", "verification"}.isdisjoint(row))
-        self.assertEqual(expected[4]["items"][0]["wait_liveness"]["state"], "due")
-        self.assertEqual(expected[5]["items"][0]["state"], "due")
+        self.assertEqual(expected[2]["items"][0]["wait_liveness"]["state"], "due")
+        self.assertEqual(expected[3]["items"][0]["state"], "due")
         # Status readers come from the index and read no snapshot manifest.
         with patch("mizu_development.waits.now", return_value="2030-01-01T00:00:00+00:00"), \
                 patch.object(self.store.snapshots, "binding", side_effect=AssertionError("manifest read")):
@@ -153,13 +151,13 @@ class WorkItemTests(Fixture):
         mismatch = {**binding, "delivery": {**binding["delivery"], "code_digest": "0" * 64}}
         corrupt_history_record(self.project, self.item_id, 3, record=mismatch)
         with self.assertRaisesRegex(Denied, "Delivery does not match its immutable snapshot"):
-            self.store.count_open_readonly()
+            open_pages.page(self.store, cursor=None, limit=100, readonly=True)
         corrupt_history_record(self.project, self.item_id, 3, record=binding)
         # The newest transition is checked too, not just the binding revision.
         latest = self.change("doing", expected_rev=3, scope="Revised", reason="Recheck newest")
         corrupt_history_record(self.project, self.item_id, 4, record={**latest, "rev": 3})
         with self.assertRaises(Denied):
-            self.store.count_open_readonly()
+            open_pages.page(self.store, cursor=None, limit=100, readonly=True)
 
     def test_history_message_has_expected_queue_envelope(self):
         from mizu.work_items import HISTORY_QUEUE, history_id
