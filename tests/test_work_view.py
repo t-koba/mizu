@@ -333,6 +333,69 @@ class WorkView(DevelopmentWorkFixture):
             queue.append("work", dict(state, kind="wait", body=json.dumps(wait)),
                          "role:worker", refs=[blocked_event["id"]])
 
+    def replayed_items(self):
+        """Replay every declared work message into current item views."""
+        def queue_query(request):
+            return query_queue(self.project.kernel_queues, request["queue"], "operator",
+                               query=request["query"], cursor=request.get("cursor"))
+        return {view["item"]: view
+                for view in VIEW.project(VIEW.read_global_messages(queue_query, 8), SCHEMA)}
+
+    def assert_store_and_replay_agree(self, item):
+        """The queue writer and the store describe the same item state.
+
+        The models differ only in representation: the queue names a principal
+        (``role:worker``) where the store names the role, keeps origin, wait
+        and delivery as canonical JSON text, and stamps its own times.
+        """
+        view = self.replayed_items()[item]
+        stored = self.store.get(item)
+        self.assertEqual(view["item"], stored["id"])
+        for name in ("title", "scope", "status", "rev"):
+            self.assertEqual(view.get(name), stored.get(name), name)
+        holder = stored.get("holder")
+        self.assertEqual(view.get("holder"), None if holder is None else "role:" + holder)
+        for name in ("origin", "wait"):
+            # Origin stays canonical JSON text; a wait is replayed as a value.
+            value = view.get(name)
+            self.assertEqual(json.loads(value) if isinstance(value, str) else value,
+                             stored.get(name), name)
+        if view.get("kind") == "item":
+            self.assertEqual(view.get("body"), stored.get("description"))
+            # The store's item projection names no creator at the seed.
+            self.assertEqual(view.get("creator"), "worker")
+        self.assertEqual(VIEW.delivery_value(view), stored.get("delivery"))
+        self.assertEqual(view.get("blocked_since") is not None,
+                         stored.get("blocked_since") is not None)
+
+    def test_queue_writer_and_store_record_the_same_lifecycle(self):
+        from mizu_development import work_writer
+        queue = self.project.kernel_queues
+        digest = self.project.snapshots.get()["code_digest"]
+        item = self.make_item("parity", "Parity", "Description",
+                              scope="Scope text", origin="Origin")
+        seed = work_writer.append_seed(
+            queue, SCHEMA, actor="worker", idempotency_key="parity", title="Parity",
+            description="Description", scope="Scope text", origin="Origin")
+        self.assert_store_and_replay_agree(item)
+
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        doing = work_writer.append_transition(
+            queue, SCHEMA, previous=self.replayed_items()[item],
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Claimed")
+        self.assert_store_and_replay_agree(item)
+
+        # The store's policy fills the baseline digest in; the writer takes it.
+        self.store.transition(item, expected_rev=2, status="blocked", actor="worker",
+                              reason="Waiting", wait={"kind": "code_change"})
+        work_writer.append_blocked(
+            queue, SCHEMA, previous=self.replayed_items()[item],
+            previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
+            reason="Waiting", wait={"kind": "code_change", "digest": digest})
+        self.assert_store_and_replay_agree(item)
+
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")
         self.make_snapshot("view-retire-baseline")
