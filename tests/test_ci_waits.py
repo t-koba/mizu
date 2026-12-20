@@ -618,6 +618,7 @@ class CiWaitTests(CiWaitFixture):
     def test_request_bound_poll_retains_all_covered_check_results(self):
         for conclusion, state, expected in (("cancelled", None, "failure"),
                                             ("failure", "cancelled", "failure"),
+                                            ("success", "missing", "failure"),
                                             ("success", "queued", "failure"),
                                             ("failure", "success", "failure"),
                                             ("success", "foreign", "failure"),
@@ -663,8 +664,13 @@ class CiWaitTests(CiWaitFixture):
         checks = [dict(check, state=state)] if state else []
         if state == "foreign":
             checks = [dict(check, run="another-run")]
+        # A settled request names an absent check instead of returning no rows.
+        adapter_checks = [] if state in (None, "missing") else checks
+        coverage_checks = ([{"check": "unit", "sha": SHA, "state": "missing", "terminal": True}]
+                           if state in (None, "missing") else
+                           checks if state in ("success", "cancelled") else [])
         self.clock += 30
-        with patch("mizu.vcs.invoke", return_value={"checks": checks, "runs": [run]}):
+        with patch("mizu.vcs.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
             data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
             self.assertNotIn("runs", data)
             result = ci_waits.poll(self.config, self.project, self.state,
@@ -678,8 +684,7 @@ class CiWaitTests(CiWaitFixture):
             {"run_id": workflow, "status": "completed",
              "conclusion": "success" if conclusion == "success" else "failure"}])
         self.assertEqual(payload["request_coverage"], [{
-            "work_item": item["id"], "rev": item["rev"],
-            "checks": checks if state in ("success", "cancelled") else []}])
+            "work_item": item["id"], "rev": item["rev"], "checks": coverage_checks}])
 
     def test_terminal_failure_wakes_and_only_explicit_receipt_stops_replay(self):
         item = self.block()

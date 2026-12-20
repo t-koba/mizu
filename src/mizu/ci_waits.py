@@ -455,10 +455,18 @@ def concluded(row):
     return row["state"] in CONCLUSIONS
 
 
-def _terminal_rows(wait, rows):
+def _terminal_rows(wait, rows, *, settled=None):
     selected = []
     for name in wait["checks"]:
         row = _exact_check(wait, rows, name)
+        if row is None and settled and not any(
+                observed["check"] == name and observed["sha"] == wait["sha"]
+                for observed in rows):
+            # Every run the exact request dispatched has concluded, so a check
+            # none of them produced can never appear. Name it as a non-success
+            # observation instead of leaving the holder blocked on a wait
+            # nobody will complete; the holder decides whether to re-pin.
+            row = {"check": name, "sha": wait["sha"], "state": "missing", "terminal": True}
         # A cancelled check is a finished observation of this exact revision.
         # Exact waits have no deadline, so refusing it would leave the holder
         # blocked forever on a run nobody will complete; it settles as a
@@ -1175,7 +1183,7 @@ def _request_terminal_rows(store, item, wait, status_rows, batches):
     own_rows = None
     coverage_results = []
     for entry, covered_wait in coverage:
-        selected = _terminal_rows(covered_wait, status_rows)
+        selected = _terminal_rows(covered_wait, status_rows, settled=expected_runs)
         if selected is None or any("run" in row and row["run"] not in expected_runs for row in selected):
             # No complete check set. Never invent a check or attribute another run.
             selected = []

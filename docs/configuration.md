@@ -3648,7 +3648,8 @@ accepts at most 16 work items with their revisions and check names. Coverage is
 validated before dispatch and is applied only after at least one validated run
 from the request is recorded. Each covered wait requires its own complete
 listed check set for success; missing checks after run completion give that
-wait a terminal failure.
+wait a terminal failure that names each absent check as a `missing`
+observation, not an empty check list.
 
 For a receipt-pinned `ci` wait, the existing exact status poll also records a
 `ci_cancelled` notice when the holder has `ci_wake` enabled (default true for
