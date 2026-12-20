@@ -1250,7 +1250,7 @@ def parse_status_checks(data: dict) -> list:
     """Validate a ``status`` adapter response into normalized check rows.
 
     Schema: ``{"checks": [{check, state, sha, url?, run?, started_at?,
-    completed_at?, job_seconds?, group?, namespace?, attempt?}]}``; ``check`` 1-256
+    completed_at?, job_seconds?, group?, namespace?, attempt?, terminal?}]}``; ``check`` 1-256
     chars without newline/NUL, ``state`` 1-64 chars without newline/NUL,
     ``sha`` 40/64 lowercase hex, optional ``url`` at most 4096 chars
     without newline/NUL, optional ``run`` 1-128 chars without
@@ -1268,7 +1268,11 @@ def parse_status_checks(data: dict) -> list:
     (integer in [1, 1073741824]). Text identities are opaque and reject
     terminal controls; group need not equal run. The adapter attests its fixed
     namespace; legacy rows without the bundle stay unattributed.
-    Partial/malformed bundles deny the whole response. Trust: adapter
+    Optional ``terminal`` is a boolean the adapter sets when it knows
+    whether the check has concluded (its state vocabulary is the provider's):
+    ``true`` settles the row for exact waits, ``false`` keeps it unresolved,
+    and an absent value leaves the product's legacy conclusion vocabulary in
+    charge. Partial/malformed bundles deny the whole response. Trust: adapter
     facts stay external-untrusted; this only validates shape. Failure:
     ``Denied`` on missing/malformed shapes, on a completion that precedes
     its start, on a job longer than seven days, and on a supplied
@@ -1285,7 +1289,8 @@ def parse_status_checks(data: dict) -> list:
     for entry in checks:
         if not isinstance(entry, dict) or set(entry) - {"check", "state", "sha", "url", "run",
                                                        "started_at", "completed_at", "job_seconds",
-                                                       "group", "namespace", "attempt"}:
+                                                       "group", "namespace", "attempt",
+                                                       "terminal"}:
             raise Denied("Invalid VCS status check entry")
         check = check_ci_name(entry.get("check"))
         state = entry.get("state")
@@ -1343,6 +1348,11 @@ def parse_status_checks(data: dict) -> list:
             row["job_seconds"] = job_seconds
         elif "job_seconds" in entry:
             raise Denied("CI check job time needs both a start and a completion")
+        if "terminal" in entry:
+            terminal = entry["terminal"]
+            if type(terminal) is not bool:
+                raise Denied("Invalid CI check terminal declaration")
+            row["terminal"] = terminal
         out.append(row)
     return out
 

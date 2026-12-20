@@ -171,6 +171,17 @@ class CiStatusTests(Fixture):
             vcs.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                              "url": "https://ci/run/1\r\x1b[8m"}]})
+        # The terminal declaration is the adapter's boolean fact about its
+        # own state vocabulary; anything but a bool denies the row.
+        for terminal in (1, "true", None):
+            with self.assertRaises(Denied, msg=repr(terminal)):
+                vcs.parse_status_checks(
+                    {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
+                                 "terminal": terminal}]})
+        rows = vcs.parse_status_checks(
+            {"checks": [{"check": "unit", "state": "skipped", "sha": SHA_A, "terminal": True},
+                        {"check": "lint", "state": "queued", "sha": SHA_A, "terminal": False}]})
+        self.assertEqual([row["terminal"] for row in rows], [True, False])
 
 
 

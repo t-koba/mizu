@@ -1390,8 +1390,9 @@ wrong_sha_count, state?}`. A supplied `branch_mismatch` takes precedence over
 wrapper echoes the requested branch, so equality is not proof of an observed branch.
 Only a unique exact-name match at the pinned SHA without a branch mismatch
 includes the validated adapter `state` (1–64 characters). Its `observation` is
-`terminal` for `success` or `failure`, `cancelled` for `cancelled`, and
-`nonterminal` otherwise. Cancellation even with `completed_at` supplies no
+`terminal` or `nonterminal` when the adapter declares `terminal` on the row;
+without a declaration it is `terminal` for `success` or `failure`, `cancelled`
+for `cancelled`, and `nonterminal` otherwise. Cancellation even with `completed_at` supplies no
 terminal evidence or acknowledgement token. If a replacement run targets a
 new receipt, use the CAS transitions above to rebind to that receipt and its
 exact check names; the old wait never follows a new head.

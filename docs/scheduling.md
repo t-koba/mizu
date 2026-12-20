@@ -968,8 +968,9 @@ Separate polls can establish different members of a batch. Neither a failed
 read nor a partial response settles a run or waiter.
 
 Checks are independent evidence. Each declared name must occur exactly once
-at that SHA in a terminal state (`success`, `failure` or `cancelled`); only
-`success` passes, so a cancelled check fails its waiter instead of leaving it
+at that SHA in a state the adapter declares terminal (or, without a
+declaration, one of `success`, `failure` or `cancelled`); only `success`
+passes, so a cancelled or skipped check fails its waiter instead of leaving it
 pending forever. Unrelated checks impose no
 requirement. For unbound waits an incomplete check set stays pending. For a
 request-bound wait, checks cannot prove completion. Once all dispatched runs

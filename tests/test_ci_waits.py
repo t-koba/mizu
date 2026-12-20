@@ -386,6 +386,9 @@ class CiWaitTests(CiWaitFixture):
             ([{**exact, "state": "running"}], "nonterminal", 1, 0),
             ([{**exact, "sha": "d" * 40}], "wrong_sha", 1, 1),
             ([{**exact, "state": "cancelled"}], "cancelled", 1, 0),
+            ([{**exact, "state": "skipped", "terminal": True}], "terminal", 1, 0),
+            ([{**exact, "state": "queued", "terminal": True}], "terminal", 1, 0),
+            ([{**exact, "state": "success", "terminal": False}], "nonterminal", 1, 0),
             ([exact], "terminal", 1, 0),
             ([{**exact, "state": "failure"}], "terminal", 1, 0),
         ]

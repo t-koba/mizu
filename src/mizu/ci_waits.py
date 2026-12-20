@@ -439,6 +439,21 @@ def _exact_check(wait, rows, name):
         return matches[0]
 
 
+#: Check states the product itself knows to be provider conclusions. Used
+#: only for rows whose adapter does not declare ``terminal``: the state word
+#: is opaque adapter vocabulary, so the adapter that produces it is the one
+#: that can say whether it has concluded.
+CONCLUSIONS = frozenset({"success", "failure", "cancelled"})
+
+
+def concluded(row):
+    """Whether one exact check row is a finished provider observation."""
+    declared = row.get("terminal")
+    if declared is not None:
+        return declared is True
+    return row["state"] in CONCLUSIONS
+
+
 def _terminal_rows(wait, rows):
     selected = []
     for name in wait["checks"]:
@@ -448,7 +463,7 @@ def _terminal_rows(wait, rows):
         # blocked forever on a run nobody will complete; it settles as a
         # non-success conclusion, exactly like a failure, and the holder
         # decides whether to re-pin a fresh wait.
-        if row is None or row["state"] not in ("success", "failure", "cancelled"):
+        if row is None or not concluded(row):
             return None
         selected.append({"check": name, "sha": row["sha"], "state": row["state"],
                          **({"run": row["run"]} if "run" in row else {}),
@@ -487,8 +502,12 @@ def diagnose(wait, data):
             observation = "wrong_sha"
         else:
             state = pinned[0]["state"]
-            observation = {"success": "terminal", "failure": "terminal",
-                           "cancelled": "cancelled"}.get(state, "nonterminal")
+            declared = pinned[0].get("terminal")
+            if declared is not None:
+                observation = "terminal" if declared else "nonterminal"
+            else:
+                observation = {"success": "terminal", "failure": "terminal",
+                               "cancelled": "cancelled"}.get(state, "nonterminal")
         result.append({"check": name, "observation": observation,
                        **({"state": state} if state is not None else {}),
                        "exact_name_count": len(matches),
