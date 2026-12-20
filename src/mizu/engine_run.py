@@ -339,6 +339,43 @@ class EngineRunMixin:
         except (MizuError, OSError, ValueError):
             pass
 
+    def _credit_opening_handoff(self, context, project: Project, role_name: str, run_id: str, *,
+                                message_tokens, queues, failures, held_facts, results) -> None:
+        """Credit the opening prompt's deliveries once the handoff boundary is reached."""
+        context.message_acks.delivered.update(message_tokens)
+        body_progress = False
+        try:
+            body_progress = queue_facts.deliver_opening(
+                project, role_name, queues, context.run_dir.name)
+        except (Denied, OSError, ValueError):
+            # Settlement failed partway through; preserve wake
+            # eligibility rather than infer that the handoff made no progress.
+            body_progress = True
+        try:
+            queue_facts.record_prompt_notices(
+                project, role_name, queues,
+                getattr(context, "_prompt_budget_notice_bindings", {}),
+                context.run_dir.name, body_progress=body_progress)
+        except (Denied, OSError, ValueError):
+            pass
+        try:
+            failure_events.record_delivery(project, role_name, _durable_event_rows(failures))
+        except (Denied, OSError, ValueError, TypeError):
+            pass
+        try:
+            held_fact_events.record_delivery(project, role_name, _durable_event_rows(held_facts))
+        except (Denied, OSError, ValueError, TypeError):
+            pass
+        try:
+            check_jobs.mark_wake_delivered(project, role_name, results, run_id)
+        except (Denied, OSError, ValueError, TypeError):
+            pass
+        try:
+            check_jobs.mark_opening_delivered(project, role_name, results, run_id)
+        except (Denied, OSError, ValueError, TypeError):
+            pass
+        context._opening_handoff_credited = True
+
     def _probe_selection(self, project: Project, role_name: str, role, snapshot, attributes,
                          *, continuation):
         """Evaluate the pre-execution selection probe; return (probed, error, coalesced run)."""
@@ -679,45 +716,12 @@ class EngineRunMixin:
                     j['id'] for j in decoded.get('check_jobs', [])
                     if j.get('status') in check_jobs.TERMINAL_WAKE_STATUSES]
 
-                def credit_opening_handoff():
-                    context.message_acks.delivered.update(opening_message_tokens)
-                    body_progress = False
-                    try:
-                        body_progress = queue_facts.deliver_opening(
-                            project, role_name, opening_queues, context.run_dir.name)
-                    except (Denied, OSError, ValueError):
-                        # Settlement failed partway through; preserve wake
-                        # eligibility rather than infer that the handoff made no progress.
-                        body_progress = True
-                    try:
-                        queue_facts.record_prompt_notices(
-                            project, role_name, opening_queues,
-                            getattr(context, "_prompt_budget_notice_bindings", {}),
-                            context.run_dir.name, body_progress=body_progress)
-                    except (Denied, OSError, ValueError):
-                        pass
-                    try:
-                        failure_events.record_delivery(project, role_name, _durable_event_rows(opening_failures))
-                    except (Denied, OSError, ValueError, TypeError):
-                        pass
-                    try:
-                        held_fact_events.record_delivery(project, role_name, _durable_event_rows(opening_held_facts))
-                    except (Denied, OSError, ValueError, TypeError):
-                        pass
-                    try:
-                        check_jobs.mark_wake_delivered(project, role_name,
-                                                       opening_results, run_id)
-                    except (Denied, OSError, ValueError, TypeError):
-                        pass
-                    try:
-                        check_jobs.mark_opening_delivered(project, role_name,
-                                                          opening_results, run_id)
-                    except (Denied, OSError, ValueError, TypeError):
-                        pass
-                    context._opening_handoff_credited = True
-
                 context._opening_handoff_credited = False
-                context._opening_handoff = credit_opening_handoff
+                context._opening_handoff = lambda: self._credit_opening_handoff(
+                    context, project, role_name, run_id,
+                    message_tokens=opening_message_tokens, queues=opening_queues,
+                    failures=opening_failures, held_facts=opening_held_facts,
+                    results=opening_results)
                 dispatch_evidence.capture_projection(context, role.profile, prompt_mode,
                                                      session_key, rotation, session_dir)
                 work_items_page = decoded.get("open_work_items")
