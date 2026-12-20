@@ -322,6 +322,23 @@ def _epoch_text(epoch) -> str:
 
 
 class EngineRunMixin:
+    def _maintain(self, project: Project) -> None:
+        """Run the due background maintenance a top-level run owns before admission."""
+        from .workspace_cache import maintain
+        maintain(project)  # Before probes/admission take any execution locks.
+        from .storage import maintain_automatic_prune
+        maintain_automatic_prune(project)  # Due run retention; best-effort, never fails the run.
+        from .smoke_retention import maintain_automatic_smoke_retention
+        maintain_automatic_smoke_retention(project)  # Due shared-smoke sweep; best-effort, never fails the run.
+
+    def _service_probes(self, project: Project) -> None:
+        """Service due recovery probes once, best-effort, never failing the run."""
+        try:
+            from .probes import service_due as _service_due_probes
+            _service_due_probes(self.config, project.name, self.stop)
+        except (MizuError, OSError, ValueError):
+            pass
+
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
                 enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
         # Runtime still owns these bindings; resolve them at call time so
@@ -338,12 +355,7 @@ class EngineRunMixin:
                                         facts=lambda: observed_facts(project))):
             raise Denied("Project is unarmed or paused")  # Before any maintenance or probe.
         DelegationJobs.guard(project.root)
-        from .workspace_cache import maintain
-        maintain(project)  # Before probes/admission take any execution locks.
-        from .storage import maintain_automatic_prune
-        maintain_automatic_prune(project)  # Due run retention; best-effort, never fails the run.
-        from .smoke_retention import maintain_automatic_smoke_retention
-        maintain_automatic_smoke_retention(project)  # Due shared-smoke sweep; best-effort, never fails the run.
+        self._maintain(project)
         # Any top-level run services due recovery probes first — daemon,
         # one-shot, or smoke — so block recovery never depends on a resident
         # daemon for the sponsoring role or that role's execution mode. The
@@ -353,11 +365,7 @@ class EngineRunMixin:
         # one-shot runs keep the default attempt. Best-effort: probe failures
         # never fail the run's own work, exactly like a skipped daemon iteration.
         if not probes_serviced:
-            try:
-                from .probes import service_due as _service_due_probes
-                _service_due_probes(self.config, project.name, self.stop)
-            except (MizuError, OSError, ValueError):
-                pass
+            self._service_probes(project)
         with contextlib.ExitStack() as continuation_owner, contextlib.ExitStack() as stack:
             if "check_job" in role.capabilities:
                 hold = check_jobs.deferral(project, role_name)
