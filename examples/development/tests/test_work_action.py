@@ -4,6 +4,7 @@ The OS process protocol, isolation and byte bounds of the installed driver
 are covered by their own end-to-end tests; here the host-side driver_call
 path runs the action's code in this process.
 """
+from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -38,8 +39,11 @@ from mizu.publication import Publication, ReceiptKeyObservation
 from mizu.kernel.queue_query import query_queue
 from mizu.project import Project
 from mizu.protocol import tool_definitions, validate
+from mizu.smoke_refs import project_record_lock
 
 CREATE = dict(action="create", title="Test", idempotency_key="one")
+CREATE_FIELDS = frozenset({"action", "item", "title", "idempotency_key",
+                           "description", "origin", "scope", "smoke_refs"})
 
 
 class WorkAction(DevelopmentWorkFixture):
@@ -95,7 +99,7 @@ class WorkAction(DevelopmentWorkFixture):
         item_key, wait_key = "a" * 32, "b" * 32
         item_pair = Path(self.smoke_pair(item_key))
         wait_pair = Path(self.smoke_pair(wait_key))
-        seed = self.call(**dict(CREATE, smoke_refs=[item_key]))
+        seed = self.create(via_call=True, smoke_refs=[item_key])
         self.assertEqual(self.messages()[0]["id"], seed["event"])
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
@@ -120,7 +124,7 @@ class WorkAction(DevelopmentWorkFixture):
 
     def test_active_discovery(self):
         self.install()
-        seed = self.call(**CREATE)
+        seed = self.create()
         item = seed["item"]
         catalog = self.catalog()
         self.assertEqual([row["tail_event"] for row in catalog["active"]], [seed["event"]])
@@ -142,7 +146,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual(due["items"][0]["wait"], held["view"]["wait"])
         self.apply(action="open", item=item, expected_rev=2, expected_event=wait["event"])
         self.call(action="dropped", item=item, expected_rev=3, reason="obsolete")
-        self.assertEqual(self.call(**CREATE), seed)
+        self.assertEqual(self.create(), seed)
         with patch.object(work_catalog, "project_thread", wraps=work_catalog.project_thread) as replay:
             for action in ("discover", "ready"):
                 self.assertEqual(self.apply(action=action)["rows"], [])
@@ -495,7 +499,78 @@ class WorkAction(DevelopmentWorkFixture):
         config = replace(self.config, roles={**self.config.roles, "worker": stripped})
         self.assertEqual(work_action.capacity_limit(config, "worker"), 1)
 
+    def create_request(self, **request):
+        request = dict(CREATE, **request)
+        if set(request) - CREATE_FIELDS:
+            raise ValueError
+        key = work_records.text_field(request["idempotency_key"], "key", limit=128)
+        return dict(request, item=work_writer._item_id("worker", key))
+
+    def call(self, **request):
+        if request.get("action") == "create":
+            request = self.create_request(**request)
+        return super().call(**request)
+
+    def _create_response(self, message, key):
+        body = message["body"]
+        seed = {"id": body["item"], "title": body["title"],
+                "origin": json.loads(body["origin"]) if "origin" in body else None,
+                "status": body["status"], "rev": body["rev"], "holder": None,
+                "created_at": message["at"], "updated_at": message["at"]}
+        if "body" in body:
+            seed["description"] = body["body"]
+        if "scope" in body:
+            seed["scope"] = body["scope"]
+        if "smoke_refs" in body:
+            seed["smoke_refs"] = body["smoke_refs"]
+        record = {"kind": "direct", "actor": "worker", "idempotency_key": key,
+                  "work_item": seed}
+        return {"item": seed["id"], "rev": seed["rev"], "status": seed["status"],
+                "record": record, "event": message["id"]}
+
+    def create(self, via_call=False, **request):
+        request = self.create_request(**request)
+        key, item = request["idempotency_key"], request["item"]
+        store = self.project.kernel_queues
+        schema = work_records.declaration()
+        lookup = self.project.snapshots.binding
+        existing = work_action.catalog_lookup(store)(work_writer._message_id(item))
+        if existing is not None:
+            # The host replays one committed seed instead of producing another.
+            work_writer.seed_request(
+                schema, actor="worker", idempotency_key=key, title=request["title"],
+                origin=request.get("origin"), description=request.get("description"),
+                scope=request.get("scope"), smoke_refs=request.get("smoke_refs"),
+                root=self.project.root, committed=(existing, existing["body"]))
+            # Replay the committed thread with the host's acceptance facts so
+            # an unavailable receipt fails exactly like any other read.
+            work_action.apply(store, schema, "worker", {"action": "read", "item": item},
+                              snapshots=self.project.snapshots, config=self.config)
+            response = self._create_response(existing, key)
+            work_action.update_catalog(
+                store, schema, item, lookup,
+                active=existing["body"]["status"] not in work_view.TERMINAL)
+            return response
+        produced = (self.call(**request) if via_call else work_action.produce_create(
+            request, "worker", schema=schema, root=self.project.root))
+        if produced.get("truncated"):
+            produced = self.read_pages(produced)
+        seed = produced["record"]["work_item"]
+        self.assertEqual(produced["record"], {
+            "kind": "direct", "actor": "worker", "idempotency_key": key, "work_item": seed})
+        write = dict(queue="work", id=work_writer._message_id(item), refs=[],
+                     body=work_records.chain_body(seed, item, seed["rev"], "item", schema,
+                                                  creator="worker"))
+        guard = project_record_lock(self.project.root) if seed.get("smoke_refs") else nullcontext()
+        with guard:
+            work_action._publish_activation_intent(store, schema, item, lookup, write, None)
+            message = store.append(**write, actor=work_catalog.WORKER, now=seed["created_at"])
+        work_action.update_catalog(store, schema, item, lookup, active=True)
+        return {**produced, "event": message["id"]}
+
     def apply(self, **request):
+        if request.get("action") == "create":
+            return self.create(**request)
         return work_action.apply(self.project.kernel_queues, work_records.declaration(), "worker", request,
                                  snapshots=self.project.snapshots, config=self.config)
 
@@ -565,7 +640,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertFalse(self.messages())
         self.assertFalse(self.catalog()["coverage_incomplete"])
         pair = self.smoke_pair(key)
-        seed = self.call(**create)
+        seed = self.create(**create)
         item = seed["item"]
         doing = self.apply(action="doing", item=item, expected_rev=1)
         self.assertEqual(self.catalog()["active"][0]["view"]["smoke_refs"], [key])
@@ -589,7 +664,7 @@ class WorkAction(DevelopmentWorkFixture):
         for event, refs in ((seed, [key]), (doing, [key]), (cleared, []), (closed, [other])):
             self.assertEqual(self.apply(action="read", item=item, event=event["event"])["smoke_refs"], refs)
         self.assertEqual(self.call(action="read", item=item)["smoke_refs"], [other])
-        self.assertEqual(self.call(**create), seed)
+        self.assertEqual(self.create(**create), seed)
         with self.assertRaises(Denied):
             self.apply(**CREATE)
         self.assertFalse(self.catalog()["active"])
@@ -603,7 +678,9 @@ class WorkAction(DevelopmentWorkFixture):
         store = self.project.kernel_queues
         seq = rows[0]["seq"]
         delivered = store.delivered("work", seq, "role:worker")
-        self.assertEqual(self.call(**request), dict(seed, title="Test", at=rows[0]["at"]))
+        self.assertEqual(self.call(**request), dict(
+            {key: seed[key] for key in ("item", "rev", "status", "event")},
+            title="Test", at=rows[0]["at"]))
         self.assertEqual(store.delivered("work", seq, "role:worker"), delivered)
         with self.assertRaises(Denied):
             self.call(**dict(request, event=other["event"]))
@@ -636,7 +713,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         # Separate writes assemble a row larger than 64 KiB after JSON escaping.
         text = "x" + "\x01" * 3999
-        item = self.call(**CREATE, description=text, scope=text)["item"]
+        item = self.create(via_call=True, description=text, scope=text)["item"]
         doing = self.call(action="doing", item=item, expected_rev=1, reason=text)
         request = dict(action="read", item=item, event=doing["event"])
         page = self.call(**request)
@@ -669,7 +746,7 @@ class WorkAction(DevelopmentWorkFixture):
         evidence = {key: "v" for key in required}
         evidence[long_key] += "v" * (65536 - len(canonical(evidence)))
         self.assertEqual(len(canonical(evidence)), 65536)
-        item = self.call(**CREATE)["item"]
+        item = self.create()["item"]
         self.call(action="doing", item=item, expected_rev=1)
         request = dict(action="done", item=item, expected_rev=2, evidence=evidence)
         role = self.config.roles["worker"]
@@ -709,7 +786,7 @@ class WorkAction(DevelopmentWorkFixture):
     def test_scope_revisions(self):
         self.install()
         create = dict(CREATE, description="Résumé 水", origin="受付", scope="α")
-        seed = self.call(**create)
+        seed = self.create(**create)
         item = seed["item"]
         self.call(action="open", item=item, expected_rev=1, scope="β", reason="clarify")
         self.call(action="doing", item=item, expected_rev=2)
@@ -754,7 +831,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.assertEqual((final["rev"], final["status"], final["reason"]), (6, "dropped", drop["reason"]))
         for field in ("title", "body", "origin", "scope"):
             self.assertEqual(final[field], current[field])
-        self.assertEqual(self.call(**create), seed)
+        self.assertEqual(self.create(**create), seed)
         with self.assertRaises(Denied):
             self.call(action="open", item=item, expected_rev=6)
         self.assertEqual(self.messages(), closed)
@@ -1133,7 +1210,7 @@ require_retained = false
             body = row["body"]
             if body["item"] == item and body["rev"] >= 5:
                 self.assertEqual(work_view.delivery_value(body), refreshed)
-        self.assertEqual(self.call(**CREATE), seed)
+        self.assertEqual(self.create(), seed)
 
     def test_delivery_replay_survives_history_rotation_but_requires_manifests(self):
         self.install(slots=2)
@@ -1672,7 +1749,7 @@ print((root / 'response').read_text())
         project = Project(load(self.file), self.project.name)
         snapshots = project.snapshots
         first = snapshots.get()
-        item = self.call(**CREATE)["item"]
+        item = self.create()["item"]
         self.call(action="doing", item=item, expected_rev=1)
         wait = self.call(action="wait", item=item, expected_rev=2, snapshot_id=first["id"], checks=["build"])
         inspect = dict(action="ci_result", item=item, expected_rev=2, expected_event=wait["event"])
@@ -2082,14 +2159,19 @@ print((root / 'response').read_text())
             self.assertNotEqual(text, changed)
             self.file.write_text(changed)
             load(self.file)
-            with self.assertRaises(Denied):
+            if old.startswith("generic_write"):
+                with self.assertRaises(Denied):
+                    self.call(**CREATE)
+            else:
+                # Creation produces a record without writing the work or
+                # catalog queues, so their ACLs no longer gate it.
                 self.call(**CREATE)
             self.assertEqual(self.messages(), [])
             self.assertFalse(self.catalog()["incomplete"])
 
     def test_rejects_automatic_eviction(self):
         self.install()
-        seed = self.call(**CREATE)
+        seed = self.create()
         text = self.file.read_text()
 
         def messages():
@@ -2112,6 +2194,11 @@ print((root / 'response').read_text())
             if queue == "work":
                 requests.append(dict(action="doing", item=seed["item"], expected_rev=1))
             for request in requests:
+                if queue != "work" and request.get("action") == "create":
+                    # Creation no longer writes the catalog queues; the
+                    # following discovery request still checks their policy.
+                    self.call(**request)
+                    continue
                 with self.subTest(queue=queue, request=request), self.assertRaises(Denied):
                     self.call(**request)
             self.assertEqual(messages(), before)
@@ -2458,7 +2545,7 @@ print((root / 'response').read_text())
         resume = dict(resolve, action="doing", reason="continue review")
         stale = dict(resume, expected_event=work_writer._message_id(item, 2, "transition"))
         self.assert_refused(stale)
-        filler = self.call(**CREATE)["item"]
+        filler = self.create()["item"]
         self.call(action="doing", item=filler, expected_rev=1)
         self.assert_refused(resume)
         self.call(action="dropped", item=filler, expected_rev=2, reason="free")
