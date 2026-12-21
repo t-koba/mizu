@@ -4,7 +4,7 @@ import dataclasses
 import json
 from unittest.mock import patch
 
-from mizu_development import open_pages
+from mizu_development import open_pages, work_order
 from support import Fixture, corrupt_history_record, forget_ledger
 from mizu import report
 from mizu.errors import Denied
@@ -29,7 +29,7 @@ class StateReadTests(Fixture):
     def state_files(self):
         # Ignore runtime tool accounting and lock files, not product state.
         return {str(p.relative_to(self.project.root)): p.read_bytes()
-                for directory in ("insights", "queues", "work-order", "artifacts", "snapshots")
+                for directory in ("insights", "queues", "artifacts", "snapshots")
                 for p in (self.project.root / directory).rglob("*") if p.is_file()}
 
     def test_modifier_grants_are_not_callable_tools(self):
@@ -160,13 +160,12 @@ class StateReadTests(Fixture):
         prompt_for(later)
         due = later.handle("work_order_read", {})
         self.assertEqual((due["status"], due["rev"]), ("review_due", 1))
-        pointer = self.project.root / "work-order" / "current.json"
-        pointer.write_text("{bad")
+        self.project.kernel_queues.append(
+            work_order.QUEUE, {work_order.PLAN: "{bad"}, "host")
         before = self.state_files()
         unavailable = later.handle("work_order_read", {})
         self.assertEqual(unavailable, {"status": "unavailable", "rev": None, "generation": None})
         self.assertEqual(before, self.state_files())
-        pointer.unlink()
         later._work_order_generation = None
         self.assertEqual(later.handle("work_order_read", {})["status"], "unavailable")
         for args in ({"expected_rev": 0}, {"items": []}):

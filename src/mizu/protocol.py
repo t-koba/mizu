@@ -667,7 +667,6 @@ KERNEL_CAPABILITIES = {
 # and from kernel queue operations.
 INDIRECT_CAPABILITIES = {
     **STATE_READ_CAPABILITIES,
-    **work_protocol.WORK_ORDER_MUTATION_CAPABILITIES,
     **KERNEL_CAPABILITIES,
 }
 

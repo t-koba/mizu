@@ -488,33 +488,25 @@ proven against the same source and blocked revision. Never promote `*.ack.json`
 auto-acks to receipts; archive those files outside the store. Without an exact
 receipt a current notice can replay. Startup does not certify preparation.
 
-### Work-order plan (schema 2)
+### Writer work order
 
-`work-order/current.json` is a display-only ordered plan; the work-item ledger
-remains authoritative. Normal readers, prompt/status projections and normal
-`work_order` writes accept schema 2 only: exactly `schema`, `rev`, `generation`,
-ordered `items`, `rationale`, `actor`, `updated_at` and the runtime-supplied
-32-hex `run` identity. A canonical schema-1 current record (those fields without
-`run`) reads `unavailable` and is refused by normal `work_order` writes.
+The `work_order` queue holds a display-only ordered plan; the work-item ledger
+remains authoritative. Its newest message is the current plan: exactly `rev`,
+`generation`, ordered `items`, `rationale`, `actor`, `updated_at` and the
+runtime-supplied 32-hex `run` identity, bounded to 8,192 bytes. The deployment
+declares the queue (the shipped example declares host write, host/operator read
+and `retain_last = 1`), so the kernel owns storage, atomic append and count
+retention. An empty queue reads `absent`; an undeclared queue or a malformed
+message reads `unavailable` and refuses writes, never an empty/current plan.
 
-The supported agent-operated upgrade path is the explicit no-argument
-`work_order_migrate` operation, granted by `work_order`. Under `records.lock` it
-strictly validates a canonical schema-1 current record and atomically replaces
-it at `rev + 1` with schema 2, preserving the ordered IDs, rationale, generation,
-actor and `updated_at` and recording only the invoking run's actual migration
-run ID; it never infers or fabricates a historical identity. Success writes the
-usual immutable digest-named run receipt and returns its evidence path and
-revision; re-read with `work_order_read` afterward (status is then `current` or
-`review_due` according to the unit opening generation). A valid schema-2 record
-or missing current file is an idempotent no-op that writes no record or receipt.
-Malformed or unsupported current data fails closed without changing bytes.
-Migration neither checks nor alters actionability and requires no manual
-project-file repair.
+Normal `work_order` writes append a revision under `records.lock` with the exact
+stored revision and unit-opening generation, then write the usual immutable
+digest-named run receipt and return its evidence path and revision; re-read with
+`work_order_read` afterward (status is then `current` or `review_due` according
+to the unit opening generation). There is no separate migration operation.
 
-If the plan is no longer useful, move `current.json` outside the active project
-while writers are stopped; a missing current file reads `absent`. Do not promote
-`history/` or `checkpoint.json`; they are inert and are not read, repaired,
-pruned, deleted, or used as a source for recovery.
+If the plan is no longer useful, delete the `work_order` queue's current
+message while writers are stopped; an empty queue reads `absent`.
 
 ### Retained acceptance before installation
 

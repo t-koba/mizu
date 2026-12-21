@@ -9,7 +9,8 @@ import support  # noqa: F401  (puts src on the path)
 from mizu.kernel import parse_queues
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = {"proposals", "questions", "notices", "work", "work_history", "worker_resolutions", "resolution_acks"}
+NAMES = {"proposals", "questions", "notices", "work", "work_history", "work_order",
+         "worker_resolutions", "resolution_acks"}
 
 
 def declarations(path):
@@ -39,6 +40,10 @@ class ShippedQueueDeclarations(unittest.TestCase):
         self.assertEqual(shipped["questions"], example["questions"])
         self.assertEqual(shipped["worker_resolutions"], example["worker_resolutions"])
         self.assertEqual(shipped["work_history"], example["work_history"])
+        order = shipped["work_order"]
+        self.assertEqual(order.write, ("host",))
+        self.assertEqual(order.read, ("host", "operator"))
+        self.assertEqual(order.retain_last, 1)
         history = shipped["work_history"]
         self.assertEqual(history.write, ("host",))
         self.assertEqual(history.read, ("host",))

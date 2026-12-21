@@ -90,6 +90,13 @@ record = {type = "string", max = 131593, required = true}
 # Optional top-level event field, stored outside record. See docs/configuration.md.
 status = {type = "string", max = 7, values = ["open", "doing", "blocked", "done", "dropped"]}
 
+[queues.work_order]     # the writer's explicit plan; the newest message is current
+write = ["host"]
+read = ["host", "operator"]
+retain_last = 1         # bounded: predecessors leave once the newest plan is kept
+[queues.work_order.schema]
+plan = {type = "string", max = 8192, required = true}
+
 [work_tools] # Shipped contracts; see configuration.md for optional per-tool narrowing.
 source = "work_history"
 

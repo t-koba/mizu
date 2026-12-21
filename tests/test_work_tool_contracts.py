@@ -102,7 +102,10 @@ enums.wait.kind = ["ci"]
         from mizu_development import work_order
         history_decl = self.config.queues['work_history']
         text = self.file.read_text()
-        for start, end in (('[queues.work_history]', '[queues.worker_resolutions]'),
+        # Keep the queue-backed work_order declaration: it no longer depends
+        # on the work_history store this test removes.
+        for start, end in (('[queues.work_history]', '[queues.work_order]'),
+                           ('[work_tools]', '[queues.worker_resolutions]'),
                            ('[queue_consumers.worker_resolutions]', '[queues.resolution_acks]')):
             text = text[:text.index(start)] + text[text.index(end):]
         self.file.write_text(text)

@@ -1,4 +1,4 @@
-"""Writer's explicit work order: bounded atomic CAS over actionable IDs.
+"""Writer's explicit work order: bounded CAS plan messages on a declared queue.
 
 The plan records only the writer's ordered unique actionable work-item IDs
 plus a bounded short rationale and the exact semantic input generation
@@ -10,21 +10,24 @@ disappearing after acknowledgement -- is a semantic input-set change and
 may legitimately make the next unit's order review_due; there is no
 requirement to preserve current status across acknowledgements and no
 ack-stable historical scan. A stored generation that differs from the
-opening one reads ``review_due``; a missing file reads ``absent``; an
-unreadable or malformed store reads ``unavailable`` (fail closed, never
-empty/current). A valid plan only changes what the writer sees;
+opening one reads ``review_due``; an empty queue reads ``absent``; an
+undeclared queue or unreadable message reads ``unavailable`` (fail closed,
+never empty/current). A valid plan only changes what the writer sees;
 ready-work, admission and selection are untouched.
+
+The plan is a message on the ``work_order`` queue: the host appends it under
+the records lock, which also serializes the revision CAS, and the queue is
+count-retained to the newest message. The queue declaration, not this
+module, owns the store.
 """
 from __future__ import annotations
 
 import datetime
 import json
 import re
-import stat
-from pathlib import Path
 
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical, identifier, now, safe_read, write_json
+from mizu.fs import canonical, identifier, now
 from . import work_review
 from .creation import ITEM_ID
 
@@ -36,27 +39,15 @@ MAX_RATIONALE_CHARS = 1024
 MAX_WORK_ORDER_BYTES = 8192
 #: Read statuses exposed in prompts and operator status.
 STATUSES = frozenset({"absent", "current", "review_due", "unavailable"})
+#: The queue holding the current plan and its count-retained predecessors.
+QUEUE = "work_order"
+#: The declared body field carrying one canonical plan record.
+PLAN = "plan"
 
-_SCHEMA = 2
-
-
-def _directory(path: Path) -> bool:
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return False
-    if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
-            or getattr(info, "st_file_attributes", 0) & 0x400):
-        raise Denied("Unsafe work-order directory")
-    return True
-
-
-def _root(project_root: Path) -> Path:
-    return project_root / "work-order"
-
-
-def _current_path(project_root: Path) -> Path:
-    return _root(project_root) / "current.json"
+_RECORD_FIELDS = frozenset({"rev", "generation", "items", "rationale", "actor",
+                           "updated_at", "run"})
+_FAILURES = (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError,
+             Denied, LimitExceeded)
 
 
 def _validate_items(items) -> list:
@@ -95,18 +86,11 @@ def _validate_run(value) -> str:
     return value
 
 
-_SCHEMA_ONE_FIELDS = frozenset({"schema", "rev", "generation", "items", "rationale",
-                                 "actor", "updated_at"})
-_SCHEMA_TWO_FIELDS = _SCHEMA_ONE_FIELDS | {"run"}
-
-
-def _validate_record(record: dict, schema: int) -> dict:
-    if (type(record.get("schema")) is not int or record["schema"] != schema
-            or set(record) != (_SCHEMA_ONE_FIELDS if schema == 1 else _SCHEMA_TWO_FIELDS)
+def _validate_record(record: dict) -> dict:
+    if (not isinstance(record, dict) or set(record) != _RECORD_FIELDS
             or type(record["rev"]) is not int or record["rev"] < 1):
         raise Denied("Invalid work-order record")
-    if schema == _SCHEMA:
-        _validate_run(record["run"])
+    _validate_run(record["run"])
     identifier(record["actor"])
     _validate_items(record["items"])
     _validate_rationale(record["rationale"])
@@ -125,39 +109,35 @@ def _validate_record(record: dict, schema: int) -> dict:
     return record
 
 
-def _read_canonical(project_root: Path, name: str) -> dict:
-    raw = safe_read(project_root, name, MAX_WORK_ORDER_BYTES)
-    try:
-        record = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeError, RecursionError) as exc:
-        raise Denied("Invalid work-order record") from exc
-    try:
-        if not isinstance(record, dict) or canonical(record) != raw:
-            raise Denied("Noncanonical work-order record")
-    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
-        raise Denied("Invalid work-order record") from exc
-    return record
+def _declaration(project):
+    queues = getattr(getattr(project, "config", None), "queues", None)
+    declaration = queues.get(QUEUE) if hasattr(queues, "get") else None
+    if declaration is None:
+        raise Denied("Work-order queue is not declared")
+    return declaration
 
 
-def _read_record(project_root: Path, name: str) -> dict:
-    """Read one canonical current schema-2 record; schema 1 is unavailable."""
-    return _validate_record(_read_canonical(project_root, name), _SCHEMA)
-
-
-def _read_stored(project_root: Path) -> dict:
-    """Read only the canonical current record; legacy audit files are inert."""
+def _read_stored(project) -> dict:
+    """Read the newest plan message; older count-retained messages are history."""
     absent = {"status": "absent", "rev": 0, "record": None}
     try:
-        if not _directory(_root(project_root)):
+        declaration = _declaration(project)
+        store = project.kernel_queues
+        history = store._history(QUEUE)
+        head = 0 if history is None else history[0]
+        if head == 0:
             return absent
-        try:
-            _current_path(project_root).lstat()
-        except FileNotFoundError:
-            return absent
-        record = _read_record(project_root, "work-order/current.json")
+        row = store._retained_row(QUEUE, head)
+        body = store._body(declaration, row["body"])
+        raw = body.get(PLAN)
+        if not isinstance(raw, str):
+            raise Denied("Invalid work-order record")
+        record = json.loads(raw)
+        if not isinstance(record, dict) or canonical(record).decode("utf-8") != raw:
+            raise Denied("Noncanonical work-order record")
+        record = _validate_record(record)
         return {"status": "current", "rev": record["rev"], "record": record}
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError,
-            Denied, LimitExceeded):
+    except _FAILURES:
         return {"status": "unavailable", "rev": None, "record": None}
 
 
@@ -180,7 +160,7 @@ def projection_for(context) -> dict | None:
     except Exception:
         opening = None
     try:
-        stored = _read_stored(context.project.root)
+        stored = _read_stored(context.project)
     except Exception:
         return {"status": "unavailable", "rev": None, "generation": None}
     if opening is None:
@@ -205,7 +185,7 @@ def projection_for(context) -> dict | None:
 def status_for_project(project) -> dict:
     """Operator-readable freshness; never writes or refreshes the plan."""
     try:
-        stored = _read_stored(project.root)
+        stored = _read_stored(project)
     except Exception:
         return {"status": "unavailable", "rev": None, "generation": None}
     if stored["status"] == "absent":
@@ -249,11 +229,13 @@ def status_for_project(project) -> dict:
 def write_plan(project, *, actor: str, run: str, items, rationale: str,
                expected_rev: int, expected_generation: str,
                opening_generation: str | None) -> dict:
-    """Replace one complete current record under the revision/generation CAS.
+    """Append one complete plan under the revision/generation CAS.
 
     ``actor`` and ``run`` are runtime-supplied, never caller-supplied.
     ``expected_rev`` is the stored rev (0 when absent); the expected generation
-    must equal the frozen unit-opening generation. No recovery or retry occurs.
+    must equal the frozen unit-opening generation. The append is guarded by the
+    records lock and by the exact previous message, so a concurrent writer
+    cannot be overwritten. No recovery or retry occurs.
     Return the complete committed record for the authoring run's audit receipt.
     """
     identifier(actor)
@@ -265,9 +247,10 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
     if opening_generation is None:
         raise Denied("Stale work-order review; re-read before recording")
     work_review.validate_generation(opening_generation)
+    _declaration(project)
     from mizu.fs import lock as _lock
     with _lock(project.root / "locks" / "records.lock"):
-        stored = _read_stored(project.root)
+        stored = _read_stored(project)
         if stored["status"] == "unavailable":
             raise Denied("Work order is unavailable")
         current_rev = stored["rev"]
@@ -288,60 +271,14 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
                 raise
             except Exception as exc:
                 raise Denied("Work-order item is unavailable") from exc
-        new_rev = current_rev + 1
-        record = {"schema": _SCHEMA, "rev": new_rev, "generation": expected_generation,
+        record = {"rev": current_rev + 1, "generation": expected_generation,
                   "items": list(items), "rationale": rationale, "actor": actor,
                   "updated_at": now(), "run": run}
-        if len(canonical(record)) > MAX_WORK_ORDER_BYTES:
+        encoded = canonical(record).decode("utf-8")
+        if len(encoded.encode("utf-8")) > MAX_WORK_ORDER_BYTES:
             raise LimitExceeded("Work order exceeds byte bound")
-        root = _root(project.root)
         try:
-            if not _directory(root):
-                root.mkdir(parents=True, exist_ok=True)
-            write_json(_current_path(project.root), record)
-        except OSError as exc:
+            project.kernel_queues.append(QUEUE, {PLAN: encoded}, "host")
+        except (OSError, Denied, LimitExceeded) as exc:
             raise Denied("Work order is unavailable") from exc
         return record
-
-
-def migrate(project, *, run: str) -> dict:
-    """Upgrade one canonical schema-1 current record to schema 2 under lock.
-
-    ``run`` is the runtime-supplied identity of this migration run, never
-    inferred from the schema-1 record. A valid schema-2 record or absent file
-    is a no-op. Malformed or unsupported current data fails closed without
-    changing bytes. Returns ``{"status", "rev", "record"}`` where status is
-    ``"migrated"``, ``"current"`` or ``"absent"``.
-    """
-    _validate_run(run)
-    from mizu.fs import lock as _lock
-    with _lock(project.root / "locks" / "records.lock"):
-        root = _root(project.root)
-        if not _directory(root):
-            return {"status": "absent", "rev": 0, "record": None}
-        path = _current_path(project.root)
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            return {"status": "absent", "rev": 0, "record": None}
-        record = _read_canonical(project.root, "work-order/current.json")
-        schema = record.get("schema")
-        if type(schema) is not int or schema not in (1, _SCHEMA):
-            raise Denied("Invalid work-order record")
-        if schema == _SCHEMA:
-            _validate_record(record, _SCHEMA)
-            return {"status": "current", "rev": record["rev"], "record": record}
-        old = _validate_record(record, 1)
-        migrated = {
-            "schema": _SCHEMA, "rev": old["rev"] + 1,
-            "generation": old["generation"], "items": list(old["items"]),
-            "rationale": old["rationale"], "actor": old["actor"],
-            "updated_at": old["updated_at"], "run": run,
-        }
-        if len(canonical(migrated)) > MAX_WORK_ORDER_BYTES:
-            raise LimitExceeded("Work order exceeds byte bound")
-        try:
-            write_json(path, migrated)
-        except OSError as exc:
-            raise Denied("Work order is unavailable") from exc
-        return {"status": "migrated", "rev": migrated["rev"], "record": migrated}

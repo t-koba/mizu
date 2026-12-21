@@ -10,12 +10,20 @@ import sys
 from support import ci_binding, Fixture, ROOT, without_blocked_age
 from mizu_development import work_order as plan
 from mizu_development import open_pages, work_review
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu_development.finish import progress_record
 
 
 class WorkOrderTests(Fixture):
+    def stored(self):
+        return plan._read_stored(self.project)
+
+    def append_plan(self, raw, **kwargs):
+        """raw: record dict, or exact plan string for malformed-state tests."""
+        text = raw if isinstance(raw, str) else canonical(raw).decode("utf-8")
+        return self.project.kernel_queues.append(plan.QUEUE, {plan.PLAN: text}, "host", **kwargs)
+
     def parked(self):
         cur = self.project.snapshots.get()
         progress = progress_record(cur, "worker", self.config.limits.progress_signals, {}, "done",
@@ -35,11 +43,10 @@ class WorkOrderTests(Fixture):
         caps = self.config.roles["worker"].capabilities
         self.assertIn("work_order", caps)
         from mizu.protocol import tool_definitions
-        self.assertIn("mizu_work_order_migrate", {
-            tool["name"] for tool in tool_definitions(caps)})
-        self.assertNotIn("mizu_work_order_migrate", {
-            tool["name"] for tool in tool_definitions(
-                self.config.roles["searcher"].capabilities)})
+        names = {tool["name"] for tool in tool_definitions(caps)}
+        self.assertNotIn("mizu_work_order_migrate", names)
+        self.assertIn("mizu_work_order", names)
+        self.assertIn("mizu_work_order_read", names)
         for name in ("searcher", "reviewer", "reporter", "consult"):
             self.assertNotIn("work_order", self.config.roles[name].capabilities)
         from mizu.runtime import CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, check_consult_role, check_delegate_role
@@ -84,7 +91,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(json.loads(prompt_delta_for(ctx3))["work_order"]["status"], "review_due")
         self.assertEqual(self.project.work_order_status()["status"], "review_due")
         # Corrupt store fails closed everywhere, never empty/current.
-        (self.project.root / "work-order" / "current.json").write_text("{corrupt")
+        self.append_plan("{corrupt")
         ctx4 = self.context("worker")
         self.assertEqual(json.loads(prompt_for(ctx4))["work_order"]["status"], "unavailable")
         self.assertEqual(json.loads(prompt_delta_for(ctx4))["work_order"]["status"], "unavailable")
@@ -219,10 +226,9 @@ class WorkOrderTests(Fixture):
         for build in (lambda ctx: prompt_for(ctx), lambda ctx: prompt_delta_for(ctx)):
             with self.subTest(builder=build):
                 # Each builder gets an independent absent store.
-                root = self.project.root / "work-order"
-                if root.exists():
-                    import shutil
-                    shutil.rmtree(root)
+                import shutil
+                shutil.rmtree(self.project.root / "queues" / plan.QUEUE, ignore_errors=True)
+                self.project._kernel_queues = None
                 ctx = self.context("worker")
                 shown = json.loads(build(ctx))["work_order"]
                 self.assertEqual(shown["status"], "absent")
@@ -266,9 +272,11 @@ class WorkOrderTests(Fixture):
         out2 = ctx2.handle("work_order", {"items": [b["id"]], "rationale": "second",
                                           "expected_rev": 1, "expected_generation": fresh})
         self.assertEqual(out2["rev"], 2)
-        root = self.project.root / "work-order"
-        self.assertEqual(list(root.iterdir()), [root / "current.json"])
-        self.assertEqual(json.loads((root / "current.json").read_bytes())["items"], [b["id"]])
+        declaration = self.project.config.queues[plan.QUEUE]
+        retained = list(self.project.kernel_queues.retained_bodies(declaration))
+        self.assertEqual(len(retained), 1)
+        self.assertEqual(json.loads(retained[0][plan.PLAN])["items"], [b["id"]])
+        self.assertEqual(self.stored()["rev"], 2)
 
     def test_rejects_invalid_terminal_duplicate_and_oversize_refs(self):
         a = self.project.work_items.create(idempotency_key="a1", title="A", actor="worker")["record"]["work_item"]
@@ -407,11 +415,13 @@ class WorkOrderTests(Fixture):
         ctx = self.context("worker")
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "audit",
                                   "expected_rev": 0, "expected_generation": work_review.frozen_generation(ctx)})
-        path = self.project.root / "work-order" / "current.json"
-        raw = path.read_bytes()
-        self.assertIn(b'"schema":2', raw)
-        path.write_bytes(raw.replace(b'"schema":2', b'"schema":0,"schema":2', 1))
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
+        raw = canonical(self.stored()["record"]).decode("utf-8")
+        duplicate = raw.replace('"rev":1', '"rev":1,"rev":1', 1)
+        self.assertNotEqual(duplicate, raw)
+        self.append_plan(duplicate)
+        self.assertEqual(self.stored()["status"], "unavailable")
+        with self.assertRaisesRegex(Denied, "Work order is unavailable"):
+            ctx.handle("work_order", self._order_args(ctx, [item["id"]], rev=1))
 
     def test_blocked_age_is_visible_but_does_not_churn_work_generation(self):
         from mizu_development.work_review import _stable_open_for_hash, _stable_ready_for_hash
@@ -591,12 +601,12 @@ class WorkOrderTests(Fixture):
                  "expected_generation": generation}):
             with self.subTest(args=args), self.assertRaises(Denied):
                 ctx.handle("work_order", args)
-            self.assertEqual(plan._read_stored(self.project.root)["status"], "absent")
+            self.assertEqual(self.stored()["status"], "absent")
 
         result = ctx.handle("work_order", {
             "items": [item["id"]], "rationale": "x", "expected_rev": 0,
             "expected_generation": generation})
-        record = plan._read_stored(self.project.root)["record"]
+        record = self.stored()["record"]
         self.assertEqual(result["rev"], 1)
         self.assertEqual(record["items"], [item["id"]])
         self.assertEqual(record["rationale"], "x")
@@ -605,172 +615,24 @@ class WorkOrderTests(Fixture):
         return {"items": items, "rationale": rationale, "expected_rev": rev,
                 "expected_generation": work_review.frozen_generation(ctx)}
 
-    def test_atomic_replacement_failure_leaves_absent_old_or_new_complete_record(self):
+    def test_failed_append_leaves_previous_plan_unchanged(self):
         from unittest.mock import patch
-        from mizu import fs
         item = self.project.work_items.create(idempotency_key="atomic", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
-        args = self._order_args(ctx, [item["id"]])
-        path = self.project.root / "work-order" / "current.json"
-        # Failure while syncing the temporary body cannot publish partial data.
-        with patch.object(fs.os, "fsync", side_effect=OSError("before replacement")):
+        ctx.handle("work_order", self._order_args(ctx, [item["id"]]))
+        old = self.stored()
+        self.assertEqual(old["status"], "current")
+        receipts = sorted(ctx.run_dir.glob("work-order-*.json"))
+        args = self._order_args(ctx, [item["id"]], rev=1, rationale="second")
+        with patch.object(self.project.kernel_queues, "append", side_effect=Denied("injected")):
             with self.assertRaises(Denied):
                 ctx.handle("work_order", args)
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "absent")
-        self.assertFalse(path.exists())
-        self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
-        ctx.handle("work_order", args)
-        old = path.read_bytes()
-        args = dict(args, expected_rev=1, rationale="second")
-        with patch.object(fs.os, "fsync", side_effect=OSError("before replacement")):
-            with self.assertRaises(Denied):
-                ctx.handle("work_order", args)
-        self.assertEqual(path.read_bytes(), old)
-        # Simulate interruption immediately before the atomic replacement.
-        replace = "_replace_windows" if fs._platform.IS_WINDOWS else "os.replace"
-        with patch("mizu.fs." + replace, side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                ctx.handle("work_order", args)
-        self.assertEqual(path.read_bytes(), old)
-        # A failure/interruption after replacement leaves a complete new head,
-        # not an unpointed candidate. No automatic retry or rev reuse is allowed.
-        for rev, failure in ((1, OSError("after replacement")), (2, KeyboardInterrupt())):
-            args = dict(args, expected_rev=rev)
-            with patch.object(fs, "sync_dir", side_effect=failure) as sync:
-                with self.assertRaises(Denied if isinstance(failure, OSError) else KeyboardInterrupt):
-                    ctx.handle("work_order", args)
-            self.assertEqual(sync.call_count, 1)
-            stored = plan._read_stored(self.project.root)
-            self.assertEqual(stored["status"], "current")
-            self.assertEqual(stored["record"]["rev"], rev + 1)
-            self.assertEqual(stored["record"]["rationale"], "second")
-            self.assertEqual(stored["record"]["run"], ctx.run_dir.name)
-            with self.assertRaisesRegex(Denied, "Stale work order"):
-                ctx.handle("work_order", args)
-        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertEqual(self.stored(), old)
+        self.assertEqual(sorted(ctx.run_dir.glob("work-order-*.json")), receipts)
         projection = plan.projection_for(self.context("worker"))
         self.assertEqual(projection["status"], "current")
         self.assertEqual(set(projection), {"status", "rev", "generation", "items",
-                                         "rationale", "actor", "updated_at", "opening_generation"})
-
-    def test_legacy_files_are_inert_and_unchanged_with_or_without_current(self):
-        root = self.project.root / "work-order"
-        hist = root / "history"
-        hist.mkdir(parents=True)
-        files = {hist / "1.json": b"not json", hist / "999.json": b"unpointed",
-                 root / "checkpoint.json": b"corrupt checkpoint",
-                 root / ".new-orphan": b"partial temporary body"}
-        for path, raw in files.items():
-            path.write_bytes(raw)
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "absent")
-        item = self.project.work_items.create(idempotency_key="inert", title="A", actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        ctx.handle("work_order", self._order_args(ctx, [item["id"]]))
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "current")
-        self.assertEqual(self.project.work_order_status()["status"], "current")
-        for path, raw in files.items():
-            self.assertEqual(path.read_bytes(), raw)
-        self.assertEqual(set(hist.iterdir()), {hist / "1.json", hist / "999.json"})
-
-    def test_schema_one_is_unavailable_and_explicit_migration_upgrades(self):
-        a = self.project.work_items.create(
-            idempotency_key="schema-one-a", title="A", actor="worker")["record"]["work_item"]
-        b = self.project.work_items.create(
-            idempotency_key="schema-one-b", title="B", actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        # Absent current is an idempotent no-op with no record or receipt.
-        absent = ctx.handle("work_order_migrate", {})
-        self.assertEqual((absent["status"], absent["rev"], "evidence" in absent),
-                         ("absent", 0, False))
-        self.assertFalse((self.project.root / "work-order").exists())
-        self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
-        generation = work_review.frozen_generation(ctx)
-        old = {"schema": 1, "rev": 257, "generation": generation,
-               "items": [b["id"], a["id"]], "rationale": "schema one plan", "actor": "worker",
-               "updated_at": "2026-01-01T00:00:00+00:00"}
-        path = self.project.root / "work-order" / "current.json"
-        write_json(path, old)
-        original = path.read_bytes()
-        # Normal readers treat schema 1 as unavailable, and normal writes refuse it.
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
-        self.assertEqual(plan.projection_for(ctx)["status"], "unavailable")
-        self.assertEqual(self.project.work_order_status()["status"], "unavailable")
-        self.assertEqual(ctx.handle("work_order_read", {})["status"], "unavailable")
-        with self.assertRaisesRegex(Denied, "unavailable"):
-            ctx.handle("work_order", self._order_args(
-                ctx, [a["id"]], rev=257, rationale="overwrite schema one"))
-        self.assertEqual(path.read_bytes(), original)
-        self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
-        with self.assertRaises(Denied):
-            self.context("searcher").handle("work_order_migrate", {})
-        with self.assertRaisesRegex(Denied, "Invalid fields"):
-            ctx.handle("work_order_migrate", {"rev": 1})
-        # Explicit migration upgrades once with the invoking run's identity.
-        out = ctx.handle("work_order_migrate", {})
-        migrated = path.read_bytes()
-        record = json.loads(migrated)
-        self.assertEqual((out["status"], out["rev"], out["generation"]),
-                         ("migrated", 258, generation))
-        self.assertEqual(record, {"schema": 2, "rev": 258, "generation": generation,
-                                  "items": [b["id"], a["id"]], "rationale": "schema one plan",
-                                  "actor": "worker", "updated_at": "2026-01-01T00:00:00+00:00",
-                                  "run": ctx.run_dir.name})
-        receipt = (ctx.run_dir / out["evidence"]).read_bytes()
-        self.assertEqual(out["evidence"], f"work-order-{digest(receipt)}.json")
-        self.assertEqual(receipt, migrated)
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "current")
-        self.assertEqual(plan.projection_for(ctx)["status"], "current")
-        self.assertEqual(self.project.work_order_status()["status"], "current")
-        self.assertEqual(ctx.handle("work_order_read", {})["rev"], 258)
-        # A repeated migration from another run is a no-op without a new receipt.
-        retry = self.context("worker")
-        noop = retry.handle("work_order_migrate", {})
-        self.assertEqual((noop["status"], noop["rev"], "evidence" in noop),
-                         ("current", 258, False))
-        self.assertEqual(path.read_bytes(), migrated)
-        self.assertFalse(list(retry.run_dir.glob("work-order-*.json")))
-        self.assertEqual((ctx.run_dir / out["evidence"]).read_bytes(), migrated)
-        # Later actionable input makes reads review_due without rewriting the plan.
-        self.project.work_items.create(
-            idempotency_key="schema-one-c", title="C", actor="worker")
-        fresh = self.context("worker")
-        projected = plan.projection_for(fresh)
-        self.assertEqual((projected["status"], projected["rev"], projected["items"]),
-                         ("review_due", 258, [b["id"], a["id"]]))
-        self.assertEqual(self.project.work_order_status()["status"], "review_due")
-        self.assertEqual(path.read_bytes(), migrated)
-
-    def test_migration_refuses_invalid_current_without_changing_bytes(self):
-        item = self.project.work_items.create(
-            idempotency_key="schema-one-invalid", title="A", actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        generation = work_review.frozen_generation(ctx)
-        valid = {"schema": 1, "rev": 257, "generation": generation,
-                 "items": [item["id"]], "rationale": "plan", "actor": "worker",
-                 "updated_at": "2026-01-01T00:00:00+00:00"}
-        path = self.project.root / "work-order" / "current.json"
-        for bad in (
-                dict(valid, rev=0), dict(valid, rev=True), dict(valid, schema=True),
-                dict(valid, schema=3), dict(valid, extra=1),
-                {key: value for key, value in valid.items() if key != "updated_at"},
-                dict(valid, items=[item["id"], item["id"]]), dict(valid, rationale=" "),
-                dict(valid, actor="../worker"), dict(valid, generation="bad"),
-                dict(valid, updated_at="2026-01-01T00:00:00")):
-            with self.subTest(bad=bad):
-                write_json(path, bad)
-                raw = path.read_bytes()
-                with self.assertRaises(Denied):
-                    ctx.handle("work_order_migrate", {})
-                self.assertEqual(path.read_bytes(), raw)
-                self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
-        for raw, error in ((b"{broken", Denied), (b"[]\n", Denied),
-                           (b" " * (plan.MAX_WORK_ORDER_BYTES + 1), LimitExceeded)):
-            with self.subTest(raw=raw[:20]):
-                path.write_bytes(raw)
-                with self.assertRaises(error):
-                    ctx.handle("work_order_migrate", {})
-                self.assertEqual(path.read_bytes(), raw)
-                self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
+                                           "rationale", "actor", "updated_at", "opening_generation"})
 
     def test_full_run_receipt_preserves_order_actor_time_and_runtime_identity(self):
         from unittest.mock import patch
@@ -786,9 +648,9 @@ class WorkOrderTests(Fixture):
         receipt_path = ctx.run_dir / out["evidence"]
         receipt = receipt_path.read_bytes()
         self.assertEqual(out["evidence"], f"work-order-{digest(receipt)}.json")
-        self.assertEqual(receipt, (self.project.root / "work-order" / "current.json").read_bytes())
+        self.assertEqual(receipt, canonical(self.stored()["record"]))
         first_record = json.loads(receipt)
-        self.assertEqual(first_record, {"schema": 2, "rev": 1,
+        self.assertEqual(first_record, {"rev": 1,
             "generation": args["expected_generation"], "items": [b["id"], a["id"]],
             "rationale": "B then A", "actor": "worker", "updated_at": timestamp,
             "run": ctx.run_dir.name})
@@ -802,7 +664,7 @@ class WorkOrderTests(Fixture):
         self.assertEqual(second["rev"], 2)
         self.assertNotEqual(out["evidence"], second["evidence"])
         self.assertEqual(receipt_path.read_bytes(), receipt)
-        self.assertEqual(second_receipt, (self.project.root / "work-order" / "current.json").read_bytes())
+        self.assertEqual(second_receipt, canonical(self.stored()["record"]))
         self.assertEqual(json.loads(second_receipt)["rationale"], "A only")
         self.assertEqual(second["evidence"], f"work-order-{digest(second_receipt)}.json")
 
@@ -830,7 +692,7 @@ class WorkOrderTests(Fixture):
         with patch("mizu_development.work_tools.write_json", side_effect=OSError("receipt write failed")):
             with self.assertRaises(OSError):
                 ctx.handle("work_order", args)
-        stored = plan._read_stored(self.project.root)
+        stored = self.stored()
         self.assertEqual(stored["status"], "current")
         self.assertEqual(stored["record"]["rev"], 1)
         self.assertEqual(stored["record"]["run"], ctx.run_dir.name)
@@ -838,56 +700,30 @@ class WorkOrderTests(Fixture):
         self.assertFalse(list(ctx.run_dir.glob("work-order-*.json")))
 
     def test_malformed_current_fails_closed_without_repair(self):
-        from mizu.fs import canonical
         item = self.project.work_items.create(idempotency_key="malformed", title="A", actor="worker")["record"]["work_item"]
         ctx = self.context("worker")
         args = self._order_args(ctx, [item["id"]])
         ctx.handle("work_order", args)
-        path = self.project.root / "work-order" / "current.json"
-        original = path.read_bytes()
-        valid = json.loads(original)
-        malformed = [b"{broken", b"[]\n", original.replace(b"\n", b"\r\n"),
-                     b" " * (plan.MAX_WORK_ORDER_BYTES + 1)]
+        valid = self.stored()["record"]
+        malformed = ["{broken", "[]\n", canonical(valid).decode("utf-8") + "\n"]
         for field, value in (("schema", True), ("schema", 3), ("rev", 0), ("rev", True),
                              ("generation", "bad"), ("items", [item["id"], item["id"]]),
                              ("rationale", " "), ("actor", "../worker"),
                              ("updated_at", "bad"), ("updated_at", "2026-01-01"),
                              ("run", "../run"), ("extra", True)):
-            malformed.append(canonical(dict(valid, **{field: value})))
+            malformed.append(canonical(dict(valid, **{field: value})).decode("utf-8"))
         missing_run = dict(valid)
         del missing_run["run"]
-        malformed.append(canonical(missing_run))
+        malformed.append(canonical(missing_run).decode("utf-8"))
         for raw in malformed:
             with self.subTest(raw=raw[:80]):
-                path.write_bytes(raw)
-                self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
+                self.append_plan(raw)
+                self.assertEqual(self.stored()["status"], "unavailable")
                 self.assertEqual(plan.projection_for(ctx), {"status": "unavailable", "rev": None, "generation": None})
                 self.assertEqual(self.project.work_order_status()["status"], "unavailable")
                 with self.assertRaisesRegex(Denied, "Work order is unavailable"):
-                    ctx.handle("work_order", dict(args, expected_rev=1))
-                self.assertEqual(path.read_bytes(), raw)
-
-    def test_unsafe_current_fails_closed(self):
-        item = self.project.work_items.create(idempotency_key="unsafe", title="A", actor="worker")["record"]["work_item"]
-        ctx = self.context("worker")
-        args = self._order_args(ctx, [item["id"]])
-        out = ctx.handle("work_order", args)
-        path = self.project.root / "work-order" / "current.json"
-        target = ctx.run_dir / out["evidence"]
-        path.unlink()
-        path.mkdir()
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
-        with self.assertRaises(Denied):
-            ctx.handle("work_order", dict(args, expected_rev=1))
-        path.rmdir()
-        try:
-            path.symlink_to(target)
-        except (OSError, NotImplementedError):
-            self.skipTest("symlink creation unavailable")
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "unavailable")
-        with self.assertRaises(Denied):
-            ctx.handle("work_order", dict(args, expected_rev=1))
-        self.assertTrue(path.is_symlink())
+                    ctx.handle("work_order", dict(args, expected_rev=0))
+                self.assertEqual(self.stored()["status"], "unavailable")
 
     def test_live_actionability_is_rechecked_after_opening(self):
         item = self.project.work_items.create(idempotency_key="live", title="A", actor="worker")["record"]["work_item"]
@@ -898,7 +734,7 @@ class WorkOrderTests(Fixture):
         self.project.work_items.transition(item["id"], expected_rev=2, actor="worker", status="dropped", reason="no longer actionable")
         with self.assertRaisesRegex(Denied, "not actionable"):
             ctx.handle("work_order", dict(args, expected_rev=1))
-        self.assertEqual(plan._read_stored(self.project.root)["rev"], 1)
+        self.assertEqual(self.stored()["rev"], 1)
 
     def test_record_byte_cap_stays_8192(self):
         from unittest.mock import patch
@@ -910,7 +746,7 @@ class WorkOrderTests(Fixture):
             with self.assertRaises(LimitExceeded):
                 plan.write_plan(self.project, actor="worker", run=ctx.run_dir.name,
                                 opening_generation=args["expected_generation"], **args)
-        self.assertEqual(plan._read_stored(self.project.root)["status"], "absent")
+        self.assertEqual(self.stored()["status"], "absent")
 
 class CiRequestStateDisplayTests(Fixture):
     """Opening decoration preserves generation, ordering and pagination."""
