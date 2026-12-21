@@ -384,9 +384,10 @@ read-only native call cannot keep a unit productive. A native tool that changes
 the workspace shows up as the code signal when that unit's workspace is captured.
 The free-text `state` signal remains opt-in; a paraphrase alone is not progress
 under the default. Input means a changed inbox or operator
-wake generation, consumed decision/wait events, CI failures due for this
-snapshot, or an expired prior wait. Persistent pending obligations and cached
-red CI presence do not count repeatedly: pending obligations are fingerprinted
+wake generation, consumed decision/wait events, or CI failures due for this
+snapshot; a role's own expired wait deadline re-admits it but is not new
+input, because without an observation the unit learned nothing. Persistent
+pending obligations and cached red CI presence do not count repeatedly: pending obligations are fingerprinted
 by stable identity, so a newly offered obligation counts once while unchanged
 visibility does not reset the streak. Finish alone is
 not progress. The default `no_progress_continuations = 0` therefore parks a read-only

@@ -630,7 +630,11 @@ class EngineTests(Fixture):
         settings = effective(config, ctx.role, ctx.role.profile)
         path, _ = session_record(ctx, ctx.role.profile, settings)
         save_session(path, "test-session", {"tokens": 0})
-        engine.run(self.project, "worker")
+        # The real re-dispatch happens because the recorded wait deadline
+        # expired. That self-wake is not new input, so the streak still
+        # advances instead of resetting and hiding the self-imitation loop.
+        with patch("mizu.engine_dispatch.time.time", return_value=first["wake_at"]):
+            engine.run(self.project, "worker")
         second = self.project.snapshots.get()
         self.assertEqual(second["outcome"], "wait")
         self.assertEqual(second["progress"]["no_progress_count"], 2)

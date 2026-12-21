@@ -1067,7 +1067,6 @@ class EngineRunMixin:
         queues = dispatch_state['queues']
         wait_events = dispatch_state['wait_events']
         ci_failures = dispatch_state['ci_failures']
-        prior_wait_expired = dispatch_state['prior_wait_expired']
         _dispatch = dispatch_state['_dispatch']
         if continuation is None:
             write_json(active, {"run": run_id, "role": role_name, "started_at": now()})
@@ -1184,12 +1183,16 @@ class EngineRunMixin:
         context.proposal_wait_manifest = dispatch_state["proposal_manifest"]
         role_cursor = _role_cursor(project, role_name) if role.workspace != "write" else snapshot
         state.role_cursor = role_cursor
+        # A writer's own wait deadline expiring is not new input: it learned
+        # nothing it did not already know, so only real deliveries and
+        # operator wakes mark input progress. Counting the self-wake would
+        # reset the no-progress streak on every idle re-dispatch and defeat
+        # the persistent-session rotation that breaks self-imitation loops.
         context.progress_input = (
             _operator_woke({"wake_generation": context.wake_generation}, role_cursor,
                            observer=role.workspace != "write")
             or bool(queues or context.failure_events
-                    or context.held_fact_events or wait_events or ci_failures)
-            or (role.workspace == "write" and prior_wait_expired))
+                    or context.held_fact_events or wait_events or ci_failures))
         # Capture the completion index with the opening prompt: its
         # terminal IDs are seeded as seen and filtered as `already`,
         # while changes omitted by the bounded prompt stay eligible.
