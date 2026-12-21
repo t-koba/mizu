@@ -262,8 +262,13 @@ documents that the caller holds it and replays pending intents from the records
 under locked use, so dropping it from the transition path would weaken the
 index's crash-consistency rather than remove redundant code. The
 one-winner/no-partial-append contract is already pinned by
-`test_concurrent_same_revision_has_one_winner`. What remains is the
-authoritative queue writer that replaces the native `WorkItems` writer.
+`test_concurrent_same_revision_has_one_winner`. The writer ships in the release
+and its produce contract covers creation, reopening and every non-retirement
+transition - blocked, completion and wait registration included, with the host
+applying the shipped wait and completion policy to the produced record.
+Retirement at the revision ceiling stays native. The remaining runtime cutover
+is operator install-time work: installing the release, granting the installed
+writer driver, and deleting the native paths.
 
 ## Why
 
