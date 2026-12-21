@@ -331,7 +331,7 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
     if "work" not in getattr(store, "queues", {}):
         return {**blocked_liveness(store, limit=limit, writer_roles=writer_roles),
                 "diagnostic": "queue_undeclared"}
-    from mizu.kernel.queue_query import MAX_ROWS, query_queue
+    from mizu.kernel.queue_query import query_queue
     from mizu.kernel.queues import QueueStore
     from . import work_records, work_view
 
@@ -355,7 +355,7 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
             return {**view, "id": view["item"], "holder": holder}
 
         head = queue._head("work")
-        pages = max(1, -(-head // (work_view.MAX_QUERY_PAGES_PER_BUDGET * MAX_ROWS)))
+        pages = max(1, -(-head // work_view.PAGE_LIMIT))
         messages = work_view.read_global_messages(queue_query, pages)
         views = work_view.project(messages, schema,
                                   snapshot_lookup=store.snapshots.binding,

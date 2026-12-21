@@ -66,6 +66,22 @@ class BlockedWorkStatusTests(Fixture):
         self.assertEqual(view["diagnostic"], "unreadable")
         self.assertIsNone(view["total"])
 
+    def test_replay_budget_covers_the_queue_head(self):
+        from mizu.kernel.queues import QueueStore
+        from mizu_development import work_view
+        seen = []
+
+        def capture(queue_query, pages):
+            seen.append(pages)
+            return []
+
+        with patch.object(QueueStore, "_head", return_value=2000), \
+                patch.object(work_view, "read_global_messages", side_effect=capture):
+            view = open_pages.queue_blocked_liveness(self.project.work_items)
+        self.assertIsNone(view["diagnostic"])
+        self.assertTrue(seen)
+        self.assertGreaterEqual(seen[0] * work_view.PAGE_LIMIT, 2000)
+
     def test_incomplete_ledger_invalidates_whole_projection_without_repair(self):
         blocked = self.block("broken-chain")
         record = history_record(self.project, blocked["id"], 2)
