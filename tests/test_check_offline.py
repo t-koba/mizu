@@ -134,6 +134,24 @@ class WrapperTraceDiagnosticFixture:
             raise
 
 
+_REAL_SYNTAX_CHECK = CHECK.check_python_syntax
+_SYNTAX_CHECKED = []
+
+
+def _syntax_check_once(*args, **kwargs):
+    """Scan the unchanged repository's syntax once per test process.
+
+    Every gate invocation in this module would otherwise rescan the whole
+    tree, which dwarfs the control flow the tests assert.
+    """
+    if not _SYNTAX_CHECKED:
+        _SYNTAX_CHECKED.append(True)
+        return _REAL_SYNTAX_CHECK(*args, **kwargs)
+
+
+CHECK.check_python_syntax = _syntax_check_once
+
+
 class WorkflowTriggerTests(unittest.TestCase):
     def test_integration_branch_has_no_automatic_push_ci(self):
         workflow = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
