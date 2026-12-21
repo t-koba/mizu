@@ -144,11 +144,10 @@ Wait grammar, registration, validation and readiness (transferred):
   assembles the blocked-work status projection and
   projects ready rows and blocked diagnostics,
   evaluating each relevant wait once and accumulating full-scan counts and
-  the ready fingerprint. With `[work_tools] blocked_work = "work"` the
-  blocked diagnostic instead replays the declared `work` queue through the
-  work view and classifies every blocked view with the same wait liveness
-  (default `work_history` keeps the store page; an undeclared queue falls
-  back to it marked `queue_undeclared`). Opening capture, work-order review and tool reads
+  the ready fingerprint. The blocked diagnostic reads the store's
+  incrementally maintained projection, so its cost follows open work rather
+  than the durable queue's history; the queue replay remains a test oracle.
+  Opening capture, work-order review and tool reads
   use the same display projection, validating coverage and held-pending
   counts and sampling one clock per page for idle ages. Only opening capture
   records the delivered signature. The host gathers CI hints before locking, checks

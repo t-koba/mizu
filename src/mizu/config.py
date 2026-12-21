@@ -1647,8 +1647,6 @@ class Config:
     completion_evidence: CompletionEvidence = dataclasses.field(default_factory=CompletionEvidence)
     work_tools: tuple[tuple[str, str, str], ...] = ()
     work_writer: str | None = None
-    #: Blocked-work diagnostic source: the native store or the declared work queue.
-    blocked_work: str = "work_history"
     tool_effects: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Bounded authoritative config input set: the root file plus every
     #: transitive `include` actually loaded. The daemon watches all of it.
@@ -2480,7 +2478,6 @@ def load(file: Path) -> Config:
                                        if "completion_evidence" in data else CompletionEvidence()),
                   work_tools=work_protocol.contracts(data, queues),
                   work_writer=work_protocol.writer_name(data),
-                  blocked_work=work_protocol.blocked_work_source(data),
                   tool_effects=tool_effects,
                   input_files=input_files)
     _validate_effects(config, roles)

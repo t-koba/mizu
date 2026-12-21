@@ -520,24 +520,10 @@ class WorkView(DevelopmentWorkFixture):
                  + dt.timedelta(minutes=5)).isoformat(timespec="seconds")
         with patch.object(waits, "now", return_value=fixed):
             native = open_pages.blocked_liveness(self.store, writer_roles={"worker"})
-            queued = open_pages.queue_blocked_liveness(self.store, writer_roles={"worker"})
         self.assertIsNone(native["diagnostic"])
-        self.assertIsNone(queued["diagnostic"])
-        self.assertEqual(queued["items"], native["items"])
-        self.assertEqual(queued["counts"], native["counts"])
-        self.assertEqual(queued["total"], native["total"])
-        self.assertEqual(queued["overflow_count"], native["overflow_count"])
-        self.assertEqual(queued["truncated"], native["truncated"])
-        self.assertEqual(queued["coverage_complete"], native["coverage_complete"])
-        self.assertEqual(queued["total"], 2)
-        self.assertEqual({row["id"] for row in queued["items"]}, set(items.values()))
-        self.assertEqual(sum(queued["counts"].values()), 2)
-        from dataclasses import replace
-        with patch.object(self.project, "config",
-                          replace(self.project.config, blocked_work="work")):
-            selected = self.project.status()["blocked_work"]
-        self.assertEqual([row["id"] for row in selected["items"]],
-                         [row["id"] for row in queued["items"]])
+        self.assertEqual(native["total"], 2)
+        self.assertEqual({row["id"] for row in native["items"]}, set(items.values()))
+        self.assertEqual(sum(native["counts"].values()), 2)
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")

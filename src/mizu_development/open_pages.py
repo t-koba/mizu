@@ -317,65 +317,6 @@ def blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
                 "coverage_complete": False, "diagnostic": "unreadable"}
 
 
-def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
-    """Blocked diagnostic replayed from the declared work queue.
-
-    Same bounded page, ordering, counts and summary semantics as
-    ``blocked_liveness``, but item state comes from the queue's validated
-    current views, and one selection pins one snapshot for the whole page.
-    The replay budget follows the queue head, so the durable work queue
-    stays readable as it grows; the cost is one replay of the global work
-    history per call. An undeclared work queue keeps the native page and
-    marks the fallback; any bounded replay failure invalidates the whole view.
-    """
-    if "work" not in getattr(store, "queues", {}):
-        return {**blocked_liveness(store, limit=limit, writer_roles=writer_roles),
-                "diagnostic": "queue_undeclared"}
-    from mizu.kernel.queue_query import query_queue
-    from mizu.kernel.queues import QueueStore
-    from . import work_records, work_view
-
-    try:
-        work_bounds.validate_page_limit(limit)
-        schema = work_records.schema_of(store.queues)
-        queue = QueueStore(store.root, store.queues)
-        actor = "host"
-
-        def queue_query(request):
-            return query_queue(queue, request["queue"], actor,
-                               query=request["query"], cursor=request.get("cursor"))
-
-        def message_lookup(key):
-            return queue.message(key, actor, no_recovery=True)
-
-        def item_of(view):
-            holder = view.get("holder")
-            if isinstance(holder, str) and holder.startswith("role:"):
-                holder = holder[5:]
-            return {**view, "id": view["item"], "holder": holder}
-
-        head = queue._head("work")
-        pages = max(1, -(-head // work_view.PAGE_LIMIT))
-        messages = work_view.read_global_messages(queue_query, pages)
-        views = work_view.project(messages, schema,
-                                  snapshot_lookup=store.snapshots.binding,
-                                  message_lookup=message_lookup, queue_query=queue_query)
-        selection = BlockedSelection(store, writer_roles=writer_roles)
-        rows, total, _ = _collect_page(((item_of(view), view) for view in views),
-                                       limit=limit, project=selection.project)
-        overflow = max(0, total - len(rows))
-        result = selection.finish({"items": rows, "overflow_count": overflow,
-                                   "truncated": overflow > 0, "total": total})
-        if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
-            raise LimitExceeded("Work-item page exceeds byte bound")
-        return result
-    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
-            KeyError, work_records.ConversionError):
-        return {"items": [], "total": None, "counts": None, "overflow_count": None,
-                "truncated": None, "coverage_complete": False,
-                "diagnostic": "unreadable"}
-
-
 def _has_ready_work(project, role=None) -> bool:
     try:
         if role is not None and "work_items_transition" not in role.capabilities:
