@@ -106,11 +106,16 @@ def decorate_open(page, store, config, holder):
     return page if items is None else {**page, "items": items}
 
 
+def open_key(item: dict) -> tuple:
+    """Ordering key shared by open pages and blocked diagnostics."""
+    return (lifecycle.OPEN_STATUS_ORDER[item["status"]],
+            timestamp_order(item["created_at"]),
+            int(item["id"][3:], 16))
+
+
 def open_row(item: dict, view: dict, *, wait_liveness=None) -> tuple:
     """Build one bounded open-page row and its ordering key."""
-    sort_key = (lifecycle.OPEN_STATUS_ORDER[item["status"]],
-                timestamp_order(item["created_at"]),
-                int(item["id"][3:], 16))
+    sort_key = open_key(item)
     row = {key: item[key] for key in
            ("id", "title", "origin", "status", "rev", "holder",
             "created_at", "updated_at")}

@@ -473,29 +473,45 @@ class WorkView(DevelopmentWorkFixture):
         self.assert_store_and_replay_agree(overlay, same_rev=False)
 
     def test_queue_backed_blocked_liveness_matches_the_store_page(self):
+        from mizu.kernel.queue_query import query_queue
         from mizu_development import open_pages, waits, work_writer
         queue = self.project.kernel_queues
-        digest = self.project.snapshots.get()["code_digest"]
-        item = self.make_item("queue-blocked", "Queue blocked", "Description")
-        seed = work_writer.append_seed(
-            queue, SCHEMA, actor="worker", idempotency_key="queue-blocked",
-            title="Queue blocked", description="Description")
-        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
-                              reason="Claimed")
-        doing = work_writer.append_transition(
-            queue, SCHEMA, previous=self.replayed_items()[item],
-            previous_event_id=seed["message"]["id"], expected_rev=1,
-            status="doing", actor="worker", reason="Claimed")
-        blocked = self.store.transition(item, expected_rev=2, status="blocked",
-                                        actor="worker", reason="Waiting",
-                                        wait={"kind": "code_change"})
-        work_writer.append_blocked(
-            queue, SCHEMA, previous=self.replayed_items()[item],
-            previous_event_id=doing["message"]["id"], expected_rev=2, actor="worker",
-            reason="Waiting", wait={"kind": "code_change", "digest": digest},
-            now=blocked["blocked_since"])
+
+        def object_wait_query(request):
+            return query_queue(queue, request["queue"], "operator",
+                               query=request["query"], cursor=request.get("cursor"))
+
+        target = self.make_item("queue-blocked-target", "Target", "Description")
+        work_writer.append_seed(queue, SCHEMA, actor="worker",
+                                idempotency_key="queue-blocked-target",
+                                title="Target", description="Description")
+        wait = {"kind": "object_resolved",
+                "subject": {"type": "work_item", "id": target}}
+        items = {}
+        blocked_since = []
+        for key in ("queue-blocked-one", "queue-blocked-two"):
+            item = self.make_item(key, key, "Description")
+            seed = work_writer.append_seed(
+                queue, SCHEMA, actor="worker", idempotency_key=key,
+                title=key, description="Description")
+            self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                                  reason="Claimed")
+            doing = work_writer.append_transition(
+                queue, SCHEMA, previous=self.replayed_items()[item],
+                previous_event_id=seed["message"]["id"], expected_rev=1,
+                status="doing", actor="worker", reason="Claimed")
+            blocked = self.store.transition(item, expected_rev=2, status="blocked",
+                                            actor="worker", reason="Waiting", wait=wait)
+            work_writer.append_blocked(
+                queue, SCHEMA, previous=self.replayed_items()[item],
+                previous_event_id=doing["message"]["id"], expected_rev=2,
+                actor="worker", reason="Waiting", wait=wait,
+                object_wait_query=object_wait_query, object_wait_chain_limit=8,
+                now=blocked["blocked_since"])
+            items[key] = blocked["id"]
+            blocked_since.append(blocked["blocked_since"])
         # One pinned clock makes both pages' display ages exactly comparable.
-        fixed = (dt.datetime.fromisoformat(blocked["blocked_since"])
+        fixed = (dt.datetime.fromisoformat(max(blocked_since))
                  + dt.timedelta(minutes=5)).isoformat(timespec="seconds")
         with patch.object(waits, "now", return_value=fixed):
             native = open_pages.blocked_liveness(self.store, writer_roles={"worker"})
@@ -508,11 +524,15 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(queued["overflow_count"], native["overflow_count"])
         self.assertEqual(queued["truncated"], native["truncated"])
         self.assertEqual(queued["coverage_complete"], native["coverage_complete"])
+        self.assertEqual(queued["total"], 2)
+        self.assertEqual({row["id"] for row in queued["items"]}, set(items.values()))
+        self.assertEqual(sum(queued["counts"].values()), 2)
         from dataclasses import replace
         with patch.object(self.project, "config",
                           replace(self.project.config, blocked_work="work")):
             selected = self.project.status()["blocked_work"]
-        self.assertEqual([row["id"] for row in selected["items"]], [item])
+        self.assertEqual([row["id"] for row in selected["items"]],
+                         [row["id"] for row in queued["items"]])
 
     def test_item_and_default_views_survive_store_retirement(self):
         item = self.make_item("view-retire", "View retire", "View retire")

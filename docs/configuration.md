@@ -2667,10 +2667,13 @@ Grants, handler semantics, retries and evidence requirements do not change.
 `blocked_work` is optional (default `"work_history"`) and selects where the
 blocked-work status diagnostic reads item state. `"work_history"` keeps the
 native store projection; `"work"` replays the declared `work` queue through the
-same bounded page, ordering and summary rules. With `"work"` selected but no
-`work` queue declared, the diagnostic keeps the native page and reports
-`diagnostic = "queue_undeclared"`; a bounded replay failure reports
-`"unreadable"`. Any other value fails load.
+same bounded page, ordering and summary rules, pinning one snapshot for the
+whole page. The replay budget follows the queue head rather than a fixed page
+count, so a durable queue stays readable as it grows, at the cost of one replay
+of the global work history per call. With `"work"` selected but no `work` queue
+declared, the diagnostic keeps the native page and reports
+`diagnostic = "queue_undeclared"`; a bounded replay failure, including a busy
+queue, reports `"unreadable"`. Any other value fails load.
 
 ## VCS (upstream sync, M1 step 5: grant-gated `sync` refresh plus daemon periodic fetch)
 

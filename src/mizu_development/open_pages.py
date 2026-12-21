@@ -121,27 +121,16 @@ def page_order(store, *, limit=25) -> tuple[dict, str]:
         return page(store, cursor=None, limit=limit, readonly=False, order_fingerprint=True)
 
 
-def page(store, *, cursor, limit, readonly: bool,
-         selection=None, order_fingerprint: bool = False):
-    """Scan once under the caller's records lock or a read-only view.
+def _collect_page(entries, *, limit, project, key=None):
+    """Admit one selection's projected rows into a bounded ordered heap.
 
-    A selection projects rows before heap admission and finishes the
-    full-scan summary. Only envelopes retaining `cursor` use open rows
-    for pagination.
+    Returns the ordered page rows, the full candidate count and the count
+    eligible after the cursor key, so callers summarize exactly what they
+    scanned without repeating the ordering rules.
     """
-    key = cursor_key(cursor)
-    work_bounds.validate_page_limit(limit)
-    active = store._active_rows(locked=not readonly)
     selected = []
-    total = 0
-    project = work_rows.open_row if selection is None else selection.project
-    eligible = 0
-    order_sum = 0
-    for entry in active:
-        item, since, view = store._project(entry)
-        if order_fingerprint:
-            leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
-            order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
+    total = eligible = 0
+    for item, view in entries:
         projected = project(item, view)
         if projected is None:
             continue
@@ -155,7 +144,33 @@ def page(store, *, cursor, limit, readonly: bool,
             heapq.heappush(selected, candidate)
         elif sort_key < selected[0][1]:
             heapq.heapreplace(selected, candidate)
-    rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
+    return [entry[2] for entry in sorted(selected, key=lambda value: value[1])], total, eligible
+
+
+def page(store, *, cursor, limit, readonly: bool,
+         selection=None, order_fingerprint: bool = False):
+    """Scan once under the caller's records lock or a read-only view.
+
+    A selection projects rows before heap admission and finishes the
+    full-scan summary. Only envelopes retaining `cursor` use open rows
+    for pagination.
+    """
+    key = cursor_key(cursor)
+    work_bounds.validate_page_limit(limit)
+    active = store._active_rows(locked=not readonly)
+    project = work_rows.open_row if selection is None else selection.project
+    order_sum = 0
+
+    def entries():
+        nonlocal order_sum
+        for entry in active:
+            item, since, view = store._project(entry)
+            if order_fingerprint:
+                leaf = canonical(["work-order-scope-v1", item["id"], item.get("scope")])
+                order_sum = (order_sum + int(digest(leaf), 16)) % (1 << 256)
+            yield item, view
+
+    rows, total, eligible = _collect_page(entries(), limit=limit, project=project, key=key)
     overflow_count = max(0, eligible - len(rows))
     more = overflow_count > 0
     result = {"items": rows, "total": total, "cursor": cursor,
@@ -266,9 +281,10 @@ class BlockedSelection:
         state = waits.liveness(self.store, item.get("wait"), self.snapshot, item=item,
                                writer_roles=self.writer_roles)
         self.counts[state["state"]] += 1
-        key, row = work_rows.open_row(item, view)
+        key = work_rows.open_key(item)
         pending = state["state"] in ("pending", "receipt_bound")
-        return (pending, *key), {"id": row["id"], "rev": row["rev"], "holder": row["holder"], **state}
+        return (pending, *key), {"id": item["id"], "rev": item["rev"],
+                                 "holder": item["holder"], **state}
 
     def finish(self, result):
         complete = self.counts["unknown"] == 0
@@ -306,13 +322,16 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
 
     Same bounded page, ordering, counts and summary semantics as
     ``blocked_liveness``, but item state comes from the queue's validated
-    current views. An undeclared work queue keeps the native page and marks
-    the fallback; any bounded replay failure invalidates the whole view.
+    current views, and one selection pins one snapshot for the whole page.
+    The replay budget follows the queue head, so the durable work queue
+    stays readable as it grows; the cost is one replay of the global work
+    history per call. An undeclared work queue keeps the native page and
+    marks the fallback; any bounded replay failure invalidates the whole view.
     """
     if "work" not in getattr(store, "queues", {}):
         return {**blocked_liveness(store, limit=limit, writer_roles=writer_roles),
                 "diagnostic": "queue_undeclared"}
-    from mizu.kernel.queue_query import query_queue
+    from mizu.kernel.queue_query import MAX_ROWS, query_queue
     from mizu.kernel.queues import QueueStore
     from . import work_records, work_view
 
@@ -329,55 +348,29 @@ def queue_blocked_liveness(store, *, limit=25, writer_roles=None) -> dict:
         def message_lookup(key):
             return queue.message(key, actor, no_recovery=True)
 
-        messages = work_view.read_global_messages(queue_query, work_view.MAX_PAGES)
-        views = work_view.project(messages, schema,
-                                  snapshot_lookup=store.snapshots.binding,
-                                  message_lookup=message_lookup, queue_query=queue_query)
-        last_at = {}
-        for message in messages:
-            body = message.get("body")
-            if isinstance(body, dict) and isinstance(body.get("item"), str):
-                last_at[body["item"]] = message.get("at")
-        snapshot = waits.current_snapshot_once(store)
-        counts = {state: 0 for state in _BLOCKED_STATES}
-        selected = []
-        total = 0
-        for view in views:
-            if view.get("status") != "blocked":
-                continue
+        def item_of(view):
             holder = view.get("holder")
             if isinstance(holder, str) and holder.startswith("role:"):
                 holder = holder[5:]
-            item = {**view, "id": view["item"], "holder": holder,
-                    "updated_at": last_at.get(view["item"]) or view.get("created_at")}
-            state = waits.liveness(store, view.get("wait"), snapshot, item=item,
-                                   writer_roles=writer_roles)
-            counts[state["state"]] += 1
-            total += 1
-            key = (state["state"] in ("pending", "receipt_bound"),
-                   lifecycle.OPEN_STATUS_ORDER["blocked"],
-                   work_rows.timestamp_order(item["created_at"]),
-                   int(item["id"][3:], 16))
-            row = {"id": item["id"], "rev": item["rev"], "holder": holder, **state,
-                   **waits.blocked_age(view.get("blocked_since"))}
-            candidate = (_ReverseKey(key), key, row)
-            if len(selected) < limit:
-                heapq.heappush(selected, candidate)
-            elif key < selected[0][1]:
-                heapq.heapreplace(selected, candidate)
-        rows = [entry[2] for entry in sorted(selected, key=lambda value: value[1])]
+            return {**view, "id": view["item"], "holder": holder}
+
+        head = queue._head("work")
+        pages = max(1, -(-head // (work_view.MAX_QUERY_PAGES_PER_BUDGET * MAX_ROWS)))
+        messages = work_view.read_global_messages(queue_query, pages)
+        views = work_view.project(messages, schema,
+                                  snapshot_lookup=store.snapshots.binding,
+                                  message_lookup=message_lookup, queue_query=queue_query)
+        selection = BlockedSelection(store, writer_roles=writer_roles)
+        rows, total, _ = _collect_page(((item_of(view), view) for view in views),
+                                       limit=limit, project=selection.project)
         overflow = max(0, total - len(rows))
-        complete = counts["unknown"] == 0
-        result = {"items": rows, "overflow_count": overflow, "truncated": overflow > 0,
-                  "total": total if complete else None,
-                  "counts": counts if complete else None,
-                  "coverage_complete": complete,
-                  "diagnostic": None if complete else "incomplete"}
+        result = selection.finish({"items": rows, "overflow_count": overflow,
+                                   "truncated": overflow > 0, "total": total})
         if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
             raise LimitExceeded("Work-item page exceeds byte bound")
         return result
-    except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
-            work_records.ConversionError):
+    except (Busy, Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError,
+            KeyError, work_records.ConversionError):
         return {"items": [], "total": None, "counts": None, "overflow_count": None,
                 "truncated": None, "coverage_complete": False,
                 "diagnostic": "unreadable"}

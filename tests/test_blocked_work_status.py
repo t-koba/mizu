@@ -56,6 +56,16 @@ class BlockedWorkStatusTests(Fixture):
         self.assertIsNone(view["total"])
         self.assertFalse(view["coverage_complete"])
 
+    def test_queue_source_reports_busy_as_unreadable(self):
+        from mizu.errors import Busy
+        from mizu_development import work_view
+        store = self.project.work_items
+        with patch.object(work_view, "read_global_messages",
+                          side_effect=Busy("pending queue intent")):
+            view = open_pages.queue_blocked_liveness(store)
+        self.assertEqual(view["diagnostic"], "unreadable")
+        self.assertIsNone(view["total"])
+
     def test_incomplete_ledger_invalidates_whole_projection_without_repair(self):
         blocked = self.block("broken-chain")
         record = history_record(self.project, blocked["id"], 2)
