@@ -484,16 +484,21 @@ class WorkView(DevelopmentWorkFixture):
         target = self.make_item("queue-blocked-target", "Target", "Description")
         work_writer.append_seed(queue, SCHEMA, actor="worker",
                                 idempotency_key="queue-blocked-target",
-                                title="Target", description="Description")
+                                title="Target", description="Description",
+                                now=self.store.get(target)["created_at"])
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": target}}
         items = {}
         blocked_since = []
         for key in ("queue-blocked-one", "queue-blocked-two"):
             item = self.make_item(key, key, "Description")
+            # Both projections must describe the same item facts: the queue
+            # seed reuses the store record's timestamp so the independently
+            # stamped paths cannot order the page differently.
             seed = work_writer.append_seed(
                 queue, SCHEMA, actor="worker", idempotency_key=key,
-                title=key, description="Description")
+                title=key, description="Description",
+                now=self.store.get(item)["created_at"])
             self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                                   reason="Claimed")
             doing = work_writer.append_transition(
