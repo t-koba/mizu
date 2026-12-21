@@ -10,10 +10,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from support import select_work_config
-
 DEVELOPMENT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
+    from support import select_work_config
     from mizu_development import work_view
     from mizu_development.work_code_change_resolutions import build_code_change_resolution
     from mizu_development.work_records import ConversionError, WAIT_RESOLUTION_REASON, canonical

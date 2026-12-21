@@ -9,10 +9,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from support import select_work_config
-
 DEVELOPMENT = Path(__file__).resolve().parents[1]
-with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
+with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVELOPMENT), *sys.path]):
+    from support import select_work_config
     from mizu_development import work_view
     from mizu_development.work_wait_result_views import observe_wait_results
     from mizu_development.work_wait_results import ACK_QUEUE, QUEUE, build_result
