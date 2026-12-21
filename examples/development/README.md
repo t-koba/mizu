@@ -1183,7 +1183,7 @@ nothing here specially.
   `python3 -m mizu_development.work_view PROJECT --catalog [--pages N] [--item wi_<32hex>]`,
   `python3 -m mizu_development.work_view PROJECT --catalog-summary [--pages N] [--item wi_<32hex>]`,
   `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> [--deliveries [--deliveries-for PRINCIPAL | --delivery-audit]]`,
-  `python3 -m mizu_development.work_view PROJECT --global-delivery-audit [--pages N] [--summary-only]`,
+  `python3 -m mizu_development.work_view PROJECT --global-delivery-audit [--pages N] [--summary-only] [--audit-limit N [--audit-cursor TOKEN]]`,
   `python3 -m mizu_development.work_view PROJECT [--pages N] --inventory-summary`,
   `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --thread-audit`,
   `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --object-wait-liveness`,
@@ -1192,7 +1192,7 @@ nothing here specially.
   `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --wait-results`,
   `python3 -m mizu_development.work_view PROJECT --item wi_<32hex> --open-requests [--pages N]`,
   `python3 -m mizu_development.work_view PROJECT --open-request-result REQUEST_ID`, or
-  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N] [--integrity-audit]`.
   `--current-snapshot`, `--open-request-result`, `--deliveries-for`, `--change-cursor`,
   and `--limit` each accept one exact selector value; repeated occurrences are rejected
   before project or queue access.
@@ -1242,7 +1242,9 @@ nothing here specially.
   It reduces output only: the reader still validates the complete bounded
   history before filtering and still refuses history beyond the page limit.
   Full-history and `--status` views never record queue deliveries or change
-  work state.
+  work state. `--terminal-rows` prints one JSONL terminal row per current
+  terminal chain for the receipt CLI and cannot be combined with another view
+  mode.
   `--item` alone is a read-only, exact indexed query for one work thread and cannot be
   combined with `--pages`; with `--catalog` or `--catalog-summary`, it filters catalog evidence and
   `--pages` bounds those indexed queries. Item mode returns `{"project": ..., "thread": ...}`; `thread` is
@@ -1304,6 +1306,18 @@ nothing here specially.
   for any unauthorized, unreadable, malformed or otherwise unavailable target,
   or for incomplete, ambiguous, mismatched or unavailable delivery evidence.
   Reads are non-consuming and not one atomic snapshot; rerun before acting.
+  `--audit-limit N` (1-64) instead scans one descending page of at most N raw
+  rows and replays each distinct item through the same `--changes` fence;
+  `--pages` and `--summary-only` do not apply. Output is
+  `global_delivery_window` (`actor`, `authorization`,
+  `coverage: validated_window_history_events_only`,
+  `source_coverage_proved: false`, `replay_event_count`, and the page's
+  ascending `events`/`targets`). Reuse `next_cursor` verbatim with the same
+  `--audit-limit`, even after an empty list: the advisory `--audit-cursor`
+  binds the ordered target digest, a completed checkpoint starts a new window
+  for later appends instead of revisiting earlier delivery facts, and an
+  in-progress retry pins work rows, not newly recorded deliveries. Restart
+  without a cursor to refresh.
   This mode cannot be combined with `--item`, `--catalog`, `--status`,
   `--deliveries` (including `--deliveries-for` or `--delivery-audit`),
   `--thread-audit` or any wait/result/request mode. `--summary-only` is valid
@@ -1328,7 +1342,7 @@ nothing here specially.
   with it; `--status` and every other view flag are refused. Reads are
   non-consuming and not one atomic snapshot; rerun before acting.
   `--changes` is a read-only pre-cutover advisory page-local incremental view:
-  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N]`.
+  `python3 -m mizu_development.work_view PROJECT --changes [--change-cursor TOKEN] [--limit N] [--integrity-audit]`.
   Each response scans one bounded global `work` page (`seq > after`,
   `seq <= INTEGER_LIMIT`, `limit` rows, 1-64, default 25) under a fixed fence;
   in-progress pages resume through the native continuation. The versioned outer
@@ -1356,7 +1370,16 @@ nothing here specially.
   `coverage: bounded_window_page_only`, `source_coverage_proved: false`, and
   `store_authoritative: true`. The store-backed `mizu work-items --changes`
   scan remains authoritative; no parity or cutover is claimed. This mode cannot
-  be combined with another view flag or `--pages`.
+  be combined with another view flag or `--pages`. `--changes --integrity-audit`
+  reuses the same fixed-fence page and cursor but validates each latest item
+  thread independently instead of emitting projections: the report carries
+  page-local `checked`/`validated`/`failed` item ids with bounded error
+  diagnostics, `source_coverage_proved: false`, no consistency claim, and the
+  same `next_cursor`/`window_complete` for resumption with the same `--limit`.
+  A per-thread validation failure is never labeled proven corruption and the
+  scan continues with the page's other latest items; malformed pages, cursor
+  or generation changes, and other page-level evidence failures still refuse
+  the whole report without partial output.
   `--thread-audit` requires one `--item` and excludes other view modes. It
   returns a body-free `thread_audit` summary containing current revision/status,
   event count and exact event ids/sequences/refs/kind/revision/status.
