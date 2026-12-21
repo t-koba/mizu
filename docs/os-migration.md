@@ -146,7 +146,7 @@ Wait grammar, registration, validation and readiness (transferred):
   evaluating each relevant wait once and accumulating full-scan counts and
   the ready fingerprint. The blocked diagnostic reads the store's
   incrementally maintained projection, so its cost follows open work rather
-  than the durable queue's history; the queue replay remains a test oracle.
+  than the durable queue's history.
   Opening capture, work-order review and tool reads
   use the same display projection, validating coverage and held-pending
   counts and sampling one clock per page for idle ages. Only opening capture

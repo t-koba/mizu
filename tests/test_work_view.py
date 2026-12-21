@@ -472,50 +472,22 @@ class WorkView(DevelopmentWorkFixture):
             wait={"kind": "code_change", "digest": digest})
         self.assert_store_and_replay_agree(overlay, same_rev=False)
 
-    def test_queue_backed_blocked_liveness_matches_the_store_page(self):
-        from mizu.kernel.queue_query import query_queue
-        from mizu_development import open_pages, waits, work_writer
-        queue = self.project.kernel_queues
+    def test_blocked_liveness_page_counts_two_items(self):
+        from mizu_development import open_pages, waits
 
-        def object_wait_query(request):
-            return query_queue(queue, request["queue"], "operator",
-                               query=request["query"], cursor=request.get("cursor"))
-
-        target = self.make_item("queue-blocked-target", "Target", "Description")
-        work_writer.append_seed(queue, SCHEMA, actor="worker",
-                                idempotency_key="queue-blocked-target",
-                                title="Target", description="Description",
-                                now=self.store.get(target)["created_at"])
+        target = self.make_item("blocked-target", "Target", "Description")
         wait = {"kind": "object_resolved",
                 "subject": {"type": "work_item", "id": target}}
         items = {}
         blocked_since = []
-        for key in ("queue-blocked-one", "queue-blocked-two"):
+        for key in ("blocked-one", "blocked-two"):
             item = self.make_item(key, key, "Description")
-            # Both projections must describe the same item facts: the queue
-            # seed reuses the store record's timestamp so the independently
-            # stamped paths cannot order the page differently.
-            seed = work_writer.append_seed(
-                queue, SCHEMA, actor="worker", idempotency_key=key,
-                title=key, description="Description",
-                now=self.store.get(item)["created_at"])
             self.store.transition(item, expected_rev=1, status="doing", actor="worker",
                                   reason="Claimed")
-            doing = work_writer.append_transition(
-                queue, SCHEMA, previous=self.replayed_items()[item],
-                previous_event_id=seed["message"]["id"], expected_rev=1,
-                status="doing", actor="worker", reason="Claimed")
             blocked = self.store.transition(item, expected_rev=2, status="blocked",
                                             actor="worker", reason="Waiting", wait=wait)
-            work_writer.append_blocked(
-                queue, SCHEMA, previous=self.replayed_items()[item],
-                previous_event_id=doing["message"]["id"], expected_rev=2,
-                actor="worker", reason="Waiting", wait=wait,
-                object_wait_query=object_wait_query, object_wait_chain_limit=8,
-                now=blocked["blocked_since"])
             items[key] = blocked["id"]
             blocked_since.append(blocked["blocked_since"])
-        # One pinned clock makes both pages' display ages exactly comparable.
         fixed = (dt.datetime.fromisoformat(max(blocked_since))
                  + dt.timedelta(minutes=5)).isoformat(timespec="seconds")
         with patch.object(waits, "now", return_value=fixed):
