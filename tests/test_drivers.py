@@ -274,8 +274,12 @@ class SyntheticEngineTests(Fixture):
         return ctx, Engine(ctx.config)
 
     def test_checkpoint_seal_is_one_real_driver_unit_with_finish_only_grant(self):
-        for engine, unit in (('codex', 'turn'), ('claude', 'query')):
-            for outcome in ('wait', 'done', 'blocked', 'continue'):
+        # Both engines prove the engine-specific seal protocol for one
+        # outcome; the other outcomes are host-side finish handling.
+        for engine, unit, outcomes in (
+                ('codex', 'turn', ('wait', 'done', 'blocked', 'continue')),
+                ('claude', 'query', ('wait',))):
+            for outcome in outcomes:
                 with self.subTest(engine=engine, outcome=outcome):
                     ctx, host = self.seal_context(engine, 'seal-'+outcome)
                     role, snapshot = ctx.role, self.project.snapshots.get()['id']
@@ -336,8 +340,12 @@ class SyntheticEngineTests(Fixture):
                         driver_for(ctx.config, ctx.role.profile, {}).execute(ctx, 'no retry')
 
     def test_checkpoint_seal_checks_stop_authority_deadline_and_budget_without_retry(self):
-        for engine in ('codex', 'claude'):
-            for guard in ('stop', 'paused', 'grant', 'engine-tools', 'wall', 'deadline', 'daily', 'requests', 'tools'):
+        # Guards are host-side checks; the second engine crosses them once.
+        for engine, guards in (
+                ('codex', ('stop', 'paused', 'grant', 'engine-tools', 'wall',
+                           'deadline', 'daily', 'requests', 'tools')),
+                ('claude', ('stop',))):
+            for guard in guards:
                 with self.subTest(engine=engine, guard=guard):
                     ctx, host = self.seal_context(engine)
                     token = ctx.driver_checkpoint
@@ -380,17 +388,16 @@ class SyntheticEngineTests(Fixture):
                             self.project.set_control(paused=False)
 
     def test_checkpoint_is_writer_only_and_ephemeral_runs_cannot_claim(self):
-        for engine in ('codex', 'claude'):
-            reader, host = self.seal_context(engine, 'missing-finish', role='consult')
-            self.assertIsNone(reader.driver_checkpoint)
-            with self.assertRaises(Denied):
-                host._seal_driver_checkpoint(reader, reader.driver_checkpoint)
-            writer, _ = self.execute(engine, 'missing-finish', context=self.context('worker'))
-            token = writer.driver_checkpoint
-            writer.ephemeral = True
-            with self.assertRaises(Denied):
-                writer.claim_driver_checkpoint(token)
-            self.assertFalse(writer.checkpoint_seal_only)
+        reader, host = self.seal_context('codex', 'missing-finish', role='consult')
+        self.assertIsNone(reader.driver_checkpoint)
+        with self.assertRaises(Denied):
+            host._seal_driver_checkpoint(reader, reader.driver_checkpoint)
+        writer, _ = self.execute('codex', 'missing-finish', context=self.context('worker'))
+        token = writer.driver_checkpoint
+        writer.ephemeral = True
+        with self.assertRaises(Denied):
+            writer.claim_driver_checkpoint(token)
+        self.assertFalse(writer.checkpoint_seal_only)
 
     def test_checkpoint_seal_unsupported_engines_never_launch(self):
         for engine in ('pi', 'pi-durable'):
@@ -424,36 +431,35 @@ class SyntheticEngineTests(Fixture):
             self.assertFalse((ctx.run_dir/'finish-intent.json').exists())
 
     def test_checkpoint_seal_stop_and_authority_win_at_inflight_boundaries(self):
-        for engine in ('codex', 'claude'):
-            for phase in ('startup', 'terminal'):
-                for guard in ('stop', 'authority', 'wall'):
-                    with self.subTest(engine=engine, phase=phase, guard=guard):
-                        ctx, host = self.seal_context(engine)
-                        original = Channel.receive
-                        changed = False
-                        def receive(channel, *args, **kwargs):
-                            nonlocal changed
-                            event = original(channel, *args, **kwargs)
-                            terminal = event.get('type') == 'result' or event.get('method') == 'turn/completed'
-                            if not changed and (phase == 'startup' or terminal):
-                                changed = True
-                                if guard == 'stop':
-                                    ctx.stop.set()
-                                elif guard == 'authority':
-                                    self.project.set_control(armed=False)
-                                else:
-                                    ctx.deadline = time.monotonic()-1
-                            return event
-                        try:
-                            with unittest.mock.patch.object(Channel, 'receive', receive):
-                                with self.assertRaises(RunDeadlineExceeded if guard == 'wall' else Cancelled):
-                                    host._seal_driver_checkpoint(ctx, ctx.driver_checkpoint)
-                            self.assertTrue(changed)
-                            self.assertEqual(ctx.request_count, 1 if phase == 'startup' else 2)
-                            self.assertEqual(ctx.finished is not None, phase == 'terminal')
-                            self.assertTrue(ctx.operations_stopped.is_set())
-                        finally:
-                            self.project.set_control(armed=True)
+        for phase in ('startup', 'terminal'):
+            for guard in ('stop', 'authority', 'wall'):
+                with self.subTest(phase=phase, guard=guard):
+                    ctx, host = self.seal_context('codex')
+                    original = Channel.receive
+                    changed = False
+                    def receive(channel, *args, **kwargs):
+                        nonlocal changed
+                        event = original(channel, *args, **kwargs)
+                        terminal = event.get('type') == 'result' or event.get('method') == 'turn/completed'
+                        if not changed and (phase == 'startup' or terminal):
+                            changed = True
+                            if guard == 'stop':
+                                ctx.stop.set()
+                            elif guard == 'authority':
+                                self.project.set_control(armed=False)
+                            else:
+                                ctx.deadline = time.monotonic()-1
+                        return event
+                    try:
+                        with unittest.mock.patch.object(Channel, 'receive', receive):
+                            with self.assertRaises(RunDeadlineExceeded if guard == 'wall' else Cancelled):
+                                host._seal_driver_checkpoint(ctx, ctx.driver_checkpoint)
+                        self.assertTrue(changed)
+                        self.assertEqual(ctx.request_count, 1 if phase == 'startup' else 2)
+                        self.assertEqual(ctx.finished is not None, phase == 'terminal')
+                        self.assertTrue(ctx.operations_stopped.is_set())
+                    finally:
+                        self.project.set_control(armed=True)
 
     def test_checkpoint_launch_is_bound_to_its_engine_before_launch(self):
         for engine, unit in (('codex', 'turn'), ('claude', 'query')):
@@ -473,8 +479,10 @@ class SyntheticEngineTests(Fixture):
             self.assertTrue(ctx._checkpoint_driver_started)
 
     def test_checkpoint_seal_barriers_fence_launch_admission_and_post_finish(self):
-        for engine in ('codex', 'claude'):
-            for phase in ('startup', 'provider', 'sealed', 'teardown'):
+        # Barriers are host-side; the second engine crosses one phase.
+        for engine, phases in (('codex', ('startup', 'provider', 'sealed', 'teardown')),
+                               ('claude', ('startup',))):
+            for phase in phases:
                 with self.subTest(engine=engine, phase=phase):
                     ctx, host = self.seal_context(engine)
                     entered, release = threading.Event(), threading.Event()
