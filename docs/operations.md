@@ -505,8 +505,11 @@ digest-named run receipt and return its evidence path and revision; re-read with
 `work_order_read` afterward (status is then `current` or `review_due` according
 to the unit opening generation). There is no separate migration operation.
 
-If the plan is no longer useful, delete the `work_order` queue's current
-message while writers are stopped; an empty queue reads `absent`.
+If the plan is no longer useful, reset the queue externally while writers are
+stopped: delete the whole `queues/work_order` directory (messages, head and
+index state together). An empty queue reads `absent`; deleting only the current
+message leaves the head pointing at a missing sequence, which reads
+`unavailable` and refuses writes.
 
 ### Retained acceptance before installation
 
