@@ -7,7 +7,7 @@ from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu.work_items import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
 
-from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from . import closed_pages, creation, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -68,12 +68,29 @@ def read(context, args: dict) -> dict:
 
 def create(context, args: dict) -> dict:
     _check_item(context, "work_items_create", args)
-    return context.project.work_items.create(
-        idempotency_key=args["idempotency_key"], title=args["title"],
-        origin=args.get("origin"), actor=context.role.name, smoke_refs=args.get("smoke_refs"),
-        source_refs=args.get("source_refs"),
+    store = context.project.work_items
+    fields = {
+        "title": args["title"], "origin": args.get("origin"),
+        "smoke_refs": args.get("smoke_refs"), "source_refs": args.get("source_refs"),
         **({"description": args["description"]} if "description" in args else {}),
-        **({"scope": args["scope"]} if "scope" in args else {}))
+        **({"scope": args["scope"]} if "scope" in args else {})}
+    writer = context.project.config.work_writer
+    record = None
+    if writer is not None:
+        item_id = creation.create_id(context.role.name, args["idempotency_key"])
+        try:
+            store.current(item_id)
+        except Denied:
+            # A committed seed replays from history; only a new one asks the driver.
+            request = {"item": item_id, "idempotency_key": args["idempotency_key"],
+                       "title": args["title"]}
+            for name in ("origin", "description", "scope", "smoke_refs", "source_refs"):
+                if args.get(name) is not None:
+                    request[name] = args[name]
+            record = _writer_record(context, writer, "create", request)
+    return store.create(
+        idempotency_key=args["idempotency_key"], actor=context.role.name,
+        base=record, **fields)
 
 
 def transition(context, args: dict) -> dict:

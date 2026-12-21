@@ -9,7 +9,7 @@ diagnostic_bytes = 128 # Show the bounded catch-up retry notice.
 # Inline JSON can contain over 32000 small values, plus request fields.
 max_value_nodes = 65536
 roles = ["worker"]
-description = "Rehearsal. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. create: title, idempotency_key, optional description/origin/scope/smoke_refs. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. This is rehearsal, not native work authority."
+description = "Rehearsal. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. create: item, title, idempotency_key, optional description/origin/scope/smoke_refs/source_refs. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. This is rehearsal, not native work authority."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
@@ -20,6 +20,7 @@ limit = {type="integer", minimum=1, maximum=256}
 cursor = {type="string", minLength=66, maxLength=80}
 title = {type="string", minLength=1, maxLength=200}
 smoke_refs = {description="Item IDs on create/doing/open/bind/blocked/done/dropped (except retirement). Omit to inherit, [] clears. Complete lowercase hex pairs required; no retention pin.", type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=32, maxLength=32}}
+source_refs = {description="create only: retained fetched-source addresses as run:fetch_receipt_id.", type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=97, maxLength=97}}
 wait_smoke_refs = {description="blocked/wait only: independent complete lowercase hex pair IDs in wait JSON (4096 canonical bytes total). No inheritance or retention. Retry exactly.", type="array", maxItems=64, uniqueItems=true, items={type="string", minLength=32, maxLength=32}}
 idempotency_key = {type="string", minLength=1, maxLength=128}
 description = {type="string", minLength=1, maxLength=4000}
@@ -57,7 +58,7 @@ description = {type="string", minLength=1, maxLength=4000}
 origin = {type="string", minLength=1, maxLength=512}
 scope = {type="string", minLength=1, maxLength=4000}
 reason = {type="string", minLength=1, maxLength=4000}
-record = {type="object", additionalProperties=true, maxProperties=64, description="reopen produce mode: the native successor for the host write point."}
+record = {type="object", additionalProperties=true, maxProperties=64, description="reopen/transition/create produce mode: the native record for the host write point."}
 holder = {type="string", enum=["role:worker"]}
 wait = {type="string", minLength=1, maxLength=4096}
 completion_policy = {type="string", minLength=1, maxLength=64}

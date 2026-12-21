@@ -27,6 +27,7 @@ from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
+from mizu_development import creation
 from mizu_development import lifecycle
 from mizu_development import work_records
 from mizu_development import work_catalog as catalog
@@ -259,19 +260,6 @@ def _publish_activation_intent(store, schema, item, lookup, write, seed_event):
     if not plan or plan["writes"] != (*chunks, candidate, event):
         raise ValueError
     store.append(**candidate, actor=catalog.WORKER)
-
-
-def create_seed(store, schema, item, lookup, seed, thread):
-    guarded = thread is None and seed.get("smoke_refs")
-    with project_record_lock(store.root) if guarded else nullcontext():
-        _, write = work_writer.seed_request(
-            schema, **seed, root=store.root, committed=thread["events"][0] if thread else None)
-        if thread is None:
-            _publish_activation_intent(store, schema, item, lookup, write, None)
-        committed = store.append(**write, actor=catalog.WORKER)
-    active = not thread or thread["item"]["status"] not in work_view.TERMINAL
-    update_catalog(store, schema, item, lookup, active=active)
-    return committed
 
 
 def update_catalog(store, schema, item, lookup, *, active=False):
@@ -971,17 +959,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         if not isinstance(operator, dict) or operator.get("id") != key:
             raise ValueError
         item = work_open_requests.check_request(operator)["item"]
-    elif action == "create":
-        if set(request) - {"action", "title", "idempotency_key", "description", "origin", "scope", "smoke_refs"}:
-            raise ValueError
-        key = work_records.text_field(request["idempotency_key"], "key", limit=128)
-        title = work_records.text_field(request["title"], "title", limit=work_records.MAX_TITLE)
-        item = work_writer._item_id(actor, key)
     else:
         item, request = admitted_target(action, request)
 
-    if action in ("create", "reopen", "done", "dropped"):
-        catalog_access(store, "role:" + actor, creating=action in ("create", "reopen"))
+    if action in ("reopen", "done", "dropped"):
+        catalog_access(store, "role:" + actor, creating=action == "reopen")
 
     if action == "reopen":
         if config is None or "work_items_reopen" not in config.roles[actor].capabilities:
@@ -1059,10 +1041,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             return dict(item=item, rev=body["rev"], status="open", event=row["id"])
     if action == "resolve" and thread:
         result = resolve(store, schema, request, thread, query, snapshots, facts)
-    elif action == "create":
-        seed = dict(actor=actor, idempotency_key=key, title=title, description=request.get("description"),
-                    origin=request.get("origin"), scope=request.get("scope"), smoke_refs=request.get("smoke_refs"))
-        result = {"message": create_seed(store, schema, item, lookup, seed, thread)}
     else:
         if not thread:
             raise ValueError
@@ -1243,6 +1221,26 @@ def produce_transition(request, actor):
             "record": record}
 
 
+def produce_create(request, actor, *, schema, root):
+    """Build the native creation record for the host write point, never appending it."""
+    key = work_records.text_field(request.get("idempotency_key"), "key", limit=128)
+    title = work_records.text_field(request.get("title"), "title", limit=work_records.MAX_TITLE)
+    if request.get("item") != work_writer._item_id(actor, key):
+        raise ValueError
+    guarded = bool(request.get("smoke_refs"))
+    with project_record_lock(root) if guarded else nullcontext():
+        seed, _ = work_writer.seed_request(
+            schema, actor=actor, idempotency_key=key, title=title,
+            origin=request.get("origin"), description=request.get("description"),
+            scope=request.get("scope"), smoke_refs=request.get("smoke_refs"), root=root)
+        if request.get("source_refs") is not None:
+            # The live work body has no source_refs field; the immutable creation
+            # record does, so validate the exact seed before the host appends it.
+            seed = creation.validate_seed({**seed, "source_refs": request["source_refs"]})
+    record = {"kind": "direct", "actor": actor, "idempotency_key": key, "work_item": seed}
+    return {"item": seed["id"], "rev": seed["rev"], "status": seed["status"], "record": record}
+
+
 def main(envelope):
     context = envelope["context"]
     if (set(envelope) != {"context", "request"}
@@ -1276,9 +1274,13 @@ def main(envelope):
     if action == "transition" and "previous" in request:
         # Same produce contract for the ordinary transition path.
         return produce_transition(request, context["role"])
+    if action == "create":
+        # The host's committing append owns the seed, its activation and catalog.
+        return produce_create(request, context["role"],
+                              schema=work_records.schema_of(declared), root=root)
     if action == "open_request":
         work_open_requests.check_queues(config.queues, declared)
-    elif action in (*LIST_ACTIONS, "create", "reopen", "done", "dropped", "reconcile"):
+    elif action in (*LIST_ACTIONS, "reopen", "done", "dropped", "reconcile"):
         for name in CATALOG_QUEUES:
             actual, expected = config.queues[name], declared[name]
             if (actual.retain_last is not None

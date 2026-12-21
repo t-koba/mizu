@@ -342,15 +342,21 @@ class WorkItems:
 
     def create(self, *, idempotency_key, title, actor, origin=None,
                description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET,
-               smoke_refs=None, source_refs=None) -> dict:
+               smoke_refs=None, source_refs=None, base=None) -> dict:
         item_id = creation.create_id(actor, idempotency_key)
         creation.validate_origin(origin)
         with lock_diagnostics.operation("write"), record_lock(self.root):
             commit = self.committing([item_id])
             existing = self._creation_record(item_id)
-            record = creation.direct(item_id, existing, actor=actor, idempotency_key=idempotency_key,
-                                     title=title, origin=origin, description=description,
-                                     scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
+            if existing is not None or base is None:
+                record = creation.direct(item_id, existing, actor=actor, idempotency_key=idempotency_key,
+                                         title=title, origin=origin, description=description,
+                                         scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
+            else:
+                record = self._requested_seed(base, item_id, actor=actor,
+                                              idempotency_key=idempotency_key, title=title,
+                                              origin=origin, description=description, scope=scope,
+                                              smoke_refs=smoke_refs, source_refs=source_refs)
             if existing is not None:
                 self._validate_seed_replay(record["work_item"])
                 return {"record": record, "created": False}
@@ -359,6 +365,19 @@ class WorkItems:
             with commit:
                 self._append_history(item_id, 1, record)
             return {"record": record, "created": True}
+
+    def _requested_seed(self, record, item_id, *, actor, idempotency_key, title, origin,
+                        description, scope, smoke_refs, source_refs) -> dict:
+        """Accept a writer's creation record only if it is exactly the requested seed."""
+        record = creation.validate_record(item_id, record)
+        seed = record["work_item"]
+        expected = creation.make_seed(
+            item_id, title, origin, seed["created_at"], description=description,
+            scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
+        if record != {"kind": "direct", "actor": actor,
+                      "idempotency_key": idempotency_key, "work_item": expected}:
+            raise Denied("Work writer returned a mismatched creation record")
+        return record
 
     def _iter_items(self, *, recover: bool = False, name_limit: int | None = None):
         if recover:

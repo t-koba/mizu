@@ -7,7 +7,7 @@ from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, grant_aware_definition, tool_definitions
-from mizu_development import work_protocol
+from mizu_development import creation, work_protocol
 
 
 class WorkToolContracts(Fixture):
@@ -133,3 +133,94 @@ enums.wait.kind = ["ci"]
                            {**self.config.queues, 'work_history': history_decl}):
             with self.assertRaisesRegex(Denied, 'history'):
                 ctx.dispatch('work_order_read', {})
+
+    def writer_context(self):
+        self.config = replace(self.config, work_writer="work_action")
+        self.project = Project(self.config, self.project.name)
+        return self.context()
+
+    def writer_record(self, payload, actor="worker", **changes):
+        request = payload["request"]
+        record = creation.direct(
+            request["item"], None, actor=actor,
+            idempotency_key=request["idempotency_key"], title=request["title"],
+            origin=request.get("origin"),
+            description=request.get("description", creation.DESCRIPTION_UNSET),
+            scope=request.get("scope", creation.SCOPE_UNSET),
+            smoke_refs=request.get("smoke_refs"),
+            source_refs=request.get("source_refs"))
+        return {"record": {**record, **changes}}
+
+    def test_configured_writer_produces_the_creation_seed(self):
+        context = self.writer_context()
+        seen = []
+
+        def writer(_context, payload):
+            seen.append(payload["request"])
+            return self.writer_record(payload)
+
+        with patch("mizu.driver_tools.op_driver_call", writer):
+            result = context.handle("work_items_create", {
+                "idempotency_key": "writer-create", "title": "Written",
+                "origin": "insight:1", "description": "Body", "scope": "Scope"})
+        self.assertTrue(result["created"])
+        seed = result["record"]["work_item"]
+        self.assertEqual((seen[0]["item"], seen[0]["idempotency_key"]),
+                         (seed["id"], "writer-create"))
+        self.assertNotIn("actor", seen[0])
+        self.assertEqual((seen[0]["title"], seen[0]["origin"],
+                          seen[0]["description"], seen[0]["scope"]),
+                         ("Written", "insight:1", "Body", "Scope"))
+        self.assertEqual(self.project.work_items.current(seed["id"]), seed)
+
+    def test_configured_writer_foreign_or_forged_creation_record_is_refused(self):
+        context = self.writer_context()
+        args = {"idempotency_key": "writer-create", "title": "Written"}
+
+        def changed(payload, **seed_changes):
+            record = self.writer_record(payload)["record"]
+            return {"record": {**record, "work_item": {**record["work_item"], **seed_changes}}}
+
+        def bound(payload, **record_changes):
+            record = self.writer_record(payload)["record"]
+            return {"record": {**record, **record_changes}}
+
+        cases = (
+            lambda _c, p: changed(p, id="wi_" + "0" * 32),
+            lambda _c, p: changed(p, rev=2),
+            lambda _c, p: changed(p, title="Other"),
+            lambda _c, p: changed(p, description="Unrequested"),
+            lambda _c, p: bound(p, actor="reviewer"),
+            lambda _c, p: bound(p, idempotency_key="other"),
+            lambda *_: {},
+            lambda *_: {"record": "not a record"},
+        )
+        for bad in cases:
+            with self.subTest(bad=bad), patch("mizu.driver_tools.op_driver_call", bad), \
+                    self.assertRaises(Denied):
+                context.handle("work_items_create", args)
+            with self.assertRaises(Denied):
+                self.project.work_items.current(creation.create_id("worker", args["idempotency_key"]))
+
+    def test_configured_writer_creation_replay_keeps_the_committed_seed(self):
+        context = self.writer_context()
+        args = {"idempotency_key": "writer-create", "title": "Written"}
+        with patch("mizu.driver_tools.op_driver_call", lambda _c, p: self.writer_record(p)):
+            first = context.handle("work_items_create", args)
+
+        def other(_context, payload):
+            record = self.writer_record(payload)["record"]
+            return {"record": {**record, "work_item": {**record["work_item"], "title": "Replaced"}}}
+
+        with patch("mizu.driver_tools.op_driver_call", other):
+            second = context.handle("work_items_create", args)
+        self.assertFalse(second["created"])
+        self.assertEqual(second["record"], first["record"])
+
+    def test_creation_stays_native_without_a_writer(self):
+        context = self.context()
+        with patch("mizu.driver_tools.op_driver_call", side_effect=AssertionError("native")):
+            result = context.handle("work_items_create", {
+                "idempotency_key": "native-create", "title": "Native"})
+        self.assertTrue(result["created"])
+        self.assertEqual(result["record"]["work_item"]["title"], "Native")
