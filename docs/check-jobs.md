@@ -349,8 +349,10 @@ cache exclusion; unrelated checks can pass a cache-blocked job without consuming
 that cache or bypassing the shared compute bound. One project cache owner moves
 selected directories into the frozen workspace and back after clean completion;
 waiting for ownership consumes no compute slot. The live writer's
-build tree is never accessed. Environment changes select a separate cache, and
-interrupted jobs discard their private artifacts. Cache storage requires ordinary
+build tree is never accessed. Environment changes select a separate cache.
+A cancelled or interrupted verification still returns its configured cache
+directories (only a completed check rebinds the cache), while an experiment
+discards its scratch contents unless it completes cleanly. Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
 wait: full and delta prompt `published_snapshot` headers expose null
