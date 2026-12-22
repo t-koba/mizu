@@ -4,7 +4,8 @@ Schema: every key of the unit-opening JSON object belongs to exactly one named
 section (the table ``SECTIONS``) or is a fixed key that every role receives
 (``FIXED_KEYS``: the unit statement, tool surface, snapshot pins, and every
 key that delivers something pending to the role: CI waits,
-and the fixed ci_branch configuration, external_check_wake facts,
+and the fixed ci_branch configuration, external_check_wake facts and
+one-shot conclusions of requested CI runs,
 capability-gated details route and capability-gated ci_head_state facts.
 The ci section carries only aggregate summaries and is strictly opt-in via include.
 The previous_state section carries the prior finish summary and note for the

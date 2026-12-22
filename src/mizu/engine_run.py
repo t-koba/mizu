@@ -494,6 +494,17 @@ class EngineRunMixin:
             check_jobs.mark_opening_delivered(project, role_name, results, run_id)
         except (Denied, OSError, ValueError, TypeError):
             pass
+        # A requested run's conclusion is delivered once: the prompt that named
+        # it crossed the handoff boundary, so the requester's pending record
+        # drops it here, in the same idempotent settlement as the other opening
+        # deliveries. A success is delivered the same way as a failure.
+        try:
+            consume_pending(project, role_name,
+                            [entry.get("request_id")
+                             for entry in getattr(context, "external_check_conclusions", [])
+                             if isinstance(entry, dict)])
+        except Exception:
+            pass
         context._opening_handoff_credited = True
 
     def _begin_run(self, project, role, role_name):
@@ -1264,16 +1275,6 @@ class EngineRunMixin:
                                   snapshot["id"] if isinstance(snapshot, dict) else None, time.time())
             except Exception:
                 pass
-        # A requested run's conclusion is delivered once: this opening named
-        # it, so the requester's pending record drops it now. Independent of
-        # CI failure settlement above: a success is delivered the same way.
-        try:
-            offered_conclusions = (decoded.get("external_check_wake") or {}).get("conclusions") or []
-            consume_pending(project, role_name,
-                            [entry.get("request_id") for entry in offered_conclusions
-                             if isinstance(entry, dict)])
-        except Exception:
-            pass
 
     def _execute_loop(self, state: _RunState, stack, attributes, retry_busy) -> None:
         """Dispatch the unit's model turn, retrying or wrapping up within bounds."""
