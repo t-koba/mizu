@@ -11,10 +11,12 @@ from __future__ import annotations
 from . import vcs as _vcs
 from .ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries, _valid_ci_run)
+from .ci_requests import CiRequests
 from .config import MAX_CI_CACHE_ROWS
 from .ci_wake import effective_ci_wake_branches
-from .errors import Denied
+from .errors import Denied, MizuError
 from .fs import now as now_iso
+from .publication import Publication
 from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_default_branch, vcs_poll_max_branches,
                               vcs_poll_status_timeout)
@@ -115,6 +117,38 @@ def _live_ci_branches(config, project):
     return live
 
 
+def _status_tick(checks, max_checks) -> tuple[list, list, list]:
+    """Parse one ordered status observation into failure, success and summary rows."""
+    non_passing = {}
+    rows = []
+    passed_rows = []
+    for entry in checks:
+        if entry.get("state") == "success":
+            # The nondeterminism identity is exactly this SHA/check;
+            # run IDs add no evidence and are not retained for passes.
+            passed_rows.append({"sha": entry["sha"], "check": entry["check"]})
+            continue
+        # Status states are an open adapter vocabulary. Only explicit
+        # success is passing; pending/cancelled/skipped/neutral etc.
+        # contribute to the count but do not create failure rows.
+        sha = entry["sha"]
+        non_passing[sha] = non_passing.get(sha, 0) + 1
+        if entry.get("state") != "failure":
+            continue
+        tick_row = {"sha": entry["sha"], "check": entry["check"]}
+        tick_run = _valid_ci_run(entry.get("run"))
+        if tick_run is not None:
+            tick_row["run"] = tick_run
+        rows.append(tick_row)
+    # Facts remain anchored to retained red revisions; other states
+    # contribute to their counts but do not change wake eligibility.
+    summaries = [
+        {"sha": sha, "non_passing_checks": non_passing[sha],
+         "may_be_incomplete": len(rows) > max_checks}
+        for sha in sorted({row["sha"] for row in rows})]
+    return rows, passed_rows, summaries
+
+
 def poll_ci(config, project, state: dict, *, now: float, interval: float,
             branches=None, reader=None) -> dict | None:
     """Best-effort periodic CI polling into the dedicated CI notification cache.
@@ -181,44 +215,69 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             isinstance(state.get("failures"), dict)
             and len(state["failures"]) > cache_branches)
         tick: dict = {}
+        answered: dict = {}
+        def _absorb(branch, checks):
+            # Merge one ordered read (newest first): a check already answered
+            # by a newer read is never re-added from an older one.
+            nonlocal failures, check_rows_dropped
+            rows, passed_rows, summaries = _status_tick(checks, max_checks)
+            seen = answered.setdefault(branch, set())
+            fresh = [row for row in rows if row["check"] not in seen]
+            seen.update(row["check"] for row in rows)
+            seen.update(row["check"] for row in passed_rows)
+            failures += len(fresh)
+            combined = tick.get(branch, []) + fresh
+            if len(combined) > max_checks:
+                check_rows_dropped = True
+            tick[branch] = combined[:max_checks]
+            success_tick[branch] = (success_tick.get(branch, []) + passed_rows)[:max_checks]
+            known = {row["sha"] for row in summary_tick.get(branch, ())}
+            fresh_shas = {row["sha"] for row in fresh}
+            summary_tick[branch] = summary_tick.get(branch, []) + [
+                row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch in targets:
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
             # to a count, and the parser bounds the complete observation.
-            checks = _vcs.parse_status_checks(data)
-            non_passing = {}
-            rows = []
-            passed_rows = []
-            for entry in checks:
-                if entry.get("state") == "success":
-                    # The nondeterminism identity is exactly this SHA/check;
-                    # run IDs add no evidence and are not retained for passes.
-                    passed_rows.append({"sha": entry["sha"], "check": entry["check"]})
+            _absorb(branch, _vcs.parse_status_checks(data))
+        # Follow this installation's dispatched requests to their end, newest
+        # dispatch first: a concluded run's result belongs to the published
+        # history even after a newer head moved on. Bounded by one exact-SHA
+        # read per distinct followed SHA (at most max_branches) and
+        # best-effort like the head reads.
+        followed: dict = {}
+        try:
+            ledger = CiRequests(project.root, config.ci_requests)
+            pending = []
+            for publication, owner in ledger.active():
+                try:
+                    receipt = Publication.read_receipt(project.root, publication)
+                except (MizuError, OSError, ValueError, RecursionError):
                     continue
-                # Status states are an open adapter vocabulary. Only explicit
-                # success is passing; pending/cancelled/skipped/neutral etc.
-                # contribute to the count but do not create failure rows.
-                sha = entry["sha"]
-                non_passing[sha] = non_passing.get(sha, 0) + 1
-                if entry.get("state") != "failure":
+                pending.append((receipt.get("recorded_at") or "", publication,
+                                owner, receipt["branch"], receipt["published_sha"]))
+            pending.sort(key=lambda item: item[0], reverse=True)
+            indexed: dict = {}
+            for _, publication, owner, branch, sha in pending:
+                if sha in followed or len(followed) >= max_branches:
                     continue
-                failures += 1
-                tick_row = {"sha": entry["sha"], "check": entry["check"]}
-                tick_run = _valid_ci_run(entry.get("run"))
-                if tick_run is not None:
-                    tick_row["run"] = tick_run
-                rows.append(tick_row)
-            if len(rows) > max_checks:
-                check_rows_dropped = True
-            tick[branch] = rows[:max_checks]
-            success_tick[branch] = passed_rows[:max_checks]
-            # Facts remain anchored to retained red revisions; other states
-            # contribute to their counts but do not change wake eligibility.
-            red_shas = sorted({row["sha"] for row in tick[branch]})
-            summary_tick[branch] = [
-                {"sha": sha, "non_passing_checks": non_passing[sha],
-                 "may_be_incomplete": len(rows) > max_checks}
-                for sha in red_shas]
+                if publication not in indexed:
+                    try:
+                        indexed[publication] = ledger.exact_rows(publication, sha)[0]
+                    except (MizuError, OSError, ValueError, TypeError, RecursionError):
+                        indexed[publication] = []
+                # An active owner is a singleton identity or a batch id; only
+                # validated markers whose owner matches map exactly.
+                if not any(row.get("owner") == owner for row in indexed[publication]):
+                    continue
+                followed[sha] = branch
+                try:
+                    data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
+                    _absorb(branch, _vcs.parse_status_checks(data))
+                except (Denied, OSError, ValueError):
+                    continue
+        except (MizuError, OSError, ValueError, TypeError, RecursionError):
+            pass
         live = None
         if branches is None:
             try:

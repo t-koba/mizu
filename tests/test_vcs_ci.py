@@ -252,6 +252,76 @@ class CiStatusTests(Fixture):
         self.assertEqual(third["branches"], ["d", "main", "a", "b"])
         self.assertEqual(set(seen), {"a", "b", "c", "d", "main"})
 
+    def _published(self, branch="main", sha=SHA_A):
+        from mizu.distribution import public_source_identity
+        from mizu.publication import Publication
+        publication = Publication(self.project.root, "e" * 40, "c" * 64, branch,
+                                  "push", projection=public_source_identity({}))
+        intent, _ = publication.prepare("approval", "run")
+        publication.mark_dispatch()
+        return publication.complete(intent, sha)
+
+    def _dispatched(self, receipt, workflow="ci",
+                    dispatched_at="2026-10-20T00:00:00+00:00"):
+        from support import ci_binding
+        from mizu.ci_requests import CiRequests, request_id
+        publication, sha = receipt["publication_id"], receipt["published_sha"]
+        identity = request_id(publication, sha, [workflow])
+        ledger = CiRequests(self.project.root, self.config.ci_requests)
+        ledger.mark_dispatch(identity, {
+            **ci_binding(identity, publication), "sha": sha, "workflows": [workflow],
+            "dispatched_at": dispatched_at, "attempt": 1, "covered": []})
+        ledger.record_outcome(identity, {
+            **ci_binding(identity, publication), "sha": sha, "workflows": [workflow],
+            "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1, "covered": [],
+            "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": sha,
+                      "url": "https://ci.invalid/unit"}],
+            "possibly_duplicate_spend": False})
+        return identity
+
+    def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        # The publication and its dispatched CI request sit on an older commit
+        # than the branch head this poll reads.
+        receipt = self._published(branch="main", sha=SHA_B)
+        self._dispatched(receipt)
+
+        def reader(settings, op, params):
+            if params.get("sha") == SHA_B:
+                return {"checks": [{"check": "unit", "state": "failure", "sha": SHA_B}],
+                        "trust": "external-untrusted"}
+            return {"checks": [], "trust": "external-untrusted"}
+
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0, reader=reader)
+        self.assertTrue(out["ok"])
+        # The head read answered nothing, yet the followed request's concluded
+        # failure is recorded against the branch.
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": SHA_B, "check": "unit"}])
+
+    def test_poll_head_success_is_not_replaced_by_an_older_followed_failure(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        receipt = self._published(branch="main", sha=SHA_B)
+        self._dispatched(receipt)
+
+        def reader(settings, op, params):
+            if params.get("sha") == SHA_B:
+                return {"checks": [{"check": "unit", "state": "failure", "sha": SHA_B}],
+                        "trust": "external-untrusted"}
+            return {"checks": [{"check": "unit", "state": "success", "sha": SHA_A}],
+                    "trust": "external-untrusted"}
+
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0, reader=reader)
+        self.assertTrue(out["ok"])
+        # The head's success answered the check; the older SHA cannot re-add it.
+        self.assertNotIn("main", state.get("failures", {}))
+        self.assertEqual(state["successes"]["main"],
+                         [{"sha": SHA_A, "check": "unit"}])
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
