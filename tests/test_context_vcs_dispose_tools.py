@@ -8,7 +8,6 @@ from support import Fixture
 import test_vcs_dispose as dispose
 from mizu.context_vcs_dispose_tools import ContextVcsDisposeMixin
 from mizu.errors import Denied
-from mizu.runtime import Context
 
 OWNER = "mizu.context_vcs_dispose_tools"
 HANDLER = ContextVcsDisposeMixin._op_vcs_dispose

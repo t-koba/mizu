@@ -11,7 +11,7 @@ from support import Fixture, forget_ledger
 from test_check_jobs import FakeSandbox
 from mizu import acceptance, check_job_index, check_jobs, ledger, platform
 from mizu.errors import Denied
-from mizu.fs import FileChanged, lock, write_json
+from mizu.fs import FileChanged, lock
 
 
 def rows(root):

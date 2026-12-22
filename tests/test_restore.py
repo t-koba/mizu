@@ -10,7 +10,7 @@ from support import Fixture, bind_delivery
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.project import Project
 from mizu.storage import backup, prune, restore
-from mizu import storage, smoke_retention as retention, snapshot as snapshot_module
+from mizu import storage, smoke_retention as retention
 from mizu.fs import canonical, digest, held
 from mizu.web import Web
 

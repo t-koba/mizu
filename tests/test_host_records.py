@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture
 from mizu import ci_waits, delivery_settlement, host_records
-from mizu.cli import parser, execute
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import PREVIEW_BYTES, canonical, now

@@ -16,7 +16,7 @@ from mizu.codex import CodexDriver
 from mizu.config import load, role_run_seconds
 from mizu.drivers import admit_invocation
 from mizu.engine_channel import Channel
-from mizu.errors import AuthorityGrantMismatch, Cancelled, ConfigError, DeadlineWrapUp, Denied, LimitExceeded, RunDeadlineExceeded, ModelFailure, ProtocolError
+from mizu.errors import Cancelled, ConfigError, DeadlineWrapUp, Denied, LimitExceeded, RunDeadlineExceeded, ModelFailure, ProtocolError
 from mizu.fs import canonical, read_json, write_json
 from mizu.mcp_proxy import forward
 from mizu.pi_durable import PiDurableDriver, interpret_result

@@ -11,7 +11,7 @@ import uuid
 from support import Fixture
 from mizu import check_jobs
 from mizu.errors import ConfigError, Denied
-from mizu.fs import SCRIPT_MAX, read_json, write_json
+from mizu.fs import SCRIPT_MAX, write_json
 from mizu.project import Project, check_recorded_batches
 from mizu.protocol import DEFINITIONS, validate
 

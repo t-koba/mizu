@@ -6,7 +6,7 @@ from support import Fixture, ScriptDriver
 from mizu.cli import parser, execute
 from mizu.config import load
 from mizu.errors import Busy
-from mizu.fs import lock, read_json, write_json
+from mizu.fs import lock
 from mizu.project import Project
 from mizu.runtime import Engine
 

@@ -15,7 +15,7 @@ import threading
 from support import Fixture
 from mizu import check_jobs, input_history
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, lock
+from mizu.fs import canonical, digest
 from mizu.pi import CheckSteer
 
 

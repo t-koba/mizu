@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import support  # noqa: F401 (puts src on the path)
-from mizu.errors import ConfigError, Denied
+from mizu.errors import ConfigError
 from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues
 

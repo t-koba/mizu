@@ -8,7 +8,7 @@ from pathlib import Path
 from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
-from mizu.fs import PREVIEW_BYTES, read_json
+from mizu.fs import read_json
 from mizu.runtime import poll_proposals, poll_project_vcs, refresh_poll_state
 from unittest import mock
 

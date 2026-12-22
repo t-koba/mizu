@@ -1,8 +1,6 @@
 from support import Fixture, ScriptDriver
 from mizu.cli import _with_sandbox_image, parser, execute
-from mizu.config import load
 from mizu.errors import Busy, ConfigError
-from mizu.project import Project
 from mizu.runtime import Engine, should_run
 
 

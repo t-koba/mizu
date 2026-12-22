@@ -16,7 +16,7 @@ from mizu.bridge import Bridge
 from mizu.claude import ClaudeDriver, model_delta, terminal_result
 from mizu.codex import CodexDriver, TokenUsage
 from mizu.config import load, role_policy_text, system_context_text
-from mizu.drivers import DriverCheckpoint, admit_invocation, command_for, driver_for
+from mizu.drivers import DriverCheckpoint, admit_invocation, driver_for
 from mizu.engine_config import effective, session_record, save_session
 from mizu.engine_channel import Channel
 from mizu.errors import (Cancelled, ConfigError, Denied, LimitExceeded, ProtocolError, ModelFailure,

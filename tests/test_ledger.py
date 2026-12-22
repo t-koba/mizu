@@ -20,7 +20,7 @@ from mizu import ledger as ledger_module
 from mizu.work_item_index import COLUMNS, ITEMS
 from mizu.errors import Busy, Denied
 from mizu.fs import shared_lock
-from mizu.work_items import MAX_REVISIONS, WorkItems
+from mizu.work_items import WorkItems
 
 
 def index_rows(root):

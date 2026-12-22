@@ -2,10 +2,6 @@
 
 from support import Fixture
 from mizu.ci_wake import CI_WAKE_VERSION, _ci_due, _ci_wake_fact_digest
-from mizu.fs import write_json
-from mizu.ci_observation import current_ci_failures, wake_ci_failures
-from mizu.ci_polling import poll_ci
-from mizu.ci_wake import _ci_due_for, write_ci_wake
 from test_vcs_ci import SHA_A, adapter_settings
 
 

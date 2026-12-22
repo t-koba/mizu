@@ -9,8 +9,7 @@ from support import Fixture, corrupt_history_record, forget_ledger
 from mizu import report
 from mizu.errors import Denied
 from mizu.fs import canonical
-from mizu.prompt_sections import WORK_CAPABILITIES
-from mizu.protocol import DEFINITIONS, STATE_READ_CAPABILITIES, operation_allowed, tool_definitions
+from mizu.protocol import DEFINITIONS, operation_allowed, tool_definitions
 from mizu.unit_prompts import prompt_for, prompt_delta_for
 
 

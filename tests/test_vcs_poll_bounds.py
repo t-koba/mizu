@@ -5,7 +5,7 @@ import unittest
 from support import Fixture
 from mizu import vcs
 from mizu.config import load
-from mizu.errors import Busy, ConfigError, Denied
+from mizu.errors import Busy, ConfigError
 from mizu.vcs_poll_policy import (vcs_poll_max_ci_wait_targets,
                                   vcs_poll_proposals_enabled)
 from mizu.fs import lock

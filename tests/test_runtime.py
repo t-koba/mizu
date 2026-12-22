@@ -12,7 +12,6 @@ from support import history_write_json as write_json
 from mizu.project import Project, initialize
 from mizu.scoped_pause import is_paused, read_pauses
 from mizu.protocol import tool_definitions
-from mizu.smoke_refs import shared_lock
 from mizu.runtime import (CONSULT_FORBIDDEN, DELEGATE_FORBIDDEN, Engine, should_run,
                           check_consult_role, check_delegate_role)
 

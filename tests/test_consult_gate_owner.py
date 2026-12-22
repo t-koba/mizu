@@ -6,7 +6,6 @@ re-export used by Engine.consult, smoke --live and every existing caller.
 import unittest
 
 from mizu import engine_delegation, runtime
-from mizu.errors import ConfigError
 
 
 class ConsultGateOwnerTests(unittest.TestCase):

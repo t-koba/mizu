@@ -3,7 +3,7 @@ import dataclasses
 from unittest.mock import patch
 from support import Fixture, ScriptDriver
 from mizu.fs import read_json
-from mizu.runtime import Engine, should_run
+from mizu.runtime import Engine
 
 
 class DispatchPreflightTests(Fixture):

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from support import Fixture, bind_delivery, corrupt_history_record, history_record
 from mizu.config import load
 from mizu.errors import Denied
-from mizu.fs import canonical, digest, lock, write_json
+from mizu.fs import lock, write_json
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source
 from mizu.project import Project

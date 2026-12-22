@@ -23,7 +23,7 @@ from mizu.errors import Busy, ConfigError, Denied
 from mizu.fs import held, lock, read_json, MAX_JSON_DEPTH, write_json as write_indexed_json
 from mizu.mcp_proxy import forward
 from mizu.process import Result
-from mizu.runtime import Engine, _role_events_due, prompt_for, should_run
+from mizu.runtime import Engine, _role_events_due, should_run
 from mizu.sandbox import cleanup
 from mizu.services import render
 

@@ -10,7 +10,6 @@ from test_vcs_publish import (PublishFixture, PUSH_OK, adapter_settings, approve
                               current_digest, make_context, with_caps)
 from mizu import held_fact_events, reviews, storage, storage_runs
 from mizu.config import load
-from mizu.distribution import public_source_identity
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import read_json, write_json
 from mizu.protocol import DEFINITIONS, tool_definitions

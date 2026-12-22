@@ -14,7 +14,7 @@ from unittest.mock import patch
 from support import Fixture, ScriptDriver, ROOT
 from mizu.bridge import Bridge, connect as bridge_connect
 from mizu.editor import Capsule, export, serve
-from mizu.errors import Denied, LimitExceeded, ProtocolError, ModelFailure
+from mizu.errors import Denied, ProtocolError, ModelFailure
 from mizu.fs import canonical, read_json, write_json
 from mizu.pi import PiDriver
 from mizu.process import Result

@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mizu.context_vcs_read_tools import ContextVcsReadToolsMixin
 from mizu.errors import Denied
 from mizu.runtime import Context
 

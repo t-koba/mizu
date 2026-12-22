@@ -19,7 +19,7 @@ from mizu.budget import Budget
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (_open_read, _rename_exclusive_posix, _replace_windows, atomic_write,
-                     canonical, digest, lock, read_json, relative_parts, safe_read, safe_write,
+                     canonical, lock, read_json, relative_parts, safe_read, safe_write,
                      write_json)
 from mizu.pi import credentials
 from mizu.process import environment, run

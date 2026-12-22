@@ -6,7 +6,7 @@ from mizu_development import open_pages
 from support import external_wait, Fixture, ScriptDriver
 from mizu.engine_config import effective, session_generation, session_record, save_session
 from mizu.errors import MissingFinish, ProtocolError
-from mizu.fs import read_json, write_json
+from mizu.fs import read_json
 from mizu.runtime import Engine
 from mizu.scoped_pause import is_paused, read_pauses
 

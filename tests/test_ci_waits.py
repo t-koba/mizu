@@ -12,11 +12,11 @@ from unittest.mock import Mock, patch
 from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger
 from mizu import acceptance, ci_requests, ci_waits, delivery_settlement, held_fact_events, vcs
 from mizu.config import PublicationEvidence
-from mizu.errors import Denied, LimitExceeded
+from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project
-from mizu.protocol import DEFINITIONS, validate
+from mizu.protocol import validate
 from mizu.publication import Publication
 from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
