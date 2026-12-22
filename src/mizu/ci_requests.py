@@ -1320,8 +1320,11 @@ def _validated_outcome(record: dict, marker: dict, row: dict) -> dict | None:
         return None
     if any(type(entry["rev"]) is not int for entry in record["covered"]):
         return None
-    return {**row, "runs": runs, "state": "not_dispatched" if not_dispatched else "resolved",
-            "reason_code": record.get("reason_code")}
+    result = {**row, "runs": runs, "state": "not_dispatched" if not_dispatched else "resolved",
+              "reason_code": record.get("reason_code")}
+    if "terminal" in record:
+        result["conclusion"] = record["terminal"]["conclusion"]
+    return result
 
 
 def _unresolved_summary(record: dict, identity: str) -> dict | None:

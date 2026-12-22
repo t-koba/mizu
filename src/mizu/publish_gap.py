@@ -6,17 +6,12 @@ from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import MAX_CI_WORKFLOWS
 
 
-def _correlated_workflows(runs, observed):
-    """Workflow results only for an exact check and run identity match."""
-    by_identity = {}
-    for entry in observed:
-        if "run_id" not in entry:
-            continue
-        by_identity.setdefault((entry["check"], entry["run_id"]), set()).add(entry["result"])
+def _correlated_workflows(runs):
+    """Workflow results from each request record's own terminal conclusion."""
     workflows = []
     for run in runs[:MAX_CI_WORKFLOWS]:
-        results = by_identity.get((run["workflow"], run["run_id"]), ())
-        result = next(iter(results)) if len(results) == 1 else "unknown"
+        conclusion = run.get("conclusion")
+        result = conclusion if conclusion in ("success", "failure") else "unknown"
         workflows.append({"workflow": run["workflow"], "run_id": run["run_id"], "result": result})
     return workflows
 
@@ -82,11 +77,12 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
                 break
             sha = receipt["published_sha"]
             rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
-            runs = [run for row in rows for run in row["runs"]]
+            runs = [{**run, "conclusion": row["conclusion"]} if "conclusion" in row else run
+                    for row in rows for run in row["runs"]]
             observed = observed_by_sha.get(sha, [])
             if runs or observed:
                 fact.update(ancestor=revision(receipt), gap=len(pending),
-                            workflows=_correlated_workflows(runs, observed),
+                            workflows=_correlated_workflows(runs),
                             observed_checks=observed[:MAX_IDENTITIES],
                             may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
                                                or len(observed) > MAX_IDENTITIES

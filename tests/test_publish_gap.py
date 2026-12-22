@@ -69,27 +69,39 @@ class PublishGapTests(Fixture):
                          [r["publication_id"] for r in (head, second_c, first_c)])
         self.assertEqual(main["observed_checks"],
                          [{"check": "ci", "result": "success", "run_id": "observed"}])
-        self.assertEqual(main["workflows"][0]["result"], "unknown")  # different attempt
+        self.assertEqual(main["workflows"][0]["result"], "unknown")  # no terminal conclusion
         # The sibling branch is isolated: its own head already ran.
         self.assertEqual(by_branch(fact, "other")["gap"], 0)
-        for group, check, run, result in (("successes", "ci", "run-1", "success"),
-                                          ("failures", "ci", "run-1", "failure"),
-                                          ("successes", "other", "run-1", "unknown"),
-                                          ("successes", "ci", None, "unknown")):
+        for group, check, run in (("successes", "ci", "run-1"),
+                                  ("failures", "ci", "run-1"),
+                                  ("successes", "other", "run-1"),
+                                  ("successes", "ci", None)):
             row = {"sha": "b" * 40, "check": check}
             if run:
                 row["run"] = run
             write_json(self.project.root / POLL_STATE_FILE, {group: {"main": [row]}})
             fact = json.loads(prompt_delta_for(self.opening()))["publish_gap"]
             main = by_branch(fact, "main")
-            self.assertEqual(main["workflows"][0]["result"], result)
+            # An observed check never decides a workflow result.
+            self.assertEqual(main["workflows"][0]["result"], "unknown")
             self.assertEqual(main["observed_checks"][0]["check"], check)
             self.assertEqual(main["observed_checks"][0].get("run_id"), run)
+        # The request record's own terminal conclusion is the workflow result.
+        ledger = CiRequests(self.project.root)
+        batch, = ledger.exact_batches(other["publication_id"], other["published_sha"])
+        ledger.observe(batch, {"runs": [{"run_id": "run-1", "sha": other["published_sha"],
+                                        "status": "completed", "conclusion": "failure"}]})
+        other_row = by_branch(publish_gap_fact(self.opening()), "other")
+        self.assertEqual(other_row["workflows"][0]["result"], "failure")
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
             self.config.publication_evidence, record_limit=1))
         self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
         self.dispatch(head)
         pub, sha = head["publication_id"], head["published_sha"]
+        batch, = CiRequests(self.project.root).exact_batches(pub, sha)
+        CiRequests(self.project.root).observe(batch, {
+            "runs": [{"run_id": "run-1", "sha": sha, "status": "completed",
+                      "conclusion": "success"}]})
         identity = request_id(pub, sha, ["other"])
         CiRequests(self.project.root).mark_dispatch(identity, {
             **ci_binding(identity, pub), "sha": sha, "workflows": ["other"],
@@ -99,6 +111,7 @@ class PublishGapTests(Fixture):
                 exact = by_branch(json.loads(builder(self.opening(cap)))["publish_gap"], "main")
                 self.assertEqual((exact["gap"], exact["pending"]), (0, []))
                 self.assertEqual(exact["workflows"][0]["run_id"], "run-1")
+                self.assertEqual(exact["workflows"][0]["result"], "success")
             self.assertIsNone(json.loads(builder(self.opening("vcs_read")))["publish_gap"])
             # Without a configured ci_branch the retained branches still project.
             retained = json.loads(builder(self.opening(branch="")))["publish_gap"]
