@@ -2160,21 +2160,13 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
     persistent_exec = boolean(role.get("persistent_exec", False), f"roles.{name}.persistent_exec")
     if persistent_exec and "exec" not in caps:
         raise ConfigError(f"roles.{name}.persistent_exec requires the exec capability")
-    role_requests = role.get("requests_per_run")
-    if role_requests is not None:
-        number(role_requests, f"roles.{name}.requests_per_run", 1, 1073741824)
-    role_tools = role.get("tools_per_run")
-    if role_tools is not None:
-        number(role_tools, f"roles.{name}.tools_per_run", 1, 1073741824)
-    role_wrap_requests = role.get("wrap_up_requests")
-    if role_wrap_requests is not None:
-        number(role_wrap_requests, f"roles.{name}.wrap_up_requests", 1, 1073741824)
-    role_wrap_tools = role.get("wrap_up_tools")
-    if role_wrap_tools is not None:
-        number(role_wrap_tools, f"roles.{name}.wrap_up_tools", 1, 1073741824)
-    role_seconds = role.get("run_seconds")
-    if role_seconds is not None:
-        number(role_seconds, f"roles.{name}.run_seconds", 0, 1073741824)
+    run_limits = {}
+    for field, low in (("requests_per_run", 1), ("tools_per_run", 1),
+                       ("wrap_up_requests", 1), ("wrap_up_tools", 1),
+                       ("run_seconds", 0), ("cooldown_seconds", 1)):
+        run_limits[field] = role.get(field)
+        if run_limits[field] is not None:
+            number(run_limits[field], f"roles.{name}.{field}", low, 1073741824)
     role_backoff = role.get("no_progress_backoff_seconds")
     if role_backoff is not None:
         if workspace == "write":
@@ -2182,9 +2174,6 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                 f"roles.{name}.no_progress_backoff_seconds applies only to read-only roles")
         number(role_backoff, f"roles.{name}.no_progress_backoff_seconds",
                0, MAX_NO_PROGRESS_BACKOFF_SECONDS)
-    role_cooldown = role.get("cooldown_seconds")
-    if role_cooldown is not None:
-        number(role_cooldown, f"roles.{name}.cooldown_seconds", 1, 1073741824)
     role_progress = role.get("progress_signals")
     if role_progress is not None:
         values = strings(role_progress, f"roles.{name}.progress_signals")
@@ -2259,11 +2248,8 @@ def _role(name: str, role: dict, profiles: dict, selectors: dict, file: Path) ->
                        check_result_wake=check_result_wake, held_fact_wake=held_fact_wake,
                        finish_outcomes=finish_outcomes,
                        persistent_exec=persistent_exec,
-                       requests_per_run=role_requests, tools_per_run=role_tools,
-                       wrap_up_requests=role_wrap_requests, wrap_up_tools=role_wrap_tools,
-                       run_seconds=role_seconds,
                        no_progress_backoff_seconds=role_backoff,
-                       cooldown_seconds=role_cooldown,
+                       **run_limits,
                        progress_signals=role_progress,
                        progress_outcomes=role_outcomes,
                        outcome_effects=role_effects,
