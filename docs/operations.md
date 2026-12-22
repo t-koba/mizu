@@ -312,9 +312,10 @@ preserves scope validation, not replay authorization. The archive is removed whe
 its final live queue or nonterminal WorkItem reference ends. Permanent
 ledgers remain, but uncited historical run IDs and usage may lose full expired
 run output. Preview reports bounded IDs/counts/digests and scan completeness;
-apply refuses an incomplete scan, but keeps the per-run facts it established in
-`maintenance/run-retention.json` so the next pass continues instead of starting
-over and a history larger than one pass converges. The full plan and successful
+apply refuses run removal while the scan is incomplete (a capacity-bound scan
+still performs reference-independent cleanup), and keeps the per-run facts it
+established in `maintenance/run-retention.json` so the next pass continues
+instead of starting over and a history larger than one pass converges. The full plan and successful
 completion are recorded under `maintenance/`. Interrupted quarantine staging is restored before
 the next apply rescan; committed quarantine deletion resumes instead. Dry-run
 only reports leftovers. See [the retention contract](configuration.md#operator-invoked-run-retention)

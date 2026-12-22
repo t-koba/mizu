@@ -801,8 +801,11 @@ preflight. Quarantine validation has the same entry/byte/depth budgets. Missing 
 and parseable but invalid/unknown lifecycle envelopes keep their runs ineligible without hiding
 references. Malformed reference JSON, unsafe links, unresolved seeds and exceeded bounds make
 the scan incomplete. Preview reports `run_retention.complete: false`
-and a bounded reason; **all apply deletion is refused**, including projection
-cleanup. Systemic I/O errors propagate instead of masquerading as an empty scan.
+and a bounded reason. Apply then **refuses all run removal**. Reference-independent
+cleanup (event-log compression and removal, web cache) also stops unless the
+incompleteness is only a capacity bound: carried facts let a later pass continue,
+so the cleanup that reads no run references proceeds and the reason is recorded.
+Systemic I/O errors propagate instead of masquerading as an empty scan.
 A component whose quarantine manifest would exceed 1 MiB also refuses apply.
 
 Output `run_retention` carries policy, scan time, counts, up to 100 candidate IDs,
@@ -810,7 +813,9 @@ a truncation flag and a SHA-256 of the canonical full component plan. Existing
 projection path lists are also previews (100 paths, 256 serialized JSON bytes each), with
 `path_previews` counts/truncation/digests. Apply writes the complete bounded plan
 to `maintenance/prune-runs-*.json` before any deletion and returns its `intent`
-path; `maintenance/prune-*.json` records a fully successful prune. Full projection
+path; `maintenance/prune-*.json` records what the apply did, with
+`run_retention.complete` stating whether run removal took part (a capacity-limited
+apply writes only the audit). Full projection
 audit content is capped at 64 MiB before deletion.
 
 Run removal uses `maintenance/run-quarantine/`: a durable per-component manifest,
