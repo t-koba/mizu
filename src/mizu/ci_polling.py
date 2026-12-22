@@ -158,9 +158,9 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
     ``wanted`` maps branch -> SHAs of interest. Returns ``ranks`` (branch ->
     {sha: index}, 0 is the newest publication), the set of branches whose
     order was read completely, so a missing SHA is known older than every
-    entry, and ``lines`` (branch -> {head, seen, closed}) for the head's
-    asserted line. ``closed`` means the walk reached an asserted line start,
-    so every publication not in ``seen`` belongs to an older line; otherwise
+    entry, and ``lines`` (branch -> {closed}) for the head's asserted line.
+    ``closed`` means the walk reached an asserted line start, so every
+    publication the walk did not visit belongs to an older line; otherwise
     what lies beyond is unknown. A branch with no trustworthy page is in none
     of them: its SHAs have unknown age and callers fail closed.
     """
@@ -182,10 +182,8 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
         try:
             head = next(page)
             order.setdefault(head["published_sha"], 0)
-            seen = {head["publication_id"]}
             closed = head.get("branch_parent", _ABSENT) is None
-            lines[branch] = {"head": head["publication_id"], "seen": seen,
-                             "closed": closed}
+            lines[branch] = {"closed": closed}
             if shas <= set(order):
                 complete.add(branch)
                 continue
@@ -209,7 +207,6 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
                 order.setdefault(receipt["published_sha"], index)
                 index += 1
                 previous = receipt
-                seen.add(receipt["publication_id"])
                 if shas <= set(order):
                     break
         except (MizuError, OSError, ValueError, RecursionError):
@@ -438,9 +435,9 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     # found on that line speaks for an older one, and failures
                     # and successes are kept and dropped by the same rule. The
                     # filtered success map is what the poll persists.
-                    ranked = ranks.get(branch, {})
-                    cached = [row for row in cached if row["sha"] in ranked]
-                    cached_success = [row for row in cached_success if row["sha"] in ranked]
+                    on_line = ranks.get(branch, {})
+                    cached = [row for row in cached if row["sha"] in on_line]
+                    cached_success = [row for row in cached_success if row["sha"] in on_line]
                     if cached_success:
                         cached_successes[branch] = cached_success
                     else:

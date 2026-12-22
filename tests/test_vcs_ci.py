@@ -320,10 +320,7 @@ class CiStatusTests(Fixture):
         self.assertEqual(ranks["main"], {SHA_A: 0, SHA_B: 1})
         self.assertIn("main", complete)
         # The rewrite is an asserted line start: the walk closes there.
-        self.assertEqual(lines["main"]["head"], head["publication_id"])
         self.assertTrue(lines["main"]["closed"])
-        self.assertEqual(lines["main"]["seen"], {head["publication_id"],
-                                                 rewritten["publication_id"]})
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -376,6 +373,38 @@ class CiStatusTests(Fixture):
                         "trust": "external-untrusted"}
             return {"checks": [], "trust": "external-untrusted"}
         return reader
+
+    def test_poll_closed_line_of_one_branch_keeps_ranks_for_another_branch(self):
+        from unittest.mock import patch
+        from mizu.distribution import public_source_identity
+        from mizu.publication import Publication
+        vcs.inject_refs(self.project.root, {"main": SHA_A, "release": SHA_A})
+
+        def record(branch, sha, parent, digest_char):
+            return Publication.record_external(
+                self.project.root, branch=branch, published_sha=sha,
+                code_digest=digest_char * 64, approval="approval",
+                projection=public_source_identity({}), branch_parent=parent)
+
+        stamps = [f"2026-01-01T00:00:{index:02d}+00:00" for index in range(1, 6)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            # main is a rewrite: its head is a line start, so its walk closes.
+            record("main", SHA_A, None, "e")
+            # release has a three-entry line with the followed run in the middle.
+            cached = record("release", "d" * 40, None, "d")
+            followed = record("release", SHA_B, cached["publication_id"], "b")
+            record("release", SHA_A, followed["publication_id"], "c")
+        self._dispatched(followed)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"release": [{"sha": cached["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                      branches=["main", "release"],
+                      reader=self._follow_reader(followed["published_sha"], "failure"))
+        self.assertTrue(out["ok"])
+        # Closing main's line must not flatten release's ranks: the followed
+        # read is newer than release's cached row, so it replaces it.
+        self.assertEqual(state["failures"]["release"],
+                         [{"sha": followed["published_sha"], "check": "unit"}])
 
     def test_poll_older_followed_success_cannot_erase_a_newer_cached_failure(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
