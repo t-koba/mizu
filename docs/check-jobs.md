@@ -72,7 +72,9 @@ rather than persisting partial work; container cleanup failure retains the
 private input for operator recovery under the existing slot quarantine. A
 cancelled job may therefore discard artifacts it had staged from a prior run.
 There is no automatic retry. Verification continues to move configured cache
-trees under the same exclusion.
+trees under the same exclusion, and a cancelled or interrupted verification
+returns them too: a build tool copes with an interruption, while discarding the
+tree would force a full rebuild. Only a completed check rebinds the cache.
 
 Scratch contents are mutable and are selected at execution time, not pinned at
 submission. Consequently scratch-enabled jobs never share command results:

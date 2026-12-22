@@ -1924,30 +1924,38 @@ def _execute_publish(project, job, directory, cache, workspace, record):
     if job['status'] != 'cleanup_failed':
         # Move only configured, snapshot-excluded build trees after sandbox
         # cleanup. They are compiler inputs, never evidence of a passing check.
-        if job['status'] == 'completed' and job['kind'] == 'verify':
+        # An unfinished check returns its tree as well: a build tool copes
+        # with an interruption, while discarding the tree would force a full
+        # rebuild next time. Only a completed check rebinds the cache.
+        cache_names = project.config.sandbox.check_cache_paths if job['kind'] == 'verify' else []
+        completed = job['status'] == 'completed'
+        if cache_names:
             try:
                 mkdir(cache)
-                for name in project.config.sandbox.check_cache_paths:
+                for name in cache_names:
                     artifact = workspace / name
                     if project.snapshots.excluded(name) and (artifact.exists() or artifact.is_symlink()):
                         artifact.replace(cache / name)
-                if project.config.sandbox.check_cache_paths:
+                if completed:
                     # Output is informational; only bindable artifacts persist.
                     record['cache_output'] = recover_cache(project, job, 'output')
             except (OSError, Denied):
-                job.update(status='refused', passed=False,
-                           error=(f"Check {job['id']} refused: cache output could not be safely reset. "
-                                  'Submit a fresh request once the cache output is safe to reset.'))
-                if not job.get('cache_diagnostics') or job['cache_diagnostics'][-1]['reason'] != 'reset_failed':
+                if completed:
+                    job.update(status='refused', passed=False,
+                               error=(f"Check {job['id']} refused: cache output could not be safely reset. "
+                                      'Submit a fresh request once the cache output is safe to reset.'))
+                    record['passed'] = False
+                if (not job.get('cache_diagnostics')
+                        or job['cache_diagnostics'][-1]['reason'] != 'reset_failed'):
                     job.setdefault('cache_diagnostics', []).append({'phase': 'output', 'reason': 'reset_failed'})
                     try:
                         reset_cache(project)  # Also discard partially collected outputs.
                     except Denied:
                         pass  # The explicit refusal already excludes acceptance.
-                record['passed'] = False
             if job.get('cache_diagnostics'):
                 record['cache_diagnostics'] = job['cache_diagnostics']
-            write_json(directory / 'result.json', record)
+            if completed:
+                write_json(directory / 'result.json', record)
         if not job.get('scratch_paths'):
             shutil.rmtree(directory / 'input', ignore_errors=True)
 

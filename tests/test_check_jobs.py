@@ -2073,6 +2073,24 @@ class CacheInputTests(CheckJobFixture):
         self.project.snapshots.excludes = self.config.exclude
         self.cache = self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
 
+    def test_an_unfinished_check_returns_its_cache_tree(self):
+        self.seed('previous')
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        # The runner stages the retained tree into the workspace before the run.
+        self.cache.replace(workspace / 'target')
+        (workspace / 'target' / 'object').write_text('built')
+        directory = self.root / 'job-1'
+        directory.mkdir()
+        job = {'id': 'job-1', 'kind': 'verify', 'status': 'cancelled'}
+        record = {}
+        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
+                                    workspace, record)
+        self.assertEqual(job['status'], 'cancelled')
+        self.assertEqual((self.cache / 'object').read_text(), 'built')
+        self.assertNotIn('cache_output', record)
+        self.assertFalse((directory / 'result.json').exists())
+
     def fingerprint(self):
         with check_jobs.cache_guard(self.project):
             return check_jobs.cache_input(self.project)
