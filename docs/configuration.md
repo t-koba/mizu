@@ -2663,12 +2663,14 @@ The smaller of `publication_evidence.name_processing_limit` and `record_limit`
 bounds receipt validations across the opening projection. Heads take priority
 in branch order, then history uses the remaining budget in that order. Omitted
 branches set top-level `may_be_incomplete`. Per branch, from the newest
-receipt (`head`), `gap` counts publications since the nearest proved
-source snapshot with a recorded run (`ancestor`, possibly the head). `pending`
+receipt (`head`), `gap` counts publications since the nearest receipt with a
+recorded run or observed check (`ancestor`, possibly the head). `pending`
 lists those newer publications nearest first as
 `{publication_id, published_sha, snapshot_id}`; two receipts at one SHA count
-twice and are never collapsed. Before the first run, a complete history
-counts every publication. Exact head runs need no snapshot binding. A run on one
+twice and are never collapsed. The branch’s own recorded receipt order is
+its history: no snapshot binding or ancestry proof is involved, so an
+unbound receipt is no less exact. Before the first run, a complete history
+counts every publication. A run on one
 branch does not close another branch’s gap. Validated
 request `workflows` carry `{workflow, run_id, result}` where `result` is
 `success`/`failure` only for an exact observed `{check, run_id}` match at the
@@ -2679,17 +2681,12 @@ cache, reusing its validation and keeping rows without an identity; they are
 shown independently of the workflow correlation. Each list shows up to
 eight entries. Per-branch `may_be_incomplete` flags omissions and the top
 level repeats any branch or inventory incompleteness; per-branch `gap: null`
-means no proven answer for that branch, including missing seek evidence,
-ambiguous ancestry or an incomplete history page (up to 100 receipts) without
-a proved source path to a run.
+means no established answer for that branch, including missing seek
+evidence, an unreadable receipt, or a truncated history page (up to 100
+receipts) with no tested receipt on it.
 Openings read `branch-heads.json` and revalidate visited receipts against
-indexed metadata. Exact head runs need no history read or ancestry proof.
-If any branch needs history, one shared key-index read supplies all pages
-and exact off-page snapshot IDs, including entries beyond the page limit.
-Skipping unpublished snapshots requires at most `limits.history_index` parent
-edges across skipped intervals. A skipped snapshot matching an off-page ID,
-or an unbound off-page receipt that could occupy a skipped position, leaves
-the gap unknown. Reverting to identical files alone is not a match.
+indexed metadata one receipt at a time: a tested head ends the walk before
+any older receipt is read, so cost follows what the answer needs.
 Stale, corrupt or incomplete evidence fails closed without a fallback scan;
 missing or obsolete inventories require [offline preparation](operations.md#publication-key-index).
 The local, untrusted projection never polls, writes or dispatches.

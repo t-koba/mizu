@@ -2,48 +2,8 @@
 from .ci_requests import CiRequests
 from .errors import MizuError
 from .head_state_observation import MAX_IDENTITIES, _poll_cache
-from .publication import ObsoletePublicationKeyIndex, Publication, _check_snapshot_binding
+from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import MAX_CI_WORKFLOWS
-
-
-def _lineage(project, page):
-    """Try the latest receipt alone before proving distances for a full page."""
-    head = next(page)
-    snapshots = project.snapshots
-    yield head  # Exact SHA evidence needs no ancestry proof.
-    _check_snapshot_binding(snapshots, head)
-    receipts, off_page = next(page)
-    by_distance = {}
-    for receipt in receipts:
-        _check_snapshot_binding(snapshots, receipt)
-        _, distance = snapshots.require_descendant_proof(
-            receipt["snapshot_id"], head["snapshot_id"])
-        if not distance or distance in by_distance:
-            raise ValueError("Ambiguous publication distance")
-        by_distance[distance] = receipt
-    previous, depth = head, 0
-    budget = snapshots.history_index
-    for distance, receipt in sorted(by_distance.items()):
-        if off_page and distance > depth + 1:
-            # An unbound receipt could occupy any skipped position.
-            if None in off_page:
-                raise ValueError("Ambiguous publication ancestry")
-            # A receipt outside the page may be closer in source order. Only
-            # inspect skipped parents, sharing one walk budget across gaps.
-            budget -= distance - depth
-            if budget < 0:
-                break
-            current = snapshots.binding(previous["snapshot_id"])
-            for _ in range(distance - depth - 1):
-                current = snapshots.binding(current["parent"])
-                if current["id"] in off_page:
-                    raise ValueError("Possible closer publication outside page")
-            if current["parent"] != receipt["snapshot_id"]:
-                raise ValueError("Publication ancestry mismatch")
-        yield receipt
-        previous, depth = receipt, distance
-    if off_page:
-        raise ValueError("Publication history continues")
 
 
 def _correlated_workflows(runs, observed):
@@ -76,13 +36,21 @@ def publish_gap_fact(context):
         cache, invalid, partial = _poll_cache(project, config, pages)
         store = CiRequests(project.root, config.ci_requests)
         for branch, page in pages.items():
-            rows.append(_branch_gap(project, branch, page, store, cache[branch],
+            rows.append(_branch_gap(branch, page, store, cache[branch],
                                     invalid or partial[branch]))
     return {"branches": rows, "trust": "recorded-local-untrusted",
             "may_be_incomplete": omitted or any(row["may_be_incomplete"] for row in rows)}
 
 
-def _branch_gap(project, branch, page, store, observed_by_sha, incomplete):
+def _branch_gap(branch, page, store, observed_by_sha, incomplete):
+    """Distance from the head to the newest publication with CI evidence.
+
+    A receipt's place in its branch's history is the order the branch itself
+    recorded: the page is newest first, so the first receipt with a recorded
+    run (or an observed check) is the newest tested publication, and the
+    receipts before it are the publications since then. No snapshot ancestry
+    is involved, and a receipt without a snapshot binding is no less exact.
+    """
     fact = {"branch": branch, "head": None, "ancestor": None, "gap": None,
             "pending": [], "workflows": [], "observed_checks": [],
             "may_be_incomplete": True}
@@ -91,10 +59,25 @@ def _branch_gap(project, branch, page, store, observed_by_sha, incomplete):
         return {key: receipt.get(key) for key in ("publication_id", "published_sha", "snapshot_id")}
 
     try:
+        head = next(page)
+        fact["head"] = revision(head)
+
+        def ordered():
+            # The page is consumed one receipt at a time: a tested head ends
+            # the walk before any older receipt is read.
+            yield head
+            receipts, off = next(page)
+            yield from receipts
+            return off
+
+        stream = ordered()
         pending = []
-        for receipt in _lineage(project, page):
-            if fact["head"] is None:
-                fact["head"] = revision(receipt)
+        while True:
+            try:
+                receipt = next(stream)
+            except StopIteration as end:
+                off_page = end.value
+                break
             sha = receipt["published_sha"]
             rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
             runs = [run for row in rows for run in row["runs"]]
@@ -106,17 +89,17 @@ def _branch_gap(project, branch, page, store, observed_by_sha, incomplete):
                             may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
                                                or len(observed) > MAX_IDENTITIES
                                                or len(pending) > MAX_IDENTITIES))
-                break
+                return fact
             if uncertain or incomplete:
-                break
+                return fact
             pending.append(revision(receipt))
             fact["pending"] = pending[:MAX_IDENTITIES]
-        else:
-            # Complete, proved source history with no recorded run yet.
+        if not incomplete and not off_page:
+            # Complete source history with no recorded run yet.
             fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)
     except ObsoletePublicationKeyIndex:
         raise
     except (MizuError, OSError, ValueError, KeyError, RecursionError):
-        # Missing bindings or unavailable proof cannot establish a gap.
+        # Unreadable evidence cannot establish a gap; the row says so.
         pass
     return fact

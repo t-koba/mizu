@@ -44,15 +44,15 @@ class PublishGapTests(Fixture):
         self.opening(sha=receipt["published_sha"]).handle("vcs_request", {
             "publication_id": receipt["publication_id"], "workflows": ["ci"]})
 
-    def test_source_distance_not_receipt_order_and_exact_head(self):
-        first = self.publish("a", 4)
+    def test_receipt_order_is_the_branch_history_and_exact_head(self):
+        first = self.publish("a", 1)
         self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 1)
         self.dispatch(first)
-        near = self.publish("b", 1)
+        near = self.publish("b", 2)
         self.assertEqual(near["schema"], 5)
         self.dispatch(near)
-        first_c = self.publish("c", 2)
-        second_c = self.publish("c", 3)  # A second source snapshot published at the same SHA.
+        first_c = self.publish("c", 3)
+        second_c = self.publish("c", 4)  # A second source snapshot published at the same SHA.
         head = self.publish("d", 5)
         other = self.publish("e", 6, "other")
         self.dispatch(other)
@@ -118,7 +118,9 @@ class PublishGapTests(Fixture):
                          (0, [{"check": "job", "result": "failure", "run_id": "42"}], []))
         self.assertTrue(fact["may_be_incomplete"])
         unbound = self.publish("c", 3, bound=False)
-        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
+        # Receipt order needs no snapshot binding: the unbound head is one
+        # publication since the last tested one.
+        self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 1)
         self.dispatch(unbound)
         self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 0)
 
@@ -140,12 +142,15 @@ class PublishGapTests(Fixture):
         self.assertEqual([row["publication_id"] for row in fact["pending"]],
                          [head["publication_id"]])
 
-        # The next intermediate shares files with the previous head,
-        # but sorts behind it and falls outside the page.
-        self.publish("c", 2)
-        self.publish("d", 6)
+        # The tested receipt is second on the page: receipt order answers it
+        # without any ancestry proof.
+        latest = self.publish("d", 6)
         self.dispatch(head)
-        self.assertIsNone(by_branch(publish_gap_fact(self.opening()), "main")["gap"])
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertEqual(row["gap"], 1)
+        self.assertEqual(row["ancestor"]["publication_id"], head["publication_id"])
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [latest["publication_id"]])
 
     def test_two_branches_isolated_pending_then_one_runs(self):
         main_head = self.publish("a", 1, branch="main")
@@ -224,8 +229,8 @@ class PublishGapTests(Fixture):
                          [head["publication_id"]])
 
     def test_unbound_off_page_receipt_could_be_closer(self):
-        self.dispatch(self.publish("a", 2))
-        self.publish("b", 1, bound=False)
+        self.dispatch(self.publish("a", 1))
+        self.publish("b", 2, bound=False)
         self.publish("c", 3)
         with patch("mizu.publication.LIST_PAGE_LIMIT", 2):
             row = by_branch(publish_gap_fact(self.opening()), "main")
