@@ -17,7 +17,7 @@ import datetime as dt
 import shutil
 import time
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
@@ -668,6 +668,39 @@ def _retained_output_time(project):
                 if stat.S_ISREG(info.st_mode):
                     newest = max(newest, info.st_mtime_ns)
     return newest
+
+
+def refresh_cache_identity(project, job):
+    """Discard prepared source times when the cache was rebound before the run.
+
+    The input tree was prepared against the cache known at submission. If
+    another check completed since, the staged tree's outputs may be newer than
+    every time the input kept, and a tool could then skip a rebuild it needs.
+    Nothing is preserved in that case and no identity is kept: every source
+    looks new, exactly as it does without a cache.
+    """
+    directory = root(project) / job['id']
+    pending = directory / PENDING_IDENTITY_NAME
+    try:
+        value = read_json(pending, None, max_bytes=MAX_CACHE_IDENTITY_BYTES)
+    except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
+        value = None
+    if (isinstance(value, dict) and set(value) == {'files'} and isinstance(value['files'], dict)
+            and _identity({'version': CACHE_IDENTITY_VERSION, 'cache_input': '0' * 64,
+                           'output_mtime_ns': 0, 'files': value['files']}) is not None):
+        # The staged cache is frozen here, so the current time is later than
+        # any output even when the clock disagrees with the recorded times.
+        fresh = max(_retained_output_time(project) or 0, time.time_ns()) + MTIME_HINT_STEP_NS
+        for name in value['files']:
+            relative = PurePosixPath(name)
+            if relative.is_absolute() or '..' in relative.parts:
+                continue
+            try:
+                os.utime(directory / 'input' / name, ns=(fresh, fresh))
+            except OSError:
+                continue
+    with contextlib.suppress(OSError):
+        pending.unlink()
 
 
 def keep_cache_identity(project, directory, record):
@@ -1982,12 +2015,17 @@ def _execute_prepare(project, job, cancel_requested, finalize, refuse):
     else:
         current_cache = None
     if current_cache is not None:
+        rebound = job.get('cache_input') != current_cache
         # Rebind the actual execution input before staging any cache tree.
         # The job id stays the submit-time request identity; shared_key is
         # the execution reuse identity and must match the recorded input so
         # later reuse requires the same current cache.
         job['cache_input'] = current_cache
         job['cache_input_empty'] = cache_state['empty']
+        if rebound:
+            # A cache that changed since preparation invalidates the times the
+            # input kept: make them all new rather than trust a stale identity.
+            refresh_cache_identity(project, job)
         job.pop('cache_binding_pending', None)
         if job.get('environment') is not None and not job.get('scratch_paths'):
             job['shared_key'] = digest(canonical({'source': job['code_digest'], 'execution': job['execution'],

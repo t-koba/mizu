@@ -2184,6 +2184,25 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual((workspace / 'kept.py').stat().st_mtime_ns, before)
         self.assertEqual(applied['kept.py'], [fs.digest(b'kept'), 0, before])
 
+    def test_a_rebound_cache_discards_the_prepared_times(self):
+        self.seed('one')
+        current = self.fingerprint()
+        directory = check_jobs.root(self.project) / 'job-1'
+        workspace = directory / 'input'
+        workspace.mkdir(parents=True)
+        (workspace / 'kept.py').write_bytes(b'kept')
+        capture = {'files': {'kept.py': {'sha256': fs.digest(b'kept'), 'bytes': 4,
+                                         'executable': False}}}
+        applied = check_jobs.apply_cache_identity(self.project, capture, workspace, current)
+        pending = directory / check_jobs.PENDING_IDENTITY_NAME
+        pending.write_bytes(fs.canonical({'files': applied}))
+        # Another check completed after this input was prepared.
+        (self.cache / 'object').write_text('newer')
+        os.utime(self.cache / 'object', ns=(9_000_000_000, 9_000_000_000))
+        check_jobs.refresh_cache_identity(self.project, {'id': 'job-1'})
+        self.assertGreater((workspace / 'kept.py').stat().st_mtime_ns, 9_000_000_000)
+        self.assertFalse(pending.exists())
+
     def _publish_completed(self, record):
         self.seed('one')
         workspace = self.root / 'workspace'
