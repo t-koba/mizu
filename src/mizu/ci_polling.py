@@ -229,9 +229,21 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         failures_map = _clean_ci_failures(previous_failures, config, live_branches=live)
         for branch, rows in tick.items():
             if live is None or branch in live:
-                failures_map[branch] = rows
+                # A result for a check answers every earlier failure of that
+                # check: the tick's failure replaces it and its success clears
+                # it. A moved head with no result answers nothing, so a
+                # recorded failure stays until its check concludes again.
+                answered = {row["check"] for row in rows}
+                answered.update(row["check"] for row in success_tick.get(branch, ()))
+                kept = [row for row in failures_map.get(branch, ())
+                        if row["check"] not in answered]
+                failures_map[branch] = rows + kept
         for empty in [b for b, rows in failures_map.items() if not rows]:
             failures_map.pop(empty, None)
+        merged = _clean_ci_failures(failures_map, config, live_branches=live)
+        check_rows_dropped = check_rows_dropped or any(
+            len(merged.get(branch, ())) < len(rows) for branch, rows in failures_map.items())
+        failures_map = merged
         # Old rows can only hide current failures while an unrefreshed branch
         # remains in the cache after live-ref pruning.
         if isinstance(previous_failures, dict):
@@ -248,8 +260,12 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             state.get("ci_check_summaries"), config, live_branches=live)
         for branch, rows in summary_tick.items():
             if live is None or branch in live:
-                if rows:
-                    summaries_map[branch] = rows
+                fresh = {row["sha"] for row in rows}
+                alive = {row["sha"] for row in failures_map.get(branch, ())}
+                kept = [row for row in summaries_map.get(branch, ())
+                        if row["sha"] not in fresh and row["sha"] in alive]
+                if kept or rows:
+                    summaries_map[branch] = kept + rows
                 else:
                     summaries_map.pop(branch, None)
         # Summary lifetime is exactly its source failure observation: no

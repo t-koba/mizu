@@ -115,7 +115,14 @@ class CiWakeFactTests(Fixture):
         self.assertEqual(ci_observation.wake_ci_facts(self.project, self.config), [self.fact(incomplete=True)])
         self.poll(state, [{"sha": SHA_B, "check": "unit", "state": "failure"}], now=1040)
         self.assertEqual(ci_observation.wake_ci_facts(self.project, self.config), [self.fact(SHA_B)])
+        # An empty answer for the head is not a result for the check: the
+        # failure stays until that check concludes again.
         self.poll(state, [], now=1060)
+        self.assertEqual([row["sha"] for row in state["ci_check_summaries"]["main"]],
+                         [SHA_B])
+        self.assertEqual(ci_observation.wake_ci_facts(self.project, self.config),
+                         [self.fact(SHA_B)])
+        self.poll(state, [{"sha": SHA_B, "check": "unit", "state": "success"}], now=1080)
         self.assertEqual(state["ci_check_summaries"], {})
         self.assertEqual(ci_observation.wake_ci_facts(self.project, self.config), [])
 
@@ -148,8 +155,9 @@ class CiWakeFactTests(Fixture):
                                 {"sha": SHA_B, "check": "new", "state": "failure"}]})
         self.assertTrue(event["ok"])
         self.assertEqual(set(state["ci_check_summaries"]), {"main", "release"})
+        # The tick's other check does not answer the recorded failure.
         for summaries in state["ci_check_summaries"].values():
-            self.assertEqual([row["sha"] for row in summaries], [SHA_B])
+            self.assertEqual([row["sha"] for row in summaries], [SHA_A, SHA_B])
         max_branches, max_checks = ci_cache_limits(self.config)
         self.assertLessEqual(len(state["ci_check_summaries"]), max_branches)
         self.assertTrue(all(len(rows) <= max_checks
