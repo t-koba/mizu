@@ -271,6 +271,24 @@ class ChargeLedgerTests(unittest.TestCase):
         with self.assertRaises(Denied):
             fresh.recover()
 
+    def test_a_torn_counts_sidecar_is_rebuilt_from_the_log(self):
+        self.ledger.append(Charge("one", "alpha", 0))
+        self.ledger.append(Charge("two", "beta", 1))
+        expected = {"shared": 2, "projects": {"alpha": 1, "beta": 1}}
+        for body in (b"", b'{"shared": 1', canonical({"shared": 1, "projects": {"alpha": 2}})):
+            with self.subTest(body=body[:20]):
+                self.ledger.counts_path.write_bytes(body)
+                with self.assertRaises(Denied):  # ordinary reads stay fail-closed
+                    self.ledger.counts()
+                fresh = DayLedger(self.root, self.DAY)
+                with fresh.lock():
+                    self.assertEqual(fresh.recover(), 2)
+                self.assertEqual(fresh.counts(), expected)
+        self.ledger.counts_path.write_bytes(b"")
+        with self.ledger.lock():
+            self.ledger.append(Charge("three", "alpha", 2))
+        self.assertEqual(self.ledger.counts(), {"shared": 3, "projects": {"alpha": 2, "beta": 1}})
+
     def test_failed_counts_write_is_derived_on_next_recovery(self):
         self.ledger.append(Charge("one", "alpha", 0))
         original = self.ledger._write_counts
@@ -698,15 +716,13 @@ class ChargeLedgerTests(unittest.TestCase):
         self.assertEqual(restart.counts()["shared"], 4)
         self.assertEqual(len(restart.read_from(0)), 4)
 
-    def test_admit_refuses_malformed_counts_and_replays_a_lost_sidecar(self):
+    def test_admit_repairs_malformed_counts_and_replays_a_lost_sidecar(self):
         with self.ledger.lock():
             self.assertEqual(self.ledger.admit("alpha", "one", daily=10), 1)
-        body = self.ledger.log_path.read_bytes()
         self.ledger.counts_path.write_bytes(canonical({"shared": -1, "projects": {}}))
         with self.ledger.lock():
-            with self.assertRaises(Denied):
-                self.ledger.admit("alpha", "two", daily=10)
-        self.assertEqual(self.ledger.log_path.read_bytes(), body)
+            self.assertEqual(self.ledger.admit("alpha", "two", daily=10), 2)
+        self.assertEqual(self.ledger.counts(), {"shared": 2, "projects": {"alpha": 2}})
 
         self.ledger.counts_path.unlink()
         fresh = DayLedger(self.root, self.DAY)

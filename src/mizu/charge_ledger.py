@@ -329,16 +329,28 @@ class DayLedger:
         is committed before any sidecar, so it is never behind the derived
         view. Existing membership keys are kept, making replay idempotent.
         Returns the number of records applied. A cold instance seeks straight
-        to the checkpoint when it is coherent with the counts sidecar.
+        to the checkpoint when it is coherent with the counts sidecar. An
+        unreadable or malformed counts sidecar is treated as absent and
+        rebuilt from the validated log, because a crash can tear a derived
+        view; ordinary reads of it stay fail-closed.
         """
-        counts = self.counts()
+        try:
+            counts = self.counts()
+        except Denied:
+            # A crash can tear a derived sidecar. The log is the record, so
+            # recovery rebuilds from it instead of blocking on the view;
+            # ordinary reads stay fail-closed.
+            counts = {"shared": 0, "projects": {}}
+            rebuild = True
+        else:
+            rebuild = False
         seq = counts["shared"]
         log_size = self._log_size()
         if seq and not log_size:
             raise Denied("Charge log is missing or empty")
-        if self._recovered == (seq, log_size):
+        if not rebuild and self._recovered == (seq, log_size):
             return 0
-        checkpoint = self._checkpoint(seq, log_size)
+        checkpoint = None if rebuild else self._checkpoint(seq, log_size)
         start = checkpoint if checkpoint is not None else 0
         projects = dict(counts["projects"])
         applied = 0
@@ -350,6 +362,8 @@ class DayLedger:
                     # seek; counts and log are already at this position. An
                     # empty ledger needs no sidecar for its zero checkpoint.
                     self._write_offset(seq, page.end_offset)
+                if rebuild and applied == 0:
+                    self._write_counts({"shared": seq, "projects": projects})
                 self._recovered = (seq, log_size)
                 return applied
             for charge, next_seq in page:

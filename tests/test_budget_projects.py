@@ -62,7 +62,7 @@ class PerProjectBudgetTests(unittest.TestCase):
         self.assertEqual(budget.usage("beta")["used"], 1)
         self.assertEqual(budget.usage("alpha")["shared_used"], 2)
 
-    def test_malformed_ledgers_refuse_admission_without_rewriting(self):
+    def test_malformed_ledgers_refuse_reads_and_rebuild_counts(self):
         budget = Budget(self.root, 1, shared_daily=1)
         budget.take("first", project="alpha")
         ledger = DayLedger(self.root, budget._today())
@@ -70,32 +70,37 @@ class PerProjectBudgetTests(unittest.TestCase):
         meta_body = ledger.meta_path.read_bytes()
         log_body = ledger.log_path.read_bytes()
         cases = (
-            (ledger.counts_path, canonical({"shared": "damaged", "projects": {}})),
-            (ledger.counts_path, canonical({"shared": 1, "projects": {"alpha": 2}})),
-            (ledger.counts_path, canonical({"shared": 1, "projects": "damaged"})),
-            (ledger.counts_path, canonical({"shared": 1, "projects": {"alpha": 1, "bad": -1}})),
-            (ledger.counts_path, canonical({"shared": 1, "projects": {}})),
-            (ledger.counts_path, canonical({"shared": 1, "projects": {"a": 1, "b": 1}})),
-            (ledger.counts_path, b"null"),
-            (ledger.counts_path, b"{damaged\n"),
-            (ledger.counts_path, b"x" * (MAX_COUNTS_BYTES + 1)),
-            (ledger.meta_path, b"{damaged\n"),
+            canonical({"shared": "damaged", "projects": {}}),
+            canonical({"shared": 1, "projects": {"alpha": 2}}),
+            canonical({"shared": 1, "projects": "damaged"}),
+            canonical({"shared": 1, "projects": {"alpha": 1, "bad": -1}}),
+            canonical({"shared": 1, "projects": {}}),
+            canonical({"shared": 1, "projects": {"a": 1, "b": 1}}),
+            b"null",
+            b"{damaged\n",
+            b"x" * (MAX_COUNTS_BYTES + 1),
         )
-        for path, body in cases:
-            original = counts_body if path == ledger.counts_path else meta_body
-            with self.subTest(path=path.name, body=body[:24]):
-                path.write_bytes(body)
-                report = budget.audit()
-                self.assertEqual(report["malformed"], ["record-unreadable"])
+        for body in cases:
+            with self.subTest(body=body[:24]):
+                ledger.counts_path.write_bytes(body)
+                # Reads never repair: they report the damage.
+                self.assertEqual(budget.audit()["malformed"], ["record-unreadable"])
                 self.assertEqual(budget.peek("alpha")["status"], "unavailable")
-                # Corruption is checked even before an idempotent retry.
-                for request, project in (("second", "beta"), ("first", "alpha")):
-                    with self.assertRaises(InfraExceeded) as caught:
-                        budget.take(request, project=project)
-                    self.assertEqual(str(caught.exception),
-                                     "UTC budget ledger is malformed; inspect data/budget")
-                    self.assertEqual(path.read_bytes(), body)
-                path.write_bytes(original)
+                # Admission recovers the derived view from the durable log, so
+                # the shared limit counts the one real charge again instead of
+                # refusing on the damaged view.
+                self.assertEqual(budget.take("first", project="alpha"), 1)
+                with self.assertRaisesRegex(InfraExceeded, "shared budget exhausted"):
+                    budget.take("second", project="beta")
+                self.assertEqual(ledger.counts_path.read_bytes(), counts_body)
+                self.assertEqual(ledger.log_path.read_bytes(), log_body)
+        # The zone sidecar is not derived from the log: damage refuses admission.
+        ledger.meta_path.write_bytes(b"{damaged\n")
+        with self.assertRaises(InfraExceeded) as caught:
+            budget.take("first", project="alpha")
+        self.assertEqual(str(caught.exception), "UTC budget ledger is malformed; inspect data/budget")
+        self.assertEqual(ledger.meta_path.read_bytes(), b"{damaged\n")
+        ledger.meta_path.write_bytes(meta_body)
         ledger.meta_path.unlink()
         with self.assertRaises(InfraExceeded):
             budget.take("first", project="alpha")
