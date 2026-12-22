@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .config import MAX_STORAGE_RUN_ENTRIES, is_outcome_name
 from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, loads_finite, safe_read, sync_dir, write_json
+from .fs import DIGEST, canonical, digest, identifier, loads_finite, read_json, safe_read, sync_dir, write_json
 
 MAX_ENTRIES = MAX_STORAGE_RUN_ENTRIES
 MAX_BYTES = 64 * 1024 * 1024
@@ -340,7 +340,169 @@ def _source_archive_inventory(project, scan, live_refs):
     return sorted(victims), sorted(empty_runs)
 
 
-def plan(project, *, settlement_pins=None, scan=None):
+JOURNAL = "maintenance/run-retention.json"
+JOURNAL_VERSION = 1
+#: Safety ceiling on reading the carried-state cache. Exceeding it discards the
+#: journal (it is a cache, rebuilt by later passes), never blocks deletion.
+JOURNAL_BYTES = 1 << 30
+
+
+def _journal_entry(run, entry):
+    """Validate one carried run fact; any defect discards the whole journal."""
+    if (not isinstance(run, str) or not run or len(run) > 255 or run in (".", "..")
+            or "/" in run or "\\" in run or not isinstance(entry, dict)):
+        return None
+    if set(entry) != {"refs", "terminal", "stamp", "fingerprint"}:
+        return None
+    refs = entry["refs"]
+    if (not isinstance(refs, list) or len(refs) > MAX_ENTRIES
+            or any(not isinstance(ref, str) or RUN_ID.fullmatch(ref) is None for ref in refs)):
+        return None
+    if type(entry["terminal"]) is not bool:
+        return None
+    stamp = entry["stamp"]
+    if stamp is not None and (type(stamp) not in (int, float) or not 0 <= stamp < 2 ** 63):
+        return None
+    rows = entry["fingerprint"]
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_ENTRIES:
+        return None
+    fingerprint, names = [], set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 3:
+            return None
+        name, size, mtime = row
+        if not isinstance(name, str) or not name or len(name) > 4096:
+            return None
+        if name != ".":
+            parts = name.split("/")
+            if (name.startswith("/") or "\\" in name
+                    or any(part in ("", ".", "..") for part in parts)):
+                return None
+        if type(size) is not int or size < 0 or type(mtime) is not int:
+            return None
+        if name in names:
+            return None
+        names.add(name)
+        fingerprint.append([name, size, mtime])
+    return {"refs": refs, "terminal": entry["terminal"],
+            "stamp": None if stamp is None else float(stamp),
+            "fingerprint": fingerprint}
+
+
+class Journal:
+    """Per-run facts carried between bounded retention passes.
+
+    A cache, never evidence: an entry is reused only while the exact record
+    metadata it was derived from is unchanged, and a missing, corrupt or
+    oversized journal is discarded and rebuilt by later passes. Nothing is
+    deleted from its contents alone; the complete carried graph is closed over
+    the live pin sources of the same pass before any retirement.
+    """
+
+    def __init__(self, project):
+        self.path = project.root / JOURNAL
+        self.runs = {}
+        self._load()
+
+    def _load(self):
+        try:
+            raw = read_json(self.path, None, max_bytes=JOURNAL_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError):
+            return
+        if not isinstance(raw, dict) or raw.get("version") != JOURNAL_VERSION:
+            return
+        entries = raw.get("runs")
+        if not isinstance(entries, dict):
+            return
+        runs = {}
+        for run, entry in entries.items():
+            facts = _journal_entry(run, entry)
+            if facts is None:
+                return
+            runs[run] = facts
+        self.runs = runs
+
+    def save(self):
+        write_json(self.path, {"version": JOURNAL_VERSION, "runs": self.runs})
+
+    def forget(self, runs):
+        for run in runs:
+            self.runs.pop(run, None)
+
+
+def _run_directories(root):
+    """Every run directory in name order; safety is checked by the caller."""
+    try:
+        with os.scandir(root / "runs") as entries:
+            return sorted((Path(entry.path) for entry in entries), key=lambda path: path.name)
+    except FileNotFoundError:
+        return []
+
+
+def _journal_current(facts, directory):
+    """True while every record the facts were derived from is unchanged."""
+    try:
+        for name, size, mtime in facts["fingerprint"]:
+            info = (directory if name == "." else directory / name).lstat()
+            if info.st_size != size or info.st_mtime_ns != mtime:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _run_facts(scan, directory, clock):
+    """Read one run's reference facts under the pass budget, with a fingerprint.
+
+    The fingerprint covers every record read and every directory listed, so a
+    later add, removal or rewrite of anything they were derived from
+    invalidates the entry instead of reusing stale facts.
+    """
+    fingerprint = []
+
+    def seen(path):
+        info = path.lstat()
+        fingerprint.append(["." if path == directory else path.relative_to(directory).as_posix(),
+                            info.st_size, info.st_mtime_ns])
+
+    seen(directory)
+    started = scan.optional(directory / "started.json")
+    if started is not None:
+        seen(directory / "started.json")
+    records = {}
+    for name in ("result.json", "error.json", "consultation.json", "delegation.json"):
+        record = scan.optional(directory / name)
+        records[name] = record
+        if record is not None:
+            seen(directory / name)
+    refs = []
+    for record in (started, *records.values()):
+        if record and "parent_run" in record:
+            refs.append(record["parent_run"])
+    for name in ("consultations", "delegations"):
+        paths = scan.children(directory / name)
+        if paths:
+            seen(directory / name)
+        for path in paths:
+            record = scan.record(path)
+            seen(path)
+            if name == "delegations":
+                refs.append(record.get("run"))
+            else:
+                answers = record.get("answers")
+                if not isinstance(answers, list):
+                    raise Denied("Malformed consultation links")
+                for answer in answers:
+                    if not isinstance(answer, dict):
+                        raise Denied("Malformed consultation link")
+                    refs.append(answer.get("run"))
+    terminal = _terminal(directory.name, started, records, clock)
+    return {"refs": refs, "terminal": terminal,
+            "stamp": _stamp(started["started_at"]) if terminal else None,
+            "fingerprint": fingerprint}
+
+
+def plan(project, *, settlement_pins=None, scan=None, journal=None):
     """Recomputed under locks on every preview/apply. Bounds close globally."""
     root = project.root
     scan = scan if scan is not None else Scan(root)
@@ -407,35 +569,48 @@ def plan(project, *, settlement_pins=None, scan=None):
     try:
         # Physical-run policy is independent of usage reports and the aggregate
         # entry/byte safety budgets for nested evidence and permanent ledgers.
-        directories = scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
+        directories = (scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
+                       if journal is None else _run_directories(root))
         for directory in directories:
             if not _directory(directory):
                 raise Denied("Unsafe run directory")
             graph[directory.name] = set()
+        reads = 0
+        # A carried pass gives record reads their own step budget, so work that
+        # is already established elsewhere in the plan can never starve them.
+        read_scan = scan if journal is None else Scan(root)
         for directory in directories:
             run = directory.name
-            started = scan.optional(directory / "started.json")
-            records = {name: scan.optional(directory / name) for name in
-                       ("result.json", "error.json", "consultation.json", "delegation.json")}
-            for record in (started, *records.values()):
-                if record and "parent_run" in record:
-                    edge(run, record["parent_run"])
-            for name in ("consultations", "delegations"):
-                for path in scan.children(directory / name):
-                    record = scan.record(path)
-                    if name == "delegations":
-                        edge(run, record.get("run"))
-                    else:
-                        answers = record.get("answers")
-                        if not isinstance(answers, list):
-                            raise Denied("Malformed consultation links")
-                        for answer in answers:
-                            if not isinstance(answer, dict):
-                                raise Denied("Malformed consultation link")
-                            edge(run, answer.get("run"))
-            if days and _terminal(run, started, records, clock):
-                if clock - _stamp(started["started_at"]) > days * 86400:
-                    eligible.add(run)
+            facts = journal.runs.get(run) if journal is not None else None
+            if facts is None or not _journal_current(facts, directory):
+                if journal is not None and reads >= max(1, project.config.limits.run_retention_scan_runs):
+                    journal.save()
+                    return {"complete": False, "days": days, "components": [], "limited": True,
+                            "progress": {"carried": len(journal.runs), "listed": len(directories)},
+                            "reason": "Run-retention pass budget reached"}
+                try:
+                    facts = _run_facts(read_scan, directory, clock)
+                except LimitExceeded as exc:
+                    if journal is None:
+                        raise
+                    journal.save()
+                    return {"complete": False, "days": days, "components": [], "limited": True,
+                            "progress": {"carried": len(journal.runs), "listed": len(directories)},
+                            "reason": str(exc)[:256]}
+                except (Denied, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    if journal is not None:
+                        journal.save()
+                    raise
+                if journal is not None:
+                    journal.runs[run] = facts
+                    reads += 1
+            for ref in facts["refs"]:
+                edge(run, ref)
+            if days and facts["terminal"] and clock - facts["stamp"] > days * 86400:
+                eligible.add(run)
+        if journal is not None:
+            journal.forget(set(journal.runs) - set(graph))
+            journal.save()
 
         # A current typed review owns its immutable run receipt. Replacing the
         # observer cursor releases it; historical snapshot.run is still audit

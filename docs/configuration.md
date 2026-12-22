@@ -589,7 +589,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `tool_response_bytes` | Configured maximum canonical-JSON bytes of one model-facing tool response (4,096–1,048,576; default 32,768). Generic paged results use the effective bound `min(tool_response_bytes, MAX_FRAME - 1,024)`: the intrinsic 1 MiB Bridge frame reserves 1 KiB for its success envelope. Results above that effective bound (except `finish`) return their first page: `truncated`, `operation`, `cursor`, `total_bytes`, `offset`, `next_offset`, `page` (a UTF-8 slice of the full result's canonical JSON; pages concatenate to it) and `continue` = `{tool, cursor, offset}`. The single continuation tool `result_read` (`{cursor, offset}`, granted at load to every role holding any tool other than `finish`) returns the page at that byte offset in the same shape from the copy retained under `<run>/tool-results/` (removed with the run directory by run retention); it never re-executes the producing tool, so a continuation has no side effect. A cursor is valid only in its run and for the role that received the first page; an unknown cursor, an offset past the end or inside a UTF-8 character fail the call with a denial. Results at or below the effective bound are returned unchanged. `vcs_read` artifact reads with offset/limit keep their independent protocol-safe bound (`vcs.artifact_page_bytes`, `next_offset`); `read`, `exec`, `fetch` and `probe` pages are also subject to the generic effective bound. |
 | `role_state_prompt_bytes` | Maximum bytes of a role's own research state injected into its prompt (1–65,536; default 4,096); over-bound records inject status/generation/sizes only |
 | `retention_days` | Daily budget-file retention window (default 31 days; 0 disables; 0–3,650). This setting never deletes snapshots or whole run directories; bounded per-run dispatch measurements use the separate `event_log_*` retention below |
-| `run_retention_scan_runs` | Physical-run retention scan budget (default 5,000; integer 1–100,000), independent of usage-report limits. Exceeding this budget makes the scan incomplete and refuses all apply deletion |
+| `run_retention_scan_runs` | Physical-run retention scan budget (default 5,000; integer 1–100,000), independent of usage-report limits. It bounds one apply pass's run-record reads; facts already established carry over in `maintenance/run-retention.json`, so a project larger than one pass converges over later passes instead of stopping. A pass that exceeds it is incomplete and refuses run deletion in that pass |
 | `host_record_reference_scan_entries` | Raw entries examined across the permanent host partition and flat legacy root while resolving snapshot references (default 5,000; positive TOML signed-64-bit integer). Reaching the budget, including exact EOF, marks the host reference scan incomplete; `mizu storage --apply` refuses reclamation rather than infer omitted records are absent. Raise the limit when a larger complete scan is required. This budget is independent of other storage scans. |
 | `run_retention_days` | Completed, unreferenced per-project run-component retention (default 31 days; 0 keeps indefinitely; integer 0–3,650). Uses validated `started_at`, not mtime; whole connected components expire only when every member is terminal and strictly older than the window. See the retention contract below |
 | `snapshot_retention_days` | Automatic retention for unreferenced snapshot manifests and superseded immutable history generations (default 31 days; integer 0–3,650; 0 disables snapshot GC). The current pointer/history window and durable citations never expire by this clock. See [automatic snapshot retention](#automatic-snapshot-retention) |
@@ -769,7 +769,18 @@ can only aggregate surviving run output.
 
 The reference scan uses `[limits].run_retention_scan_runs` (default 5,000 physical
 runs; integer 1–100,000), independent of `[usage]` report overrides and the
-`run_retention_days` expiry window. Its upper range shares the fixed 100,000
+`run_retention_days` expiry window.
+An apply pass keeps what it established in `maintenance/run-retention.json`:
+each run's reference links, terminal stamp and a fingerprint of the exact
+records and directories they came from. A later pass reuses an entry only
+while every fingerprinted path still has the same size and modification time,
+re-reads changed and new runs, and drops entries for removed runs. The journal
+is a cache, not evidence: a missing, corrupt or oversized file is discarded and
+rebuilt, and nothing is deleted from its contents alone - the complete carried
+graph is closed over the live pins of the same pass. Regular cost therefore
+follows new and expiring runs rather than total history, and a history larger
+than one pass converges over several passes. A dry run neither reads nor
+writes it. Its upper range shares the fixed 100,000
 storage-run entry safety ceiling; the aggregate directory-entry and distinct-pin
 bounds still apply separately. Typed source discovery reads current queue messages
 and validates only nonterminal WorkItem chains; completeness is accounted

@@ -579,7 +579,9 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         if apply:
             storage_runs.recover_staging(project, leftovers)
             leftovers = storage_runs.quarantines(project)
-        run_plan = storage_runs.plan(project, settlement_pins=settlement_pins, scan=run_scan)
+        run_journal = storage_runs.Journal(project) if apply else None
+        run_plan = storage_runs.plan(project, settlement_pins=settlement_pins, scan=run_scan,
+                                    journal=run_journal)
         run_preview = storage_runs.preview(run_plan)
         run_preview["quarantine_count"] = len(leftovers)
         run_preview["quarantines"] = [p.name for p, _ in leftovers[:storage_runs.PREVIEW_ROWS]]
@@ -650,6 +652,9 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                 run_preview["intent"] = intent.relative_to(project.root).as_posix()
                 storage_runs.archive_sources(project, run_plan, storage_runs.Scan(project.root))
                 storage_runs.retire(project, run_plan, leftovers)
+                if run_journal is not None:
+                    run_journal.forget(retiring)
+                    run_journal.save()
                 storage_runs.remove_source_victims(project, run_plan, storage_runs.Scan(project.root))
             for candidate in candidates:
                 if candidate.is_symlink():

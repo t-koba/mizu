@@ -1,5 +1,6 @@
 """M11: run-evidence retention keeps bulky logs bounded. Offline only."""
 import gzip
+import json
 import os
 import time
 import unittest
@@ -8,6 +9,7 @@ from unittest import mock
 
 from support import Fixture
 from mizu import storage_runs
+from mizu.errors import Denied
 from mizu.fs import write_json
 from mizu.storage import prune
 from mizu.usage import summarize
@@ -113,6 +115,45 @@ class RunRetentionTests(Fixture):
         # Reference-independent cleanup still happens for aged logs.
         self.assertFalse((old / "pi-events.jsonl").exists())
         self.assertFalse((old / "pi-events.jsonl.gz").exists())
+
+    def test_changed_run_records_invalidate_carried_facts(self):
+        self.project.set_control(paused=True)
+        self._run_with_logs("run0", 1)
+        self.assertTrue(prune(self.project, apply=True)["run_retention"]["complete"])
+        run = self.project.root / "runs" / "run0"
+        (run / "consultations").mkdir()
+        write_json(run / "consultations" / "one.json", {"answers": [{"run": "0" * 32}]})
+        with self.assertRaises(Denied):
+            prune(self.project, apply=True)
+        (run / "consultations" / "one.json").unlink()
+        self.assertTrue(prune(self.project, apply=True)["run_retention"]["complete"])
+
+    def test_capacity_bound_converges_across_passes(self):
+        self.project.set_control(paused=True)
+        for index in range(6):
+            self._run_with_logs(f"run{index}", 1)
+        journal = self.project.root / "maintenance/run-retention.json"
+        with mock.patch.object(storage_runs, "MAX_BYTES", 1500):
+            first = prune(self.project, apply=True)
+            self.assertFalse(first["run_retention"]["complete"])
+            self.assertTrue(first["run_retention"]["limited"])
+            self.assertGreater(first["run_retention"]["progress"]["carried"], 0)
+            self.assertTrue(journal.is_file())
+            carried = len(json.loads(journal.read_bytes())["runs"])
+            self.assertEqual(carried, first["run_retention"]["progress"]["carried"])
+            result = first
+            for _ in range(20):
+                result = prune(self.project, apply=True)
+                if result["run_retention"]["complete"]:
+                    break
+            self.assertTrue(result["run_retention"]["complete"], result["run_retention"])
+            later = len(json.loads(journal.read_bytes())["runs"])
+            self.assertGreaterEqual(later, carried)
+        # Established facts are reused: a complete journal needs no record reads.
+        with mock.patch.object(storage_runs, "_run_facts",
+                               side_effect=AssertionError("reread")):
+            again = prune(self.project, apply=True)
+        self.assertTrue(again["run_retention"]["complete"])
 
     def test_compressed_copy_keeps_mtime_so_drop_clock_does_not_restart(self):
         self.project.set_control(paused=True)
