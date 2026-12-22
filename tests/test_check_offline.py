@@ -232,6 +232,8 @@ class CheckTimeoutTests(unittest.TestCase):
                 def kill(self):
                     pass
 
+            # The budget plumbing is the subject; the whole-tree syntax phase
+            # and source manifest have their own tests.
             with mock.patch.object(CHECK.sys, 'argv', [
                         'check.py', '--report', str(report), '--no-provision',
                         '--check-timeout', '7',
@@ -247,6 +249,8 @@ class CheckTimeoutTests(unittest.TestCase):
                     mock.patch.object(CHECK.shutil, 'which',
                                       side_effect=lambda name: '/usr/bin/node' if name == 'node' else None), \
                     mock.patch.object(CHECK, 'bash_available', return_value=False), \
+                    mock.patch.object(CHECK, 'check_python_syntax', return_value=None), \
+                    mock.patch.object(CHECK, 'source_manifest_sha', return_value='0' * 64), \
                     mock.patch.object(CHECK.sys, 'stdout', io.StringIO()):
                 self.assertEqual(CHECK.main(), 1)
             self.assertIn(7, budgets)
@@ -271,6 +275,8 @@ class CheckTimeoutTests(unittest.TestCase):
                 time.sleep(0.02)
                 return 'ready', ''
 
+            # The budget plumbing is the subject; the whole-tree syntax phase
+            # and source manifest have their own tests.
             with mock.patch.object(CHECK.sys, 'argv', [
                         'check.py', '--report', str(report), '--provision-timeout', '8']), \
                     mock.patch.object(CHECK, 'spawn', FakeProcess), \
@@ -286,6 +292,8 @@ class CheckTimeoutTests(unittest.TestCase):
                     mock.patch.object(CHECK.shutil, 'which',
                                       side_effect=lambda name: '/usr/bin/node' if name == 'node' else None), \
                     mock.patch.object(CHECK, 'bash_available', return_value=False), \
+                    mock.patch.object(CHECK, 'check_python_syntax', return_value=None), \
+                    mock.patch.object(CHECK, 'source_manifest_sha', return_value='0' * 64), \
                     mock.patch.object(CHECK.sys, 'stdout', io.StringIO()):
                 self.assertEqual(CHECK.main(), 1)
             self.assertEqual(provisioned, [8, 8])
