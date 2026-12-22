@@ -2086,9 +2086,11 @@ paging, byte bounds, trust and failure behavior.
 
 A writable role with `work_items_transition` cannot finish with a bare `wait`
 (no `wait_seconds` or `wait_for_check`) when its bounded role-ready inventory
-is unknown or incomplete. A `wait` by a unit that produced no progress is held
-to the same policy as a bare wait: an unobserved unit has no evidence for a
-deadline, so `wait_seconds` cannot bypass the ready-work check. With a complete inventory, `roles.<name>.ready_work_bare_wait`
+is unknown or incomplete. A `wait` from a unit that made no tool call other than
+finish and consumed no delivered fact gets no deadline beyond
+`limits.default_wait_seconds`: an unobserved unit has no evidence for a longer
+one, and the persistent-session reaction rules act only at admission, so a
+longer park would postpone them. With a complete inventory, `roles.<name>.ready_work_bare_wait`
 controls whether known actionable items prevent parking: `"refuse"` (default)
 requires the writer to continue or explicitly block/close each item; `"allow"`
 lets deployment policy accept an independent wake owner while ready work remains.
