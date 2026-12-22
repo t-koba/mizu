@@ -1095,7 +1095,10 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 raise Busy('Check job queue is full')
             mkdir(directory)
             try:
-                project.snapshots.materialize(capture, directory / 'input')
+                # The job's input tree is a disposable copy: it is read only
+                # after this call and discarded with the job, so a crash costs
+                # a rebuild, not a fact.
+                project.snapshots.materialize(capture, directory / 'input', durable=False)
                 job = {'id': job_id, 'role': owner, 'producer_role': context.role.name, 'run': context.run_dir.name,
                        'kind': identity['kind'],
                        'code_digest': capture['code_digest'], 'execution': identity['execution'],

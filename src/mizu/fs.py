@@ -198,7 +198,7 @@ def sync_dir(path: Path) -> None:
 
 
 def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
-                 mode: int = 0o600) -> None:
+                 mode: int = 0o600, durable: bool = True) -> None:
     """Publish only complete files.
 
     Staged data is fsynced on every host and replacement is atomic. On POSIX
@@ -214,6 +214,9 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
     Create-only publication uses a no-replace rename, never a transient hard
     link: safe_read can validate the file immediately at the commit point.
     Unsupported native operations/filesystems fail closed without a fallback.
+    durable=False keeps only atomic visibility: readers see a complete file,
+    but nothing is synced, so a crash may lose it. Use it only for a
+    disposable copy whose source is already durable.
     """
     mkdir(path.parent)
     if exclusive:
@@ -223,7 +226,8 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         # before any record refers to it.
         try:
             if not path.is_symlink() and _read_bytes(path) == data:
-                sync_dir(path.parent)
+                if durable:
+                    sync_dir(path.parent)
                 return
         except OSError:
             pass
@@ -234,7 +238,8 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
         if exclusive:
             try:
                 rename_exclusive(temporary, path)
@@ -245,7 +250,8 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
             _replace_windows(temporary, path)
         else:
             os.replace(temporary, path)
-        sync_dir(path.parent)
+        if durable:
+            sync_dir(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError, OSError):
             os.unlink(temporary)

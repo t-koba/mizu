@@ -865,7 +865,14 @@ class Snapshots:
             raise Denied("Object integrity failure")
         return data
 
-    def materialize(self, snapshot: dict, destination: Path) -> None:
+    def materialize(self, snapshot: dict, destination: Path, *, durable: bool = True) -> None:
+        """Write a snapshot's files to a fresh destination.
+
+        durable=False is for a disposable copy: readers that start after the
+        call see complete files, but a crash may lose the tree and it is made
+        again. The caller owns that lifecycle; a durable destination keeps the
+        default.
+        """
         if destination.exists():
             raise Denied("Snapshot destination already exists")
         self.validate_paths(snapshot["files"])
@@ -873,7 +880,7 @@ class Snapshots:
         for name, entry in snapshot["files"].items():
             relative_parts(name)
             atomic_write(destination / name, self.read(snapshot, name),
-                         mode=0o700 if entry["executable"] else 0o600)
+                         mode=0o700 if entry["executable"] else 0o600, durable=durable)
 
     def history(self, anchor: str, limit: int = 8) -> list[dict]:
         """Only entries at/before the caller's snapshot; never a moving mixed view."""
