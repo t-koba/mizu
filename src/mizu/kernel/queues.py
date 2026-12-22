@@ -3189,6 +3189,23 @@ class QueueStore:
             return self._actor("role:" + name[len("role_"):])
         raise Denied("Corrupt cursor principal")
 
+    def _classify(self, declaration: Queue, seq: int, stamp: dt.datetime, *,
+                  independent: bool, skip_replaced: bool) -> tuple[dict | None, str]:
+        """Classify one read-scan row as ``replaced``, ``skip``, ``delayed`` or ``due``.
+
+        Replaced rows never gate the scan. A not-yet-due row passes without a
+        body on an independent queue (``skip``) and ends a head-of-line scan
+        (``delayed``). History keeps replaced rows; explicit cursors are never
+        independent, so a future row always ends the page.
+        """
+        message = self._message(declaration.name, seq)
+        if (message is not None and skip_replaced
+                and self._replaced_by(declaration.name, seq) is not None):
+            return message, "replaced"
+        if message is not None and not self._due(message, stamp):
+            return message, "skip" if independent else "delayed"
+        return message, "due"
+
     def read(self, queue: str, actor: str, *, cursor=None, limit=PAGE_DEFAULT,
              unit=None, now=None) -> dict:
         """Return one page of messages, recording delivery for the rows returned.
@@ -3234,15 +3251,13 @@ class QueueStore:
                 if seq >= head:
                     break
                 candidate = seq + 1
-                message = self._message(declaration.name, candidate)
-                if (message is not None and cursor is None
-                        and self._replaced_by(declaration.name, candidate) is not None):
-                    seq = candidate  # replaced: never delivered, never a head-of-line gate
+                message, action = self._classify(
+                    declaration, candidate, stamp, independent=independent,
+                    skip_replaced=cursor is None)
+                if action in ("replaced", "skip"):
+                    seq = candidate  # no delivery, no body, no gate
                     continue
-                if message is not None and not self._due(message, stamp):
-                    if independent:
-                        seq = candidate  # skip: no delivery, no body, no gate
-                        continue
+                if action == "delayed":
                     delayed = True  # head-of-line: no page may cross it
                     break
                 seq = candidate
@@ -3304,14 +3319,13 @@ class QueueStore:
             if seq >= head:
                 break
             candidate = seq + 1
-            message = self._message(declaration.name, candidate)
-            if message is not None and self._replaced_by(declaration.name, candidate) is not None:
-                seq = candidate  # replaced: as a read, skip it without gating
+            message, action = self._classify(
+                declaration, candidate, stamp, independent=independent,
+                skip_replaced=True)
+            if action in ("replaced", "skip"):
+                seq = candidate  # no count, no body, no gate
                 continue
-            if message is not None and not self._due(message, stamp):
-                if independent:
-                    seq = candidate  # skip: no count, no body, no gate
-                    continue
+            if action == "delayed":
                 break  # head-of-line: a read stops here too, so do not cross it
             seq = candidate
             if message is None or not self._awaits(message, actor, ack):
