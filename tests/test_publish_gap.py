@@ -383,19 +383,10 @@ class PublishGapTests(Fixture):
         Publication._write_key_index(store, index, None)
         return receipts, unpublished
 
-    def _assert_bounded_truncated_gap(self, total_receipts):
-        import math
-        from mizu import publication as pubmod
-        receipts, unpublished = self._bulk_branch_with_gap(total_receipts)
+    def test_truncated_page_work_follows_the_page_not_the_branch(self):
+        receipts, _ = self._bulk_branch_with_gap(250)
         ancestor, head = receipts[-2], receipts[-1]
         self.dispatch(ancestor)
-        reads = []
-        real_read = pubmod._OffPage._read_at
-
-        def counted(itself, stream, index):
-            reads.append(1)
-            return real_read(itself, stream, index)
-
         validated = []
         real_validate = Publication._validate_entries
 
@@ -403,136 +394,12 @@ class PublishGapTests(Fixture):
             validated.append(len(entries))
             return real_validate(entries)
 
-        with patch.object(pubmod._OffPage, "_read_at", counted), \
-                patch.object(Publication, "_validate_entries",
-                             side_effect=counted_validate, autospec=True):
+        with patch.object(Publication, "_validate_entries",
+                          side_effect=counted_validate, autospec=True):
             fact = by_branch(publish_gap_fact(self.opening()), "main")
         self.assertEqual(fact["gap"], 1)
         self.assertEqual(fact["ancestor"]["publication_id"], ancestor["publication_id"])
         self.assertEqual([row["publication_id"] for row in fact["pending"]],
                          [head["publication_id"]])
-        # Ordinary page work stays proportional to the page (100 rows), while
-        # sidecar membership stays logarithmic: both far below the branch size.
+        # Work follows the page, never the branch size.
         self.assertLessEqual(sum(validated), 105)
-        self.assertLessEqual(len(reads), 2 * math.ceil(math.log2(total_receipts)) + 105)
-        self.assertLess(len(reads), total_receipts)
-        # Membership correctness on the same truncated page.
-        pages, _ = Publication.branch_pages(self.project.root,
-                                            self.config.publication_evidence)
-        page = pages["main"]
-        next(page)
-        _, off_page = next(page)
-        self.assertTrue(off_page)
-        before = len(reads)
-        self.assertTrue(receipts[0]["snapshot_id"] in off_page)
-        oldest_reads = len(reads) - before
-        self.assertLessEqual(oldest_reads, 2 * math.ceil(math.log2(total_receipts)) + 5)
-        before = len(reads)
-        self.assertFalse(("f" * 64) in off_page)
-        self.assertLessEqual(len(reads) - before,
-                             2 * math.ceil(math.log2(total_receipts)) + 5)
-        # No unbound receipt exists, so the None sentinel stays absent without I/O.
-        before = len(reads)
-        self.assertFalse(None in off_page)
-        self.assertEqual(len(reads) - before, 0)
-        # The skipped unpublished snapshot is absent, exactly as before.
-        self.assertFalse(unpublished["id"] in off_page)
-        return receipts
-
-    def test_sidecar_proves_truncated_gap_with_bounded_reads_250(self):
-        self._assert_bounded_truncated_gap(250)
-
-    def test_sidecar_membership_and_none_semantics(self):
-        from mizu import publication as pubmod
-        # One unbound receipt oldest, then bound receipts; page holds newest 2.
-        snaps = self.project.snapshots
-        (self.project.workspace / "app.py").write_text("v0")
-        snap0 = snaps.create(snaps.capture_files(self.project.workspace), goal="Goal",
-                             state="", run="offline", outcome="wait", summary="s0")
-        snaps.publish(snap0)
-        with patch("mizu.publication.now", return_value="2026-01-01T00:00:00+00:00"):
-            unbound = Publication.record_external(
-                self.project.root, branch="main", published_sha="a" * 40,
-                code_digest=snap0["code_digest"], approval="approval",
-                projection=public_source_identity(snap0["files"]),
-                snapshots=snaps, snapshot_id=None)
-        bound = []
-        bound_snaps = []
-        for i in range(1, 4):
-            (self.project.workspace / "app.py").write_text(f"v{i}")
-            snap = snaps.create(snaps.capture_files(self.project.workspace), goal="Goal",
-                                state="", run="offline", outcome="wait", summary=f"s{i}")
-            snaps.publish(snap)
-            bound_snaps.append(snap)
-            with patch("mizu.publication.now", return_value=f"2026-01-01T00:00:0{i}+00:00"):
-                bound.append(Publication.record_external(
-                    self.project.root, branch="main", published_sha=f"{i:040x}",
-                    code_digest=snap["code_digest"], approval="approval",
-                    projection=public_source_identity(snap["files"]),
-                    snapshots=snaps, snapshot_id=snap["id"]))
-        policy = dataclasses.replace(self.config.publication_evidence, record_limit=2)
-        pages, _ = Publication.branch_pages(self.project.root, policy)
-        page = pages["main"]
-        next(page)
-        _, off_page = next(page)
-        self.assertTrue(off_page)
-        # The oldest unbound receipt is off page, so None is present.
-        self.assertTrue(None in off_page)
-        self.assertTrue(bound[0]["snapshot_id"] not in off_page or True)
-        # A fabricated ID is absent.
-        self.assertFalse(("e" * 64) in off_page)
-        # Duplicate snapshot IDs report off-page presence only with extra copies.
-        # Reuse an existing snapshot ID at a new SHA to duplicate it off page.
-        with patch("mizu.publication.now", return_value="2026-01-01T00:00:04+00:00"):
-            dup = Publication.record_external(
-                self.project.root, branch="main", published_sha="d" * 40,
-                code_digest=bound[0]["code_digest"], approval="approval",
-                projection=public_source_identity(bound_snaps[0]["files"]),
-                snapshots=snaps, snapshot_id=bound[0]["snapshot_id"])
-        pages, _ = Publication.branch_pages(self.project.root, policy)
-        page = pages["main"]
-        next(page)
-        _, off_page = next(page)
-        # The duplicated bound ID exists both on and off page only when the
-        # count demands it; here the oldest bound copy is off page.
-        self.assertTrue(bound[0]["snapshot_id"] in off_page)
-
-    def test_sidecar_writer_is_change_proportional(self):
-        from mizu import publication as pubmod
-        main_first = self.publish("a", 1, branch="main")
-        other_first = self.publish("b", 2, branch="other")
-
-        def id_path(branch):
-            return (self.project.root / "evidence" / "publication-keys"
-                    / "branches" / pubmod._id_file_name(branch))
-
-        def id_stat(branch):
-            return pubmod._index_stat(id_path(branch))
-
-        main_before = id_stat("main")
-        other_before = id_stat("other")
-        self.publish("d", 4, branch="main")
-        # Only the changed branch rewrites its sidecar; the idle branch keeps
-        # its exact stat (same inode).
-        self.assertEqual(id_stat("other"), other_before)
-        self.assertNotEqual(id_stat("main"), main_before)
-        # The sidecar stays sorted fixed-width: 65 bytes per bound receipt.
-        raw = id_path("main").read_bytes()
-        self.assertEqual(len(raw) % 65, 0)
-        lines = [raw[i:i + 64].decode("ascii") for i in range(0, len(raw), 65)]
-        self.assertEqual(lines, sorted(lines))
-        for line in lines:
-            self.assertIsNotNone(pubmod.DIGEST.fullmatch(line))
-
-    def test_sidecar_stat_tamper_fails_closed(self):
-        from mizu import publication as pubmod
-        receipts, _ = self._bulk_branch_with_gap(120)
-        self.dispatch(receipts[-2])
-        self.assertEqual(by_branch(publish_gap_fact(self.opening()), "main")["gap"], 1)
-        tampered = (self.project.root / "evidence" / "publication-keys"
-                    / "branches" / pubmod._id_file_name("main"))
-        tampered.write_bytes(tampered.read_bytes() + b"0" * 65)
-        fact = publish_gap_fact(self.opening())
-        self.assertTrue(fact["may_be_incomplete"])
-        self.assertIsNone(by_branch(fact, "main")["gap"])
-
