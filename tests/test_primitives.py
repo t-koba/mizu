@@ -401,6 +401,13 @@ class FileTests(unittest.TestCase):
                 if change == "replace":
                     self.assertEqual(read_json(path), {"new": True})
 
+    def test_immutable_retry_writes_nothing(self):
+        path = self.root / "record"
+        atomic_write(path, b"first", exclusive=True)
+        with patch("mizu.fs.tempfile.mkstemp", side_effect=AssertionError("staged")):
+            atomic_write(path, b"first", exclusive=True)
+        self.assertEqual(safe_read(self.root, "record", 5), b"first")
+
     def test_immutable_idempotence_and_conflict(self):
         path = self.root / "record"
         atomic_write(path, b"first", exclusive=True)

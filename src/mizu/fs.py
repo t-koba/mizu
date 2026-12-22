@@ -208,12 +208,25 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
     generation across replacement; subsequent opens see the complete new one.
     Other Windows readers must also allow delete sharing. Sharing/permission
     failures propagate immediately, without retrying publication.
-    exclusive=True never replaces existing content. Identical retries are safe.
+    exclusive=True never replaces existing content. Identical retries are safe
+    and write no data: an existing destination holding the same bytes is left
+    untouched, with only its directory entry synced.
     Create-only publication uses a no-replace rename, never a transient hard
     link: safe_read can validate the file immediately at the commit point.
     Unsupported native operations/filesystems fail closed without a fallback.
     """
     mkdir(path.parent)
+    if exclusive:
+        # The stored name already proves the content: never stage or write
+        # bytes the destination holds. A concurrent creator's rename may still
+        # be unsynced, so publishing the directory keeps the object durable
+        # before any record refers to it.
+        try:
+            if not path.is_symlink() and _read_bytes(path) == data:
+                sync_dir(path.parent)
+                return
+        except OSError:
+            pass
     fd, temporary = tempfile.mkstemp(prefix=ATOMIC_WRITE_TEMP_PREFIX, dir=path.parent)
     try:
         with contextlib.suppress(AttributeError, OSError, NotImplementedError):
