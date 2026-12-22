@@ -378,11 +378,10 @@ class CompletedRunRetentionTests(Fixture):
         self.assertEqual(preview["run_count"], len(names))
         self.assertEqual(len(preview["runs"]), runs.PREVIEW_ROWS)
         self.assertTrue(preview["truncated"])
-        # An entry bound protects one directory listing: the preview is one
-        # bounded pass, but apply reads each run as its own step, so no total
-        # refuses the deletion it enforces.
+        # An entry bound protects one listing entry, never the pass total:
+        # each run is read and removed as its own step.
         with mock.patch.object(runs, "MAX_ENTRIES", 1):
-            self.assertFalse(prune(self.project)["run_retention"]["complete"])
+            self.assertTrue(prune(self.project)["run_retention"]["complete"])
             applied = prune(self.project, apply=True)
             self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
         self.assertEqual(list((self.project.root / "runs").iterdir()), [])
@@ -527,7 +526,6 @@ class CompletedRunRetentionTests(Fixture):
 
     def assert_limited_without_run_deletion(self, expected):
         # Capacity bounds refuse run removal but not reference-independent cleanup.
-        self.assertFalse(prune(self.project)["run_retention"]["complete"])
         applied = prune(self.project, apply=True)
         self.assertFalse(applied["run_retention"]["complete"])
         self.assertTrue(applied["run_retention"]["limited"])

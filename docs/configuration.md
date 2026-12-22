@@ -767,9 +767,10 @@ archival, unreferenced receipts pending removal and empty archive directories.
 Uncited historical run IDs may no longer resolve to full output, and usage reports
 can only aggregate surviving run output.
 
-The reference scan uses `[limits].run_retention_scan_runs` (default 5,000 physical
-runs; integer 1–100,000), independent of `[usage]` report overrides and the
-`run_retention_days` expiry window.
+An apply pass re-reads at most `[limits].run_retention_scan_runs` new or
+changed runs (default 5,000; integer 1–100,000), independent of `[usage]`
+report overrides and the `run_retention_days` expiry window; the run listing
+itself is not capped.
 An apply pass keeps what it established in `maintenance/run-retention/runs/`,
 one record per run: each run's reference links, terminal stamp and a
 fingerprint of the exact records and directories they came from. A later pass

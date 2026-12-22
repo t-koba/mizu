@@ -670,11 +670,9 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
     try:
         # Physical-run policy is independent of usage reports and the aggregate
         # entry/byte safety budgets for nested evidence and permanent ledgers.
-        if journal is None:
-            listed = scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
-            names = sorted(directory.name for directory in listed)
-        else:
-            names = _run_names(root)
+        # The listing is the deployment's run set: every entry is its own
+        # step, so no constant decides how many runs a pass can see.
+        names = _run_names(root)
         for name in names:
             if not _directory(root / "runs" / name):
                 raise Denied("Unsafe run directory")
