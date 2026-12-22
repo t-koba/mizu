@@ -1,4 +1,5 @@
 """M11: run-evidence retention keeps bulky logs bounded. Offline only."""
+import dataclasses
 import gzip
 import os
 import time
@@ -129,28 +130,31 @@ class RunRetentionTests(Fixture):
 
     def test_capacity_bound_converges_across_passes(self):
         self.project.set_control(paused=True)
+        pinned = self._run_with_logs("a" * 32, 1)
+        write_json(self.project.root / "active" / "worker.json", {"run": pinned.name})
         for index in range(6):
             self._run_with_logs(f"run{index}", 1)
+        # A pass may carry only a few uncached runs; the run listing itself is never capped.
+        self.project.config = dataclasses.replace(
+            self.project.config,
+            limits=dataclasses.replace(self.project.config.limits, run_retention_scan_runs=2))
         journal = self.project.root / "maintenance/run-retention/runs"
-        with mock.patch.object(storage_runs, "MAX_BYTES", 1500):
-            first = prune(self.project, apply=True)
-            self.assertFalse(first["run_retention"]["complete"])
-            self.assertTrue(first["run_retention"]["limited"])
-            self.assertGreater(first["run_retention"]["progress"]["carried"], 0)
-            self.assertTrue(journal.is_dir())
-            carried = len(list(journal.iterdir()))
-            self.assertEqual(carried, first["run_retention"]["progress"]["carried"])
-            # One corrupt entry drops itself only; later passes rebuild it.
-            next(iter(journal.iterdir())).write_text("{")
-            result = first
-            for _ in range(20):
-                result = prune(self.project, apply=True)
-                if result["run_retention"]["complete"]:
-                    break
-            self.assertTrue(result["run_retention"]["complete"], result["run_retention"])
-            later = len(list(journal.iterdir()))
-            self.assertGreaterEqual(later, carried)
-        # Established facts are reused: a complete journal needs no record reads.
+        first = prune(self.project, apply=True)
+        self.assertFalse(first["run_retention"]["complete"])
+        self.assertTrue(first["run_retention"]["limited"])
+        self.assertEqual(first["run_retention"]["progress"]["carried"], 2)
+        self.assertTrue(journal.is_dir())
+        # One corrupt entry drops itself only; later passes rebuild it.
+        next(iter(journal.iterdir())).write_text("{")
+        result, passes = first, 0
+        for _ in range(20):
+            result = prune(self.project, apply=True)
+            passes += 1
+            if result["run_retention"]["complete"]:
+                break
+        self.assertTrue(result["run_retention"]["complete"], result["run_retention"])
+        self.assertGreater(passes, 1)
+        # Established facts are reused: a carried journal needs no record reads.
         with mock.patch.object(storage_runs, "_run_facts",
                                side_effect=AssertionError("reread")):
             again = prune(self.project, apply=True)

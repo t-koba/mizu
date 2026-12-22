@@ -378,18 +378,20 @@ class CompletedRunRetentionTests(Fixture):
         self.assertEqual(preview["run_count"], len(names))
         self.assertEqual(len(preview["runs"]), runs.PREVIEW_ROWS)
         self.assertTrue(preview["truncated"])
-        # A capacity-bound scan refuses run removal but not cleanup that needs
-        # no reference graph.
+        # An entry bound protects one directory listing: the preview is one
+        # bounded pass, but apply reads each run as its own step, so no total
+        # refuses the deletion it enforces.
         with mock.patch.object(runs, "MAX_ENTRIES", 1):
             self.assertFalse(prune(self.project)["run_retention"]["complete"])
             applied = prune(self.project, apply=True)
-            self.assertFalse(applied["run_retention"]["complete"])
-            self.assertTrue(applied["run_retention"]["limited"])
+            self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
+        self.assertEqual(list((self.project.root / "runs").iterdir()), [])
         # A byte bound protects one read; it never decides the size of what the
         # deployment keeps or of the audit that reports it.
+        survivor = self.run_record()
         with mock.patch.object(runs, "MAX_BYTES", 1):
             self.assertFalse(prune(self.project)["run_retention"]["complete"])
-        self.assertEqual(len(list((self.project.root / "runs").iterdir())), len(names))
+        self.assertTrue((self.project.root / "runs" / survivor).is_dir())
 
     def test_a_pass_total_never_refuses_the_deletion_it_enforces(self):
         # Each run has more journal rows than one pass may read: the carried

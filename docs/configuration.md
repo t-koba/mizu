@@ -794,24 +794,23 @@ Retained queue-history slots, nonterminal WorkItem owners and source
 addresses are enumerated one entry at a time with no total cap: their
 number is the deployment's live state, and each entry is validated under
 its own step bound.
-A bounded step - one run's records, one preflight subtree, one receipt, one
-directory entry - is capped at 100,000 filesystem entries and 64 MiB of
-metadata reads. Steps do not share one pass total: pin sources, the archive
-inventory and each receipt are enumerated one entry at a time and read under
-their own limits, so neither live references nor retained history can exceed a
-constant that refuses the plan. Payload bytes are hashed only when a local
-receipt is moved into the archive. Individual ordinary run JSON is capped at
-1 MiB; a pass's combined envelope reads are capped at 64 MiB, and carried facts
-let a later pass continue past that. Preflight checks every file/directory in a
+A bounded step - one run's records, one receipt, one directory entry - is
+capped at 100,000 filesystem entries and 64 MiB of metadata reads. Steps do not
+share one pass total: pin sources, the settlement inventory, the archive
+inventory, each receipt and each run's records are enumerated one entry at a
+time and read under their own limits, so neither live references nor retained
+history can exceed a constant that refuses the plan. Payload bytes are hashed
+only when a local receipt is moved into the archive. Individual ordinary run
+JSON is capped at 1 MiB. Preflight checks every file/directory in a
 candidate run's payload and
 any remaining quarantine payload with lstat only and no link following.
-Each run's payload is preflighted under its own entry budget, so the
+Each entry is its own step and depth is bounded, so the
 aggregate size of the retiring set never refuses the deletion that
 enforces retention. Opaque
 payload sizes consume neither the JSON byte budget nor a per-file cap; their
-traversal is bounded by entries and depth. Subtree depth
+traversal is bounded per entry and by depth. Subtree depth
 is at most eight. The existing ledger reader validates bounded ledger files after
-preflight. Quarantine validation has the same entry/byte/depth budgets. Missing optional lifecycle records
+preflight. Quarantine validation has the same per-entry and depth bounds. Missing optional lifecycle records
 and parseable but invalid/unknown lifecycle envelopes keep their runs ineligible without hiding
 references. Malformed reference JSON, unsafe links, unresolved seeds and exceeded bounds make
 the scan incomplete. Preview reports `run_retention.complete: false`

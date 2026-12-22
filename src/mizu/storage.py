@@ -571,7 +571,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         from . import delivery_settlement
         run_scan = storage_runs.Scan(project.root)
         settlement_pins, settled_deliveries, settlement_temps = delivery_settlement.inventory(
-            project.root, run_scan)
+            project.root, storage_runs.Scan(project.root))
         leftovers = storage_runs.quarantines(project)
         if any(set(runs) & settlement_pins for path, runs in leftovers
                if path.name.startswith("retired-")):

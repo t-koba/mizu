@@ -110,23 +110,23 @@ class Scan:
     def preflight(self, directory, depth=0, *, file_limit=RECORD_BYTES):
         """lstat every member before ledger reads or recursive retirement.
 
-        Opaque payloads (file_limit=None) need no parsing or byte budget;
-        entries and depth still bound their traversal. Never descend through a link or
-        Windows reparse point, including ones hidden under otherwise safe dirs.
+        One entry is one step: a merely large payload is never refused by an
+        aggregate count or byte total, only by depth and by its individual
+        files. Opaque payloads (file_limit=None) need no parsing or byte
+        budget. Never descend through a link or Windows reparse point,
+        including ones hidden under otherwise safe dirs.
         """
         if depth > MAX_DEPTH:
             raise LimitExceeded("Run-reference subtree depth bound exceeded")
-        for path in self.children(directory):
+        for path in self.each(directory):
             info = path.lstat()
             if getattr(info, "st_file_attributes", 0) & 0x400:
                 raise Denied("Unsafe run-reference subtree entry")
             if stat.S_ISDIR(info.st_mode):
                 self.preflight(path, depth + 1, file_limit=file_limit)
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                if file_limit is not None:
-                    self.bytes += info.st_size
-                    if self.bytes > MAX_BYTES or info.st_size > file_limit:
-                        raise LimitExceeded("Run-reference subtree byte bound exceeded")
+                if file_limit is not None and info.st_size > file_limit:
+                    raise LimitExceeded("Run-reference subtree byte bound exceeded")
             else:
                 raise Denied("Unsafe run-reference subtree entry")
 
@@ -460,11 +460,11 @@ class Journal:
         return len(self.names())
 
 
-def _run_directories(root):
-    """Every run directory in name order; safety is checked by the caller."""
+def _run_names(root):
+    """Every run directory name in name order; safety is checked by the caller."""
     try:
         with os.scandir(root / "runs") as entries:
-            return sorted((Path(entry.path) for entry in entries), key=lambda path: path.name)
+            return sorted(entry.name for entry in entries)
     except FileNotFoundError:
         return []
 
@@ -608,7 +608,7 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
     if settlement_pins is None:
         from . import delivery_settlement
         try:
-            settlement_pins, _, _ = delivery_settlement.inventory(root, scan)
+            settlement_pins, _, _ = delivery_settlement.inventory(root, Scan(root))
         except (Denied, LimitExceeded, OSError, ValueError, TypeError) as exc:
             return _incomplete(days, isinstance(exc, LimitExceeded), str(exc)[:256])
     spool_path = None
@@ -668,31 +668,34 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
     try:
         # Physical-run policy is independent of usage reports and the aggregate
         # entry/byte safety budgets for nested evidence and permanent ledgers.
-        directories = (scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
-                       if journal is None else _run_directories(root))
-        names = sorted(directory.name for directory in directories)
-        for directory in directories:
-            if not _directory(directory):
+        if journal is None:
+            listed = scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
+            names = sorted(directory.name for directory in listed)
+        else:
+            names = _run_names(root)
+        for name in names:
+            if not _directory(root / "runs" / name):
                 raise Denied("Unsafe run directory")
         reads = 0
-        # A carried pass gives record reads their own step budget, so work that
-        # is already established elsewhere in the plan can never starve them.
-        read_scan = scan if journal is None else Scan(root)
         facts_by_run = {} if journal is None else None
-        for directory in directories:
-            run = directory.name
+        for run in names:
+            directory = root / "runs" / run
+            # One run is one step: its records get their own entry and byte
+            # budgets, so neither another run's size nor the number of runs
+            # already read can refuse it.
+            read_scan = Scan(root)
             facts = journal.get(run) if journal is not None else None
             if facts is None or not _journal_current(facts, directory):
                 if journal is not None and reads >= max(1, project.config.limits.run_retention_scan_runs):
                     return _incomplete(days, True, "Run-retention pass budget reached",
-                                       progress={"carried": len(journal), "listed": len(directories)})
+                                       progress={"carried": len(journal), "listed": len(names)})
                 try:
                     facts = _run_facts(read_scan, directory, clock)
                 except LimitExceeded as exc:
                     if journal is None:
                         raise
                     return _incomplete(days, True, str(exc)[:256],
-                                       progress={"carried": len(journal), "listed": len(directories)})
+                                       progress={"carried": len(journal), "listed": len(names)})
                 except (Denied, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                     raise
                 if journal is not None:
