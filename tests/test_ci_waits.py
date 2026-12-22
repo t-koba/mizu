@@ -615,6 +615,31 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits.pending(self.store, "worker")[0]["conclusion"], "success")
         self.assertEqual(self.store.get(item["id"])["status"], "blocked")
 
+    def test_a_requested_run_is_followed_to_its_end_without_a_waiter(self):
+        pub = self.receipt["publication_id"]
+        workflow = "unwaited"
+        identity = ci_requests.request_id(pub, SHA, [workflow])
+        ledger = ci_requests.CiRequests(self.project.root, self.config.ci_requests)
+        ledger.mark_dispatch(identity, {
+            **ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
+            "dispatched_at": "2026-10-20T00:00:00+00:00", "attempt": 1, "covered": []})
+        ledger.record_outcome(identity, {
+            **ci_binding(identity, pub), "sha": SHA, "workflows": [workflow],
+            "requested_at": "2026-10-20T00:01:00+00:00", "attempt": 1, "covered": [],
+            "runs": [{"workflow": workflow, "run_id": workflow, "head_sha": SHA,
+                      "url": "https://ci.invalid/unit"}],
+            "possibly_duplicate_spend": False})
+        run = {"run_id": workflow, "sha": SHA, "status": "completed",
+               "conclusion": "failure"}
+        result, _ = self.poll(rows=[], reader=Mock(return_value={"checks": [],
+                                                                "runs": [run]}))
+        # Nothing waits for it, so the durable request record is the evidence:
+        # the run is observed by identity and the sealed conclusion retires it.
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(list(ledger.active()), [])
+        _, record = ledger.attempt_records(identity)
+        self.assertEqual(record["terminal"]["conclusion"], "failure")
+
     def test_request_bound_poll_retains_all_covered_check_results(self):
         for conclusion, state, expected in (("cancelled", None, "failure"),
                                             ("failure", "cancelled", "failure"),
