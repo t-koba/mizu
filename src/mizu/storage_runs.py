@@ -775,8 +775,15 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         runs_preview, component_count, run_count = [], 0, 0
         stream = None
         if journal is not None:
-            spool_path = root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.jsonl"
-            spool_path.parent.mkdir(parents=True, exist_ok=True)
+            maintenance = root / "maintenance"
+            maintenance.mkdir(parents=True, exist_ok=True)
+            # A previous apply may have died between writing its spool and
+            # consuming it. Nothing references an old spool: the plan is
+            # recomputed on every pass and the quarantine manifests hold the
+            # durable intent.
+            for stale in maintenance.glob("prune-runs-*.jsonl"):
+                stale.unlink(missing_ok=True)
+            spool_path = maintenance / f"prune-runs-{uuid.uuid4().hex}.jsonl"
             stream = open(spool_path, "wb")
         try:
             for component in _components(names, carried, pins, clock, days):

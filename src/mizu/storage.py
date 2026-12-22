@@ -604,13 +604,18 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         if apply:
             delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
                                         queues=project.kernel_queues)
-            if run_plan["complete"]:
-                # The spooled plan is the durable bounded intent, written
-                # before any destructive action.
-                run_preview["intent"] = run_plan["spool"]
-                storage_runs.archive_sources(project, run_plan)
-                storage_runs.retire(project, run_plan, leftovers, journal=run_journal)
-                storage_runs.remove_source_victims(project, run_plan)
+            try:
+                if run_plan["complete"]:
+                    storage_runs.archive_sources(project, run_plan)
+                    storage_runs.retire(project, run_plan, leftovers, journal=run_journal)
+                    storage_runs.remove_source_victims(project, run_plan)
+            finally:
+                # One apply consumes its spool; the per-component quarantine
+                # manifests are the durable intent, so nothing keeps it. An
+                # incomplete pass retires nothing, so its spool is unreferenced
+                # too.
+                if run_plan.get("spool"):
+                    (project.root / run_plan["spool"]).unlink(missing_ok=True)
         for run_dir in sorted((project.root / "runs").glob("*")):
             if not run_dir.is_dir() or run_dir.is_symlink():
                 continue

@@ -100,6 +100,15 @@ class AutomaticPruneTests(Fixture):
         self.assertTrue(applied["applied"])
         self.assertFalse((self.project.root / "runs" / old).exists())
 
+    def test_an_apply_leaves_no_plan_spool_behind(self):
+        self.run_record()
+        stale = self.project.root / "maintenance" / ("prune-runs-" + "f" * 32 + ".jsonl")
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("")
+        storage.prune(self.project, apply=True)
+        self.assertEqual(
+            list((self.project.root / "maintenance").glob("prune-runs-*.jsonl")), [])
+
     def test_due_prunes_then_not_due(self):
         old = self.run_record()
         result = storage.maintain_automatic_prune(self.project)
