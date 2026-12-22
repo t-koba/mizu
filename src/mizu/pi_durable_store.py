@@ -24,6 +24,7 @@ from .fs import canonical, digest, mkdir
 BACKENDS = ("sqlite",)
 RESUME_MODES = ("compatible", "fresh")
 MAX_PAYLOAD_BYTES = 262144
+_MAX_CONTEXT_BYTES = 65536
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
@@ -264,7 +265,7 @@ def load_run(conn: sqlite3.Connection, run_key: str) -> dict | None:
             "result": json.loads(row[6]) if row[6] else None, "turns": turns}
 
 
-def project_context(conn: sqlite3.Connection, run_key: str, max_bytes: int = 65536) -> dict:
+def project_context(conn: sqlite3.Connection, run_key: str) -> dict:
     """Bounded projection for dispatch: counts and terminal states only.
 
     Model-visible context stays a separate bounded projection; the full
@@ -278,7 +279,7 @@ def project_context(conn: sqlite3.Connection, run_key: str, max_bytes: int = 655
                "states": {s: sum(1 for t in record["turns"] if t["state"] == s)
                           for s in ("started", "completed", "unknown", "cancelled")}}
     raw = json.dumps(summary).encode()
-    if len(raw) > max_bytes:
+    if len(raw) > _MAX_CONTEXT_BYTES:
         summary["truncated"] = True
     return summary
 

@@ -318,8 +318,8 @@ def boolean(value: Any, name: str) -> bool:
     return value
 
 
-def expand(value: str, env: dict[str, str] | None = None) -> str:
-    env = dict(os.environ) if env is None else env
+def expand(value: str) -> str:
+    env = dict(os.environ)
     def replace(match: re.Match) -> str:
         name = match.group(1)
         if name not in env or not env[name]:

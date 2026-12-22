@@ -21,7 +21,7 @@ from mizu_development.progress import progress_disposition, progress_projection
 RECORD_BYTES = 65536
 
 
-def _read_record(root: Path, relative: str, maximum: int = RECORD_BYTES) -> tuple[str, dict | None]:
+def _read_record(root: Path, relative: str) -> tuple[str, dict | None]:
     """Read one named JSON record without following links or unbounded reads."""
     path = root / relative
     try:
@@ -30,10 +30,10 @@ def _read_record(root: Path, relative: str, maximum: int = RECORD_BYTES) -> tupl
         return "absent", None
     except OSError:
         return "unavailable", None
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > RECORD_BYTES:
         return "unavailable", None
     try:
-        value = json.loads(safe_read(root, relative, maximum),
+        value = json.loads(safe_read(root, relative, RECORD_BYTES),
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
         return "unavailable", None

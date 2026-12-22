@@ -405,8 +405,8 @@ def _field(name: str, raw: Any, where: str, *, nested: bool = False) -> QueueFie
     return QueueField(**spec)
 
 
-def _boolean(spec, key, where, default=False):
-    value = spec.get(key, default)
+def _boolean(spec, key, where):
+    value = spec.get(key, False)
     if type(value) is not bool:
         raise ConfigError(f"{where}.{key} must be a boolean")
     return value

@@ -219,18 +219,17 @@ def emit_missing_finish_event(project, role_name, run_id, *, at=None):
     return _emit_event(project, role_name, run_id, MISSING_FINISH_EVENT, at=at)
 
 
-def observed_facts(project, roles=None):
+def observed_facts(project):
     """Return observed named facts as ``{(kind, role): generation}``.
 
     Only durable, bounded named events are facts; failure, success and
     missing-finish events contribute, keyed by their kind and role at the
-    highest valid generation observed. ``roles`` defaults to the project's
-    enabled roles.
+    highest valid generation observed for the project's enabled roles.
     Malformed or unreadable events fail closed as absent. Never raises.
     """
     facts = {}
     try:
-        names = list(project.roles) if roles is None else list(roles)
+        names = list(project.roles)
     except Exception:
         return facts
     for role in names:
