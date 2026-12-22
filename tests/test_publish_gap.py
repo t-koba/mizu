@@ -424,6 +424,23 @@ class PublishGapTests(Fixture):
         self.assertEqual([item["publication_id"] for item in row["pending"]],
                          [head["publication_id"]])
 
+    def test_a_parent_missing_from_history_is_a_broken_line_not_a_gap(self):
+        first = self.publish("a", 1)
+        second = self.publish("b", 2)
+        head = self.publish("c", 3)
+        # Retention or a bad rewrite can leave the asserted parent absent.
+        (self.project.root / "evidence" / "publications"
+         / (first["publication_id"] + ".external.json")).unlink()
+        store = Publication._receipt_store(self.project.root)
+        policy = self.config.publication_evidence
+        Publication._write_key_index(store, Publication._build_key_index(store, policy), None)
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertEqual(row["reason"], "line_broken")
+        self.assertIsNone(row.get("gap"))
+        self.assertIsNone(row.get("ancestor"))
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [head["publication_id"], second["publication_id"]])
+
     def test_unrecorded_line_is_not_continued(self):
         old = self.publish("a", 1)
         self.dispatch(old)

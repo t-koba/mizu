@@ -901,10 +901,7 @@ class Publication:
             raise Denied("Invalid source commit for external publication")
         if branch_parent is not _UNSET:
             _check_branch_parent(branch_parent)
-            if branch_parent is not None:
-                parent = cls.read_receipt(project_root, branch_parent)
-                if parent["branch"] != branch:
-                    raise Denied("Branch parent names another branch")
+            cls._check_contained_parent(project_root, branch, branch_parent)
         approval = _reference(approval, "approval")
         if run is not None:
             run = _reference(run, "run")
@@ -970,6 +967,20 @@ class Publication:
                     raise Denied("Invalid publication snapshot store")
                 _check_snapshot_binding(snapshots, record)
             return cls._commit_external(store, record, policy, compared)
+
+    @classmethod
+    def _check_contained_parent(cls, project_root, branch, branch_parent):
+        """Refuse an asserted parent that is absent or on another branch.
+
+        A line names an earlier publication of the same branch; a parent the
+        store cannot read would make the line unfollowable while looking
+        asserted. ``None`` asserts a line start and needs no parent.
+        """
+        if branch_parent is None:
+            return
+        parent = cls.read_receipt(project_root, branch_parent)
+        if parent["branch"] != branch:
+            raise Denied("Branch parent names another branch")
 
     @classmethod
     def _commit_external(cls, store, record, policy, compared):
@@ -1843,6 +1854,8 @@ class Publication:
             receipt["snapshot_id"] = snapshot_id
         if branch_parent is not _UNSET:
             receipt["branch_parent"] = _check_branch_parent(branch_parent)
+            self._check_contained_parent(self.root.parent.parent, receipt["branch"],
+                                         receipt["branch_parent"])
         with kernel_lock(self.root.parent.parent / "locks" / "publication.lock"):
             if snapshot_id is not None:
                 if snapshots is None or snapshots.root != self.root.parent.parent:

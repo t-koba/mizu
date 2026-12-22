@@ -770,6 +770,15 @@ class ExternalPublicationTests(Fixture):
             self.assertNotIn("branch_parent", Publication.read_receipt(
                 self.root, receipt["publication_id"]))
 
+    def test_contained_parent_must_exist_on_the_same_branch(self):
+        first = self.record()
+        other = self.record(branch="elsewhere", published_sha=OTHER_SHA)
+        self.assertIsNone(Publication._check_contained_parent(
+            self.root, BRANCH, first["publication_id"]))
+        for parent in (other["publication_id"], DIGEST):
+            with self.subTest(parent=parent), self.assertRaises(Denied):
+                Publication._check_contained_parent(self.root, BRANCH, parent)
+
     def test_repository_contains_reads_git_ancestry(self):
         import os
         import subprocess

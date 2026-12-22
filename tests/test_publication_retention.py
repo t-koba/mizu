@@ -790,6 +790,16 @@ class CollectionTests(RetentionFixture):
         self.assertNotIn(older["publication_id"], self.ids())
 
 
+    def test_asserted_line_keeps_every_receipt_it_names(self):
+        first = self.record(1)
+        second = self.record(2, branch_parent=first["publication_id"])
+        third = self.record(3, branch_parent=second["publication_id"])
+        # Each write collects; the line is followed receipt by receipt.
+        self.assertEqual(self.ids(), {first["publication_id"],
+                                      second["publication_id"],
+                                      third["publication_id"]})
+
+
 class FailureTests(RetentionFixture):
     def test_uncertain_reference_discovery_pins_every_candidate_and_still_commits(self):
         self.policy = PublicationEvidence(record_limit=1)

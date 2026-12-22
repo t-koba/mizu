@@ -113,12 +113,12 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
             if current["publication_id"] != parent:
                 fact["reason"] = "line_broken"
                 return fact
-        if not incomplete and not off_page:
-            # Complete source history with no recorded run yet.
-            fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)
-        else:
-            fact["reason"] = ("incomplete_observation" if incomplete
-                              else "history_page_truncated")
+        # The walk ended before the asserted parent was reached. A truncated
+        # page may still hold it; a complete history proves the line broken,
+        # and neither is a line start or a known gap.
+        fact["reason"] = ("incomplete_observation" if incomplete
+                          else "history_page_truncated" if off_page
+                          else "line_broken")
     except ObsoletePublicationKeyIndex:
         raise
     except (MizuError, OSError, ValueError, KeyError, RecursionError):

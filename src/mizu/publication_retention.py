@@ -8,7 +8,8 @@ pending work-item waits (exact CI or proposal-merge publication
 ID, a publication CI wait's branch/digest, or a snapshot-bearing receipt for
 its branch and a strict descendant), every durable work-item history dependency
 on an exact receipt, a lineage observation bound to the configured promotion
-target, and the newest receipt of each branch.
+target, the newest receipt of each branch, and the receipt an asserted branch
+line continues from, transitively.
 The incoming receipt is always in that reference set.
 
 Collection removes indexed entries and key IDs and refreshes
@@ -262,6 +263,18 @@ def _references(store, policy, candidates):
         if current is None or key > current:
             newest[entry["branch"]] = key
     pinned.update(value[1] for value in newest.values())
+    # A retained receipt keeps the receipt its line continues from: the line
+    # is followed receipt by receipt, so the pin is transitive.
+    by_id = {candidate["id"]: candidate for candidate in candidates}
+    pending_ids = list(pinned)
+    while pending_ids:
+        candidate = by_id.get(pending_ids.pop())
+        if candidate is None or not candidate["valid"]:
+            continue
+        parent = (candidate["record"] or {}).get("branch_parent")
+        if isinstance(parent, str) and parent not in pinned:
+            pinned.add(parent)
+            pending_ids.append(parent)
 
     snapshots = _snapshot_store(project_root)
     digests = _snapshot_digests(snapshots, policy)
