@@ -185,11 +185,15 @@ class WorkView(DevelopmentWorkFixture):
         # non-UTF-8 locale cannot reinterpret the pipes.
         return subprocess.run([sys.executable, "-m", module, *args], capture_output=True,
                               text=True, encoding="utf-8", env=self.env(), check=False)
-
     def view(self, *args):
         with (patch.dict(os.environ, MIZU_CONFIG=str(self.file)),
               patch.object(sys, "path", [str(VIEW_SCRIPT.parent), *sys.path])):
             return capture_main(VIEW.main, ["sample", *args])
+
+    def view_json(self, *args):
+        result = self.view(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def view_process(self, *args):
         return self.run_script("mizu_development.work_view", "sample", *args)
@@ -925,9 +929,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(json.loads(default.stdout).keys(), {"project", "thread"})
 
         default_output = json.loads(default.stdout)
-        diagnostic = self.view("--item", ITEM_A, "--deliveries")
-        self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
-        rendered = json.loads(diagnostic.stdout)
+        rendered = self.view_json("--item", ITEM_A, "--deliveries")
         self.assertEqual(rendered, {
             "project": "sample", "thread": default_output["thread"], "deliveries": {
                 "actor": "operator", "coverage": "selected_thread_events_only", "events": [
@@ -1053,9 +1055,7 @@ class WorkView(DevelopmentWorkFixture):
         heads = {name: queue._stored_head(name) for name in ("work",)}
         records = self.store.current_items()
 
-        result = self.view("--item", ITEM_A, "--deliveries", "--delivery-audit")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rendered = json.loads(result.stdout)
+        rendered = self.view_json("--item", ITEM_A, "--deliveries", "--delivery-audit")
         deliveries = rendered["deliveries"]
         def expected_events(*values):
             return [{"id": event["id"], "delivered": delivered}
@@ -1375,13 +1375,9 @@ class WorkView(DevelopmentWorkFixture):
         for event in events:
             queue.append("work", event["body"], "role:worker", id=event["id"], refs=event["refs"])
 
-        detailed = self.view("--pages", "65")
-        self.assertEqual(detailed.returncode, 0, detailed.stderr)
-        full = json.loads(detailed.stdout)
+        full = self.view_json("--pages", "65")
         self.assertEqual(full["replay_page_budget"], 65)
-        filtered = self.view("--pages", "65", "--status", "open")
-        self.assertEqual(filtered.returncode, 0, filtered.stderr)
-        filtered_report = json.loads(filtered.stdout)
+        filtered_report = self.view_json("--pages", "65", "--status", "open")
         self.assertEqual(filtered_report["items"], full["items"])
         self.assertEqual(filtered_report["replay_page_budget"], 65)
         summary = self.view("--inventory-summary", "--pages", "65")
@@ -1436,9 +1432,7 @@ class WorkView(DevelopmentWorkFixture):
         head = queue._stored_head("work")
         records = self.store.current_items()
 
-        detailed = self.view()
-        self.assertEqual(detailed.returncode, 0, detailed.stderr)
-        full = json.loads(detailed.stdout)
+        full = self.view_json()
         result = self.view("--inventory-summary")
         self.assertEqual(result.returncode, 0, result.stderr)
         rendered = json.loads(result.stdout)
@@ -1744,9 +1738,7 @@ class WorkView(DevelopmentWorkFixture):
         heads = {"work": queue._stored_head("work")}
         records = self.store.current_items()
 
-        detailed = self.view("--global-delivery-audit")
-        self.assertEqual(detailed.returncode, 0, detailed.stderr)
-        full = json.loads(detailed.stdout)
+        full = self.view_json("--global-delivery-audit")
         self.assertEqual(set(full), {"project", "items", "global_deliveries"})
         result = self.view("--global-delivery-audit", "--summary-only")
         self.assertEqual(result.returncode, 0, result.stderr)
