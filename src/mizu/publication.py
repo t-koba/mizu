@@ -588,6 +588,40 @@ def source_commit(workspace: Path, *, timeout: int, cancel=lambda: False) -> str
     return sha
 
 
+#: Bound on one ancestry question asked of the operator's repository.
+ANCESTRY_TIMEOUT = 60
+
+
+def repository_contains(repository: Path):
+    """Decide commit ancestry in one Git repository, exactly and bounded.
+
+    ``git merge-base --is-ancestor`` exits 0 when the first commit is
+    reachable from the second, 1 when it is not and anything else on error
+    (git-merge-base(1)). Replacement objects are disabled so the answer
+    describes the stored graph, and lazy fetching is off so a question never
+    pulls from a remote. Returns a ``(ancestor, descendant) -> bool`` callable;
+    an answer Git cannot give raises ``Denied`` instead of guessing.
+    """
+    repository = Path(repository)
+
+    def contains(ancestor: str, descendant: str) -> bool:
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("GIT_")}
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        try:
+            result = process.run(
+                ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+                cwd=repository, env=env, timeout=ANCESTRY_TIMEOUT, maximum=4096)
+        except OSError as exc:
+            raise Denied("Cannot establish commit ancestry in the given repository") from exc
+        if result.reason != "exited" or result.exit_code not in (0, 1):
+            raise Denied("Cannot establish commit ancestry in the given repository")
+        return result.exit_code == 0
+
+    return contains
+
+
 class Publication:
     def __init__(self, project_root: Path, source: str, code_digest: str,
                  branch: str, op: str, projection: dict | None = None, *, queues=()):
@@ -1343,6 +1377,96 @@ class Publication:
             value, changed_branches = cls._prepare_key_index(
                 store, record, kind, policy, before_stamp, raw)
             cls._write_key_index(store, value, changed_branches)
+
+    @classmethod
+    def complete_lines(cls, project_root: Path, repository: Path, *,
+                       policy: PublicationEvidence | None = None,
+                       apply: bool = False, contains=None) -> dict:
+        """Assert each retained receipt's place on its branch line, once.
+
+        Receipts are visited in each branch's recorded order. For every
+        adjacent pair, the later publication asserts the earlier one as its
+        ``branch_parent`` only when it contains it; otherwise it records a
+        line start (null). An existing assertion is never changed, and a
+        receipt whose assertion is not its recorded predecessor is reported.
+        With ``apply`` the completed receipts and the rebuilt key inventory
+        are written under the publication lock; without it nothing is
+        written. An undecidable pair, an unreadable receipt or an incomplete
+        inventory refuses an apply and is reported instead. Re-running after
+        an interruption is safe: receipts already carrying a field are kept.
+        Failure: ``Denied``.
+        """
+        policy = policy if policy is not None else PublicationEvidence()
+        contains = contains or repository_contains(Path(repository))
+        root = Path(project_root)
+        if not apply:
+            return cls._complete_lines(root, policy, contains, write=False)
+        with kernel_lock(root / "locks" / "publication.lock"):
+            return cls._complete_lines(root, policy, contains, write=True)
+
+    @classmethod
+    def _complete_lines(cls, root, policy, contains, write) -> dict:
+        """Report or write line assertions for one locked receipt store."""
+        store = cls._receipt_store(root)
+        index = cls._build_key_index(store, policy)
+        if index["incomplete"]:
+            raise Denied("Publication evidence is incomplete")
+        grouped = {}
+        for entry in index["entries"]:
+            grouped.setdefault(entry["branch"], []).append(entry)
+        report = {"branches": [], "undecided": [], "applied": False}
+        planned = []
+        for branch in sorted(grouped):
+            entries = sorted(grouped[branch], key=_entry_order)
+            row = {"branch": branch, "receipts": len(entries), "completed": 0,
+                   "asserted": 0, "line_starts": 0}
+            previous = None
+            for entry in entries:
+                record = cls.read_receipt(root, entry["publication_id"])
+                if "branch_parent" in record:
+                    row["asserted"] += 1
+                    if (previous is not None
+                            and record["branch_parent"] != previous["publication_id"]):
+                        report["undecided"].append(
+                            {"publication_id": entry["publication_id"],
+                             "reason": "asserted_parent_is_not_the_predecessor"})
+                    previous = entry
+                    continue
+                parent = None
+                if previous is not None:
+                    try:
+                        if contains(previous["published_sha"], entry["published_sha"]):
+                            parent = previous["publication_id"]
+                    except Denied as exc:
+                        report["undecided"].append(
+                            {"publication_id": entry["publication_id"],
+                             "previous": previous["publication_id"],
+                             "reason": str(exc)})
+                        previous = entry
+                        continue
+                planned.append((entry, record, parent))
+                row["completed"] += 1
+                if parent is None:
+                    row["line_starts"] += 1
+                previous = entry
+            report["branches"].append(row)
+        if not write:
+            return report
+        if report["undecided"]:
+            raise Denied("Publication lines cannot be completed: undecided ancestry")
+        for entry, record, parent in planned:
+            path = Path(store.root) / _receipt_file_name(entry["publication_id"], entry["kind"])
+            write_json(path, {**record, "branch_parent": parent})
+        if planned:
+            sync_dir(store.root)
+            _, _, lock_path = _key_index_paths(store)
+            with kernel_lock(lock_path):
+                index = cls._build_key_index(store, policy)
+                if index["incomplete"]:
+                    raise Denied("Publication evidence is incomplete")
+                cls._write_key_index(store, index, None)
+        report["applied"] = True
+        return report
 
     @classmethod
     def _retire_vanished_seeks(cls, store, previous, current):

@@ -681,6 +681,125 @@ class ExternalPublicationTests(Fixture):
         self.assertEqual(self.record(published_sha=OTHER_SHA)["branch_parent"],
                          first["publication_id"])
 
+    def _chain_contains(self, chain):
+        def contains(ancestor, descendant):
+            return ancestor in chain[descendant]
+        return contains
+
+    def _three(self, stamps):
+        chain = {"a" * 40: set(), "b" * 40: {"a" * 40},
+                 "c" * 40: {"a" * 40, "b" * 40}}
+        with self.retained(), patch("mizu.publication.now", side_effect=stamps):
+            receipts = [self.record(published_sha=sha) for sha in ("a" * 40, "b" * 40, "c" * 40)]
+        return receipts, self._chain_contains(chain)
+
+    def test_complete_lines_reports_then_asserts_each_line(self):
+        receipts, contains = self._three(
+            ["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
+             "2026-01-01T00:00:03+00:00"])
+        report = Publication.complete_lines(self.root, "/nonexistent", contains=contains)
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["branches"],
+                         [{"branch": BRANCH, "receipts": 3, "completed": 3,
+                           "asserted": 0, "line_starts": 1}])
+        self.assertNotIn("branch_parent", Publication.read_receipt(
+            self.root, receipts[1]["publication_id"]))
+        applied = Publication.complete_lines(self.root, "/nonexistent",
+                                             contains=contains, apply=True)
+        self.assertTrue(applied["applied"])
+        paths = [Publication.read_receipt(self.root, receipt["publication_id"])
+                 for receipt in receipts]
+        self.assertEqual([path.get("branch_parent") for path in paths],
+                         [None, receipts[0]["publication_id"],
+                          receipts[1]["publication_id"]])
+        again = Publication.complete_lines(self.root, "/nonexistent",
+                                           contains=contains, apply=True)
+        self.assertEqual(again["branches"][0]["asserted"], 3)
+        self.assertEqual(again["branches"][0]["completed"], 0)
+
+    def test_complete_lines_starts_a_new_line_when_the_predecessor_is_not_contained(self):
+        chain = {"a" * 40: set(), "b" * 40: {"a" * 40}, "c" * 40: set()}
+        with self.retained(), patch(
+                "mizu.publication.now",
+                side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
+                             "2026-01-01T00:00:03+00:00"]):
+            receipts = [self.record(published_sha=sha)
+                        for sha in ("a" * 40, "b" * 40, "c" * 40)]
+        report = Publication.complete_lines(self.root, "/nonexistent",
+                                            contains=self._chain_contains(chain),
+                                            apply=True)
+        self.assertEqual(report["branches"][0]["line_starts"], 2)
+        self.assertIsNone(Publication.read_receipt(
+            self.root, receipts[2]["publication_id"])["branch_parent"])
+
+    def test_complete_lines_keeps_an_existing_assertion_and_reports_a_mismatch(self):
+        receipts, contains = self._three(
+            ["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
+             "2026-01-01T00:00:03+00:00"])
+        with self.retained():
+            stale = self.record(published_sha="d" * 40,
+                                branch_parent=receipts[0]["publication_id"])
+        report = Publication.complete_lines(self.root, "/nonexistent",
+                                            contains=contains)
+        self.assertEqual(report["undecided"],
+                         [{"publication_id": stale["publication_id"],
+                           "reason": "asserted_parent_is_not_the_predecessor"}])
+        with self.assertRaises(Denied):
+            Publication.complete_lines(self.root, "/nonexistent",
+                                       contains=contains, apply=True)
+        self.assertEqual(Publication.read_receipt(
+            self.root, stale["publication_id"])["branch_parent"],
+            receipts[0]["publication_id"])
+
+    def test_complete_lines_refuses_to_apply_undecided_ancestry(self):
+        receipts, _ = self._three(
+            ["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
+             "2026-01-01T00:00:03+00:00"])
+
+        def contains(ancestor, descendant):
+            if descendant == "c" * 40:
+                raise Denied("Cannot establish commit ancestry in the given repository")
+            return True
+
+        report = Publication.complete_lines(self.root, "/nonexistent", contains=contains)
+        self.assertEqual(len(report["undecided"]), 1)
+        with self.assertRaises(Denied):
+            Publication.complete_lines(self.root, "/nonexistent",
+                                       contains=contains, apply=True)
+        for receipt in receipts:
+            self.assertNotIn("branch_parent", Publication.read_receipt(
+                self.root, receipt["publication_id"]))
+
+    def test_repository_contains_reads_git_ancestry(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_CONFIG_SYSTEM": os.devnull}
+
+            def git(*arguments):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     *arguments], cwd=directory, env=env, check=True,
+                    capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q")
+
+            def commit(name):
+                Path(directory, name).write_text(name, encoding="utf-8")
+                git("add", name)
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+
+            first, second = commit("a"), commit("b")
+            contains = publication.repository_contains(Path(directory))
+            self.assertTrue(contains(first, second))
+            self.assertFalse(contains(second, first))
+            self.assertTrue(contains(second, second))
+
+
 class ExternalLineageTests(Fixture):
     """Optional bounded lineage on external receipts; same shape as product path."""
 

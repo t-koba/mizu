@@ -254,6 +254,14 @@ def _record_commands(sub) -> None:
     listing.add_argument("--branch", default=None, help="Filter by exact branch name")
     listing.add_argument("--published-sha", default=None, help="Filter by exact published SHA (40 or 64 hex)")
     listing.add_argument("--cursor", default=None, help="Opaque page continuation from a previous call")
+    complete = publication.add_parser(
+        "complete-lines",
+        help="Assert each retained receipt's place on its branch line from commit ancestry; report-only unless --apply")
+    complete.add_argument("project", help="Managed project name")
+    complete.add_argument("--repository", required=True,
+                          help="Git repository holding the published commits (ancestry is read there)")
+    complete.add_argument("--apply", action="store_true",
+                          help="Write the completed receipts and rebuild the key inventory under the publication lock")
     p = sub.add_parser("work-items", help="Inspect work items or open one blocked item as the operator",
                        usage="mizu work-items PROJECT [inventory options]\n"
                              "       mizu work-items open PROJECT ID --expected-rev N --reason TEXT")
@@ -602,6 +610,26 @@ def _cmd_publication_list(config, project, args):
         policy=config.publication_evidence)
 
 
+def _cmd_publication_complete_lines(config, project, args):
+    """Assert each retained receipt's branch line from commit ancestry, once.
+
+    Schema: ``{"branches": [{"branch", "receipts", "completed", "asserted",
+    "line_starts"}], "undecided": [{"publication_id", "previous", "reason"}],
+    "applied": bool}``. For each branch the receipts are visited in recorded
+    order; the later publication records the earlier one as ``branch_parent``
+    only when ``git merge-base --is-ancestor`` says it contains it, otherwise
+    it records a line start. Existing assertions are never changed. Without
+    ``--apply`` nothing is written. With it, undecided pairs refuse the write
+    before anything changes, and the key inventory is rebuilt afterwards.
+    Failure: ``Denied`` for an incomplete inventory, an unreadable receipt or
+    undecided ancestry on apply.
+    """
+    from .publication import Publication
+    return Publication.complete_lines(
+        project.root, args.repository, apply=args.apply,
+        policy=config.publication_evidence)
+
+
 def _cmd_work_items(config, project, args):
     """Inventory or incremental current records, read-only.
 
@@ -871,6 +899,9 @@ def _execute(config, args):
         if args.publication_command == "list":
             project = Project(config, args.project, read_only=True)
             return _cmd_publication_list(config, project, args)
+        if args.publication_command == "complete-lines":
+            project = Project(config, args.project)
+            return _cmd_publication_complete_lines(config, project, args)
         project = Project(config, args.project)
         return _cmd_publication_record(config, project, args)
     if args.command == "publisher-record":

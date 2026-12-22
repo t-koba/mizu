@@ -1491,14 +1491,24 @@ its exact opening snapshot when that is the captured tree, without changing
 its dispatch ID or rebinding an existing receipt on replay.
 
 Before upgrading, operations must complete the line assertion on receipts
-recorded without it: for each branch, walk the receipts oldest first and
-decide whether the next one contains the previous one from the published
-repository's own history (`git merge-base --is-ancestor PREVIOUS NEXT`).
-Write `branch_parent` as the previous publication ID when it is contained and
-null when the next receipt starts a new line, and stop at any pair the
-repository cannot answer. The field stays outside the publication identity
-and the key index, so IDs and inventory entries do not change; readers fail
-closed on an uncompleted receipt, so finish this before installing.
+recorded without it, from the published repository's own history:
+
+```sh
+mizu publication complete-lines demo --repository /path/to/published-repo
+mizu publication complete-lines demo --repository /path/to/published-repo --apply
+```
+
+The first form only reports what it would write. For each branch it visits
+the receipts in recorded order and asks `git merge-base --is-ancestor
+PREVIOUS NEXT`; the later publication records the earlier one as
+`branch_parent` when it is contained, and null when it starts a new line.
+Existing assertions are never changed, and a receipt whose assertion is not
+its recorded predecessor is reported. `--apply` writes the completed
+receipts and rebuilds the key inventory under the publication lock; it
+refuses when any pair is undecided or any receipt is unreadable, so fetch the
+missing objects and rerun. The field stays outside the publication identity
+and the key index, so IDs do not change; readers fail closed on an
+uncompleted receipt, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
 receipts (schema 1) and external receipts (schema 2) offline. Preserve the
