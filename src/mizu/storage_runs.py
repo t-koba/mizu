@@ -688,10 +688,13 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
             _source_tree(project, scan, root / "runs" / run / "sources", identity,
                          source_record_limit, portable=portable)
         # Check the entire payload, not only the lifecycle/link JSON that made
-        # it eligible. A bounded incomplete preflight refuses the whole apply.
+        # it eligible. Each run is preflighted under its own step budget: how
+        # much history expires is the deployment's retention decision, so the
+        # aggregate size of the retiring set must never refuse the deletion
+        # that enforces it. One run's payload still stays bounded.
         for component in components:
             for run in component:
-                scan.preflight(root / "runs" / run, file_limit=None)
+                Scan(root).preflight(root / "runs" / run, file_limit=None)
         if any(len(canonical(component)) + 1024 > RECORD_BYTES for component in components):
             raise LimitExceeded("Run component exceeds quarantine manifest bound")
         facts = {"components": components, "source_archives": sorted(source_archives),

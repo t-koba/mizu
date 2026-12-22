@@ -793,7 +793,10 @@ addresses at 100,000 each. The shared scan also caps filesystem entries at 100,0
 and metadata reads at 64 MiB; payload bytes are hashed only when a local receipt
 is moved into the archive. Individual ordinary run JSON is capped at 1 MiB;
 combined envelope-read and metadata-subtree-preflight bytes are capped at 64 MiB. Preflight checks every file/directory in a candidate run's payload and
-any remaining quarantine payload with lstat only and no link following. Opaque
+any remaining quarantine payload with lstat only and no link following.
+Each run's payload is preflighted under its own entry budget, so the
+aggregate size of the retiring set never refuses the deletion that
+enforces retention. Opaque
 payload sizes consume neither the JSON byte budget nor a per-file cap; their
 traversal is bounded by entries and depth. Subtree depth
 is at most eight. The existing ledger reader validates bounded ledger files after

@@ -389,6 +389,18 @@ class CompletedRunRetentionTests(Fixture):
                 prune(self.project, apply=True)
         self.assertEqual(len(list((self.project.root / "runs").iterdir())), len(names))
 
+    def test_a_pass_total_never_refuses_the_deletion_it_enforces(self):
+        names = {self.run_record() for _ in range(3)}
+        # A per-pass total far below the whole retiring payload still retires
+        # every run: the bound protects one step, not how much history expires.
+        with mock.patch.object(runs, "MAX_ENTRIES", 3):
+            for _ in range(10):
+                applied = prune(self.project, apply=True)
+                if applied["run_retention"]["complete"]:
+                    break
+        self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
+        self.assertFalse(any((self.project.root / "runs" / run).is_dir() for run in names))
+
     def test_dry_run_is_immutable_and_apply_recomputes(self):
         old = self.run_record()
         before = {p.relative_to(self.project.root): p.read_bytes() for p in self.project.root.rglob("*")
