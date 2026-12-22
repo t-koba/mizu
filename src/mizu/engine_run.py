@@ -382,8 +382,6 @@ class _RunState:
 class EngineRunMixin:
     def _maintain(self, project: Project) -> None:
         """Run the due background maintenance a top-level run owns before admission."""
-        from .workspace_cache import maintain
-        maintain(project)  # Before probes/admission take any execution locks.
         from .storage import maintain_automatic_prune
         maintain_automatic_prune(project)  # Due run retention; best-effort, never fails the run.
         from .smoke_retention import maintain_automatic_smoke_retention

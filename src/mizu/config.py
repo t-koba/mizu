@@ -8,7 +8,6 @@ import os
 import re
 import sys
 import tomllib
-import unicodedata
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,7 +17,7 @@ from mizu_development.completion import (CompletionEvidence, CompletionPolicy, C
 from . import reaction_rules
 from .errors import ConfigError, Denied
 from .strings import CONTROL
-from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, relative_parts, lock_policy
+from .fs import ID, MAX_FRAME, READ_PAGE_CHARS, canonical, lock_policy
 from .platform import LOCK_RETRY_INTERVAL_MS, LOCK_TIMEOUT, PIPE_POLL_INTERVAL_MS, pipe_poll_policy
 from .process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, ADAPTER_DIAGNOSTIC_BYTES_MAX
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
@@ -425,7 +424,7 @@ ROOT_KEYS = frozenset({
     "data_dir", "engines", "timezone", "limits", "sandbox", "profiles", "roles",
     "services", "editor", "reaction_rules",
     "consult_role", "delegate_role", "web", "vcs", "materialize", "tool_effects", "work_tools", "exclude",
-    "selectors", "include", "workspace_cache",
+    "selectors", "include",
     "record_kinds", "usage", "scheduler_evidence",
     "dispatch_evidence", "ci_requests", "publication_evidence", "publication",
     "project_import", "doctor", "completion_evidence", "queues", "queue_consumers", "drivers", "smoke_ownership", "persistent"})
@@ -1452,54 +1451,6 @@ def scheduler_evidence_policy(raw: dict) -> SchedulerEvidence:
         for field in fields
     })
 
-
-#: Conservative safety ceiling pending a separate audit of the shutil.rmtree
-#: deletion consumer; not a native-platform validated recursion limit.
-MAX_WORKSPACE_CACHE_DEPTH = 64
-
-
-@dataclasses.dataclass(frozen=True)
-class WorkspaceCache:
-    roots: tuple[str, ...] = ()
-    max_bytes: int = 1073741824
-    check_interval_seconds: int = 3600
-    max_entries: int = 100000
-    max_depth: int = MAX_WORKSPACE_CACHE_DEPTH
-    scan_seconds: int = 10
-    git_timeout_seconds: int = 10
-    git_output_bytes: int = 8388608
-
-
-def workspace_cache_policy(raw: dict) -> WorkspaceCache:
-    fields = dataclasses.fields(WorkspaceCache)
-    keys(raw, {field.name for field in fields}, "workspace_cache")
-    roots = strings(raw.get("roots", []), "workspace_cache.roots")
-    if len(roots) > 32:
-        raise ConfigError("workspace_cache.roots permits at most 32 roots")
-    for root in roots:
-        try:
-            parts = relative_parts(root)
-        except Denied as exc:
-            raise ConfigError("workspace_cache.roots requires literal relative paths") from exc
-        if len(root.encode("utf-8")) > 1024 or len(parts) > 32 or any(p.casefold() == ".git" for p in parts):
-            raise ConfigError("Invalid workspace_cache root")
-    aliases = [unicodedata.normalize("NFC", root).casefold() for root in roots]
-    for i, root in enumerate(aliases):
-        if any(root == other or root.startswith(other + "/") or other.startswith(root + "/")
-               for other in aliases[:i]):
-            raise ConfigError("workspace_cache.roots must not overlap")
-    maximum = raw.get("max_bytes", 1073741824)
-    interval = raw.get("check_interval_seconds", 3600)
-    number(maximum, "workspace_cache.max_bytes", 1, 2**63 - 1)
-    number(interval, "workspace_cache.check_interval_seconds", 1, 31 * 86400)
-    bounds = {
-        field.name: number(raw.get(field.name, field.default), f"workspace_cache.{field.name}",
-                           1, MAX_WORKSPACE_CACHE_DEPTH if field.name == "max_depth" else TOML_INTEGER_MAX)
-        for field in fields if field.name not in {"roots", "max_bytes", "check_interval_seconds"}
-    }
-    return WorkspaceCache(roots, maximum, interval, **bounds)
-
-
 def doctor_policy(raw: dict) -> Doctor:
     fields = dataclasses.fields(Doctor)
     keys(raw, {field.name for field in fields}, "doctor")
@@ -1621,8 +1572,6 @@ class Config:
     selectors: dict = dataclasses.field(default_factory=dict)
     tzinfo: dt.tzinfo | None = None
 
-    #: Disabled unless the operator designates reproducible, excluded roots.
-    workspace_cache: WorkspaceCache = dataclasses.field(default_factory=WorkspaceCache)
 
     #: Declared host publisher record kinds (publication results).
     record_kinds: dict = dataclasses.field(default_factory=dict)
@@ -2447,7 +2396,7 @@ def load(file: Path) -> Config:
                   strings(data.get("exclude", [".git", ".pi", ".env", ".env.*", ".venv",
                                                 "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]), "exclude"),
                   reaction_rules=_reaction_rule_config(data.get("reaction_rules")), selectors=selectors,
-                  workspace_cache=workspace_cache_policy(data.get("workspace_cache", {})), record_kinds=kinds,
+                  record_kinds=kinds,
                   queues=queues,
                   queue_consumers=consumers.parse(data.get("queue_consumers", {}), queues, roles),
                   persistent=persistent,

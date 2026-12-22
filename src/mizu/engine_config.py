@@ -206,7 +206,6 @@ def child_authority_digest(config, role, *, spend_role, settings, policy,
             'tool_policy': {key: getattr(config, key) for key in
                             ('web', 'vcs', 'materialize', 'exclude',
                              'record_kinds')},
-            'workspace_cache': asdict(config.workspace_cache),
         }
         encoded = canonical(identity)
         if len(encoded) > 1048576:

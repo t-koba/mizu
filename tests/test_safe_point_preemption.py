@@ -411,24 +411,17 @@ class SafePointPreemptionTests(Fixture):
         self.assertEqual(admitted, ['enter', 'exit'])
         self.assertEqual(safe_point.read(project.snapshots), marker)
 
-    def test_fence_pins_evidence_and_suppresses_workspace_cache_deletion(self):
-        from mizu import storage_runs, workspace_cache
+    def test_fence_pins_evidence(self):
+        from mizu import storage_runs
         from mizu.fs import write_json
-        config, project, marker = self.fail_dirty_seal()
+        _, project, _ = self.fail_dirty_seal()
         plan = storage_runs.plan(project)
         self.assertTrue(plan['complete'], plan.get('reason'))
         self.assertGreaterEqual(plan['pinned_runs'], 1)
-        cache_config = dataclasses.replace(config, workspace_cache=dataclasses.replace(
-            config.workspace_cache, roots=('cache',), max_bytes=1))
-        cached = Project(cache_config, 'sample')
-        with patch.object(workspace_cache, '_preflight') as preflight:
-            self.assertEqual(workspace_cache.maintain(cached)['status'], 'fenced')
-            preflight.assert_not_called()
         # A corrupt marker blocks maintenance instead of discarding references.
         from mizu import safe_point
         write_json(project.root / safe_point.NAME, None)
         self.assertFalse(storage_runs.plan(project)['complete'])
-        self.assertEqual(workspace_cache.maintain(cached)['status'], 'unavailable')
         self.assert_dirty(project)
 
     def test_ordinary_nonpreempted_failure_does_not_create_a_fence(self):

@@ -241,130 +241,6 @@ no role kind, route or wake is enabled by default. See the
 [record contracts](shared-records.md#declared-host-publisher-outcomes) for
 declarations, bounds and trust behavior.
 
-## Regenerable workspace caches
-
-Automatic reclamation is opt-in and separate from operator-invoked `prune`:
-
-```toml
-[workspace_cache]
-roots = []
-max_bytes = 1073741824
-check_interval_seconds = 3600
-max_entries = 100000
-max_depth = 64
-scan_seconds = 10
-git_timeout_seconds = 10
-git_output_bytes = 8388608
-```
-
-Empty `roots` disables all work, including locks and scans (the default).
-Each entry designates a **regenerable directory**, relative to the canonical
-project workspace, not a glob or a path in a run/check input. Set only caches
-that may be rebuilt, never sessions, private data, or source. There are at most
-32 nonoverlapping literal roots, each at most 1024 UTF-8 bytes / 32 components;
-absolute paths, traversal, empty components, backslashes and `.git` components
-are refused. Case/Unicode-normalization aliases count as overlap.
-`max_bytes` is an integer from 1 through 2^63−1; the default is 1 GiB.
-`check_interval_seconds` is an integer from 1 through 2678400 (31 days),
-default 3600. Metadata/Git budgets have these defaults and ranges:
-
-| Setting | Integer range | Default | Scope |
-| --- | --- | --- | --- |
-| `max_entries` | 1–9223372036854775807 | 100000 | Scandir entries (files and directories) across all roots, excluding the root directories themselves. |
-| `max_depth` | 1–64 | 64 | Directory traversal depth per root, starting at 0. |
-| `scan_seconds` | 1–9223372036854775807 | 10 | Shared metadata-scan budget after index lookup. |
-| `git_timeout_seconds` | 1–9223372036854775807 | 10 | Independent timeout for each of the two Git commands. |
-| `git_output_bytes` | 1–9223372036854775807 | 8388608 | Combined captured stdout/stderr cap for the `ls-files` index listing. |
-
-The four larger ranges end at `TOML_INTEGER_MAX`, TOML's signed-64-bit
-representation bound, not a recommended resource budget. These are trusted
-operator budgets: large values permit correspondingly large resource use and
-**do not bound total lock-hold time**. The depth ceiling
-(`MAX_WORKSPACE_CACHE_DEPTH`) is a conservative safety bound retained pending
-a separate audit of the actual `shutil.rmtree` deletion consumer, not a
-native-platform validated recursion limit.
-
-Preflight runs two independently timed Git commands: `rev-parse` (with a fixed
-4096-byte output cap), then `ls-files` (with `git_output_bytes`). The latter cap
-covers captured index stdout/stderr only; decoded strings, split path lists and
-normalized path structures require additional memory. The scan clock begins
-after index lookup and path normalization. Its deadline is cooperative, checked
-around filesystem operations; it cannot interrupt a blocking filesystem call.
-Deletion follows successful preflight and is outside the scan clock.
-
-The separate root-identity response and automatic due-state JSON retain fixed
-4096-byte safety reads: they are one-path and one-small-record reads, and an
-oversize result prevents cleanup. Unknown keys, invalid types and bounds fail
-configuration load.
-
-A due check is attempted before a top-level role execution or check runner
-acquires its own execution locks. There is no timer, model request or automatic
-pause/drain. Cleanup takes the canonical workspace lock, then all configured
-and existing role exclusions plus all configured check-slot exclusions in
-sorted, deduplicated order, then the shared check-cache lock. Every acquire is
-nonblocking. Any contention/unreadable exclusion set releases the partial set
-and skips; it never waits for, drains, cancels or interrupts an active unit.
-The complete set remains held through validation and deletion, excluding new
-roles/checks too. The order cannot create a waiting lock cycle with admission
-or check runners because maintenance never waits. FIFO and pause/drain state
-are unchanged.
-
-Every root must be excluded by the snapshot store, outside reserved virtual
-refs, and contain no Git-indexed path (including tracked ancestor/submodule
-paths). The proof requires a local Git worktree rooted exactly at the workspace;
-ordinary `.git` directories and regular linked-worktree pointer files are
-supported. Plain imports, parent-repository discovery, unavailable/unreadable
-Git and incomplete Git output skip cleanup rather than infer non-membership.
-Index lookup disables fsmonitor; comparisons refuse case/Unicode aliases of
-tracked paths. Missing roots are harmless; existing roots, their ancestors, and their
-contents must have no symlinks or Windows reparse points. Nested `.git` entries,
-special files, and any product-private/host-state path omitted from snapshots
-(including private-evidence trees and private-name files) are refused too.
-Regular files are eligible regardless of hardlink count: cleanup unlinks only
-names within the cache roots, without following links or changing file contents;
-names outside the removed trees and their contents survive.
-The scan reads metadata, not cache contents. Any unsafe root or incomplete
-scan refuses the **whole** candidate set before any deletion.
-All managed workspace writers must use the harness exclusions; these locks
-are not protection against an unrelated host process mutating the tree.
-
-When the sum of regular-file logical sizes is at least `max_bytes`, all
-validated existing roots are removed with `shutil.rmtree`; otherwise nothing is
-removed. Each file name contributes its logical size, including multiple names
-for the same hardlinked inode. This is not an allocated-disk quota or an age-based
-eviction policy, and the scanned total is not a claim of freed disk space.
-Deletion failure can be partial and is recorded as `refused`, never success.
-
-The latest bounded result is `maintenance/workspace-cache.json`: `checked_at`
-(Unix seconds), `status`, `bytes` (the complete preflight logical-size total,
-or zero if preflight failed), and `removed_roots` (fully removed roots).
-Every newly recorded `refused` result also has one fixed `reason` code; other
-statuses have no `reason`. Codes identify the first refusal, not every unsafe
-entry:
-
-| `reason` | Refusal |
-| --- | --- |
-| `link` | Symlink or Windows reparse point in a root, ancestor or contents |
-| `not-directory` | Workspace, existing root or ancestor is not a directory |
-| `git-metadata` | Workspace Git metadata is not a local directory or regular pointer file |
-| `git-root` | Git cannot prove the workspace is the exact worktree root |
-| `git-index` | Git cannot provide a complete tracked-path listing |
-| `ineligible-root` | Root is not snapshot-excluded or intersects a reserved/protected path |
-| `tracked-path` | Root intersects an indexed path, including aliases or ancestors |
-| `nested-repository` | A `.git` entry occurs within a candidate |
-| `protected-path` | Candidate contains product-private or host-state data |
-| `nonregular-file` | Candidate contains a nonregular, nondirectory entry other than a link |
-| `scan-bound` | Configured entry, depth or scan-time bound exceeded |
-| `preflight-failed` | Other preflight I/O or validation failure, including missing Git metadata |
-| `deletion-failed` | Deletion failed after successful whole-set preflight; removal may be partial |
-
-No paths, exception text, file contents or credentials are recorded. Completed
-checks and safety refusals consume the interval; busy acquisition does not. Missing cadence state is due; malformed, oversized
-(over 4096 bytes), unreadable or future-dated state skips cleanup. There is no
-implicit retry: a later boundary retries when due. Backward clock movement
-therefore delays reclamation, not deletion safety. Maintenance never changes
-snapshots, publication or configuration, and failures do not fail execution.
-
 ## Direct work-item creation grant
 
 `work_items_create` is a separate mutating capability, denied without an explicit
@@ -718,7 +594,7 @@ See [check jobs](check-jobs.md) for the exact lifecycle, safety and backup limit
 | `run_retention_days` | Completed, unreferenced per-project run-component retention (default 31 days; 0 keeps indefinitely; integer 0–3,650). Uses validated `started_at`, not mtime; whole connected components expire only when every member is terminal and strictly older than the window. See the retention contract below |
 | `snapshot_retention_days` | Automatic retention for unreferenced snapshot manifests and superseded immutable history generations (default 31 days; integer 0–3,650; 0 disables snapshot GC). The current pointer/history window and durable citations never expire by this clock. See [automatic snapshot retention](#automatic-snapshot-retention) |
 | `automatic_prune_interval_seconds` | Shared per-project cadence for automatic run pruning and snapshot GC at safe execution boundaries (default 86,400 seconds / one day; integer 0–2,678,400; 0 disables both automatic passes while manual commands stay available). No background timer; busy contention does not consume the cadence. Latest bounded result: `maintenance/automatic-prune.json`. Run pruning still uses `prune(project, apply=True, keep_artifacts=0)`; count-based artifact deletion is never enabled implicitly. Shared smoke expiry has its own cadence |
-| `automatic_smoke_retention_interval_seconds` | Opt-out cadence applying the shared smoke retention at safe execution boundaries (default 86,400 seconds / one day; 0 disables automatic sweeps while manual `mizu smoke-retention` stays; integer 0–2,678,400). Due checks run before a top-level execution acquires admission/execution locks, alongside workspace-cache and run-retention maintenance; there is no background timer. On due the same validated pending-first implementation as `run(data, apply=True)` runs, except automatic sweeps check fresh published reports without reading payloads and, with no expiry-eligible pair, skip the per-project reference scan after recovery/validation (manual apply still reports pins when expiry is enabled). Sweeps and cadence serialize on `data_dir/locks/smoke-retention-apply.lock`; `smoke-retention.lock` protects only short pair/policy/restore/admission/commit boundaries, not project scans. Each project is scanned under nonblocking lifecycle then record locks with one aggregate reference budget. Busy contention never consumes the cadence; malformed/incomplete references refuse expiry without failing the requested run. Snapshots/objects stay untouched. Latest bounded result is `maintenance/automatic-smoke-retention.json` under `data_dir` |
+| `automatic_smoke_retention_interval_seconds` | Opt-out cadence applying the shared smoke retention at safe execution boundaries (default 86,400 seconds / one day; 0 disables automatic sweeps while manual `mizu smoke-retention` stays; integer 0–2,678,400). Due checks run before a top-level execution acquires admission/execution locks, alongside run-retention maintenance; there is no background timer. On due the same validated pending-first implementation as `run(data, apply=True)` runs, except automatic sweeps check fresh published reports without reading payloads and, with no expiry-eligible pair, skip the per-project reference scan after recovery/validation (manual apply still reports pins when expiry is enabled). Sweeps and cadence serialize on `data_dir/locks/smoke-retention-apply.lock`; `smoke-retention.lock` protects only short pair/policy/restore/admission/commit boundaries, not project scans. Each project is scanned under nonblocking lifecycle then record locks with one aggregate reference budget. Busy contention never consumes the cadence; malformed/incomplete references refuse expiry without failing the requested run. Snapshots/objects stay untouched. Latest bounded result is `maintenance/automatic-smoke-retention.json` under `data_dir` |
 | `smoke_retention_projects` | Shared smoke-retention scan budget for project roots (1–9,223,372,036,854,775,807; default 5,000). A bounded synthetic scan measured ~0.6 ms per root; lower it for a smaller host or project set |
 | `smoke_retention_pairs` | Shared smoke-retention scan budget for published-plus-pending pairs and quarantine entries, each (1–9,223,372,036,854,775,807; default 5,000). Report payload reads are validated separately, charged to the report-byte budget and not charged to the metadata budget |
 | `smoke_retention_refs` | Shared smoke-retention scan budget for live reference occurrences (1–9,223,372,036,854,775,807; default 20,000); exceeding it refuses the whole expiry apply |
@@ -953,8 +829,8 @@ No shared smoke artifacts are candidates.
 `[limits].automatic_prune_interval_seconds` (default 86,400; integer 0–2,678,400)
 schedules automatic run pruning and snapshot GC without requiring pause. `0`
 disables both automatic passes while manual `mizu prune` and `mizu storage` stay available. A due check is
-attempted before a top-level role execution acquires admission/execution locks,
-alongside workspace-cache maintenance; there is no background timer. On due the
+attempted before a top-level role execution acquires admission/execution locks;
+there is no background timer. On due the
 storage-owned `maintain_automatic_prune` calls the existing
 `prune(project, apply=True, keep_artifacts=0)`, so count-based artifact deletion
 is never enabled implicitly, the no-pause exclusions and reference scan are
@@ -1049,7 +925,7 @@ schedules the same validated shared-smoke expiry without requiring pause. `0` di
 automatic sweeps while manual `mizu smoke-retention` (preview, `--set-days`, `--apply`)
 stays available. The per-project `automatic_prune_interval_seconds` state must not drive
 this global sweep. A due check is attempted before a top-level role execution acquires
-admission/execution locks, alongside workspace-cache and run-retention maintenance; there
+admission/execution locks, alongside run-retention maintenance; there
 is no background timer. On due the smoke-retention-owned `maintain_automatic_smoke_retention`
 uses the same reference-aware apply implementation as `run(data, apply=True)`, so expiry still fails closed on
 malformed, incomplete or uncertain reference state and snapshots/objects stay untouched.

@@ -9,8 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from support import Fixture, bind_delegation_fixture, seed_terminal_delegation_fixture
-from mizu import engine_admission, runtime, storage, workspace_cache
-from mizu.config import WorkspaceCache
+from mizu import engine_admission, runtime, storage
 from mizu.delegation_jobs import DelegationJobs
 from mizu.errors import Busy, Denied
 from mizu.fs import lock
@@ -53,10 +52,6 @@ class ReservationGateTests(Fixture):
         with storage.quiescent(self.project, require_pause=False):
             pass
         self.assertEqual((root / 'state.json').read_bytes(), before)
-        object.__setattr__(self.config, 'workspace_cache', WorkspaceCache(('__pycache__',), 1, 1))
-        with patch('mizu.workspace_cache._preflight', return_value=([], 0)) as preflight:
-            self.assertEqual(workspace_cache.maintain(self.project)['status'], 'below-threshold')
-            preflight.assert_called_once()
 
     def test_existing_incomplete_or_corrupt_store_is_denied_without_repair(self):
         root = self.project.root / 'delegation-jobs'
@@ -86,18 +81,16 @@ class ReservationGateTests(Fixture):
             with self.subTest(corrupt=corrupt):
                 if corrupt:
                     state.write_bytes(b'{')
-                with patch('mizu.workspace_cache.maintain') as cache, \
-                     patch('mizu.storage.maintain_automatic_prune') as prune, \
+                with patch('mizu.storage.maintain_automatic_prune') as prune, \
                      patch('mizu.smoke_retention.maintain_automatic_smoke_retention') as smoke, \
                      patch('mizu.probes.service_due') as probes:
                     with self.assertRaises(Denied):
                         Engine(self.config).run(self.project, 'worker')
-                    for operation in (cache, prune, smoke, probes):
+                    for operation in (prune, smoke, probes):
                         operation.assert_not_called()
 
-    def test_stale_reservation_fences_admission_storage_and_cache(self):
+    def test_stale_reservation_fences_admission_and_storage(self):
         store = self.start()  # Start's workspace lock is already released.
-        object.__setattr__(self.config, 'workspace_cache', WorkspaceCache(('__pycache__',), 1, 1))
         reservation = store.reservation()
         binding = reservation['id'], reservation['token']
         for phase in ('queued', 'running', 'cancel-requested', 'finished', 'corrupt'):
@@ -117,10 +110,6 @@ class ReservationGateTests(Fixture):
                 with self.assertRaises(Denied):
                     with storage.quiescent(self.project, require_pause=False):
                         self.fail('Entered storage maintenance')
-                with patch('mizu.workspace_cache._preflight') as preflight:
-                    self.assertEqual(workspace_cache.maintain(self.project), {'status': 'unavailable'})
-                    preflight.assert_not_called()
-                self.assertFalse((self.project.root / 'maintenance/workspace-cache.json').exists())
                 # A denied attempt must not leak the workspace lock.
                 with lock(self.project.root / 'locks/workspace.lock', blocking=False):
                     pass

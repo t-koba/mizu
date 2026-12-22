@@ -712,7 +712,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
 #: Default automatic run/snapshot-retention cadence (seconds) when configuration
 #: omits the policy; the validated `[limits]` value normally applies.
 AUTOMATIC_PRUNE_INTERVAL_DEFAULT = 86400
-#: Maximum automatic run/snapshot-retention cadence (31 days, mirroring workspace-cache).
+#: Maximum automatic run/snapshot-retention cadence (31 days).
 AUTOMATIC_PRUNE_INTERVAL_MAX = 2678400
 #: Bound on the automatic-prune due-state file; larger state is unavailable.
 _AUTOMATIC_PRUNE_STATE_BYTES = 4096

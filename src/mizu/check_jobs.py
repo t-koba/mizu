@@ -1626,8 +1626,6 @@ def _run_one(project, stop, sandbox_factory, invalid):
     # Never while holding check-jobs.lock. Keep ALL invalid IDs out of the
     # scheduler's reads/sort, even when only 32 diagnostics can be displayed.
     invalid.update(acceptance.recover_producers(project))
-    from .workspace_cache import maintain
-    maintain(project)  # No owner/cache/slot exclusion has been acquired yet.
     control = project.control()
     if not control.get('armed') or control.get('paused') or control.get('draining') or stop.is_set():
         return {'status': 'deferred'}

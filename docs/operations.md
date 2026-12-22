@@ -286,18 +286,12 @@ mizu prune demo                                # 削除対象のプレビュー�
 mizu prune demo --apply --keep-artifacts 30   # 最新30件を残して古い成果物・再現可能入力を削除
 ```
 
-Workspace cache reclamation is separately opt-in via `[workspace_cache]`
-(see [configuration](configuration.md#regenerable-workspace-caches)). Empty
-roots keep it disabled. Due cleanup runs only at a quiescent execution boundary;
-it skips busy locks without pausing/draining and retains its latest result in
-`maintenance/workspace-cache.json`. Workspace-cache policy remains separate from operator `mizu prune`.
-
 Prune does not require pause, but refuses a busy workspace, configured/existing
 role, editor-ingest or project-record exclusion. Backup and `storage --apply` still
 require pause. `[limits].automatic_prune_interval_seconds` (default 86,400; 0 disables both
 automatic run pruning and snapshot GC; manual `mizu prune`/`mizu storage` stay) applies that same validated prune
 (`keep_artifacts=0`, so no count-based artifact deletion) at safe execution
-boundaries before admission/execution locks, alongside workspace-cache maintenance.
+boundaries before admission/execution locks.
 There is no background timer. Busy contention never consumes the cadence; an
 incomplete scan never fails the requested run, still performs reference-independent
 cleanup (event-log compression and removal) while refusing run removal, and is
@@ -418,7 +412,7 @@ A bounded automatic sweep also runs without pause: when
 `[limits].automatic_smoke_retention_interval_seconds` (default 86,400; 0 disables,
 0–2,678,400) is due, the next top-level role execution attempts one
 best-effort sweep before it acquires admission/execution locks, alongside
-workspace-cache and run-retention maintenance. The apply lock serializes cadence
+run-retention maintenance. The apply lock serializes cadence
 and expiry across projects; the shared gate is held only for the short global
 operations above. With expiry enabled, automatic sweeps check fresh published
 pairs for structure and report size only, not payload integrity. Use manual

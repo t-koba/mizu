@@ -102,7 +102,6 @@ reservation_exclusion = [
   "Engine._admit writable workspace lock",
   "storage.quiescent backup/restore/collection",
   "storage.maintain_automatic_prune snapshot/run retention",
-  "workspace_cache.maintain",
   "probes.service_due role/workspace lock",
   "new check-job source discovery",
 ]
