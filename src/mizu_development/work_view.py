@@ -458,7 +458,7 @@ from mizu_development.work_records import (
 
 from mizu_development.wait_resolutions import effective_mode
 from mizu.errors import Denied, MizuError
-from mizu.fs import DIGEST, is_digest
+from mizu.fs import is_digest
 from mizu.kernel.query import INTEGER_LIMIT, MAX_IN_VALUES
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS, query_queue
 

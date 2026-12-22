@@ -22,7 +22,7 @@ from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, read_json, safe_read
 from mizu.kernel.drivers import _loads, validate_request
 from mizu.kernel.queue_query import query_queue
-from mizu.kernel.queues import QueueStore, allows_authority, parse_queues
+from mizu.kernel.queues import QueueStore, allows_authority
 from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
