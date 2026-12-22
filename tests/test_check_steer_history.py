@@ -8,7 +8,6 @@ claiming provider receipt.
 """
 import contextlib
 import dataclasses
-import datetime as dt
 import json
 import sqlite3
 import threading

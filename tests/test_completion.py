@@ -9,7 +9,6 @@ import errno
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import time
 from unittest.mock import patch

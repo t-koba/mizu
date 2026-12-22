@@ -8,7 +8,6 @@ each script's --report flag. See docs/VALIDATION.md.
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 
 from support import ROOT
 

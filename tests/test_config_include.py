@@ -1,9 +1,5 @@
 """Config `include` of shared TOML fragments (M3). Offline, stdlib-only."""
-import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture

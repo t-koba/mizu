@@ -1,7 +1,6 @@
 """Explicit delivery revisions and late immutable acceptance proof."""
 import copy
 import json
-import os
 import threading
 from unittest.mock import patch
 

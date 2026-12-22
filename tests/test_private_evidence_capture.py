@@ -7,7 +7,6 @@ never moves the tree's identity. A snapshot that already holds such a path
 stays readable: the rule governs new captures, it does not invalidate what
 the store already holds.
 """
-import unittest
 from pathlib import Path
 
 from support import Fixture

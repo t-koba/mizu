@@ -1,6 +1,4 @@
 """Per-queue delivery_audit for queue_query's deliveries relation."""
-import dataclasses
-from pathlib import Path
 from unittest.mock import patch
 import unittest
 

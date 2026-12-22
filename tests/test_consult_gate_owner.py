@@ -4,7 +4,6 @@ The gate stays verbatim in its owner module; runtime keeps the identity
 re-export used by Engine.consult, smoke --live and every existing caller.
 """
 import unittest
-from types import SimpleNamespace
 
 from mizu import engine_delegation, runtime
 from mizu.errors import ConfigError

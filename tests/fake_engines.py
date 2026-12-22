@@ -1,6 +1,5 @@
 """Synthetic app-server/SDK process peers; no inference and no OCI claims."""
 import json
-import os
 import sys
 import time
 from pathlib import Path

@@ -2,13 +2,11 @@
 
 Offline only: the adapter is a local double, no provider, no publication.
 """
-import contextlib
 import dataclasses
 import datetime as dt
 import inspect
 import json
 import os
-import shutil
 import sys
 import threading
 import uuid

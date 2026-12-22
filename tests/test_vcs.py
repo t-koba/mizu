@@ -1,6 +1,5 @@
 """M1 step 1: [vcs] trusted-adapter configuration. Offline only."""
 import unittest
-from pathlib import Path
 from support import Fixture
 from mizu.config import load
 from mizu.errors import ConfigError

@@ -1,5 +1,4 @@
 """Offline local-admission boundaries; no provider or deployment claims."""
-import dataclasses
 import time
 from unittest.mock import patch
 from support import Fixture

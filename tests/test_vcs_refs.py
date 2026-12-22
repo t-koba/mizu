@@ -3,7 +3,6 @@ import dataclasses
 import os
 import stat
 import unittest
-from pathlib import Path
 
 from support import Fixture
 from mizu import vcs

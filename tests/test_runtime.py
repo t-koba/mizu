@@ -1,7 +1,5 @@
 import dataclasses
 import json
-import os
-import shutil
 import time
 from unittest.mock import patch
 from support import Fixture, ScriptDriver
