@@ -330,6 +330,8 @@ class DayLedger:
         view. Existing membership keys are kept, making replay idempotent.
         Returns the number of records applied. A cold instance seeks straight
         to the checkpoint when it is coherent with the counts sidecar. An
+        incomplete tail left by a crash during an append is dropped first,
+        since it was never an acknowledged record. An
         unreadable or malformed counts sidecar is treated as absent and
         rebuilt from the validated log, because a crash can tear a derived
         view; ordinary reads of it stay fail-closed.
@@ -357,6 +359,14 @@ class DayLedger:
         while True:
             page = self.read_from(seq, start_offset=start)
             if not page:
+                if self._log_size() > page.end_offset:
+                    # Drop the unacknowledged partial line so the next append
+                    # stays a canonical record: nothing references it.
+                    try:
+                        os.truncate(self.log_path, page.end_offset)
+                    except OSError as exc:
+                        raise Denied("Charge log tail cannot be repaired") from exc
+                    log_size = page.end_offset
                 if checkpoint is None and seq and page.end_offset:
                     # Repair an unusable checkpoint so later cold starts can
                     # seek; counts and log are already at this position. An
@@ -441,7 +451,9 @@ class DayLedger:
         position where reading stopped, used to advance the checkpoint.
         Preceding records are consumed as bounded lines and discarded; they
         are never all held in memory. A malformed or out-of-order line fails
-        closed, and ``next_seq`` is the position from which to continue.
+        closed; an incomplete final line is the tail of an unacknowledged
+        append and ends the read; ``next_seq`` is the position from which to
+        continue.
 
         ``start_offset`` is internal to :meth:`recover`. It skips a validated
         checkpointed prefix; the first line found there must have ``seq`` as
@@ -463,8 +475,17 @@ class DayLedger:
             stream.seek(start_offset)
             ordinal = seq if start_offset else 0
             while True:
+                position = stream.tell()
                 line = stream.readline(MAX_LINE_BYTES + 1)
                 if not line:
+                    break
+                if not line.endswith(b"\n"):
+                    # A crash during an append can leave an unacknowledged
+                    # partial line at the end. It is not a record; anything
+                    # longer than a bounded line is corruption, not a tail.
+                    if len(line) > MAX_LINE_BYTES:
+                        raise Denied("Charge line is malformed or over bound")
+                    stream.seek(position)
                     break
                 charge = parse_charge_line(line)
                 if charge.seq != ordinal:

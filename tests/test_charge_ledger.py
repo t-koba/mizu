@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,29 @@ class ChargeLedgerTests(unittest.TestCase):
                 ledger.append(self._even(i))
                 sizes.append(ledger.log_path.stat().st_size - before)
         return sizes
+
+    def test_a_torn_tail_from_an_unacknowledged_append_is_dropped(self):
+        self._append(self.ledger, 2)
+        whole = self.ledger.log_path.read_bytes()
+        third = charge_line(self._even(2))
+        sidecars = {path.name: path.read_bytes()
+                    for path in (self.ledger.counts_path, self.ledger.offset_path)}
+        for cut in range(1, len(third)):
+            with self.subTest(cut=cut):
+                # The crash state of an append that persisted part of its line:
+                # two committed records and every sidecar still at that state.
+                ledger = DayLedger(self.root / f"torn-{cut}", self.DAY)
+                ledger.root.mkdir(parents=True)
+                ledger.log_path.write_bytes(whole + third[:cut])
+                for name, body in sidecars.items():
+                    (ledger.root / name).write_bytes(body)
+                shutil.copytree(self.ledger.index_dir, ledger.index_dir)
+                with ledger.lock():
+                    self.assertEqual(ledger.recover(), 0)
+                    self.assertEqual(ledger.counts()["shared"], 2)
+                    self.assertEqual(ledger.log_path.read_bytes(), whole)
+                    ledger.append(self._even(2))
+                self.assertEqual(ledger.log_path.read_bytes(), whole + third)
 
     def test_charge_line_round_trip_and_bounds(self):
         charge = Charge("req-1", "alpha", 7)
