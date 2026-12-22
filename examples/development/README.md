@@ -587,6 +587,10 @@ nothing here specially.
   not a cutover. Never mix its real queue writes (and possible wakes) with
   operational data. Native work tools remain authoritative;
   the driver writes rehearsal queues and local checkpoints, not the native work store.
+  When the host configures it as the work writer, the driver only builds the
+  create/transition/reopen successor record and the host stores it, so that path
+  needs no write access to the work queue; the driver's direct write actions are
+  the rehearsal path and do need it.
   `reopen` exists on marked/unmarked development queues under the same
   operator gates as native `work_items.reopen`; native tools stay authoritative
   until cutover.
