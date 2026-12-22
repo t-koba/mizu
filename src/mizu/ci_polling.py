@@ -261,33 +261,12 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         tick: dict = {}
         answered: dict = {}
         read_rank: dict = {}
-        def _absorb(branch, checks, rank):
-            # Merge one ordered read (newest first): a check already answered
-            # by a newer read is never re-added from an older one. Every row
-            # keeps the rank of the read that produced it.
-            nonlocal failures, check_rows_dropped
-            rows, passed_rows, summaries = _status_tick(checks, max_checks)
-            seen = answered.setdefault(branch, set())
-            fresh = [row for row in rows if row["check"] not in seen]
-            seen.update(row["check"] for row in rows)
-            seen.update(row["check"] for row in passed_rows)
-            for row in fresh + passed_rows:
-                read_rank.setdefault((branch, row["sha"], row["check"]), rank)
-            failures += len(fresh)
-            combined = tick.get(branch, []) + fresh
-            if len(combined) > max_checks:
-                check_rows_dropped = True
-            tick[branch] = combined[:max_checks]
-            success_tick[branch] = (success_tick.get(branch, []) + passed_rows)[:max_checks]
-            known = {row["sha"] for row in summary_tick.get(branch, ())}
-            fresh_shas = {row["sha"] for row in fresh}
-            summary_tick[branch] = summary_tick.get(branch, []) + [
-                row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
+        head_reads = []
         for branch in targets:
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
             # to a count, and the parser bounds the complete observation.
-            _absorb(branch, _vcs.parse_status_checks(data), 0)
+            head_reads.append((branch, _vcs.parse_status_checks(data)))
         # Follow this installation's dispatched requests to their end, newest
         # dispatch first: a concluded run's result belongs to the published
         # history even after a newer head moved on. Bounded by one exact-SHA
@@ -322,30 +301,68 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         except (MizuError, OSError, ValueError, TypeError, RecursionError):
             pass
         # Rank every read against the branch's own publication order so an
-        # older followed SHA can never overwrite a newer cached answer.
+        # older read can never overwrite a newer cached answer. The head is
+        # always ranked; the rest of a branch's history is read only for the
+        # SHAs in play, stopping as soon as they are found. A branch with
+        # nothing cached and nothing followed needs no order at all.
+        polled = {branch for branch, _ in head_reads}
         wanted: dict = {}
         for sha, branch in followed.items():
             wanted.setdefault(branch, set()).add(sha)
-        interest = set(tick) | set(wanted)
         for cached in (state.get("failures"), state.get("successes")):
             if isinstance(cached, dict):
                 for branch, cached_rows in cached.items():
-                    if branch not in interest or not isinstance(cached_rows, list):
+                    if branch not in polled or not isinstance(cached_rows, list):
                         continue
                     for row in cached_rows:
                         if isinstance(row, dict) and isinstance(row.get("sha"), str):
                             wanted.setdefault(branch, set()).add(row["sha"])
         ranks, ranked = _publication_order(project, config, wanted)
         def _read_rank(branch, sha):
-            # Unknown age: None, so a followed read supersedes nothing.
+            # Unknown age: None, so a read supersedes nothing.
             if branch not in ranked:
                 return None
             return ranks[branch].get(sha, len(ranks[branch]))
+        def _rank_key(rank):
+            # Unknown age is older than every known one.
+            return float("inf") if rank is None else rank
+        _ABSENT = object()
+        def _absorb(branch, checks, rank_of):
+            # Merge one ordered read (newest first): a check already answered
+            # by a newer read is never re-added from an older one. Every row
+            # keeps the rank of the read that produced it.
+            nonlocal failures, check_rows_dropped
+            rows, passed_rows, summaries = _status_tick(checks, max_checks)
+            seen = answered.setdefault(branch, {})
+            def _newest(check, rank):
+                best = seen.get(check, _ABSENT)
+                if best is not _ABSENT and _rank_key(best) <= _rank_key(rank):
+                    return False
+                seen[check] = rank
+                return True
+            fresh = [row for row in rows if _newest(row["check"], rank_of(row))]
+            for row in passed_rows:
+                _newest(row["check"], rank_of(row))
+            for row in fresh + passed_rows:
+                read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
+            failures += len(fresh)
+            combined = tick.get(branch, []) + fresh
+            if len(combined) > max_checks:
+                check_rows_dropped = True
+            tick[branch] = combined[:max_checks]
+            success_tick[branch] = (success_tick.get(branch, []) + passed_rows)[:max_checks]
+            known = {row["sha"] for row in summary_tick.get(branch, ())}
+            fresh_shas = {row["sha"] for row in fresh}
+            summary_tick[branch] = summary_tick.get(branch, []) + [
+                row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
+        for branch, checks in head_reads:
+            _absorb(branch, checks,
+                    lambda row, branch=branch: _read_rank(branch, row["sha"]))
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
                 _absorb(branch, _vcs.parse_status_checks(data),
-                        _read_rank(branch, sha))
+                        lambda row, branch=branch, sha=sha: _read_rank(branch, sha))
             except (Denied, OSError, ValueError):
                 continue
         live = None

@@ -135,6 +135,29 @@ class CiLogSelectorTests(Fixture):
             "request": args, "log": "bounded log", "trust": "external-untrusted"})
 
 
+def publish(project, branch, sha, code_digest):
+    """Record one publication receipt and return it."""
+    from mizu.distribution import public_source_identity
+    from mizu.publication import Publication
+    publication = Publication(project.root, "e" * 40, code_digest, branch,
+                              "push", projection=public_source_identity({}))
+    intent, _ = publication.prepare("approval", "run")
+    publication.mark_dispatch()
+    return publication.complete(intent, sha)
+
+
+def ordered_publications(project, config, *shas, branch="main"):
+    """Publish each SHA and return their receipts in the branch's own order."""
+    from mizu.publication import Publication
+    receipts = {sha: publish(project, branch, sha, (sha * 2)[:64]) for sha in shas}
+    pages, _ = Publication.branch_pages(project.root, config.publication_evidence)
+    page = pages[branch]
+    head = next(page)
+    older, _ = next(page)
+    order = [head["published_sha"]] + [row["published_sha"] for row in older]
+    return [receipts[sha] for sha in order]
+
+
 class CiStatusTests(Fixture):
     def test_addressed_reads_name_a_missing_branch(self):
         for op in ("status", "log", "comments"):
@@ -254,13 +277,7 @@ class CiStatusTests(Fixture):
         self.assertEqual(set(seen), {"a", "b", "c", "d", "main"})
 
     def _published(self, branch="main", sha=SHA_A, code_digest="c" * 64):
-        from mizu.distribution import public_source_identity
-        from mizu.publication import Publication
-        publication = Publication(self.project.root, "e" * 40, code_digest, branch,
-                                  "push", projection=public_source_identity({}))
-        intent, _ = publication.prepare("approval", "run")
-        publication.mark_dispatch()
-        return publication.complete(intent, sha)
+        return publish(self.project, branch, sha, code_digest)
 
     def _dispatched(self, receipt, workflow="ci",
                     dispatched_at="2026-10-20T00:00:00+00:00"):
@@ -281,18 +298,7 @@ class CiStatusTests(Fixture):
         return identity
 
     def _ordered_publications(self, *shas, branch="main"):
-        """Publish each SHA and return their receipts newest first."""
-        from mizu.publication import Publication
-        receipts = {sha: self._published(branch=branch, sha=sha,
-                                        code_digest=(sha * 2)[:64])
-                    for sha in shas}
-        pages, _ = Publication.branch_pages(
-            self.project.root, self.config.publication_evidence)
-        page = pages[branch]
-        head = next(page)
-        older, _ = next(page)
-        order = [head["published_sha"]] + [row["published_sha"] for row in older]
-        return [receipts[sha] for sha in order]
+        return ordered_publications(self.project, self.config, *shas, branch=branch)
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -318,14 +324,15 @@ class CiStatusTests(Fixture):
 
     def test_poll_head_success_is_not_replaced_by_an_older_followed_failure(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
-        receipt = self._published(branch="main", sha=SHA_B)
-        self._dispatched(receipt)
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(older)
+        head_sha, followed_sha = newer["published_sha"], older["published_sha"]
 
         def reader(settings, op, params):
-            if params.get("sha") == SHA_B:
-                return {"checks": [{"check": "unit", "state": "failure", "sha": SHA_B}],
+            if params.get("sha") == followed_sha:
+                return {"checks": [{"check": "unit", "state": "failure", "sha": followed_sha}],
                         "trust": "external-untrusted"}
-            return {"checks": [{"check": "unit", "state": "success", "sha": SHA_A}],
+            return {"checks": [{"check": "unit", "state": "success", "sha": head_sha}],
                     "trust": "external-untrusted"}
 
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
@@ -335,7 +342,7 @@ class CiStatusTests(Fixture):
         # The head's success answered the check; the older SHA cannot re-add it.
         self.assertNotIn("main", state.get("failures", {}))
         self.assertEqual(state["successes"]["main"],
-                         [{"sha": SHA_A, "check": "unit"}])
+                         [{"sha": head_sha, "check": "unit"}])
 
     def _follow_reader(self, sha, result):
         def reader(settings, op, params):
@@ -393,6 +400,57 @@ class CiStatusTests(Fixture):
         self.assertTrue(out["ok"])
         self.assertEqual(state["failures"]["main"],
                          [{"sha": newer["published_sha"], "check": "unit"}])
+
+    def test_poll_head_rollup_row_at_an_older_sha_cannot_erase_a_newer_cached_failure(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+
+        def reader(settings, op, params):
+            if params.get("sha") is None:
+                return {"checks": [{"check": "unit", "state": "success",
+                                    "sha": older["published_sha"]}],
+                        "trust": "external-untrusted"}
+            return {"checks": [], "trust": "external-untrusted"}
+
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0, reader=reader)
+        self.assertTrue(out["ok"])
+        # A branch rollup may carry other commits' checks; an older commit's
+        # pass is not an answer for the newer cached failure.
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": newer["published_sha"], "check": "unit"}])
+
+    def test_poll_older_head_rollup_row_cannot_suppress_a_newer_followed_read(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(newer)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+
+        def reader(settings, op, params):
+            if params.get("sha") == newer["published_sha"]:
+                return {"checks": [{"check": "unit", "state": "failure",
+                                    "sha": newer["published_sha"]}],
+                        "trust": "external-untrusted"}
+            return {"checks": [{"check": "unit", "state": "success",
+                                "sha": older["published_sha"]}],
+                    "trust": "external-untrusted"}
+
+        state = {}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0, reader=reader)
+        self.assertTrue(out["ok"])
+        # The rollup's older pass must not hide the followed request's newer
+        # failure.
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": newer["published_sha"], "check": "unit"}])
+
+    def test_poll_reads_no_publication_order_without_cache_or_followed_reads(self):
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        with patch("mizu.ci_polling.Publication.branch_pages",
+                   side_effect=AssertionError("publication order must not be read")):
+            out = poll_ci(config, self.project, {}, now=0.0, interval=15.0,
+                          branches=["main"])
+        self.assertTrue(out["ok"])
 
 
 if __name__ == "__main__":
@@ -453,13 +511,16 @@ class CiStickyRedTests(Fixture):
         from mizu.ci_polling import poll_ci
         from mizu.ci_observation import current_ci_failures
         from mizu.fs import write_json
-        red_a = {"checks": [{"check": "unit", "state": "failure", "sha": SHA_A}]}
+        newer, older = ordered_publications(self.project, self.config, SHA_A, SHA_B)
+        red_a = {"checks": [{"check": "unit", "state": "failure",
+                             "sha": older["published_sha"]}]}
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(status_code(red_a)))
         state: dict = {}
         poll_ci(config, self.project, state, now=0.0, interval=15.0,
                 branches=["main"])
-        red_b = {"checks": [{"check": "unit", "state": "failure", "sha": SHA_B}]}
+        red_b = {"checks": [{"check": "unit", "state": "failure",
+                             "sha": newer["published_sha"]}]}
         config2 = dataclasses.replace(
             self.config, vcs=adapter_settings(status_code(red_b)))
         poll_ci(config2, self.project, state, now=15.0, interval=15.0,
@@ -467,7 +528,8 @@ class CiStickyRedTests(Fixture):
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": 15.0, "failures": state.get("failures")})
         self.assertEqual(current_ci_failures(self.project),
-                         [{"branch": "main", "sha": SHA_B, "check": "unit"}])
+                         [{"branch": "main", "sha": newer["published_sha"],
+                           "check": "unit"}])
 
     def test_malformed_cache_reads_as_no_failures(self):
         from mizu.fs import write_json
