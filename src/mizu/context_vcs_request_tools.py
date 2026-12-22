@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import vcs as _vcs
+from .ci_conclusions import note_pending
 from .ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
@@ -204,6 +205,12 @@ class ContextVcsRequestToolsMixin:
                 continue
             records[identity] = record
             activity(marker, record, existing_only=replayed)
+        # The requester's own bounded list of dispatched runs: an opening
+        # reports each sealed conclusion once and then removes it. A run
+        # whose outcome is still unknown has no identity to report yet.
+        note_pending(self.project, self.role.name,
+                     [identity for identity, record in records.items()
+                      if isinstance(record, dict) and record.get("runs")])
 
         outcomes, runs, times = [], [], []
         for call in calls:

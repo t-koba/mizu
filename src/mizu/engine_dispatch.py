@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
                lock_diagnostics, proposal_waits, queue_facts)
 from . import scheduling as _scheduling
+from .ci_conclusions import deliverable
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
@@ -106,6 +107,10 @@ class EngineDispatchMixin:
                 project, self.config, role, _ci_snapshot_id, time.time())
         except Exception:
             ci_failures, external_check_wake_facts = [], []
+        try:
+            ci_conclusions = deliverable(project, self.config, role_name)
+        except Exception:
+            ci_conclusions = []
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
@@ -194,6 +199,7 @@ class EngineDispatchMixin:
                 'held_fact_events': held_fact_rows, 'held_fact_page': held_page,
                 'held_fact_unavailable': held_fact_unavailable,
                 'wait_events': wait_events, 'ci_present': ci_present, 'ci_failures': ci_failures, 'prior_wait_expired': prior_wait_expired,
+                'ci_conclusions': ci_conclusions,
                 'external_check_wake_facts': external_check_wake_facts,
                 '_dispatch': _dispatch}
 

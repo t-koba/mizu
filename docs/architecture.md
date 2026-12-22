@@ -62,6 +62,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `run_health.py` | Role-health failure/streak bookkeeping and capture-cause persistence; runtime re-exports its helpers | Terminal outcome classification, recovery/rotation, or successful-run lifecycle decisions |
 | `ci_observation.py` | Read-only cached-CI failure projection and wake-branch normalization (bounded, never raises) | Polling, wake policy, admission, dispatch, session lifecycle |
 | `ci_wake.py` | Per-role CI wake record/due helpers and wake-version/default constants (bounded, never raises) | Polling, admission, dispatch, session lifecycle |
+| `ci_conclusions.py` | Per-role bounded record of requested CI runs, one-shot conclusion delivery facts and their prompt schema (never raises) | Request identity, polling, wake policy, admission, dispatch |
 | `publication.py` | Immutable snapshot publication commit point and its source-commit evidence; runtime re-exports `source_commit` | Which snapshot is published, or why publication was refused |
 | `vcs_poll_policy.py` | Pure VCS poll bounds, timeout caps, cadence, settings capping, and due calculations | Poll orchestration, adapter calls, cache/wake state, admission, dispatch, session lifecycle |
 | `vcs_proposal_poll.py` | One-page opted-in VCS proposal polling, cursor validation, and proposal recording | Shared poll-state persistence, coordinator error conversion, admission, dispatch, session lifecycle |

@@ -1,0 +1,174 @@
+"""One-shot delivery of requested CI run conclusions to their requester.
+
+A request record is identified by publication, SHA, workflow set and
+attempt; the role that made it is not part of that identity, and the
+records live under the shared ci-requests evidence root. This module keeps
+each requester's own bounded list of identities it dispatched, so an
+opening can report a concluded run once - naming the publication it ran
+on, its workflow and how far the branch moved since - and then remove it.
+
+The list is a courtesy record, never authority: an entry that is missing,
+damaged or overflowed hides a conclusion and settles nothing, and the
+oldest entry is dropped first. Every writer runs inside the requester's
+own single-writer unit, so the record needs no separate lock.
+"""
+from __future__ import annotations
+
+import re
+
+from .errors import MizuError
+from .fs import read_json, write_json
+
+CONCLUSIONS_VERSION = 1
+#: Most identities one role keeps pending; the oldest is dropped first.
+MAX_PENDING = 8
+
+_IDENTITY = re.compile(r"[0-9a-f]{64}")
+
+
+def _path(project, role_name):
+    """Per-role pending record path (None when unusable, never raises)."""
+    try:
+        name = str(role_name)
+        if not name or any(bad in name for bad in ("/", "\\", "\x00", "..")):
+            return None
+        return project.root / f"vcs-ci-conclusions-{name}.json"
+    except Exception:
+        return None
+
+
+def read_pending(project, role_name) -> list:
+    """Bounded valid identities, oldest first (never raises)."""
+    try:
+        path = _path(project, role_name)
+        raw = read_json(path, None) if path is not None else None
+        if not isinstance(raw, dict) or raw.get("version") != CONCLUSIONS_VERSION:
+            return []
+        pending = raw.get("pending")
+        if not isinstance(pending, list) or len(pending) > MAX_PENDING:
+            return []
+        if not all(isinstance(entry, str) and _IDENTITY.fullmatch(entry) for entry in pending):
+            return []
+        return list(pending)
+    except Exception:
+        return []
+
+
+def _write(project, role_name, pending) -> None:
+    path = _path(project, role_name)
+    if path is None:
+        return
+    if not pending:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    write_json(path, {"version": CONCLUSIONS_VERSION, "pending": list(pending)})
+
+
+def note_pending(project, role_name, identities) -> None:
+    """Append unique valid identities, dropping the oldest beyond the bound."""
+    try:
+        entries = read_pending(project, role_name)
+        for identity in identities:
+            if isinstance(identity, str) and _IDENTITY.fullmatch(identity) and identity not in entries:
+                entries.append(identity)
+        _write(project, role_name, entries[-MAX_PENDING:])
+    except Exception:
+        return
+
+
+def consume_pending(project, role_name, identities) -> None:
+    """Remove delivered identities; an emptied record is deleted."""
+    try:
+        delivered = {identity for identity in identities if isinstance(identity, str)}
+        if not delivered:
+            return
+        entries = read_pending(project, role_name)
+        kept = [entry for entry in entries if entry not in delivered]
+        if kept != entries:
+            _write(project, role_name, kept)
+    except Exception:
+        return
+
+
+def deliverable(project, project_config, role_name) -> list:
+    """Validated conclusions of this role's pending requests (never raises).
+
+    Each entry names the request identity, the publication the run ran on,
+    its SHA and workflow, and the sealed ``conclusion``. ``branch`` is the
+    receipt's branch and ``moved`` counts the branch's publications after
+    the one it ran on (0 is the head); ``moved`` is None when that is
+    unknown, such as a rewritten line or an unreadable order.
+    """
+    try:
+        pending = read_pending(project, role_name)
+        if not pending:
+            return []
+        from .ci_requests import CiRequests
+        from .publication import Publication
+        store = CiRequests(project.root, project_config.ci_requests)
+        rows = []
+        for identity in pending:
+            try:
+                record = store.outcome(identity)
+            except (MizuError, OSError):
+                continue
+            terminal = record.get("terminal") if isinstance(record, dict) else None
+            workflows = record.get("workflows") if isinstance(record, dict) else None
+            if (not isinstance(terminal, dict) or terminal.get("conclusion") not in ("success", "failure")
+                    or not isinstance(record.get("publication_id"), str)
+                    or not isinstance(record.get("sha"), str)
+                    or not isinstance(workflows, list) or len(workflows) != 1
+                    or not isinstance(workflows[0], str)):
+                continue
+            rows.append({"request_id": identity, "publication_id": record["publication_id"],
+                         "sha": record["sha"], "workflow": workflows[0],
+                         "conclusion": terminal["conclusion"]})
+        wanted: dict = {}
+        for row in rows:
+            try:
+                receipt = Publication.read_receipt(project.root, row["publication_id"])
+            except (MizuError, OSError):
+                continue
+            branch = receipt.get("branch")
+            if isinstance(branch, str) and branch:
+                row["branch"] = branch
+                wanted.setdefault(branch, set()).add(row["sha"])
+        if wanted:
+            from .ci_polling import _publication_order
+            ranks, complete, _lines = _publication_order(project, project_config, wanted)
+            for row in rows:
+                branch = row.get("branch")
+                row["moved"] = (ranks[branch].get(row["sha"])
+                                if branch in complete and branch in ranks else None)
+        return rows
+    except Exception:
+        return []
+
+
+def valid_entry(entry) -> bool:
+    """The exact bounded prompt schema of one delivered conclusion."""
+    try:
+        if not isinstance(entry, dict) or set(entry) - {"request_id", "publication_id", "sha",
+                                                       "workflow", "conclusion", "branch", "moved"}:
+            return False
+        if not (_IDENTITY.fullmatch(entry.get("request_id") or "")
+                and _IDENTITY.fullmatch(entry.get("publication_id") or "")):
+            return False
+        if not isinstance(entry.get("sha"), str) or not 1 <= len(entry["sha"]) <= 64:
+            return False
+        if not isinstance(entry.get("workflow"), str) or not entry["workflow"]:
+            return False
+        if entry.get("conclusion") not in ("success", "failure"):
+            return False
+        if "branch" in entry and (not isinstance(entry["branch"], str)
+                                  or not entry["branch"] or len(entry["branch"]) > 255):
+            return False
+        if "moved" in entry and not (entry["moved"] is None
+                                    or type(entry["moved"]) is int and entry["moved"] >= 0):
+            return False
+        return True
+    except Exception:
+        return False

@@ -29,6 +29,7 @@ from . import acceptance, check_jobs, prompt_sections, reaction_rules, reviews
 from .publish_gap import publish_gap_fact
 from .head_state_observation import ci_head_state_facts
 from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
+from .ci_conclusions import MAX_PENDING, valid_entry
 from .summary_observation import ci_summary_facts
 from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
@@ -494,15 +495,25 @@ def _previous_state(context: Context) -> dict | None:
 def _external_check_wake(context: Context) -> dict:
     """Copy dispatch-frozen aggregates, never rereading the poll cache.
 
-    Malformed entries are dropped within the cache row envelope. The details
-    route is offered once, only with vcs_read; local check jobs are unrelated.
+    Malformed entries are dropped within the cache row envelope. Conclusions
+    of the role's own requested runs are carried once and then consumed; they
+    are absent when none is sealed. The details route is offered once, only
+    with vcs_read; local check jobs are unrelated.
     """
     stored = getattr(context, "external_check_wake_facts", [])
     facts = ([dict(fact) for fact in stored[:MAX_CI_WAKE_ROWS]
               if _valid_ci_summary_fact(fact)] if isinstance(stored, list) else [])
+    stored_conclusions = getattr(context, "external_check_conclusions", [])
+    conclusions = ([dict(entry) for entry in stored_conclusions[:MAX_PENDING]
+                    if valid_entry(entry)]
+                   if isinstance(stored_conclusions, list) else [])
     details = ({"tool": "mizu_vcs_read", "operations": ["status", "log"]}
                if "vcs_read" in context.role.capabilities else None)
-    return {"facts": facts, "details": details}
+    wake = {"facts": facts}
+    if conclusions:
+        wake["conclusions"] = conclusions
+    wake["details"] = details
+    return wake
 
 
 def _event_sections(context, opening):

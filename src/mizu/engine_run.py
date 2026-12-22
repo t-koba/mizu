@@ -24,6 +24,7 @@ from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
 from .ci_observation import effective_ci_wake_branches
+from .ci_conclusions import consume_pending
 from .ci_wake import wake_facts_cover_due, write_ci_wake
 from .config import (failure_reaction, recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes, role_progress_signals)
@@ -1157,6 +1158,8 @@ class EngineRunMixin:
         state.context = context
         context.external_check_wake_facts = [
             dict(fact) for fact in dispatch_state["external_check_wake_facts"]]
+        context.external_check_conclusions = [
+            dict(entry) for entry in dispatch_state.get("ci_conclusions", [])]
         if role.workspace == "write":
             context._workspace_lease = _WorkspaceLease(self, context, stack)
         context.admission = admission
@@ -1261,6 +1264,16 @@ class EngineRunMixin:
                                   snapshot["id"] if isinstance(snapshot, dict) else None, time.time())
             except Exception:
                 pass
+        # A requested run's conclusion is delivered once: this opening named
+        # it, so the requester's pending record drops it now. Independent of
+        # CI failure settlement above: a success is delivered the same way.
+        try:
+            offered_conclusions = (decoded.get("external_check_wake") or {}).get("conclusions") or []
+            consume_pending(project, role_name,
+                            [entry.get("request_id") for entry in offered_conclusions
+                             if isinstance(entry, dict)])
+        except Exception:
+            pass
 
     def _execute_loop(self, state: _RunState, stack, attributes, retry_busy) -> None:
         """Dispatch the unit's model turn, retrying or wrapping up within bounds."""
