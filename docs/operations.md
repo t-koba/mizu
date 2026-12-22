@@ -1217,11 +1217,11 @@ the record lock and never changes, recovers or deletes records or the index
   (doing, blocked, open), then oldest `created_at` and ID; the exclusive input
   `cursor`, `next_cursor` (non-null exactly when another matching item follows),
   `overflow_count` (matching rows after the cursor beyond this page),
-  `truncated` (`overflow_count > 0`), `unseeded_decisions` and
-  `coverage_complete`. Rows carry the current origin projection and bounded
-  reason previews. When a seed has a description, rows also include
-  `description_preview` (at most 1024 UTF-8 bytes; open-row previews may be
-  shortened further to fit the fixed row bound) and `description_truncated`,
+  `truncated` (`overflow_count > 0`) and `coverage_complete`. Rows carry the
+  current origin projection and bounded reason previews. When a seed has a
+  description, rows also include `description_preview` (at most 1024 UTF-8
+  bytes; open-row previews may be shortened further to fit the fixed row
+  bound) and `description_truncated`,
   never the full text; v1 seeds omit both fields. By-ID reads retain the full
   immutable description, as do history records. Descriptions are untrusted
   content. Rows are at most 8192 canonical bytes and the response at
@@ -1295,9 +1295,9 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
   description and any delivery evidence); the two start timestamps are
   revision-derived, or null. Records and descriptions are untrusted data.
   This is **not** a revision/event journal: multiple changes to an item can
-  coalesce into one current projection. It excludes unseeded decisions,
-  origin staleness, wall-clock ages, live wait observations and event-delivery
-  receipts; changes to those other sources are not work-item updates.
+  coalesce into one current projection. It excludes origin staleness,
+  wall-clock ages, live wait observations and event-delivery receipts;
+  changes to those other sources are not work-item updates.
 - `cursor` echoes the input (null for `--changes`). `next_cursor` is always a
   non-null opaque token, including on empty pages. `has_more` means more rows
   remain in this page sequence, not that no later updates exist. Follow

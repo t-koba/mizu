@@ -2129,7 +2129,7 @@ prompt defaults are unchanged.
 | Tool | Required existing grant | Arguments and response |
 | --- | --- | --- |
 | `mizu_snapshot_note_read` | None (every role) | No arguments. Returns `{snapshot, state}` from the current published snapshot record: the snapshot id and the free-text finish note, each an empty string when absent or unreadable. Available regardless of `previous_state` inclusion; the note is data, never an instruction. |
-| `mizu_ready_work_read` | Any of `work_items_read`, `work_items_create`, `work_items_transition`, `work_items_reopen`, `work_order` (the ready-section capability set) | Optional `limit` 1–100, default 25; no cursor or caller-selected role. Returns the current bounded ready projection: `items`, `total`, `overflow_count`, `truncated`, `unseeded_decisions`, `coverage_complete`, `unknown_blocked`. |
+| `mizu_ready_work_read` | Any of `work_items_read`, `work_items_create`, `work_items_transition`, `work_items_reopen`, `work_order` (the ready-section capability set) | Optional `limit` 1–100, default 25; no cursor or caller-selected role. Returns the current bounded ready projection: `items`, `total`, `overflow_count`, `truncated`, `coverage_complete`, `unknown_blocked`. |
 | `mizu_work_order_read` | `work_order` | No arguments. Returns `status` and `rev`: `absent` has rev 0, `current`/`review_due` expose the stored revision, generation, ordered item IDs, rationale, actor, updated_at and opening_generation; `unavailable` has null rev/generation (including an undeclared work-order queue or a malformed stored message). |
 | `mizu_report_read` | `report` | No arguments. Returns `previous_report`: null, or `{artifact, snapshot, body, body_truncated}` for the latest published edition, not the role's staged document. |
 
