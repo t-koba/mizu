@@ -367,7 +367,8 @@ class CiStatusTests(Fixture):
         # The head's success answered the check; the older SHA cannot re-add it.
         self.assertNotIn("main", state.get("failures", {}))
         self.assertEqual(state["successes"]["main"],
-                         [{"sha": head_sha, "check": "unit"}])
+                         [{"sha": head_sha, "check": "unit",
+                           "line": newer["publication_id"]}])
 
     def _follow_reader(self, sha, result):
         def reader(settings, op, params):

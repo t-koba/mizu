@@ -59,6 +59,35 @@ class CiWakeFactTests(Fixture):
             self.assertEqual([row["sha"] for row in state["failures"]["main"]],
                              ["c" * 40])
 
+    def test_head_rollup_rows_are_stamped_from_their_own_commit(self):
+        stamps = [f"2026-02-01T00:00:0{index}+00:00" for index in range(1, 3)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            self.record("a" * 40)
+            head = self.record("b" * 40)
+        state = {}
+        # A head status read is a branch rollup: it may carry checks for
+        # commits on an older line.
+        self.poll(state, [{"sha": "b" * 40, "check": "unit", "state": "failure"},
+                          {"sha": "a" * 40, "check": "unit", "state": "failure"}])
+        rows = {row["sha"]: row for row in state["failures"]["main"]}
+        self.assertEqual(rows["b" * 40]["line"], head["publication_id"])
+        self.assertNotIn("line", rows["a" * 40])
+
+    def test_poll_drops_and_forgets_successes_of_an_older_line(self):
+        stamps = [f"2026-03-01T00:00:0{index}+00:00" for index in range(1, 4)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            first = self.record("a" * 40)
+            state = {}
+            self.poll(state, [{"sha": "a" * 40, "check": "unit", "state": "success"}])
+            self.assertEqual(state["successes"]["main"],
+                             [{"sha": "a" * 40, "check": "unit",
+                               "line": first["publication_id"]}])
+            # A rewrite asserts a new line: the old line's success is dropped
+            # and stays dropped in what the poll persists.
+            self.record("b" * 40)
+            self.poll(state, [], now=1015)
+            self.assertNotIn("main", state.get("successes", {}))
+
     def fact(self, sha=SHA_A, count=1, incomplete=False, subject="main"):
         return {"subject": subject, "revision": sha, "outcome": "failure",
                 "non_passing_checks": count, "may_be_incomplete": incomplete}

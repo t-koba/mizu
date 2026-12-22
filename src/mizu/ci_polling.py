@@ -40,7 +40,11 @@ def _merge_ci_success_rows(existing, incoming, config=None) -> list:
             if identity in seen:
                 continue
             seen.add(identity)
-            out.append({"sha": identity[0], "check": identity[1]})
+            kept = {"sha": identity[0], "check": identity[1]}
+            for name in ("run", "line"):
+                if name in row:
+                    kept[name] = row[name]
+            out.append(kept)
             if len(out) >= max_checks:
                 return out
     return out
@@ -359,7 +363,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             # Unknown age is older than every known one.
             return float("inf") if rank is None else rank
         _ABSENT = object()
-        def _absorb(branch, checks, rank_of, head=False, line=None):
+        def _absorb(branch, checks, rank_of, head=False, line_of=None):
             # Merge one ordered read (newest first): a check already answered
             # by a newer read is never re-added from an older one. Rows of one
             # read are distinct observations on their own commits and are all
@@ -382,8 +386,9 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 if best is _ABSENT or _rank_key(rank) < _rank_key(best):
                     seen[row["check"]] = rank
             for row in fresh + passed_rows:
-                if line is not None:
-                    row.setdefault("line", line)
+                stamp = line_of(row) if line_of is not None else None
+                if stamp is not None:
+                    row.setdefault("line", stamp)
                 read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
             failures += len(fresh)
             combined = tick.get(branch, []) + fresh
@@ -397,9 +402,16 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch, checks in head_reads:
             recorded = lines.get(branch)
+            # A head status read is a branch rollup and may carry checks for
+            # other commits: only a row whose own SHA was found on the head's
+            # asserted line is stamped with it; the rest stay unknown.
+            on_line = ranks.get(branch, {})
             _absorb(branch, checks,
                     lambda row, branch=branch: _read_rank(branch, row["sha"]),
-                    head=True, line=None if recorded is None else recorded["head"])
+                    head=True,
+                    line_of=None if recorded is None else
+                    lambda row, on_line=on_line, head=recorded["head"]:
+                    head if row["sha"] in on_line else None)
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
@@ -518,7 +530,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     row["may_be_incomplete"] = True
         state["ci_check_summaries"] = summaries_map
         successes_map = _merge_ci_success_maps(
-            state.get("successes"), {}, config, live_branches=live)
+            cached_successes, {}, config, live_branches=live)
         for branch, rows in success_tick.items():
             combined = _merge_ci_success_rows(successes_map.get(branch), rows, config)
             if combined:
