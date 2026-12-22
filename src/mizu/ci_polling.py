@@ -340,22 +340,28 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             # Unknown age is older than every known one.
             return float("inf") if rank is None else rank
         _ABSENT = object()
-        def _absorb(branch, checks, rank_of):
+        def _absorb(branch, checks, rank_of, head=False):
             # Merge one ordered read (newest first): a check already answered
-            # by a newer read is never re-added from an older one. Every row
-            # keeps the rank of the read that produced it.
+            # by a newer read is never re-added from an older one. Rows of one
+            # read are distinct observations on their own commits and are all
+            # kept; only earlier reads rank against this one. A head read is
+            # the newest observation of its branch even when the branch has no
+            # recorded line to rank it by.
             nonlocal failures, check_rows_dropped
             rows, passed_rows, summaries = _status_tick(checks, max_checks)
+            if head:
+                unranked = rank_of
+                rank_of = lambda row: 0 if unranked(row) is None else unranked(row)
             seen = answered.setdefault(branch, {})
             def _newest(check, rank):
                 best = seen.get(check, _ABSENT)
-                if best is not _ABSENT and _rank_key(best) <= _rank_key(rank):
-                    return False
-                seen[check] = rank
-                return True
+                return best is _ABSENT or _rank_key(rank) < _rank_key(best)
             fresh = [row for row in rows if _newest(row["check"], rank_of(row))]
-            for row in passed_rows:
-                _newest(row["check"], rank_of(row))
+            for row in [*rows, *passed_rows]:
+                rank = rank_of(row)
+                best = seen.get(row["check"], _ABSENT)
+                if best is _ABSENT or _rank_key(rank) < _rank_key(best):
+                    seen[row["check"]] = rank
             for row in fresh + passed_rows:
                 read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
             failures += len(fresh)
@@ -370,7 +376,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch, checks in head_reads:
             _absorb(branch, checks,
-                    lambda row, branch=branch: _read_rank(branch, row["sha"]))
+                    lambda row, branch=branch: _read_rank(branch, row["sha"]), head=True)
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
@@ -411,6 +417,12 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                             if answer["check"] == row["check"]]
                     ages = [age for age in ages if age is not None]
                     if ages and min(ages) <= _cached_rank(branch, row):
+                        continue
+                    if any(answer["sha"] == row["sha"]
+                           and answer["check"] == row["check"]
+                           for answer in [*rows, *passes]):
+                        # The fresh read of this very commit and check
+                        # replaces the cached row; it is not a second one.
                         continue
                     kept.append(row)
                 kept_rows = []
