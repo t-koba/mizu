@@ -47,7 +47,7 @@ PURPOSE_PREFIXES = {
     "vcs_read": (
         "Inspect CI status, logs, artifacts, PR comments, proposals and publication evidence "
         "without publishing or dispatching CI."),
-    "vcs_request": "Request CI at an exact published commit and record the dispatch outcome.",
+    "vcs_request": "Request CI at a published commit and record the dispatch outcome.",
     "vcs_publish": "Push a branch or open a PR through the trusted VCS adapter to publish your code.",
     "vcs_retire": (
         "Retire an owned temporary integration branch through the trusted VCS adapter, without "
