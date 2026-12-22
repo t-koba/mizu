@@ -455,8 +455,10 @@ DEFINITIONS = {
                     "base_sha": text(64), "artifact": text(512),
                     "code_digest": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "published_sha": {"type": "string", "maxLength": 64, "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}, ("op",))),
-    "vcs_request": ("Request CI at an exact published commit and record the dispatch outcome. "
-                    "Name the target by publication_id, or by snapshot_id when unique. "
+    "vcs_request": ("Request CI at a published commit and record the dispatch outcome. "
+                    "Name the target by branch (its current published head, re-resolved once "
+                    "if the head moves before dispatch), by publication_id, or by snapshot_id "
+                    "when unique. "
                     "Covered work can wait only after successful dispatch. Returned runs are checked "
                     "against the published SHA. "
                     "Attempt defaults to 1. Keep the same request and attempt on retry: a resolved "
@@ -466,6 +468,7 @@ DEFINITIONS = {
                     "stay unresolved. The adapter echoes request ID and attempt for reconciliation.",
                obj({"publication_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
                     "snapshot_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+                    "branch": text(256),
                     "workflows": array(text(128), 8),
                     "attempt": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
                     "covered": work_protocol.COVERED},

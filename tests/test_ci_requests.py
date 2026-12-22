@@ -75,8 +75,9 @@ class PublicationFixture(Fixture):
 
 
 class CiRequestTests(PublicationFixture):
-    def context(self, payload, **extra):
-        config = dataclasses.replace(self.config, vcs=adapter_settings(payload, **extra))
+    def context(self, payload, settings=None, **extra):
+        config = dataclasses.replace(self.config,
+                                     vcs=settings or adapter_settings(payload, **extra))
         drop = extra.pop("drop", ())
         add = extra.pop("add", ())
         capabilities = [name for name in config.roles["worker"].capabilities
@@ -121,6 +122,65 @@ class CiRequestTests(PublicationFixture):
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
         return publication.complete(intent, SHA)
+
+    def refusal_then_run(self, refused, run_id="run-2"):
+        """An adapter that refuses one publication and runs any other."""
+        code = ("import sys,json\n"
+                "request = json.load(sys.stdin)\n"
+                "workflow = request['workflows'][0]\n"
+                f"refused = {refused!r}\n"
+                "if request['publication_id'] == refused:\n"
+                "    row = {**workflow, 'outcome': 'not_dispatched', 'reason_code':"
+                " 'pre_dispatch_refusal', 'diagnostic': 'not head'}\n"
+                "else:\n"
+                f"    row = {{**workflow, 'outcome': 'run', 'run': {{'workflow': 'ci',"
+                f" 'run_id': {run_id!r}, 'head_sha': request['sha'], 'url': 'https://ci.invalid/2'}}}}\n"
+                "print(json.dumps({'publication_id': request['publication_id'],"
+                " 'sha': request['sha'], 'outcomes': [row]}))\n")
+        return {"command": [sys.executable, "-c", code], "timeout_seconds": 5,
+                "max_bytes": 524288, "request_grant": True}
+
+    def test_a_branch_target_requests_its_current_head(self):
+        ctx = self.context(runs())
+        branch = self.receipt["branch"]
+        out = ctx.handle("vcs_request", {"branch": branch, "workflows": ["ci"]})
+        self.assertEqual(out["publication_id"], self.receipt["publication_id"])
+        self.assertEqual(out["sha"], SHA)
+        self.assertEqual(out["runs"][0]["run_id"], "run-1")
+        # The same head replays instead of spending another run.
+        again = ctx.handle("vcs_request", {"branch": branch, "workflows": ["ci"]})
+        self.assertTrue(again["replayed"])
+        # One target only, and a branch must have a recorded publication.
+        for args in ({"branch": branch, "publication_id": self.receipt["publication_id"]},
+                     {"branch": branch, "snapshot_id": self.project.snapshots.get()["id"]},
+                     {"branch": "nowhere"}):
+            with self.assertRaises(Denied):
+                ctx.handle("vcs_request", {**args, "workflows": ["ci"]})
+
+    def test_a_branch_target_retries_once_when_the_head_moves(self):
+        from mizu.context_vcs_request_tools import ContextVcsRequestToolsMixin
+        later = self.publish_snapshot(self.project.snapshots.get(), "f" * 40)
+        ctx = self.context(None, settings=self.refusal_then_run(later["publication_id"]))
+        real = ContextVcsRequestToolsMixin._latest_publication
+        calls = []
+
+        def resolve_once_stale(itself, branch):
+            calls.append(branch)
+            # The first resolution names a head that is refused on dispatch.
+            if len(calls) == 1:
+                return {key: later[key] for key in ("publication_id", "published_sha")}
+            return real(itself, branch)
+
+        with patch.object(ContextVcsRequestToolsMixin, "_latest_publication", resolve_once_stale):
+            out = ctx.handle("vcs_request", {"branch": self.receipt["branch"],
+                                             "workflows": ["ci"]})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(out["publication_id"], self.receipt["publication_id"])
+        self.assertEqual(out["runs"][0]["run_id"], "run-2")
+        # The refused attempt stays durably recorded as not dispatched.
+        refused = CiRequests(self.project.root).outcome(
+            request_id(later["publication_id"], SHA, ["ci"]))
+        self.assertEqual(refused["reason_code"], "pre_dispatch_refusal")
 
     def test_a_snapshot_names_its_unique_publication(self):
         snapshot = self.project.snapshots.get()

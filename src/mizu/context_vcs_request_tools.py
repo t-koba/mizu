@@ -66,12 +66,31 @@ class ContextVcsRequestToolsMixin:
 
     def _op_vcs_request(self, args: dict) -> dict:
         publication_id = args.get("publication_id")
+        branch = args.get("branch")
+        if branch is not None:
+            if publication_id is not None or args.get("snapshot_id") is not None:
+                raise Denied("vcs_request takes a branch, a publication_id or a snapshot_id, not several")
+            head = self._latest_publication(branch)
+            if head is None:
+                raise Denied("No recorded publication on the branch")
+            result = self._request_publication(head["publication_id"], args)
+            latest = result.get("latest_publication")
+            if (latest is not None and latest["publication_id"] != head["publication_id"]
+                    and any(row.get("reason_code") == "pre_dispatch_refusal"
+                            for row in result["outcomes"])):
+                # The head moved between resolution and dispatch: retry once on
+                # the current head. The refused attempt stays durably recorded.
+                result = self._request_publication(latest["publication_id"], args)
+            return result
         if args.get("snapshot_id") is not None:
             if publication_id is not None:
                 raise Denied("vcs_request takes a publication_id or a snapshot_id, not both")
             publication_id = self._publication_for_snapshot(args["snapshot_id"])
         if publication_id is None:
-            raise Denied("vcs_request needs a publication_id or a snapshot_id")
+            raise Denied("vcs_request needs a branch, a publication_id or a snapshot_id")
+        return self._request_publication(publication_id, args)
+
+    def _request_publication(self, publication_id: str, args: dict) -> dict:
         receipt = Publication.read_receipt(self.project.root, publication_id)
         publication, sha = receipt["publication_id"], receipt["published_sha"]
         _vcs.validate_ci_request(sha, args["workflows"])
