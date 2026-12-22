@@ -967,7 +967,7 @@ Malformed due state returns `unavailable`; an incomplete scan or I/O failure is
 recorded as `refused`/`unavailable` without deleting uncertain state and without
 failing the requested run. The latest bounded result is
 `maintenance/automatic-prune.json` (`checked_at` Unix seconds, `status`, and an
-`error` class on refusal, plus the snapshot pass result). A later boundary retries when due.
+`error` class with a bounded `reason` on refusal, plus the snapshot pass result). A later boundary retries when due.
 
 ### Automatic snapshot retention
 
@@ -1035,7 +1035,7 @@ Busy returns `busy` without consuming the shared cadence. Other failures never
 fail the requested run; `maintenance/automatic-prune.json` records the run-prune
 status separately from `snapshots`: `{status: collected, retention_days, histories,
 snapshots, objects, paths_sha256}` (counts and digest of ordered relative deleted
-paths), `{status: disabled}`, or `{status: refused, error}` / `unavailable`.
+paths), `{status: disabled}`, or `{status: refused, error, reason}` / `unavailable`.
 There is no unbounded path list or new append-only GC ledger. As with existing
 maintenance, process cancellation releases locks; failed result writes may leave
 no new cadence record. Run and shared-smoke retention policies are unchanged.

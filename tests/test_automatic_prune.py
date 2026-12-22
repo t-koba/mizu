@@ -10,7 +10,7 @@ from support import Fixture
 from mizu import storage
 from mizu import storage_runs as runs
 from mizu.config import load
-from mizu.errors import ConfigError
+from mizu.errors import ConfigError, Denied
 from mizu.fs import lock, write_json
 
 CLOCK = 2_000_000_000
@@ -128,6 +128,16 @@ class AutomaticPruneTests(Fixture):
         write_json(self.state, {"checked_at": int(time.time()) + 3600})
         self.assertEqual(storage.maintain_automatic_prune(self.project), {"status": "unavailable"})
         self.assertTrue((self.project.root / "runs" / old).is_dir())
+
+    def test_refusal_records_the_reason(self):
+        self.run_record()
+        message = "Incomplete run-reference scan; prune refused: Run-reference entry bound exceeded"
+        with mock.patch.object(storage, "prune", side_effect=Denied(message)):
+            result = storage.maintain_automatic_prune(self.project)
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual(result["error"], "Denied")
+        self.assertEqual(result["reason"], message)
+        self.assertEqual(json.loads(self.state.read_bytes()), result)
 
     def test_engine_run_attempts_automatic_prune_before_locks(self):
         from mizu.runtime import Engine

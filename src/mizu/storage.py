@@ -766,6 +766,7 @@ def maintain_automatic_prune(project: Project) -> dict:
             except (Denied, LimitExceeded, OSError, ValueError) as exc:
                 result["status"] = "refused"
                 result["error"] = type(exc).__name__
+                result["reason"] = str(exc)[:256]
             write_json(state, result)
             return result
     except Busy:
