@@ -104,8 +104,7 @@ def _checked_checks(checks: object) -> list:
 
 
 def _item_id(actor: str, idempotency_key: str) -> str:
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     if (not isinstance(idempotency_key, str)
             or not 1 <= len(idempotency_key) <= 128):
         raise ConversionError("work-item idempotency key must be 1-128 characters")
@@ -129,6 +128,41 @@ def _committed_timestamp(message: dict) -> str:
     if not isinstance(committed, str):
         raise ConversionError("work queue message has no committed timestamp")
     return timestamp(committed, "work queue timestamp").isoformat(timespec="seconds")
+
+
+def _predecessor(previous: dict) -> str:
+    """Validate the shared predecessor view facts and return its identity."""
+    if not isinstance(previous, dict):
+        raise ConversionError("invalid previous work item")
+    item = previous.get("item")
+    if not isinstance(item, str):
+        raise ConversionError("previous work item has no identity")
+    if not isinstance(previous.get("title"), str):
+        raise ConversionError("previous work item has no title")
+    return item
+
+
+def _actor(actor: str) -> str:
+    """Validate the writer actor name every append shares."""
+    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
+        raise ConversionError("invalid work-item actor")
+    return actor
+
+
+def _revision(previous: dict, expected_rev: int) -> None:
+    """Validate the exact predecessor revision an append binds."""
+    if type(expected_rev) is not int or expected_rev < 1:
+        raise ConversionError("previous work-item revision is invalid")
+    if previous.get("rev") != expected_rev:
+        raise ConversionError("previous work-item revision does not match")
+
+
+def _carry_text(record: dict, previous: dict) -> None:
+    """Carry the immutable description and current scope into a revision."""
+    if "body" in previous:
+        record["description"] = previous["body"]
+    if "scope" in previous:
+        record["scope"] = previous["scope"]
 
 
 def _checked_reason(reason: str | None) -> str | None:
@@ -331,25 +365,15 @@ def append_transition(queue, schema: dict, *, previous: dict,
     resolution needs ``append_resolution`` and its proof bundle; the store
     remains the authority until the later cutover.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") not in ("open", "doing", "blocked"):
         raise ConversionError("only open, doing or blocked items support this transition")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
+    _revision(previous, expected_rev)
     if status not in ("doing", "open"):
         raise ConversionError("only nonterminal doing/open transitions are supported")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     reason = _checked_reason(reason)
     # Scope is descriptive text and may change with any transition without a reason.
 
@@ -401,27 +425,17 @@ def append_reopen(queue, schema: dict, *, previous: dict,
     queue id stays deterministic per revision, so an exact retry returns the
     committed event. The store remains the authority until cutover.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("status") != "done":
         raise ConversionError("completion reopening requires a done work item")
     if previous.get("kind") not in ("transition", "completion"):
         raise ConversionError("completion reopening requires a done transition view")
     if "proof" not in previous or "proof_bundle" not in previous:
         raise ConversionError("completion reopen has no proved prior completion")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
+    _revision(previous, expected_rev)
     if expected_rev > MAX_REOPEN_REV:
         raise ConversionError("completion reopen exceeds revision headroom")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     if actor != "worker":
         raise ConversionError("completion reopen must be written by the worker")
     reason = _checked_reason(reason)
@@ -445,10 +459,7 @@ def append_reopen(queue, schema: dict, *, previous: dict,
         "delivery": None,
         "reopen": marker,
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous, smoke_refs)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
@@ -488,29 +499,19 @@ def append_binding(queue, schema: dict, *, previous: dict,
     different snapshot explicitly; repeating the existing snapshot is a no-op
     and is refused. Queue append guards the exact live predecessor.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") != "doing":
         raise ConversionError("delivery binding requires a doing item")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("delivery binding must be written by the current holder")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
     previous_delivery = _previous_delivery(previous)
     scope_digest = queue_scope_digest(previous.get("scope"))
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
+    _revision(previous, expected_rev)
     if not isinstance(snapshot, dict) or set(snapshot) != {"id", "code_digest"}:
         raise ConversionError(
             "delivery snapshot projection must carry exactly id and code_digest")
@@ -541,10 +542,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
         "delivery_schema": 1,
         "delivery": delivery,
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous, smoke_refs)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
@@ -610,16 +608,9 @@ def append_completion(queue, schema: dict, *, previous: dict,
     Exact retries use queue identity; the action replays immutable evidence
     before returning a committed result, even under changed policy.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     correction = previous.get("status") == "dropped"
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     if correction:
         if previous.get("kind") != "completion" or previous.get("holder") is not None:
             raise ConversionError("dropped correction requires a dropped completion")
@@ -629,10 +620,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
     if previous.get("status") == "blocked" or previous.get("wait") is not None:
         if previous.get("kind") != "transition" or not previous.get("wait") or correction:
             raise ConversionError("invalid completion wait predecessor")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
+    _revision(previous, expected_rev)
     reason = _checked_reason(reason)
     _check_tail(previous, previous_event_id, expected_rev)
 
@@ -726,10 +714,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
         "delivery_schema": 1,
         "delivery": delivery,
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous, smoke_refs)
     if "checks" in previous:
         record["checks"] = previous["checks"]
@@ -775,26 +760,16 @@ def append_drop(queue, schema: dict, *, previous: dict,
     already at the revision ceiling needs ``append_retirement``, which adds
     the terminal completion at that same last revision.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") not in ("open", "doing", "blocked"):
         raise ConversionError("dropped transitions require a nonterminal item")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     _check_close_wait(previous, actor)
     if previous.get("status") == "open" and previous.get("holder") not in (None, "role:" + actor):
         raise ConversionError("held-open work belongs to its holder")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
+    _revision(previous, expected_rev)
     if expected_rev >= work_view.MAX_REVISIONS:
         raise ConversionError("retirement at the revision ceiling requires append_retirement")
     reason = _checked_reason(reason)
@@ -813,10 +788,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
         "delivery_schema": 1,
         "delivery": body_previous.get("delivery"),
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous, smoke_refs)
     if "checks" in previous:
         record["checks"] = previous["checks"]
@@ -851,21 +823,14 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     overlay is the predecessor; a live blocked wait
     travels inline on its transition.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("rev") != work_view.MAX_REVISIONS:
         raise ConversionError("retirement requires an exhausted item")
     if previous.get("status") not in ("open", "doing", "blocked"):
         raise ConversionError("retirement requires a nonterminal item")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _actor(actor)
     if (previous.get("status") == "open"
             and previous.get("holder") not in (None, "role:" + actor)):
         raise ConversionError("held-open work belongs to its holder")
@@ -885,10 +850,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
         "reason": reason,
         "updated_at": _stamp(now),
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     body = chain_body(record, item, expected_rev, "completion", schema,
                       terminal=True, reason=reason)
     _check_tail(previous, previous_event_id, expected_rev, replayed_open)
@@ -1093,25 +1055,15 @@ def append_wait(queue, schema: dict, *, previous: dict,
     selection and retention stay the store's authority until cutover; an
     object wait cannot target its own item.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") != "doing":
         raise ConversionError("wait overlays require a doing item")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _revision(previous, expected_rev)
+    _actor(actor)
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("wait overlay must be written by the current holder")
     delivery = _previous_delivery(previous)
@@ -1130,10 +1082,7 @@ def append_wait(queue, schema: dict, *, previous: dict,
         "reason": reason,
         "updated_at": _stamp(now),
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     record["delivery_schema"] = 1
     record["delivery"] = delivery
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
@@ -1243,13 +1192,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     it checks evidence shape and subject; the planner must replay the target.
     A refused first attempt appends nothing so a corrected retry can succeed.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") != "blocked":
@@ -1260,12 +1203,8 @@ def append_resolution(queue, schema: dict, *, previous: dict,
             "ci", "publication_ci", "proposal_merged"):
         raise ConversionError(
             "only code-change, object or receipt waits can be resolved locally")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _revision(previous, expected_rev)
+    _actor(actor)
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("wait resolution must be written by the current holder")
     if previous_event_id != _message_id(item, expected_rev, "transition"):
@@ -1296,10 +1235,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
         "delivery": _previous_delivery(previous),
         "wait_resolution": resolution,
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
@@ -1383,25 +1319,15 @@ def append_blocked(queue, schema: dict, *, previous: dict,
     caller-supplied trusted exact work-history query; without it the wait fails
     closed before anything is appended.
     """
-    if not isinstance(previous, dict):
-        raise ConversionError("invalid previous work item")
-    item = previous.get("item")
-    if not isinstance(item, str):
-        raise ConversionError("previous work item has no identity")
-    if not isinstance(previous.get("title"), str):
-        raise ConversionError("previous work item has no title")
+    item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
     if previous.get("status") != "doing":
         raise ConversionError("blocked transitions require a doing item")
     if previous.get("wait") is not None:
         raise ConversionError("doing item already has a wait")
-    if type(expected_rev) is not int or expected_rev < 1:
-        raise ConversionError("previous work-item revision is invalid")
-    if previous.get("rev") != expected_rev:
-        raise ConversionError("previous work-item revision does not match")
-    if not isinstance(actor, str) or IDENTIFIER.fullmatch(actor) is None:
-        raise ConversionError("invalid work-item actor")
+    _revision(previous, expected_rev)
+    _actor(actor)
     if previous.get("holder") != "role:" + actor:
         raise ConversionError("blocked transition must be written by the current holder")
     reason = _checked_reason(reason)
@@ -1421,10 +1347,7 @@ def append_blocked(queue, schema: dict, *, previous: dict,
         "delivery_schema": 1,
         "delivery": _previous_delivery(previous),
     }
-    if "body" in previous:
-        record["description"] = previous["body"]
-    if "scope" in previous:
-        record["scope"] = previous["scope"]
+    _carry_text(record, previous)
     _item_refs(record, previous, smoke_refs)
     payload = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), allow_nan=False)
