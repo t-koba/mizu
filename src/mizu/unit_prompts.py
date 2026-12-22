@@ -788,7 +788,7 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
             record = rotate_session(path, run_dir, rotation_reason)
             return prompt_for(context), "full", key, record, session_dir
         return prompt_for(context), "full", key, None, session_dir
-    due, reason = rotation_due(context.config.limits, saved, settings.get("engine", "unknown"))
+    due, reason = rotation_due(context.config.limits, saved)
     if due:
         # A due rotation enforces a configured bound: its failure must fail
         # the work unit before model dispatch (Engine records error.json),

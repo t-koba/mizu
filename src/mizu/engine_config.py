@@ -517,7 +517,7 @@ def _entry_cost(entry):
     return max(found) if found else None
 
 
-def session_token_total(saved, engine="unknown"):
+def session_token_total(saved):
     """Cumulative model tokens recorded for a saved persistent session.
 
     Schema: ``saved`` is a ``session_record()`` record (``{'id', 'usage', 'created_at'}``).
@@ -565,13 +565,13 @@ def session_cost_total(saved):
         return 0.0
 
 
-def rotation_due(limits, saved, engine="unknown"):
+def rotation_due(limits, saved):
     """Check enabled usage and lifetime bounds against a validated session."""
     if saved is None:
         return False, ""
     maximum = getattr(limits, "session_max_tokens", 0) or 0
     if maximum:
-        total = session_token_total(saved, engine)
+        total = session_token_total(saved)
         if total >= maximum:
             return True, f"tokens {total}>={maximum}"
     cost_max = getattr(limits, "session_max_cost_usd", 0) or 0

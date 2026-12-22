@@ -338,7 +338,7 @@ def _cumulative_tokens(saved, context):
             if type(piece) is int and piece > 0:
                 run_total = min(run_total + piece, MAX_SESSION_TOKENS)
     try:
-        previous = session_token_total(saved, "pi")
+        previous = session_token_total(saved)
     except Exception:
         previous = 0
     return min(previous + run_total, MAX_SESSION_TOKENS)
