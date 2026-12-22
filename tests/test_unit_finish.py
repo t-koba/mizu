@@ -51,6 +51,21 @@ class UnitFinishTests(Fixture):
     def test_undelivered_ack_token(self):
         self.assert_finish_denied("tokens delivered to this role", ack_events=["undelivered"])
 
+    def test_finish_only_wait_cannot_park_beyond_the_default(self):
+        ctx = self.context()
+        self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
+                                         "summary": "Nothing new", "state": "Idle"}),
+                         {"sealed": True})
+        self.assertEqual(ctx.finished["wait_seconds"], self.config.limits.default_wait_seconds)
+        ctx = self.context()
+        with patch.object(ctx, "activity_summary",
+                          return_value={"counts": {"tool_call:read": 1}}):
+            self.assertEqual(ctx._op_finish({"outcome": "wait", "wait_seconds": 86400,
+                                             "summary": "Checked the inputs",
+                                             "state": "Waiting for the answer"}),
+                             {"sealed": True})
+        self.assertEqual(ctx.finished["wait_seconds"], 86400)
+
     def test_no_progress_and_ready_work_do_not_refuse_a_valid_handoff(self):
         item = self.ready()
         ctx = self.context()

@@ -178,6 +178,14 @@ class ContextFinishMixin:
         return (f"Next-step handoff unavailable: {reason}. "
                 + _writer_continuation_contract(outcomes, config, role))
 
+    def _finish_only(self) -> bool:
+        """Whether this unit made no tool call other than finish."""
+        from .run_health import finish_only_activity
+        try:
+            return finish_only_activity(self.activity_summary())
+        except Exception:
+            return False
+
     def _record_writer_finish_facts(self, finished):
         """Keep read order: held facts, continuation parent, then ready page."""
         from mizu_development import finish
@@ -291,6 +299,15 @@ class ContextFinishMixin:
         explicit_wait = args.get("wait_seconds")
         if explicit_wait is not None:
             wait = min(explicit_wait, self.config.limits.maximum_wait_seconds)
+            if (self.role.workspace == "write" and seal in effects.waiting
+                    and not args.get("ack_events") and "wait_for_check" not in args
+                    and self._finish_only()):
+                # A unit that did nothing but finish established nothing new, so
+                # it earns no deadline beyond the default: the persistent-session
+                # reaction rules act at admission, and a multi-hour park would
+                # postpone them. Waits that consume a delivered fact or name a
+                # check keep their requested deadline.
+                wait = min(wait, self.config.limits.default_wait_seconds)
         elif args.get("wait_for_check"):
             wait = min(self.config.limits.default_wait_seconds,
                        self.config.limits.maximum_wait_seconds)
