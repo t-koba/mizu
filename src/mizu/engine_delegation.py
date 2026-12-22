@@ -19,7 +19,7 @@ from .errors import Cancelled, Denied, RunDeadlineExceeded
 from .fs import canonical, loads_finite
 
 if TYPE_CHECKING:
-    from .config import Config, Role
+    from .config import Role
     from .project import Project
     from .runtime import Context
 

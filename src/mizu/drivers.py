@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .budget import Budget
 from .config import role_requests_per_run
-from .errors import (Cancelled, ConfigError, DeadlineWrapUp, DrainYieldExceeded, InfraExceeded,
+from .errors import (ConfigError, DeadlineWrapUp, DrainYieldExceeded, InfraExceeded,
                      LimitExceeded, ProtocolError, RequestYieldExceeded, RunDeadlineExceeded)
 from .fs import write_json, canonical, now
 

@@ -635,7 +635,6 @@ def finish_only_rates(project, *, as_of=None) -> dict:
     complete coverage with a nonempty denominator yields a numeric rate.
     """
     import datetime as dt
-    import json
     import os
     import stat
     from pathlib import Path

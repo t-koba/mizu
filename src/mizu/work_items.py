@@ -27,7 +27,7 @@ import sqlite3
 import stat
 from pathlib import Path
 
-from mizu_development import (closed_pages, completion, creation, history_fields,
+from mizu_development import (completion, creation, history_fields,
                               lifecycle, notices, open_pages, ready_index, waits,
                               work_bounds, work_notices, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message

@@ -15,7 +15,7 @@ import stat
 import tempfile
 import threading
 import time
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO, Iterator
 
 from . import platform as _platform

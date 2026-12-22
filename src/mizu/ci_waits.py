@@ -17,7 +17,7 @@ from time import time
 
 from . import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
 from .ci_requests import MAX_COVERED_BYTES, CiRequests
-from .errors import Busy, ConfigError, Denied, LimitExceeded, MissingPublicationReceipt
+from .errors import Busy, ConfigError, Denied, LimitExceeded
 from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now

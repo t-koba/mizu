@@ -177,7 +177,6 @@ def _work_order_projection(context) -> dict | None:
     if projected is None:
         return None
     try:
-        import json as _json
         from .fs import canonical as _canonical
         if len(_canonical(projected)) > 1024 * 1024:
             return {"status": "unavailable"}

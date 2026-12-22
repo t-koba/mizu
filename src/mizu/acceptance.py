@@ -12,7 +12,6 @@ import re
 import stat
 from pathlib import Path
 
-from . import platform as _platform
 from .config import MAX_CHECK_INPUT_BOUND
 from .errors import Denied, LimitExceeded
 from .check_job_index import entry_key
