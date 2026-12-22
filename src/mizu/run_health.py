@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
+from typing import NamedTuple
 
 from . import reaction_rules
 from . import scoped_pause
@@ -40,14 +41,103 @@ MISSING_FINISH_COUNT_FACT = "consecutive_missing_finish"
 MAX_OBSERVED_COUNT = MAX_MISSING_FINISH_STREAK
 
 
-def _failure_event_path(project, role_name):
-    """Bounded per-role failure-event path (None when unusable, never raises)."""
+class _EventSpec(NamedTuple):
+    """Immutable shape shared by the per-role named fact events."""
+
+    kind: str
+    parts: tuple[str, ...]
+    max_bytes: int
+    max_generation: int
+    extra: tuple[tuple[str, int], ...] = ()
+    touch: bool = False
+
+
+FAILURE_EVENT = _EventSpec(FAILURE_EVENT_KIND, (), MAX_FAILURE_EVENT_BYTES,
+                           MAX_FAILURE_GENERATION,
+                           extra=(("error_class", MAX_UNIT_CHARS),
+                                  ("error", MAX_ERROR_TEXT)))
+SUCCESS_EVENT = _EventSpec(SUCCESS_EVENT_KIND, ("success",),
+                           MAX_SUCCESS_EVENT_BYTES, MAX_SUCCESS_GENERATION,
+                           touch=True)
+MISSING_FINISH_EVENT = _EventSpec(MISSING_FINISH_EVENT_KIND,
+                                 ("missing_finish",),
+                                 MAX_MISSING_FINISH_EVENT_BYTES,
+                                 MAX_MISSING_FINISH_GENERATION)
+
+
+def _event_path(project, role_name, spec):
+    """Bounded per-role event path (None when unusable, never raises)."""
     try:
         name = str(role_name)
         if (not name or "/" in name or "\\" in name or "\x00" in name
                 or ".." in name):
             return None
-        return project.root / "health" / "events" / f"{name}.json"
+        return project.root.joinpath("health", "events", *spec.parts,
+                                     f"{name}.json")
+    except Exception:
+        return None
+
+
+def _read_event(project, role_name, spec):
+    """Read one bounded named event of a spec's kind (never raises)."""
+    try:
+        name = str(role_name)
+        path = _event_path(project, name, spec)
+        if path is None:
+            return None
+        value = read_json(path, None, max_bytes=spec.max_bytes)
+        if not isinstance(value, dict) or value.get("kind") != spec.kind:
+            return None
+        if (value.get("role") != name
+                or not isinstance(value.get("unit"), str)
+                or len(value["unit"]) > MAX_UNIT_CHARS
+                or not isinstance(value.get("at"), str)
+                or type(value.get("generation")) is not int
+                or not 0 <= value["generation"] <= spec.max_generation):
+            return None
+        for field, bound in spec.extra:
+            if not isinstance(value.get(field), str) or len(value[field]) > bound:
+                return None
+        return value
+    except Exception:
+        return None
+
+
+def _emit_event(project, role_name, run_id, spec, *, at=None, extra=()):
+    """Persist one bounded named event of a spec's kind (never raises)."""
+    try:
+        name = str(role_name)
+        path = _event_path(project, name, spec)
+        if path is None:
+            return None
+        previous = _read_event(project, name, spec)
+        if previous is None:
+            # A record already at this path that cannot be read is not a fresh
+            # start: writing generation 0 would regress a load-bearing counter.
+            try:
+                # lexists sees a dangling symlink as present; exists() would
+                # follow it and report absent, regressing the counter.
+                if os.path.lexists(path):
+                    return None
+            except Exception:
+                return None
+        generation = (previous["generation"] + 1) if previous else 0
+        generation = min(generation, spec.max_generation)
+        record = {
+            "kind": spec.kind,
+            "role": name,
+            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
+            **dict(extra),
+            "at": at if isinstance(at, str) and at else now(),
+            "generation": generation,
+        }
+        write_json(path, record)
+        if spec.touch:
+            # Publish a portable mtime hint on the nested directory so an idle
+            # daemon observes the new fact even where replacing a child does
+            # not advance the directory timestamp.
+            touch_directory(path.parent)
+        return record
     except Exception:
         return None
 
@@ -61,27 +151,7 @@ def read_failure_event(project, role_name):
     interpreting the fact. Unknown kinds, wrong roles, unbounded fields and
     malformed records fail closed as absent.
     """
-    try:
-        name = str(role_name)
-        path = _failure_event_path(project, name)
-        if path is None:
-            return None
-        value = read_json(path, None, max_bytes=MAX_FAILURE_EVENT_BYTES)
-        if not isinstance(value, dict) or value.get("kind") != FAILURE_EVENT_KIND:
-            return None
-        if (value.get("role") != name
-                or not isinstance(value.get("error_class"), str)
-                or not isinstance(value.get("error"), str)
-                or len(value["error"]) > MAX_ERROR_TEXT
-                or not isinstance(value.get("unit"), str)
-                or len(value["unit"]) > MAX_UNIT_CHARS
-                or not isinstance(value.get("at"), str)
-                or type(value.get("generation")) is not int
-                or not 0 <= value["generation"] <= MAX_FAILURE_GENERATION):
-            return None
-        return value
-    except Exception:
-        return None
+    return _read_event(project, role_name, FAILURE_EVENT)
 
 
 def emit_failure_event(project, role_name, run_id, exc, *, at=None):
@@ -94,53 +164,12 @@ def emit_failure_event(project, role_name, run_id, exc, *, at=None):
     the run it observes.
     """
     try:
-        name = str(role_name)
-        path = _failure_event_path(project, name)
-        if path is None:
-            return None
-        previous = read_failure_event(project, name)
-        if previous is None:
-            # A record already at this path that cannot be read is not a fresh
-            # start: writing generation 0 would regress a load-bearing counter.
-            try:
-                # lexists sees a dangling symlink as present; exists() would
-                # follow it and report absent, regressing the counter.
-                if os.path.lexists(path):
-                    return None
-            except Exception:
-                return None
-        generation = (previous["generation"] + 1) if previous else 0
-        generation = min(generation, MAX_FAILURE_GENERATION)
-        record = {
-            "kind": FAILURE_EVENT_KIND,
-            "role": name,
-            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
-            "error_class": type(exc).__name__[:MAX_UNIT_CHARS],
-            "error": str(exc)[:MAX_ERROR_TEXT],
-            "at": at if isinstance(at, str) and at else now(),
-            "generation": generation,
-        }
-        write_json(path, record)
-        return record
+        extra = (("error_class", type(exc).__name__[:MAX_UNIT_CHARS]),
+                 ("error", str(exc)[:MAX_ERROR_TEXT]))
     except Exception:
         return None
-
-
-def _success_event_path(project, role_name):
-    """Bounded per-role success-event path (None when unusable, never raises).
-
-    Success events live under ``health/events/success/`` so they never collide
-    with the per-role failure events directly under ``health/events/`` and are
-    not read by the ``health/*.json`` health-record globs.
-    """
-    try:
-        name = str(role_name)
-        if (not name or "/" in name or "\\" in name or "\x00" in name
-                or ".." in name):
-            return None
-        return project.root / "health" / "events" / "success" / f"{name}.json"
-    except Exception:
-        return None
+    return _emit_event(project, role_name, run_id, FAILURE_EVENT, at=at,
+                       extra=extra)
 
 
 def read_success_event(project, role_name):
@@ -151,24 +180,7 @@ def read_success_event(project, role_name):
     success without interpreting the fact. Unknown kinds, wrong roles,
     unbounded fields and malformed records fail closed as absent.
     """
-    try:
-        name = str(role_name)
-        path = _success_event_path(project, name)
-        if path is None:
-            return None
-        value = read_json(path, None, max_bytes=MAX_SUCCESS_EVENT_BYTES)
-        if not isinstance(value, dict) or value.get("kind") != SUCCESS_EVENT_KIND:
-            return None
-        if (value.get("role") != name
-                or not isinstance(value.get("unit"), str)
-                or len(value["unit"]) > MAX_UNIT_CHARS
-                or not isinstance(value.get("at"), str)
-                or type(value.get("generation")) is not int
-                or not 0 <= value["generation"] <= MAX_SUCCESS_GENERATION):
-            return None
-        return value
-    except Exception:
-        return None
+    return _read_event(project, role_name, SUCCESS_EVENT)
 
 
 def emit_success_event(project, role_name, run_id, *, at=None):
@@ -180,60 +192,7 @@ def emit_success_event(project, role_name, run_id, *, at=None):
     dispatch are untouched. Never raises, so success bookkeeping cannot break
     the run it observes.
     """
-    try:
-        name = str(role_name)
-        path = _success_event_path(project, name)
-        if path is None:
-            return None
-        previous = read_success_event(project, name)
-        if previous is None:
-            # A record already at this path that cannot be read is not a fresh
-            # start: writing generation 0 would regress a load-bearing counter
-            # and let a released fact-ended pause re-engage or a new one release
-            # spuriously. Fail closed rather than reset.
-            try:
-                # lexists sees a dangling symlink as present; exists() would
-                # follow it and report absent, regressing the counter.
-                if os.path.lexists(path):
-                    return None
-            except Exception:
-                return None
-        generation = (previous["generation"] + 1) if previous else 0
-        generation = min(generation, MAX_SUCCESS_GENERATION)
-        record = {
-            "kind": SUCCESS_EVENT_KIND,
-            "role": name,
-            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
-            "at": at if isinstance(at, str) and at else now(),
-            "generation": generation,
-        }
-        write_json(path, record)
-        # Success facts can end a scoped pause. Publish a portable mtime hint
-        # on the nested directory so an idle daemon observes the new fact even
-        # where replacing a child does not advance the directory timestamp.
-        touch_directory(path.parent)
-        return record
-    except Exception:
-        return None
-
-
-def _missing_finish_event_path(project, role_name):
-    """Bounded per-role missing-finish-event path (None when unusable, never raises).
-
-    Missing-finish events live under ``health/events/missing_finish/`` so they
-    never collide with failure or success events directly under
-    ``health/events/`` or ``health/events/success/``, and are not read by the
-    ``health/*.json`` health-record globs.
-    """
-    try:
-        name = str(role_name)
-        if (not name or "/" in name or "\\" in name or "\x00" in name
-                or ".." in name):
-            return None
-        return (project.root / "health" / "events" / "missing_finish" /
-                f"{name}.json")
-    except Exception:
-        return None
+    return _emit_event(project, role_name, run_id, SUCCESS_EVENT, at=at)
 
 
 def read_missing_finish_event(project, role_name):
@@ -244,25 +203,7 @@ def read_missing_finish_event(project, role_name):
     new event without interpreting the fact. Unknown kinds, wrong roles,
     unbounded fields and malformed records fail closed as absent.
     """
-    try:
-        name = str(role_name)
-        path = _missing_finish_event_path(project, name)
-        if path is None:
-            return None
-        value = read_json(path, None, max_bytes=MAX_MISSING_FINISH_EVENT_BYTES)
-        if (not isinstance(value, dict)
-                or value.get("kind") != MISSING_FINISH_EVENT_KIND):
-            return None
-        if (value.get("role") != name
-                or not isinstance(value.get("unit"), str)
-                or len(value["unit"]) > MAX_UNIT_CHARS
-                or not isinstance(value.get("at"), str)
-                or type(value.get("generation")) is not int
-                or not 0 <= value["generation"] <= MAX_MISSING_FINISH_GENERATION):
-            return None
-        return value
-    except Exception:
-        return None
+    return _read_event(project, role_name, MISSING_FINISH_EVENT)
 
 
 def emit_missing_finish_event(project, role_name, run_id, *, at=None):
@@ -274,35 +215,7 @@ def emit_missing_finish_event(project, role_name, run_id, *, at=None):
     state, dispatch and the failure and success facts are untouched. Never
     raises, so bookkeeping cannot break the run it observes.
     """
-    try:
-        name = str(role_name)
-        path = _missing_finish_event_path(project, name)
-        if path is None:
-            return None
-        previous = read_missing_finish_event(project, name)
-        if previous is None:
-            # A record already at this path that cannot be read is not a fresh
-            # start: writing generation 0 would regress a load-bearing counter.
-            try:
-                # lexists sees a dangling symlink as present; exists() would
-                # follow it and report absent, regressing the counter.
-                if os.path.lexists(path):
-                    return None
-            except Exception:
-                return None
-        generation = (previous["generation"] + 1) if previous else 0
-        generation = min(generation, MAX_MISSING_FINISH_GENERATION)
-        record = {
-            "kind": MISSING_FINISH_EVENT_KIND,
-            "role": name,
-            "unit": (str(run_id) if isinstance(run_id, str) else "")[:MAX_UNIT_CHARS],
-            "at": at if isinstance(at, str) and at else now(),
-            "generation": generation,
-        }
-        write_json(path, record)
-        return record
-    except Exception:
-        return None
+    return _emit_event(project, role_name, run_id, MISSING_FINISH_EVENT, at=at)
 
 
 def observed_facts(project, roles=None):
