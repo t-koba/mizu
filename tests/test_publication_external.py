@@ -732,7 +732,7 @@ class ExternalPublicationTests(Fixture):
         self.assertIsNone(Publication.read_receipt(
             self.root, receipts[2]["publication_id"])["branch_parent"])
 
-    def test_complete_lines_keeps_an_existing_assertion_and_reports_a_mismatch(self):
+    def test_complete_lines_reports_a_conflicting_assertion_without_blocking(self):
         receipts, contains = self._three(
             ["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
              "2026-01-01T00:00:03+00:00"])
@@ -741,15 +741,54 @@ class ExternalPublicationTests(Fixture):
                                 branch_parent=receipts[0]["publication_id"])
         report = Publication.complete_lines(self.root, "/nonexistent",
                                             contains=contains)
-        self.assertEqual(report["undecided"],
+        self.assertEqual(report["conflicts"],
                          [{"publication_id": stale["publication_id"],
+                           "branch_parent": receipts[0]["publication_id"],
                            "reason": "asserted_parent_is_not_the_predecessor"}])
-        with self.assertRaises(Denied):
-            Publication.complete_lines(self.root, "/nonexistent",
-                                       contains=contains, apply=True)
+        self.assertTrue(Publication.complete_lines(
+            self.root, "/nonexistent", contains=contains, apply=True)["applied"])
         self.assertEqual(Publication.read_receipt(
             self.root, stale["publication_id"])["branch_parent"],
             receipts[0]["publication_id"])
+
+    def test_complete_lines_keeps_a_recorded_line_start(self):
+        chain = {"a" * 40: set(), "b" * 40: {"a" * 40}, "c" * 40: {"a" * 40, "b" * 40}}
+        with self.retained(), patch(
+                "mizu.publication.now",
+                side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00",
+                             "2026-01-01T00:00:03+00:00"]):
+            first = self.record(published_sha="a" * 40)
+            second = self.record(published_sha="b" * 40, branch_parent=None)
+            third = self.record(published_sha="c" * 40)
+        report = Publication.complete_lines(self.root, "/nonexistent",
+                                            contains=self._chain_contains(chain),
+                                            apply=True)
+        self.assertEqual(report["conflicts"], [])
+        self.assertTrue(report["applied"])
+        self.assertIsNone(Publication.read_receipt(
+            self.root, second["publication_id"])["branch_parent"])
+        self.assertEqual(Publication.read_receipt(
+            self.root, third["publication_id"])["branch_parent"],
+            second["publication_id"])
+        self.assertIsNone(Publication.read_receipt(
+            self.root, first["publication_id"])["branch_parent"])
+
+    def test_complete_lines_stops_when_recorded_order_contradicts_ancestry(self):
+        chain = {"a" * 40: set(), "b" * 40: {"a" * 40}}
+        with self.retained(), patch(
+                "mizu.publication.now",
+                side_effect=["2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00"]):
+            newer = self.record(published_sha="b" * 40)
+            older = self.record(published_sha="a" * 40)
+        report = Publication.complete_lines(self.root, "/nonexistent",
+                                            contains=self._chain_contains(chain))
+        self.assertEqual(report["conflicts"],
+                         [{"publication_id": older["publication_id"],
+                           "previous": newer["publication_id"],
+                           "reason": "recorded_order_inverted"}])
+        self.assertEqual(report["branches"][0]["stopped"], "recorded_order_inverted")
+        self.assertNotIn("branch_parent", Publication.read_receipt(
+            self.root, older["publication_id"]))
 
     def test_complete_lines_refuses_to_apply_undecided_ancestry(self):
         receipts, _ = self._three(

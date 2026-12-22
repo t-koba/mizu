@@ -1398,8 +1398,11 @@ class Publication:
         Receipts are visited in each branch's recorded order. For every
         adjacent pair, the later publication asserts the earlier one as its
         ``branch_parent`` only when it contains it; otherwise it records a
-        line start (null). An existing assertion is never changed, and a
-        receipt whose assertion is not its recorded predecessor is reported.
+        line start (null). When the reverse containment holds instead, the
+        recorded order contradicts ancestry: that branch is reported and
+        stopped, never turned into a line start. An existing assertion is
+        never changed; a non-null parent that is not the recorded predecessor
+        is reported as a conflict, which does not block the rest.
         With ``apply`` the completed receipts and the rebuilt key inventory
         are written under the publication lock; without it nothing is
         written. An undecidable pair, an unreadable receipt or an incomplete
@@ -1425,29 +1428,48 @@ class Publication:
         grouped = {}
         for entry in index["entries"]:
             grouped.setdefault(entry["branch"], []).append(entry)
-        report = {"branches": [], "undecided": [], "applied": False}
+        report = {"branches": [], "undecided": [], "conflicts": [], "applied": False}
         planned = []
         for branch in sorted(grouped):
             entries = sorted(grouped[branch], key=_entry_order)
             row = {"branch": branch, "receipts": len(entries), "completed": 0,
                    "asserted": 0, "line_starts": 0}
             previous = None
+            inverted = False
             for entry in entries:
+                if inverted:
+                    break
                 record = cls.read_receipt(root, entry["publication_id"])
                 if "branch_parent" in record:
                     row["asserted"] += 1
-                    if (previous is not None
-                            and record["branch_parent"] != previous["publication_id"]):
-                        report["undecided"].append(
+                    asserted = record["branch_parent"]
+                    # A line start is a valid assertion; only a parent that is
+                    # not the recorded predecessor is inconsistent, and it is
+                    # advisory: the tool never changes it.
+                    if (asserted is not None and previous is not None
+                            and asserted != previous["publication_id"]):
+                        report["conflicts"].append(
                             {"publication_id": entry["publication_id"],
+                             "branch_parent": asserted,
                              "reason": "asserted_parent_is_not_the_predecessor"})
                     previous = entry
                     continue
                 parent = None
                 if previous is not None:
                     try:
-                        if contains(previous["published_sha"], entry["published_sha"]):
-                            parent = previous["publication_id"]
+                        forward = contains(previous["published_sha"],
+                                           entry["published_sha"])
+                        if not forward and contains(entry["published_sha"],
+                                                    previous["published_sha"]):
+                            # The recorded order contradicts ancestry: the
+                            # listing key is not a publication order here, so
+                            # nothing after it can be asserted safely.
+                            report["conflicts"].append(
+                                {"publication_id": entry["publication_id"],
+                                 "previous": previous["publication_id"],
+                                 "reason": "recorded_order_inverted"})
+                            inverted = True
+                            break
                     except Denied as exc:
                         report["undecided"].append(
                             {"publication_id": entry["publication_id"],
@@ -1455,11 +1477,15 @@ class Publication:
                              "reason": str(exc)})
                         previous = entry
                         continue
+                    if forward:
+                        parent = previous["publication_id"]
                 planned.append((entry, record, parent))
                 row["completed"] += 1
                 if parent is None:
                     row["line_starts"] += 1
                 previous = entry
+            if inverted:
+                row["stopped"] = "recorded_order_inverted"
             report["branches"].append(row)
         if not write:
             return report

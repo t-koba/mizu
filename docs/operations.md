@@ -1502,8 +1502,11 @@ The first form only reports what it would write. For each branch it visits
 the receipts in recorded order and asks `git merge-base --is-ancestor
 PREVIOUS NEXT`; the later publication records the earlier one as
 `branch_parent` when it is contained, and null when it starts a new line.
-Existing assertions are never changed, and a receipt whose assertion is not
-its recorded predecessor is reported. `--apply` writes the completed
+When the reverse containment holds instead, the recorded order contradicts
+ancestry: that branch is reported under `conflicts` and stopped, never
+turned into a line start. Existing assertions are never changed; a non-null
+parent that is not its recorded predecessor is reported under `conflicts`
+and does not block the other receipts. `--apply` writes the completed
 receipts and rebuilds the key inventory under the publication lock; it
 refuses when any pair is undecided or any receipt is unreadable, so fetch the
 missing objects and rerun. The field stays outside the publication identity
