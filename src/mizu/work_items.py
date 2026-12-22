@@ -635,7 +635,7 @@ class WorkItems:
     def history(self, item_id: str, *, retirement=None):
         return self._iter_chain(item_id, retirement=retirement)
 
-    def validated_live_heads(self, *, limit):
+    def validated_live_heads(self):
         """Yield validated nonterminal heads under queue lock.
 
         Completeness is accounted per indexed item from the index itself:
@@ -648,13 +648,9 @@ class WorkItems:
         path = self.root / "locks" / "queues.lock"
         if not can_reuse_lock(path):
             raise Denied("Work-item history scan requires the owned queue lock")
-        if type(limit) is not int or limit < 1:
-            raise Denied("Work-item history scan limit must be positive")
         statuses = tuple(status for status in lifecycle.STATUSES
                          if status not in lifecycle.TERMINALS)
         candidates = self.current_items(statuses=statuses)
-        if len(candidates) > limit:
-            raise LimitExceeded("Work-item history scan exceeded its live-item bound")
         store = QueueStore(self.root, self.queues)
         head_rows, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         if prefix:

@@ -213,33 +213,22 @@ def _live_source_refs(project):
 
 
 def _live_source_refs_locked(project):
+    """Every source address a live reference names, one bounded entry at a time.
+
+    Their number belongs to the deployment's live state, so no constant caps
+    the total: each queue body and each WorkItem head is read under its own
+    step bound.
+    """
     refs = set()
-    scanned = addresses = 0
-    queue_entry_budget = iter(range(MAX_ENTRIES))
-
-    def add(values):
-        nonlocal addresses
-        for value in values:
-            addresses += 1
-            if addresses > MAX_ENTRIES:
-                raise LimitExceeded("Source reference address bound exceeded")
-            refs.add(value)
-
     for declaration in project.config.queues.values():
         if not any(field.type == "source_ref" or
                    field.type == "list" and field.item is not None and field.item.type == "source_ref"
                    for field in declaration.fields.values()):
             continue
-        for body in project.kernel_queues.current_bodies(declaration, names=queue_entry_budget):
-            scanned += 1
-            if scanned > MAX_ENTRIES:
-                raise LimitExceeded("Source reference owner scan bound exceeded")
-            add(declaration.source_references(body))
-    for head in project.work_items.validated_live_heads(limit=MAX_ENTRIES):
-        scanned += 1
-        if scanned > MAX_ENTRIES:
-            raise LimitExceeded("Source reference owner scan bound exceeded")
-        add(head.get("source_refs", ()))
+        for body in project.kernel_queues.current_bodies(declaration):
+            refs.update(declaration.source_references(body))
+    for head in project.work_items.validated_live_heads():
+        refs.update(head.get("source_refs", ()))
     return refs
 
 

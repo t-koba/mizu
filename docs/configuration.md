@@ -790,8 +790,10 @@ per indexed item (indexed revision counts plus seed and retirement
 pointer checks summed against the retained history head), so an index
 omission refuses retention in indexed-item time without resolving or
 walking every retained row.
-It caps retained queue-history slots, nonterminal WorkItem owners, and source
-addresses at 100,000 each.
+Retained queue-history slots, nonterminal WorkItem owners and source
+addresses are enumerated one entry at a time with no total cap: their
+number is the deployment's live state, and each entry is validated under
+its own step bound.
 A bounded step - one run's records, one preflight subtree, one receipt, one
 directory entry - is capped at 100,000 filesystem entries and 64 MiB of
 metadata reads. Steps do not share one pass total: pin sources, the archive
