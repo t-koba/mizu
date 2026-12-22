@@ -404,10 +404,10 @@ class FileTests(unittest.TestCase):
     def test_disposable_write_is_visible_without_syncing(self):
         path = self.root / "copy"
         with patch("mizu.fs.os.fsync") as fsync, patch("mizu.fs.sync_dir") as sync:
-            atomic_write(path, b"bytes", durable=False)
+            write_json(path, {"a": 1}, durable=False)
         fsync.assert_not_called()
         sync.assert_not_called()
-        self.assertEqual(path.read_bytes(), b"bytes")
+        self.assertEqual(read_json(path), {"a": 1})
         self.assertFalse(list(self.root.glob(".new-*")))
 
     def test_immutable_retry_writes_nothing(self):

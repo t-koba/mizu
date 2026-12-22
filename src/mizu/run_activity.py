@@ -52,12 +52,14 @@ def publish_activity(context) -> None:
                  "activity_since": now(),
                  "activity_seconds": {key: round(value, 3) for key, value in sorted(seconds.items())},
                  "activity_total_seconds": round(total, 3)}
+        # The gauge describes a running process; readers only need the
+        # complete file, never its survival of a crash.
         _write(context.run_dir / "activity.json", {
             "schema": 1, "run": context.run_dir.name, "role": context.role.name,
-            "parent_run": getattr(context, "parent_run", None), **gauge})
+            "parent_run": getattr(context, "parent_run", None), **gauge}, durable=False)
         context._activity_published = context._activity_current
         if owns_active:
-            _write(path, {**record, **gauge})
+            _write(path, {**record, **gauge}, durable=False)
     except Exception:
         return
 

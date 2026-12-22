@@ -418,8 +418,9 @@ def _read_bytes(path: Path) -> bytes:
         return stream.read()
 
 
-def write_json(path: Path, value: Any, *, exclusive: bool = False) -> None:
-    atomic_write(path, canonical(value), exclusive=exclusive)
+def write_json(path: Path, value: Any, *, exclusive: bool = False,
+               durable: bool = True) -> None:
+    atomic_write(path, canonical(value), exclusive=exclusive, durable=durable)
 
 
 def read_json(path: Path, default: Any = None, *, max_bytes: int | None = None) -> Any:
