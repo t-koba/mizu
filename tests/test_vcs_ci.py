@@ -135,6 +135,14 @@ class CiLogSelectorTests(Fixture):
 
 
 class CiStatusTests(Fixture):
+    def test_addressed_reads_name_a_missing_branch(self):
+        for op in ("status", "log", "comments"):
+            with self.subTest(op=op):
+                with self.assertRaises(Denied) as raised:
+                    vcs.read_via(self.config.vcs, op, {})
+                self.assertIn(op, str(raised.exception))
+                self.assertIn("branch", str(raised.exception))
+
     def test_status_normalized_and_failures_recorded(self):
         payload = {"checks": [
             {"check": "unit", "state": "failure", "sha": SHA_A, "url": "https://x/log"},

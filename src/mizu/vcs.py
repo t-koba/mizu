@@ -1105,6 +1105,8 @@ def read_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
             _reject_terminal_controls(cursor, "Invalid VCS proposals cursor")
             request["cursor"] = cursor
     else:
+        if not isinstance(branch, str) or not branch:
+            raise Denied(f"VCS {op} read requires a branch")
         check_branch(branch)
         request["branch"] = branch
     sha = params.get("sha")
