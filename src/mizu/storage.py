@@ -792,6 +792,40 @@ def maintain_automatic_prune(project: Project) -> dict:
         return {"status": "unavailable"}
 
 
+#: Statuses one recorded automatic run/snapshot-retention result may carry.
+_AUTOMATIC_PRUNE_STATUSES = ("pruned", "refused", "unavailable", "busy", "not-due", "disabled")
+
+
+def automatic_prune_status(project: Project) -> dict:
+    """Report the latest automatic run/snapshot-retention result for health views.
+
+    Read-only and never failing: ``{"status": "none"}`` without a recorded
+    result, the recorded bounded fields (``status``, ``checked_at``,
+    ``reason``, ``error``, ``snapshots``) otherwise, and
+    ``{"status": "unavailable"}`` for malformed or unreadable state. Unmet
+    configured retention stays visible with the reason the scan recorded.
+    """
+    missing: object = object()
+    try:
+        record = read_json(project.root / "maintenance/automatic-prune.json", missing,
+                           max_bytes=_AUTOMATIC_PRUNE_STATE_BYTES)
+    except (Denied, LimitExceeded, OSError, ValueError):
+        return {"status": "unavailable"}
+    if record is missing:
+        return {"status": "none"}
+    if (not isinstance(record, dict) or record.get("status") not in _AUTOMATIC_PRUNE_STATUSES
+            or type(record.get("checked_at")) is not int):
+        return {"status": "unavailable"}
+    result = {"status": record["status"], "checked_at": record["checked_at"]}
+    for name in ("reason", "error"):
+        if isinstance(record.get(name), str):
+            result[name] = record[name][:256]
+    snapshots = record.get("snapshots")
+    if isinstance(snapshots, dict) and isinstance(snapshots.get("status"), str):
+        result["snapshots"] = snapshots["status"]
+    return result
+
+
 #: Generic reference JSON files larger than this are skipped and counted,
 #: never loaded fully, so one huge run record cannot exhaust the audit.
 _AUDIT_JSON_BYTES = 1048576

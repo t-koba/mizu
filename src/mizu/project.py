@@ -291,6 +291,7 @@ class Project(ProjectSettings):
         from .admission import waiting as admission_waiting
         from .check_jobs import deferrals, outstanding
         from .selection import project_status
+        from .storage import automatic_prune_status
         from .run_health import finish_only_rates, observed_facts
         from . import scoped_pause as _scoped_pause
         snapshot = self.snapshots.get()
@@ -372,6 +373,9 @@ class Project(ProjectSettings):
                 # never admitted.
                 "admission": admission_waiting(self.config, self.name),
                 "selection": project_status(self.config, self),
+                # Latest automatic run/snapshot-retention result with its reason,
+                # so an unmet configured retention is visible where health is read.
+                "automatic_prune": automatic_prune_status(self),
                 "health": {p.stem: read_json(p) for p in (self.root / "health").glob("*.json") if not p.is_symlink()},
                 "active": {p.stem: read_json(p) for p in (self.root / "active").glob("*.json") if not p.is_symlink()},
                 "queues": self.queue_status(),

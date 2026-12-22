@@ -296,8 +296,9 @@ There is no background timer. Busy contention never consumes the cadence; an
 incomplete scan never fails the requested run, still performs reference-independent
 cleanup (event-log compression and removal) while refusing run removal, and is
 recorded with its reason; an I/O failure is recorded as unavailable. Neither
-deletes uncertain state. The latest bounded result is `maintenance/automatic-prune.json`; shared
-smoke bundles use their independent cadence. Snapshot GC shares this per-project
+deletes uncertain state. The latest bounded result is `maintenance/automatic-prune.json`,
+also reported by `mizu status` under `automatic_prune`; shared smoke bundles use their
+independent cadence. Snapshot GC shares this per-project
 due check but has a separate retention policy (below).
 `[limits].run_retention_days` defaults to 31 (integer 0–3650;
 0 keeps indefinitely). Only terminal, valid, old connected run components

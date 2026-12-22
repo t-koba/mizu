@@ -56,6 +56,20 @@ class AutomaticPruneTests(Fixture):
             limits=dataclasses.replace(self.config.limits,
                                        automatic_prune_interval_seconds=seconds))
 
+    def test_status_reports_the_latest_recorded_result(self):
+        self.assertEqual(self.project.status()["automatic_prune"], {"status": "none"})
+        write_json(self.state, {"checked_at": CLOCK - 10, "status": "refused",
+                                "reason": "Run-reference byte bound exceeded"})
+        self.assertEqual(self.project.status()["automatic_prune"],
+                         {"status": "refused", "checked_at": CLOCK - 10,
+                          "reason": "Run-reference byte bound exceeded"})
+        write_json(self.state, {"checked_at": CLOCK, "status": "pruned",
+                                "snapshots": {"status": "pruned", "reclaimed": 2}})
+        self.assertEqual(self.project.status()["automatic_prune"],
+                         {"status": "pruned", "checked_at": CLOCK, "snapshots": "pruned"})
+        write_json(self.state, {"status": "refused"})
+        self.assertEqual(self.project.status()["automatic_prune"], {"status": "unavailable"})
+
     def test_policy_default_and_bounds(self):
         self.assertEqual(load(self.file).limits.automatic_prune_interval_seconds, 86400)
         original = self.file.read_text()

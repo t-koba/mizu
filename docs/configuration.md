@@ -861,7 +861,10 @@ Malformed due state returns `unavailable`; an incomplete scan is recorded as
 as `unavailable`, without deleting uncertain state and without failing the
 requested run. The latest bounded result is
 `maintenance/automatic-prune.json` (`checked_at` Unix seconds, `status`, and an
-`error` class with a bounded `reason` on refusal, plus the snapshot pass result). A later boundary retries when due.
+`error` class with a bounded `reason` on refusal, plus the snapshot pass result). `mizu status`
+reports the same latest result under `automatic_prune` (`none` before the first one,
+`unavailable` for malformed state), so an unmet configured retention and its reason are
+visible without opening the file. A later boundary retries when due.
 
 ### Automatic snapshot retention
 
