@@ -675,11 +675,11 @@ class ReviewVerdictTests(PublishFixture):
         with patch.object(storage_runs.time, "time", return_value=time.time() + 400 * 86400):
             plan = storage_runs.plan(self.project)
             self.assertTrue(plan["complete"], plan)
-            self.assertNotIn(result["run"], {run for group in plan["components"] for run in group})
+            self.assertNotIn(result["run"], plan["runs"])
             self.review(None)
             plan = storage_runs.plan(self.project)
             self.assertTrue(plan["complete"], plan)
-            self.assertIn(result["run"], {run for group in plan["components"] for run in group})
+            self.assertIn(result["run"], plan["runs"])
         self.assertNotIn(result["snapshot"], storage._audit_collect(self.project)["live_ids"])
 
     def test_unsafe_or_corrupt_observation_never_approves(self):

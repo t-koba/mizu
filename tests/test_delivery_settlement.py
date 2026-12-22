@@ -57,7 +57,7 @@ class DeliverySettlementTests(Fixture):
         self.assertTrue((self.project.root / 'runs' / run / 'started.json').exists())
         plan = storage_runs.plan(self.project)
         self.assertTrue(plan['complete'], plan)
-        self.assertFalse(any(run in c for c in plan['components']))
+        self.assertNotIn(run, plan['runs'])
 
     def seed_expired_run(self, run='f' * 32):
         directory = self.project.root / 'runs' / run
@@ -171,7 +171,7 @@ class DeliverySettlementTests(Fixture):
         candidate = self.seed_expired_run()
         before = storage_runs.plan(self.project)
         self.assertTrue(before['complete'], before)
-        self.assertTrue(any(candidate.name in component for component in before['components']))
+        self.assertIn(candidate.name, before['runs'])
 
         missing_copy = self.root / 'missing-pinned-run'
         pinned_path.rename(missing_copy)

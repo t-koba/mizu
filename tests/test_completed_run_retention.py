@@ -340,7 +340,9 @@ class CompletedRunRetentionTests(Fixture):
         write_json(self.project.root / "active" / "worker.json", {"run": c})
         self.assertEqual(self.candidates(), set())
         (self.project.root / "active" / "worker.json").unlink()
-        self.assertEqual(runs.plan(self.project)["components"], [sorted([a, b, c])])
+        planned = runs.plan(self.project)
+        self.assertEqual(planned["component_count"], 1)
+        self.assertEqual(planned["runs"], sorted([a, b, c]))
         prune(self.project, apply=True)
         self.assertTrue(all(not (self.project.root / "runs" / r).exists() for r in (a, b, c)))
 

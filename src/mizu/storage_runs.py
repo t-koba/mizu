@@ -7,12 +7,15 @@ are roots. Unknown run envelopes are retained, never interpreted as completion.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import os
 import re
 import shutil
 import stat
 import time
 import uuid
+from array import array
+from bisect import bisect_left
 from pathlib import Path
 
 from .config import MAX_STORAGE_RUN_ENTRIES, is_outcome_name
@@ -529,6 +532,71 @@ def _run_facts(scan, directory, clock):
             "fingerprint": fingerprint}
 
 
+def _incomplete(days, limited, reason, progress=None):
+    """One pass that could not finish; nothing may be retired from it."""
+    result = {"complete": False, "days": days, "limited": limited, "reason": reason,
+              "component_count": 0, "run_count": 0, "runs": [], "truncated": False}
+    if progress is not None:
+        result["progress"] = progress
+    return result
+
+
+def _components(names, facts, pins, clock, days):
+    """Yield retiring components from sorted run names, one at a time.
+
+    ``facts(run)`` returns one run's carried facts. One pass reads every run
+    once and links it to its references in a union-find over indices; memory
+    is a few integers per run plus one component, and nothing is held for a
+    component after it is yielded. Components arrive in run-name order.
+    """
+    count = len(names)
+    parent = array("q", range(count))
+    eligible = bytearray(count)
+
+    def find(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for index, name in enumerate(names):
+        entry = facts(name)
+        if entry["terminal"] and clock - entry["stamp"] > days * 86400:
+            eligible[index] = 1
+        for linked in entry["refs"]:
+            linked = _run(linked)
+            other = bisect_left(names, linked)
+            if other == count or names[other] != linked:
+                raise Denied("Missing referenced run member")
+            left, right = find(index), find(other)
+            if left != right:
+                if left < right:
+                    parent[right] = left
+                else:
+                    parent[left] = right
+    # Bucket members by root; each component becomes one contiguous,
+    # already-sorted slice.
+    start = array("q", [0]) * (count + 1)
+    for index in range(count):
+        start[find(index) + 1] += 1
+    for index in range(count):
+        start[index + 1] += start[index]
+    cursor = array("q", start)
+    order = array("q", [0]) * count
+    for index in range(count):
+        root = find(index)
+        order[cursor[root]] = index
+        cursor[root] += 1
+    for root in range(count):
+        first, last = start[root], start[root + 1]
+        if first == last:
+            continue
+        members = [names[order[position]] for position in range(first, last)]
+        if (days and all(eligible[order[position]] for position in range(first, last))
+                and not any(run in pins for run in members)):
+            yield members
+
+
 def plan(project, *, settlement_pins=None, scan=None, journal=None):
     """Recomputed under locks on every preview/apply. Bounds close globally."""
     root = project.root
@@ -542,8 +610,8 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         try:
             settlement_pins, _, _ = delivery_settlement.inventory(root, scan)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError) as exc:
-            return {"complete": False, "days": days, "components": [],
-                    "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
+            return _incomplete(days, isinstance(exc, LimitExceeded), str(exc)[:256])
+    spool_path = None
     try:
         from .source_refs import parse_source_ref
         from .web import portable_source_scope
@@ -561,27 +629,33 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         source_archives = []
         source_victims, source_empty_dirs = _source_archive_inventory(project, scan, source_refs)
         if not days:
-            facts = {"components": [], "source_archives": source_archives,
-                     "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
+            hasher = hashlib.sha256()
+            hasher.update(b"facts " + canonical({"source_archives": source_archives,
+                                                  "source_victims": source_victims,
+                                                  "source_empty_dirs": source_empty_dirs}))
             return {"complete": True, "days": days, "scanned_at": clock,
-                    "components": [], "pinned_runs": 0, "runs_seen": 0,
-                    "source_archives": facts["source_archives"], "source_victims": source_victims,
+                    "component_count": 0, "run_count": 0, "runs": [], "truncated": False,
+                    "pinned_runs": 0, "runs_seen": 0,
+                    "source_archives": source_archives, "source_victims": source_victims,
                     "source_empty_dirs": source_empty_dirs,
-                    "plan_sha256": digest(canonical(facts))}
+                    "plan_sha256": hasher.hexdigest(), "spool": None}
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
             OverflowError, RecursionError) as exc:
         # ``limited`` separates a capacity bound (history larger than one pass)
         # from unsafe, malformed or unreadable state; only the former permits
         # cleanup that needs no reference graph.
-        return {"complete": False, "days": days, "components": [],
-                "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
-    graph, eligible, pins = {}, set(), set()
+        return _incomplete(days, isinstance(exc, LimitExceeded), str(exc)[:256])
+    pins, names = set(), []
+
+    def present(value):
+        run = _run(value)
+        index = bisect_left(names, run)
+        return index < len(names) and names[index] == run
 
     def existing(value):
-        run = _run(value)
-        if run not in graph:
+        if not present(value):
             raise Denied("Missing referenced run member")
-        return run
+        return value
 
     def pin(value):
         # No cap on the pin total: pins are the live references the deployment
@@ -591,51 +665,43 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         # a run).
         pins.add(existing(value))
 
-    def edge(a, b):
-        b = existing(b)
-        graph[a].add(b)
-        graph[b].add(a)
-
     try:
         # Physical-run policy is independent of usage reports and the aggregate
         # entry/byte safety budgets for nested evidence and permanent ledgers.
         directories = (scan.children(root / "runs", limit=project.config.limits.run_retention_scan_runs)
                        if journal is None else _run_directories(root))
+        names = sorted(directory.name for directory in directories)
         for directory in directories:
             if not _directory(directory):
                 raise Denied("Unsafe run directory")
-            graph[directory.name] = set()
         reads = 0
         # A carried pass gives record reads their own step budget, so work that
         # is already established elsewhere in the plan can never starve them.
         read_scan = scan if journal is None else Scan(root)
+        facts_by_run = {} if journal is None else None
         for directory in directories:
             run = directory.name
             facts = journal.get(run) if journal is not None else None
             if facts is None or not _journal_current(facts, directory):
                 if journal is not None and reads >= max(1, project.config.limits.run_retention_scan_runs):
-                    return {"complete": False, "days": days, "components": [], "limited": True,
-                            "progress": {"carried": len(journal), "listed": len(directories)},
-                            "reason": "Run-retention pass budget reached"}
+                    return _incomplete(days, True, "Run-retention pass budget reached",
+                                       progress={"carried": len(journal), "listed": len(directories)})
                 try:
                     facts = _run_facts(read_scan, directory, clock)
                 except LimitExceeded as exc:
                     if journal is None:
                         raise
-                    return {"complete": False, "days": days, "components": [], "limited": True,
-                            "progress": {"carried": len(journal), "listed": len(directories)},
-                            "reason": str(exc)[:256]}
+                    return _incomplete(days, True, str(exc)[:256],
+                                       progress={"carried": len(journal), "listed": len(directories)})
                 except (Denied, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                     raise
                 if journal is not None:
                     journal.put(run, facts)
                     reads += 1
-            for ref in facts["refs"]:
-                edge(run, ref)
-            if days and facts["terminal"] and clock - facts["stamp"] > days * 86400:
-                eligible.add(run)
+            if facts_by_run is not None:
+                facts_by_run[run] = facts
         if journal is not None:
-            journal.forget(set(journal.names()) - set(graph))
+            journal.forget(set(journal.names()) - set(names))
 
         # A current typed review owns its immutable run receipt. Replacing the
         # observer cursor releases it; historical snapshot.run is still audit
@@ -656,7 +722,7 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         from .continuations import entries as continuation_entries, pointer_at
         for intent in continuation_entries(pointer_at(root)):
             pin(intent["source_run"])
-            if intent["successor"] in graph:
+            if present(intent["successor"]):
                 pin(intent["successor"])
 
         from . import safe_point
@@ -686,77 +752,97 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
 
 
 
-        components = []
-        unseen = set(graph)
-        for first in sorted(graph):
-            if first not in unseen:
-                continue
-            component, pending = set(), [first]
-            unseen.remove(first)
-            while pending:
-                run = pending.pop()
-                component.add(run)
-                for linked in graph[run] & unseen:
-                    unseen.remove(linked)
-                    pending.append(linked)
-            if component <= eligible and not component & pins:
-                components.append(sorted(component))
-        components.sort()
-        retiring = {run for component in components for run in component}
-        source_archives = sorted(address for address, (run, identity) in local_source_refs.items()
-                                 if run in retiring)
-        # Validate raw bodies only when their run is actually leaving the
-        # retained-run tree. Young, pinned and disabled-retention runs keep
-        # the local receipt and need no relocation work.
-        for address in source_archives:
-            run, identity = parse_source_ref(address)
-            _source_tree(project, Scan(root), root / "runs" / run / "sources", identity,
-                         source_record_limit, portable=portable)
-        # Check the entire payload, not only the lifecycle/link JSON that made
-        # it eligible. Each run is preflighted under its own step budget: how
-        # much history expires is the deployment's retention decision, so the
-        # aggregate size of the retiring set must never refuse the deletion
-        # that enforces it. One run's payload still stays bounded.
-        for component in components:
-            for run in component:
-                Scan(root).preflight(root / "runs" / run, file_limit=None)
-        if any(len(canonical(component)) + 1024 > RECORD_BYTES for component in components):
-            raise LimitExceeded("Run component exceeds quarantine manifest bound")
-        # No aggregate cap on the plan: every component already fits its own
-        # quarantine-manifest record, and the plan is the deployment's history,
-        # not a mechanism's decision about how much of it may exist.
-        facts = {"components": components, "source_archives": sorted(source_archives),
-                 "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
+        def carried(run):
+            if facts_by_run is not None:
+                return facts_by_run[run]
+            entry = journal.get(run)
+            if entry is None:
+                raise Denied("Carried run fact vanished during assembly")
+            return entry
+
+        by_run = {}
+        for address, (run, _) in local_source_refs.items():
+            by_run.setdefault(run, []).append(address)
+        source_archives = []
+        # The plan is streamed, never materialized: one component at a time,
+        # one run's facts at a time, each preflight and each manifest under
+        # its own step budget. How much history expires is the deployment's
+        # decision, so no total may refuse the deletion that enforces it.
+        hasher = hashlib.sha256()
+        runs_preview, component_count, run_count = [], 0, 0
+        stream = None
+        if journal is not None:
+            spool_path = root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.jsonl"
+            spool_path.parent.mkdir(parents=True, exist_ok=True)
+            stream = open(spool_path, "wb")
+        try:
+            for component in _components(names, carried, pins, clock, days):
+                component_count += 1
+                run_count += len(component)
+                if len(runs_preview) < PREVIEW_ROWS:
+                    runs_preview.extend(component[:PREVIEW_ROWS - len(runs_preview)])
+                hasher.update(b"component " + canonical(component))
+                for run in component:
+                    source_archives.extend(by_run.get(run, ()))
+                    # Check the entire payload, not only the lifecycle/link
+                    # JSON that made the run eligible.
+                    Scan(root).preflight(root / "runs" / run, file_limit=None)
+                if len(canonical(component)) + 1024 > RECORD_BYTES:
+                    raise LimitExceeded("Run component exceeds quarantine manifest bound")
+                if stream is not None:
+                    stream.write(canonical({"kind": "component", "runs": component}))
+            source_archives.sort()
+            # Validate raw bodies only when their run is actually leaving the
+            # retained-run tree. Young, pinned and disabled-retention runs keep
+            # the local receipt and need no relocation work.
+            for address in source_archives:
+                run, identity = parse_source_ref(address)
+                _source_tree(project, Scan(root), root / "runs" / run / "sources", identity,
+                             source_record_limit, portable=portable)
+            facts = {"source_archives": source_archives, "source_victims": source_victims,
+                     "source_empty_dirs": source_empty_dirs}
+            hasher.update(b"facts " + canonical(facts))
+            plan_sha256 = hasher.hexdigest()
+            if stream is not None:
+                stream.write(canonical({"kind": "plan", "version": 1, "days": days,
+                                        "scanned_at": clock, "plan_sha256": plan_sha256,
+                                        "component_count": component_count,
+                                        "run_count": run_count}))
+        finally:
+            if stream is not None:
+                stream.close()
         return {"complete": True, "days": days, "scanned_at": clock,
-                "components": components, "pinned_runs": len(pins), "runs_seen": len(graph),
-                "source_archives": facts["source_archives"], "source_victims": source_victims,
-                "source_empty_dirs": source_empty_dirs,
-                "plan_sha256": digest(canonical(facts))}
+                "component_count": component_count, "run_count": run_count,
+                "runs": runs_preview, "truncated": run_count > PREVIEW_ROWS,
+                "pinned_runs": len(pins), "runs_seen": len(names),
+                "source_archives": source_archives, "source_victims": source_victims,
+                "source_empty_dirs": source_empty_dirs, "plan_sha256": plan_sha256,
+                "spool": None if spool_path is None else spool_path.relative_to(root).as_posix()}
     except (Denied, LimitExceeded, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+        if spool_path is not None:
+            try:
+                spool_path.unlink()
+            except FileNotFoundError:
+                pass
         # ``limited`` separates a capacity bound (history larger than one pass)
         # from unsafe, malformed or unreadable state; only the former permits
         # cleanup that needs no reference graph.
-        return {"complete": False, "days": days, "components": [],
-                "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
+        return _incomplete(days, isinstance(exc, LimitExceeded), str(exc)[:256])
 
 
 def preview(plan):
-    components = plan["components"]
-    runs = [run for component in components for run in component]
+    """The plan's bounded public summary; components stay in their spool."""
     archives = plan.get("source_archives", [])
     victims = plan.get("source_victims", [])
     empty_dirs = plan.get("source_empty_dirs", [])
     visible = {k: v for k, v in plan.items()
-               if k not in {"components", "source_archives", "source_victims", "source_empty_dirs"}}
-    return {**visible, "component_count": len(components), "run_count": len(runs),
-            "runs": runs[:PREVIEW_ROWS], "truncated": len(runs) > PREVIEW_ROWS,
-            "source_archive_count": len(archives),
+               if k not in {"source_archives", "source_victims", "source_empty_dirs", "spool"}}
+    return {**visible, "source_archive_count": len(archives),
             "source_archive_sha256": digest(canonical(archives)),
             "source_victim_count": len(victims),
             "source_victim_sha256": digest(canonical(victims)),
             "source_empty_count": len(empty_dirs),
-            "source_empty_sha256": digest(canonical(empty_dirs)),
-            "plan_sha256": plan.get("plan_sha256", digest(canonical(components)))}
+            "source_empty_sha256": digest(canonical(empty_dirs))}
 
 
 
@@ -975,18 +1061,59 @@ def recover_staging(project, leftovers):
 
 
 
-def retire(project, plan, leftovers):
+def _spooled_components(path):
+    """Read planned components one bounded record at a time from their spool."""
+    with open(path, "rb") as stream:
+        for line in stream:
+            try:
+                row = loads_finite(line)
+            except ValueError as exc:
+                raise Denied("Invalid run-retention plan record") from exc
+            if not isinstance(row, dict) or row.get("kind") not in ("component", "plan"):
+                raise Denied("Invalid run-retention plan record")
+            if row["kind"] == "plan":
+                continue
+            runs = row.get("runs")
+            if (not isinstance(runs, list) or not runs
+                    or any(not isinstance(run, str) for run in runs)
+                    or len(runs) != len(set(runs))):
+                raise Denied("Invalid run-retention plan record")
+            for run in runs:
+                if (not run or run in (".", "..") or "/" in run or "\\" in run):
+                    raise Denied("Invalid run-retention plan record")
+            yield runs
+
+
+def _complete_retired(root, base, path):
+    """Finish one committed quarantine deletion, keeping its completion record."""
+    payload = path / "runs"
+    if payload.exists():
+        shutil.rmtree(payload)  # never suppress a partial failure
+    # Keep an independent permanent completion record before removing intent.
+    manifest = Scan(root).optional(path / "manifest.json")
+    if manifest is not None:
+        write_json(base.parent / (path.name + ".json"),
+                   {"completed_at": time.time(), "intent": manifest})
+    (path / "manifest.json").unlink(missing_ok=True)
+    path.rmdir()
+    sync_dir(base)
+
+
+def retire(project, plan, leftovers, journal=None):
     """Durable intent, staged renames, atomic component commit, then deletion.
 
     A crash before commit restores the entire staged component on next apply.
     A crash after commit resumes deletion, including partially removed payloads.
     I/O errors propagate; the intent and quarantine remain as failure evidence.
+    Components are consumed from the plan's spool one at a time, so neither
+    planning nor retiring holds the whole plan.
     """
     base = project.root / "maintenance" / "run-quarantine"
     base.mkdir(parents=True, exist_ok=True)
     sync_dir(base.parent)
     plan_digest = preview(plan)["plan_sha256"]
-    for component in plan["components"]:
+    spooled = _spooled_components(project.root / plan["spool"]) if plan.get("spool") else ()
+    for component in spooled:
         key = uuid.uuid4().hex
         staging = base / ("staging-" + key)
         (staging / "runs").mkdir(parents=True)
@@ -1002,7 +1129,8 @@ def retire(project, plan, leftovers):
         retired = base / ("retired-" + key)
         staging.rename(retired)  # atomic per-component deletion commit
         sync_dir(base)
-        leftovers.append((retired, component))
+        if journal is not None:
+            journal.forget(component)
     for path, _ in leftovers:
         if path.name.startswith("staging-"):
             if (path / "runs").exists():
@@ -1010,15 +1138,9 @@ def retire(project, plan, leftovers):
             (path / "manifest.json").unlink(missing_ok=True)
             path.rmdir()
             sync_dir(base)
-            continue
-        payload = path / "runs"
-        if payload.exists():
-            shutil.rmtree(payload)  # never suppress a partial failure
-        # Keep an independent permanent completion record before removing intent.
-        manifest = Scan(project.root).optional(path / "manifest.json")
-        if manifest is not None:
-            write_json(base.parent / (path.name + ".json"),
-                       {"completed_at": time.time(), "intent": manifest})
-        (path / "manifest.json").unlink(missing_ok=True)
-        path.rmdir()
-        sync_dir(base)
+    # Every commit above happened before any payload deletion, so an
+    # interrupted apply resumes from the quarantine directory itself instead
+    # of a retiring list held in memory.
+    for path in Scan(project.root).each(base):
+        if path.name.startswith("retired-"):
+            _complete_retired(project.root, base, path)

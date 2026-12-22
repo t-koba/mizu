@@ -598,11 +598,23 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         limited = apply and not run_plan["complete"] and bool(run_plan.get("limited"))
         if apply and not run_plan["complete"] and not limited:
             raise Denied("Incomplete run-reference scan; prune refused: " + run_plan.get("reason", ""))
-        retiring = {run for component in run_plan["components"] for run in component}
+        # Retire first: completed components leave the run tree, so the
+        # projection cleanup below walks only what remains and never needs the
+        # whole retiring set in memory.
+        if apply:
+            delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
+                                        queues=project.kernel_queues)
+            if run_plan["complete"]:
+                # The spooled plan is the durable bounded intent, written
+                # before any destructive action.
+                run_preview["intent"] = run_plan["spool"]
+                storage_runs.archive_sources(project, run_plan)
+                storage_runs.retire(project, run_plan, leftovers, journal=run_journal)
+                storage_runs.remove_source_victims(project, run_plan)
         for run_dir in sorted((project.root / "runs").glob("*")):
             if not run_dir.is_dir() or run_dir.is_symlink():
                 continue
-            if run_dir.name in retiring or run_dir.name in settlement_pins:
+            if run_dir.name in settlement_pins:
                 continue
             finished = (run_dir / "result.json").exists() or (run_dir / "error.json").exists() or (run_dir / "consultation.json").exists()
             if not limited and finished and (run_dir / "input").is_dir():
@@ -641,18 +653,6 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                    "event_logs_removed": [p.relative_to(project.root).as_posix() for p in to_drop],
                    "web_cache": [p.relative_to(data_base).as_posix() for p in web_victims]}
         if apply:
-            delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
-                                        queues=project.kernel_queues)
-            if run_plan["complete"]:
-                # Persist the bounded complete plan before any destructive action.
-                intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
-                write_json(intent, run_plan)
-                run_preview["intent"] = intent.relative_to(project.root).as_posix()
-                storage_runs.archive_sources(project, run_plan)
-                storage_runs.retire(project, run_plan, leftovers)
-                if run_journal is not None:
-                    run_journal.forget(retiring)
-                storage_runs.remove_source_victims(project, run_plan)
             for candidate in candidates:
                 if candidate.is_symlink():
                     raise Denied("Refusing a symlink during prune")

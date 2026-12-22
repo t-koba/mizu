@@ -822,12 +822,17 @@ so the cleanup that reads no run references proceeds and the reason is recorded.
 Systemic I/O errors propagate instead of masquerading as an empty scan.
 A component whose quarantine manifest would exceed 1 MiB also refuses apply.
 
+The plan is streamed, never materialized: one pass links runs in a union-find
+over the carried facts and emits retiring components one at a time, so memory
+holds the run listing plus one component, not the whole graph or plan.
+
 Output `run_retention` carries policy, scan time, counts, up to 100 candidate IDs,
-a truncation flag and a SHA-256 of the canonical full component plan. Existing
+a truncation flag and a SHA-256 binding the full component plan. Existing
 projection path lists are also previews (100 paths, 256 serialized JSON bytes each), with
 `path_previews` counts/truncation/digests. Apply writes the complete plan
-to `maintenance/prune-runs-*.json` before any deletion and returns its `intent`
-path; `maintenance/prune-*.json` records what the apply did, with
+to `maintenance/prune-runs-*.jsonl`, one component per record, before any
+deletion and returns its `intent` path; retirement reads it back one component
+at a time. `maintenance/prune-*.json` records what the apply did, with
 `run_retention.complete` stating whether run removal took part (a capacity-limited
 apply writes only the audit). Neither the plan nor the audit is refused for its
 total size: each component and each path is bounded on its own.

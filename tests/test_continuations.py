@@ -282,13 +282,13 @@ class ContinuationTests(ContinuationFixture):
         planned = storage_runs.plan(self.project)
         self.assertTrue(planned["complete"], planned)
         self.assertEqual(planned["pinned_runs"], 2)
-        self.assertEqual(planned["components"], [])
+        self.assertEqual(planned["runs"], [])
         pointer = c.pointer_at(self.store.root)
         pointer.pop("continuations")
         write_json(self.store.root / "current.json", pointer)
         unpinned = storage_runs.plan(self.project)
         self.assertTrue(unpinned["complete"], unpinned)
-        self.assertEqual({r for group in unpinned["components"] for r in group},
+        self.assertEqual(set(unpinned["runs"]),
                          {original["source_run"], original["successor"]})
 
     def test_malformed_registry_fails_publication_reservation_and_retention_closed(self):
@@ -427,7 +427,7 @@ class ContinuationTests(ContinuationFixture):
                 planned = storage_runs.plan(self.project)
                 self.assertTrue(planned["complete"], planned)
                 self.assertEqual(planned["pinned_runs"], 1)
-                self.assertEqual(planned["components"], [])
+                self.assertEqual(planned["runs"], [])
         # Missing source evidence fails the whole plan closed.
         shutil.rmtree(self.store.root / "runs" / source)
         self.assertFalse(storage_runs.plan(self.project)["complete"])
@@ -1370,7 +1370,7 @@ class ChainedContinuationTests(ContinuationFixture):
         planned = storage_runs.plan(self.project)
         self.assertTrue(planned["complete"], planned)
         self.assertEqual(planned["pinned_runs"], 3)
-        self.assertEqual(planned["components"], [])
+        self.assertEqual(planned["runs"], [])
         self.assertEqual(audit(self.project)["snapshots"]["live"], 3)
 
     def test_prepared_child_failure_cleanup_preserves_parent_and_exact_failure(self):
