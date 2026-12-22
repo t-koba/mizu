@@ -96,20 +96,16 @@ class EngineDispatchMixin:
         # directory or model use, like unchanged-code admission. Periodic
         # timers invoke without the flag, so scheduled discovery still runs
         # at its interval.
-        ci_unavailable = False
         try:
             ci_present = _ci_due_for(project, self.config, role)
         except Exception:
             ci_present = []
-            ci_unavailable = True
-        ci_current_present = bool(ci_present)
         try:
             _ci_snapshot_id = snapshot.get("id") if isinstance(snapshot, dict) else None
             ci_failures, external_check_wake_facts = _ci_due_for_with_facts(
                 project, self.config, role, _ci_snapshot_id, time.time())
         except Exception:
             ci_failures, external_check_wake_facts = [], []
-            ci_unavailable = True
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
