@@ -8,6 +8,7 @@ no development role, and the same store, grants and pages serve any workflow.
 """
 import ast
 import json
+import tomllib
 import os
 import subprocess
 import sys
@@ -55,7 +56,10 @@ class IndependentWorkflowTest(unittest.TestCase):
         self.assertEqual(observed["refused"], "Denied")
 
 
-DEVELOPMENT_ROLES = ("worker", "reviewer", "reporter", "consult")
+def development_roles():
+    """Every role the example deployment declares, never a hand-kept subset."""
+    example = (ROOT / "config/config.example.toml").read_text(encoding="utf-8")
+    return tuple(sorted(tomllib.loads(example)["roles"]))
 
 
 def kernel_modules():
@@ -80,7 +84,7 @@ class KernelBoundaryTest(unittest.TestCase):
                                      f"{path.name} imports development policy {name}")
 
     def test_kernel_names_no_development_role(self):
-        references = {f"role:{role}" for role in DEVELOPMENT_ROLES}
+        references = {f"role:{role}" for role in development_roles()}
         for path in kernel_modules():
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
