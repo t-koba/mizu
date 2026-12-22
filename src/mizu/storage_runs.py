@@ -62,29 +62,47 @@ class Scan:
                 result.append(Path(entry.path))
         return sorted(result)
 
-    def raw(self, path, limit=RECORD_BYTES):
+    def each(self, directory):
+        """Yield one directory's entries one at a time.
+
+        Unlike :meth:`children` this keeps no aggregate count: every entry is
+        its own bounded step, so a directory may hold any number of entries.
+        The caller validates each entry and reads it under its own limit.
+        """
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            return
+        if not _directory(directory):
+            raise Denied("Unsafe run-reference directory")
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                yield Path(entry.path)
+
+    def raw(self, path, limit=RECORD_BYTES, *, aggregate=True):
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or getattr(info, "st_file_attributes", 0) & 0x400):
             raise Denied("Unsafe run-reference record")
         raw = safe_read(self.root, path.relative_to(self.root).as_posix(), limit)
-        self.bytes += len(raw)
-        if self.bytes > MAX_BYTES:
-            raise LimitExceeded("Run-reference byte bound exceeded")
+        if aggregate:
+            self.bytes += len(raw)
+            if self.bytes > MAX_BYTES:
+                raise LimitExceeded("Run-reference byte bound exceeded")
         return raw
 
-    def record(self, path, limit=RECORD_BYTES):
-        value = loads_finite(self.raw(path, limit))
+    def record(self, path, limit=RECORD_BYTES, *, aggregate=True):
+        value = loads_finite(self.raw(path, limit, aggregate=aggregate))
         if not isinstance(value, dict):
             raise Denied("Malformed run-reference record")
         return value
 
-    def optional(self, path):
+    def optional(self, path, *, aggregate=True):
         try:
             path.lstat()
         except FileNotFoundError:
             return None
-        return self.record(path)
+        return self.record(path, aggregate=aggregate)
 
     def preflight(self, directory, depth=0, *, file_limit=RECORD_BYTES):
         """lstat every member before ledger reads or recursive retirement.
@@ -313,30 +331,34 @@ def _validate_source_ref(project, scan, run, identity, record_limit, *, portable
 
 
 def _source_archive_inventory(project, scan, live_refs):
+    """Every archived receipt, one bounded step at a time.
+
+    The archive grows with retained history, so no aggregate entry total may
+    decide how much of it exists: each run and receipt is listed and checked
+    on its own, and each victim's payload is preflighted under its own budget.
+    """
     root = project.root / "source-receipts"
     victims, empty_runs = [], []
-    for run_dir in scan.children(root):
+    for run_dir in scan.each(root):
         if not RUN_ID.fullmatch(run_dir.name) or not _directory(run_dir):
             raise Denied("Unexpected source-receipt archive entry")
-        members = scan.children(run_dir)
-        if any(path.name != "sources" for path in members):
-            raise Denied("Unexpected source-receipt archive member")
-        if not members:
-            empty_runs.append(run_dir.name)
-            continue
-        receipts = scan.children(run_dir / "sources")
+        members = 0
+        for member in scan.each(run_dir):
+            members += 1
+            if member.name != "sources":
+                raise Denied("Unexpected source-receipt archive member")
+        receipts = 0
+        if members:
+            for receipt_dir in scan.each(run_dir / "sources"):
+                receipts += 1
+                if not DIGEST.fullmatch(receipt_dir.name) or not _directory(receipt_dir):
+                    raise Denied("Unexpected archived source receipt")
+                address = f"{run_dir.name}:{receipt_dir.name}"
+                if address not in live_refs:
+                    Scan(project.root).preflight(receipt_dir, file_limit=None)
+                    victims.append(address)
         if not receipts:
             empty_runs.append(run_dir.name)
-            continue
-        for receipt_dir in receipts:
-            if not DIGEST.fullmatch(receipt_dir.name) or not _directory(receipt_dir):
-                raise Denied("Unexpected archived source receipt")
-            address = f"{run_dir.name}:{receipt_dir.name}"
-            if address not in live_refs:
-                scan.preflight(receipt_dir, file_limit=None)
-                victims.append(address)
-                if len(victims) > MAX_ENTRIES:
-                    raise LimitExceeded("Source archive scan bound exceeded")
     return sorted(victims), sorted(empty_runs)
 
 
@@ -355,7 +377,11 @@ def _journal_entry(run, entry):
     if set(entry) != {"refs", "terminal", "stamp", "fingerprint"}:
         return None
     refs = entry["refs"]
-    if (not isinstance(refs, list) or len(refs) > MAX_ENTRIES
+    # A run's own record set is bounded by its per-record limits, not by the
+    # entry budget of one pass: capping it here would make a run with more
+    # records than a pass discard the whole journal on every load and so
+    # restart the same pass forever.
+    if (not isinstance(refs, list)
             or any(not isinstance(ref, str) or RUN_ID.fullmatch(ref) is None for ref in refs)):
         return None
     if type(entry["terminal"]) is not bool:
@@ -364,7 +390,7 @@ def _journal_entry(run, entry):
     if stamp is not None and (type(stamp) not in (int, float) or not 0 <= stamp < 2 ** 63):
         return None
     rows = entry["fingerprint"]
-    if not isinstance(rows, list) or not rows or len(rows) > MAX_ENTRIES:
+    if not isinstance(rows, list) or not rows:
         return None
     fingerprint, names = [], set()
     for row in rows:
@@ -526,7 +552,9 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         local_source_refs = {}
         for source_ref in sorted(source_refs):
             run, identity = parse_source_ref(source_ref)
-            if not _validate_source_ref(project, scan, run, identity, source_record_limit,
+            # One receipt is one step: its own limits bound it however many
+            # live references the deployment holds.
+            if not _validate_source_ref(project, Scan(root), run, identity, source_record_limit,
                                         portable=portable):
                 local_source_refs[source_ref] = (run, identity)
         source_archives = []
@@ -534,8 +562,6 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         if not days:
             facts = {"components": [], "source_archives": source_archives,
                      "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
-            if len(canonical(facts)) > MAX_BYTES:
-                raise LimitExceeded("Run-retention plan exceeds byte bound")
             return {"complete": True, "days": days, "scanned_at": clock,
                     "components": [], "pinned_runs": 0, "runs_seen": 0,
                     "source_archives": facts["source_archives"], "source_victims": source_victims,
@@ -557,9 +583,12 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         return run
 
     def pin(value):
+        # No cap on the pin total: pins are the live references the deployment
+        # actually holds, and each one is reached through a bounded source
+        # entry. A cap here would refuse every pass once real live state
+        # outgrows one constant, and would protect nothing (a pin only keeps
+        # a run).
         pins.add(existing(value))
-        if len(pins) > MAX_ENTRIES:
-            raise LimitExceeded("Run-reference pin bound exceeded")
 
     def edge(a, b):
         b = existing(b)
@@ -616,8 +645,8 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         # observer cursor releases it; historical snapshot.run is still audit
         # metadata rather than a general run-retention root.
         from .reviews import check as check_review
-        for path in scan.children(root / "observed"):
-            cursor = scan.record(path)
+        for path in scan.each(root / "observed"):
+            cursor = scan.record(path, aggregate=False)
             if "review" in cursor:
                 pin(check_review(cursor["review"])["run"])
 
@@ -640,20 +669,20 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
             pin(fence["source_run"])
             pin(fence["run"])
 
-        for path in scan.children(root / "active"):
-            pin(scan.record(path).get("run"))
-        for path in scan.children(root / "selection"):
+        for path in scan.each(root / "active"):
+            pin(scan.record(path, aggregate=False).get("run"))
+        for path in scan.each(root / "selection"):
             # Other classification caches contain no live run pointer.
             if path.name.endswith("-wait.json"):
-                record = scan.record(path)
+                record = scan.record(path, aggregate=False)
                 if (record.get("version") == 1 and isinstance(record.get("fingerprint"), str)
                         and DIGEST.fullmatch(record["fingerprint"])):
                     run = record.get("run")
                     if run == "":  # documented invalidation sentinel
                         continue
                     existing(run)
-                    saved = scan.optional(root / "runs" / run / "result.json")
-                    selection = scan.optional(root / "runs" / run / "selection.json")
+                    saved = scan.optional(root / "runs" / run / "result.json", aggregate=False)
+                    selection = scan.optional(root / "runs" / run / "selection.json", aggregate=False)
                     if saved and saved.get("run") == run and saved.get("status") == "waiting" and selection is not None:
                         pin(run)
                 else:
@@ -685,7 +714,7 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         # the local receipt and need no relocation work.
         for address in source_archives:
             run, identity = parse_source_ref(address)
-            _source_tree(project, scan, root / "runs" / run / "sources", identity,
+            _source_tree(project, Scan(root), root / "runs" / run / "sources", identity,
                          source_record_limit, portable=portable)
         # Check the entire payload, not only the lifecycle/link JSON that made
         # it eligible. Each run is preflighted under its own step budget: how
@@ -697,10 +726,11 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
                 Scan(root).preflight(root / "runs" / run, file_limit=None)
         if any(len(canonical(component)) + 1024 > RECORD_BYTES for component in components):
             raise LimitExceeded("Run component exceeds quarantine manifest bound")
+        # No aggregate cap on the plan: every component already fits its own
+        # quarantine-manifest record, and the plan is the deployment's history,
+        # not a mechanism's decision about how much of it may exist.
         facts = {"components": components, "source_archives": sorted(source_archives),
                  "source_victims": source_victims, "source_empty_dirs": source_empty_dirs}
-        if len(canonical(facts)) > MAX_BYTES:
-            raise LimitExceeded("Run-retention plan exceeds byte bound")
         return {"complete": True, "days": days, "scanned_at": clock,
                 "components": components, "pinned_runs": len(pins), "runs_seen": len(graph),
                 "source_archives": facts["source_archives"], "source_victims": source_victims,
@@ -795,11 +825,10 @@ def _ensure_source_parent(project, path):
             raise Denied("Unsafe source archive directory")
 
 
-def archive_sources(project, plan, scan=None):
+def archive_sources(project, plan):
     """Move only live cited receipts out of runs that are being retired."""
     from .source_refs import parse_source_ref
 
-    scan = scan if scan is not None else Scan(project.root)
     limit = min(6 * project.config.web["max_bytes"] + 4 * 1024 * 1024, MAX_BYTES)
     from .web import portable_source_scope
     portable = portable_source_scope(project.root)
@@ -812,22 +841,24 @@ def archive_sources(project, plan, scan=None):
             raise Denied("Source receipt moved after retention planning")
         if not _source_receipt_present(project.root, source_dir):
             raise Denied("Source receipt disappeared before archival")
-        _source_record(project, scan, local, identity, limit, portable=portable)
+        # One receipt is one step; its own limits bound it whatever the
+        # archive holds in total.
+        _source_record(project, Scan(project.root), local, identity, limit, portable=portable)
         _ensure_source_parent(project, archive)
         source_dir.rename(archive_dir)
         sync_dir(local)
         sync_dir(archive)
 
 
-def remove_source_victims(project, plan, scan=None):
+def remove_source_victims(project, plan):
     """Delete archived receipts after their final typed live reference ends."""
     from .source_refs import parse_source_ref
 
-    scan = scan if scan is not None else Scan(project.root)
     for address in plan.get("source_victims", ()):
         run, identity = parse_source_ref(address)
         path = project.root / "source-receipts" / run / "sources" / identity
-        _remove_source_tree(project, path, scan)
+        # One receipt is one step, preflighted under its own budget.
+        _remove_source_tree(project, path, Scan(project.root))
         sources, run_dir = path.parent, path.parent.parent
         for directory in (sources, run_dir, run_dir.parent):
             try:
@@ -842,7 +873,7 @@ def remove_source_victims(project, plan, scan=None):
             continue
         sources = run_dir / "sources"
         if _source_receipt_present(project.root, sources):
-            if scan.children(sources):
+            if any(True for _ in Scan(project.root).each(sources)):
                 continue
             sources.rmdir()
             sync_dir(run_dir)

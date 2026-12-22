@@ -640,8 +640,6 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                    "event_logs_compressed": [p.relative_to(project.root).as_posix() for p in to_compress],
                    "event_logs_removed": [p.relative_to(project.root).as_posix() for p in to_drop],
                    "web_cache": [p.relative_to(data_base).as_posix() for p in web_victims]}
-        if apply and len(canonical(removed)) > storage_runs.MAX_BYTES:
-            raise Denied("Prune audit exceeds byte bound")
         if apply:
             delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
                                         queues=project.kernel_queues)
@@ -650,12 +648,12 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                 intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
                 write_json(intent, run_plan)
                 run_preview["intent"] = intent.relative_to(project.root).as_posix()
-                storage_runs.archive_sources(project, run_plan, storage_runs.Scan(project.root))
+                storage_runs.archive_sources(project, run_plan)
                 storage_runs.retire(project, run_plan, leftovers)
                 if run_journal is not None:
                     run_journal.forget(retiring)
                     run_journal.save()
-                storage_runs.remove_source_victims(project, run_plan, storage_runs.Scan(project.root))
+                storage_runs.remove_source_victims(project, run_plan)
             for candidate in candidates:
                 if candidate.is_symlink():
                     raise Denied("Refusing a symlink during prune")

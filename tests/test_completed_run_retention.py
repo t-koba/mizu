@@ -370,36 +370,62 @@ class CompletedRunRetentionTests(Fixture):
             with self.assertRaisesRegex(OSError, "disk failure"):
                 prune(self.project, apply=True)
 
-    def test_entry_byte_and_output_bounds(self):
+    def test_entry_and_read_byte_bounds(self):
         names = {self.run_record() for _ in range(runs.PREVIEW_ROWS + 1)}
         preview = self.preview()
         self.assertEqual(preview["run_count"], len(names))
         self.assertEqual(len(preview["runs"]), runs.PREVIEW_ROWS)
         self.assertTrue(preview["truncated"])
         # A capacity-bound scan refuses run removal but not cleanup that needs
-        # no reference graph; an over-bound apply audit still refuses everything.
+        # no reference graph.
         with mock.patch.object(runs, "MAX_ENTRIES", 1):
             self.assertFalse(prune(self.project)["run_retention"]["complete"])
             applied = prune(self.project, apply=True)
             self.assertFalse(applied["run_retention"]["complete"])
             self.assertTrue(applied["run_retention"]["limited"])
+        # A byte bound protects one read; it never decides the size of what the
+        # deployment keeps or of the audit that reports it.
         with mock.patch.object(runs, "MAX_BYTES", 1):
             self.assertFalse(prune(self.project)["run_retention"]["complete"])
-            with self.assertRaises(Denied):
-                prune(self.project, apply=True)
         self.assertEqual(len(list((self.project.root / "runs").iterdir())), len(names))
 
     def test_a_pass_total_never_refuses_the_deletion_it_enforces(self):
+        # Each run has more journal rows than one pass may read: the carried
+        # facts must survive their own size, or the same pass restarts forever.
         names = {self.run_record() for _ in range(3)}
-        # A per-pass total far below the whole retiring payload still retires
-        # every run: the bound protects one step, not how much history expires.
-        with mock.patch.object(runs, "MAX_ENTRIES", 3):
+        for run in names:
+            for index in range(2):
+                write_json(self.project.root / "runs" / run / "consultations" / f"{index}.json",
+                           {"answers": []})
+        with mock.patch.object(runs, "MAX_ENTRIES", 5):
             for _ in range(10):
                 applied = prune(self.project, apply=True)
                 if applied["run_retention"]["complete"]:
                     break
         self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
         self.assertFalse(any((self.project.root / "runs" / run).is_dir() for run in names))
+
+    def test_live_pins_are_not_capped_by_one_pass_budget(self):
+        names = sorted(self.run_record() for _ in range(4))
+        for run in names[:3]:
+            write_json(self.project.root / "active" / f"{run}.json", {"run": run})
+            write_json(self.project.root / "selection" / f"{run}-wait.json",
+                       {"version": 1, "fingerprint": "b" * 64, "run": run})
+        with mock.patch.object(runs, "MAX_ENTRIES", 2):
+            applied = prune(self.project, apply=True)
+        self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
+        self.assertEqual({path.name for path in (self.project.root / "runs").iterdir()}, set(names[:3]))
+
+    def test_archived_receipts_beyond_one_step_are_inventoried_and_removed(self):
+        self.run_record()
+        for index in range(4):
+            receipt = (self.project.root / "source-receipts" / uuid.uuid4().hex
+                       / "sources" / f"{index:064x}")
+            write_json(receipt / "receipt.json", {})
+        with mock.patch.object(runs, "MAX_ENTRIES", 3):
+            applied = prune(self.project, apply=True)
+        self.assertTrue(applied["run_retention"]["complete"], applied["run_retention"])
+        self.assertFalse((self.project.root / "source-receipts").exists())
 
     def test_dry_run_is_immutable_and_apply_recomputes(self):
         old = self.run_record()

@@ -780,19 +780,26 @@ rebuilt, and nothing is deleted from its contents alone - the complete carried
 graph is closed over the live pins of the same pass. Regular cost therefore
 follows new and expiring runs rather than total history, and a history larger
 than one pass converges over several passes. A dry run neither reads nor
-writes it. Its upper range shares the fixed 100,000
-storage-run entry safety ceiling; the aggregate directory-entry and distinct-pin
-bounds still apply separately. Typed source discovery reads current queue messages
+writes it. Each run's carried facts are bounded by that run's own records, not
+by the entry budget of a pass, so one large run never restarts the same pass
+forever. Typed source discovery reads current queue messages
 and validates only nonterminal WorkItem chains; completeness is accounted
 per indexed item (indexed revision counts plus seed and retirement
 pointer checks summed against the retained history head), so an index
 omission refuses retention in indexed-item time without resolving or
 walking every retained row.
 It caps retained queue-history slots, nonterminal WorkItem owners, and source
-addresses at 100,000 each. The shared scan also caps filesystem entries at 100,000
-and metadata reads at 64 MiB; payload bytes are hashed only when a local receipt
-is moved into the archive. Individual ordinary run JSON is capped at 1 MiB;
-combined envelope-read and metadata-subtree-preflight bytes are capped at 64 MiB. Preflight checks every file/directory in a candidate run's payload and
+addresses at 100,000 each.
+A bounded step - one run's records, one preflight subtree, one receipt, one
+directory entry - is capped at 100,000 filesystem entries and 64 MiB of
+metadata reads. Steps do not share one pass total: pin sources, the archive
+inventory and each receipt are enumerated one entry at a time and read under
+their own limits, so neither live references nor retained history can exceed a
+constant that refuses the plan. Payload bytes are hashed only when a local
+receipt is moved into the archive. Individual ordinary run JSON is capped at
+1 MiB; a pass's combined envelope reads are capped at 64 MiB, and carried facts
+let a later pass continue past that. Preflight checks every file/directory in a
+candidate run's payload and
 any remaining quarantine payload with lstat only and no link following.
 Each run's payload is preflighted under its own entry budget, so the
 aggregate size of the retiring set never refuses the deletion that
@@ -814,12 +821,12 @@ A component whose quarantine manifest would exceed 1 MiB also refuses apply.
 Output `run_retention` carries policy, scan time, counts, up to 100 candidate IDs,
 a truncation flag and a SHA-256 of the canonical full component plan. Existing
 projection path lists are also previews (100 paths, 256 serialized JSON bytes each), with
-`path_previews` counts/truncation/digests. Apply writes the complete bounded plan
+`path_previews` counts/truncation/digests. Apply writes the complete plan
 to `maintenance/prune-runs-*.json` before any deletion and returns its `intent`
 path; `maintenance/prune-*.json` records what the apply did, with
 `run_retention.complete` stating whether run removal took part (a capacity-limited
-apply writes only the audit). Full projection
-audit content is capped at 64 MiB before deletion.
+apply writes only the audit). Neither the plan nor the audit is refused for its
+total size: each component and each path is bounded on its own.
 
 Run removal uses `maintenance/run-quarantine/`: a durable per-component manifest,
 individual directory renames into `staging-<id>/runs/`, then one **atomic component
