@@ -1143,9 +1143,8 @@ wait on writer-published state changes and exact deadlines instead of file
 triggers.
 
 - Linux (systemd user units): timers (`OnBootSec`/`OnUnitInactiveSec` for
-  intervals, `OnCalendar` for calendar entries) invoke `mizu run`; opted-in
-  roles append `--scheduled`;
-  daemon roles get a service with restart policy instead of a timer. Every
+  intervals, `OnCalendar` for calendar entries) invoke `mizu run`; daemon
+  roles get a service with restart policy instead of a timer. Every
   watched role additionally gets a `-event.service` (oneshot,
   `mizu run --event`) plus a `.path` unit with `PathChanged` watches on
   `queues/work_history`, `waits`, and the queue parent (terminal heads publish to opt-in notice queues); unscheduled `on_change` roles additionally watch the
@@ -1157,8 +1156,7 @@ triggers.
   oneshot. The install result lists both path and recovery timer for enabling,
   not the event oneshot itself.
 - macOS (launchd): `StartInterval` / `StartCalendarInterval` plists invoke
-  `mizu run`; opted-in roles append `--scheduled`; daemon roles get
-  `KeepAlive` + `RunAtLoad`. Every watched
+  `mizu run`; daemon roles get `KeepAlive` + `RunAtLoad`. Every watched
   role additionally gets an `-event.plist` with `WatchPaths` on the same
   directories and `mizu run --event` arguments, likewise including
   `current.json` for unscheduled `on_change` roles. That same event job also
@@ -1166,7 +1164,7 @@ triggers.
   60); no second job is added.
 - Windows (Task Scheduler XML): schedule triggers only for scheduled roles —
   `TimeTrigger` with repetition for intervals, `CalendarTrigger` per `calendar`
-  entry (opted-in roles append `--scheduled`), `LogonTrigger` for daemons.
+  entry, `LogonTrigger` for daemons.
   There is no file trigger in the current
   schema: scheduled subscribers still see event inputs at the next timer
   firing (admission applies on every dispatch). Each event-only role
