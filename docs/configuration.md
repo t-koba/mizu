@@ -2672,14 +2672,14 @@ twice and are never collapsed. The branch’s own recorded receipt order is
 its history: no snapshot binding or ancestry proof is involved, so an
 unbound receipt is no less exact. Before the first run, a complete history
 counts every publication. A run on one
-branch does not close another branch’s gap. Validated
-request `workflows` carry `{workflow, run_id, result}` where `result` is
-`success`/`failure` only for an exact observed `{check, run_id}` match at the
-same branch and SHA, else `unknown`: an unrelated check or another attempt
-never establishes a workflow conclusion. `observed_checks` are the independent
+branch does not close another branch’s gap. Validated request `workflows` carry `{workflow, run_id, result}` where
+`result` is the request record's own sealed terminal conclusion
+(`success`/`failure`) once its run is completed and observed, else
+`unknown`: no observed check, unrelated check or another attempt
+establishes a workflow conclusion. `observed_checks` are the independent
 `{check, result, run_id?}` outcomes from the exact branch and SHA in the poll
 cache, reusing its validation and keeping rows without an identity; they are
-shown independently of the workflow correlation. Each list shows up to
+shown independently of the workflow result. Each list shows up to
 eight entries. Per-branch `may_be_incomplete` flags omissions and the top
 level repeats any branch or inventory incompleteness; per-branch `gap: null`
 means no established answer for that branch and `reason` names why:
