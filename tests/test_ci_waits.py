@@ -696,7 +696,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(events[0]["publication_id"], self.publication.id)
         self.assertEqual(events[0]["trust"], "external-untrusted")
         self.assertEqual(events[0]["checks"][1]["run"], "run-unit")
-        self.assertTrue(_role_events_due(self.project, self.project.snapshots.get(), "worker"))
+        self.assertTrue(_role_events_due(self.project, "worker"))
         self.assertEqual(ci_waits.pending(self.store, "reviewer"), [])
         result, reader = self.poll()
         self.assertEqual(result["polled"], 0)
@@ -704,7 +704,7 @@ class CiWaitTests(CiWaitFixture):
         self.acknowledge_delivery(context)
         self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertFalse(_role_events_due(self.project, self.project.snapshots.get(), "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertEqual(self.store.get(item["id"]), item)
 
     def test_dispatch_view_preserves_ci_delivery_and_rechecks_waiter(self):
@@ -1264,7 +1264,7 @@ class CiWaitTests(CiWaitFixture):
         self.project.set_control(armed=True, paused=False, draining=False)
         context = self.delivery_context()
         self.acknowledge_delivery(context)
-        self.assertFalse(_role_events_due(self.project, snap, "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertTrue(should_run(self.project, snap, role_name="worker"))  # Unhandled blocked work stays ready.
 
     def test_poll_project_persists_ci_wait_state(self):
@@ -1947,7 +1947,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(self.delivery_context().wait_events, context.wait_events)
         self.acknowledge_delivery(context)
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
-        self.assertFalse(_role_events_due(self.project, snap, "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertFalse(should_run(self.project, snap, role_name="worker"))
         self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["items"][0]["wait_liveness"]["outcome"], "failure")
         result, reader = self.poll()

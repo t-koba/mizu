@@ -578,11 +578,11 @@ class JobTests(CheckJobFixture):
         self.run_job()
         # The default automatic signal is one-shot, separate from exact waits.
         self.assertTrue(check_jobs.pending(self.project, 'worker'))
-        self.assertTrue(_role_events_due(self.project, self.project.snapshots.get(), 'worker'))
+        self.assertTrue(_role_events_due(self.project, 'worker'))
         check_jobs.mark_wake_delivered(self.project, 'worker', [job['id']], ctx.run_dir.name)
-        self.assertFalse(_role_events_due(self.project, self.project.snapshots.get(), 'worker'))
+        self.assertFalse(_role_events_due(self.project, 'worker'))
         check_jobs.set_wait(self.project, 'worker', job['id'])
-        self.assertTrue(_role_events_due(self.project, self.project.snapshots.get(), 'worker'))
+        self.assertTrue(_role_events_due(self.project, 'worker'))
         units = render(self.config, self.project, Path('/usr/bin/mizu'), system='linux')
         self.assertIn('mizu-6-sample-checks.service', units)
         self.assertIn('mizu-6-sample-checks.timer', units)
@@ -3253,7 +3253,7 @@ class ExplicitWaitWakeTests(CheckJobFixture):
         self.project.config = self.config
 
     def due(self, role='worker'):
-        return _role_events_due(self.project, self.project.snapshots.get(), role)
+        return _role_events_due(self.project, role)
 
     def wait_path(self, role='worker'):
         return check_jobs.root(self.project) / (role + '.wait.json')

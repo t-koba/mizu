@@ -120,7 +120,7 @@ def _held_fact_due(project: Project, role_name, config) -> bool:
     return False
 
 
-def _role_events_due(project: Project, snapshot: dict, role_name=None, *,
+def _role_events_due(project: Project, role_name=None, *,
                      completed_wait_probes=None, include_held=True) -> bool:
     """Check-job results, routed events and due waits for one role.
 
@@ -261,7 +261,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             # The daemon and the event gate read the same held-fact truth.
             held_due = _held_fact_due(project, role_name, effective)
             facts = dataclasses.replace(facts, has_held_fact=held_due)
-            value = (_role_events_due(project, snapshot, role_name,
+            value = (_role_events_due(project, role_name,
                                       completed_wait_probes=completed_wait_probes,
                                       include_held=False)
                      or held_due)

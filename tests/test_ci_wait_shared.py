@@ -83,7 +83,7 @@ class SharedCiWaitTests(CiWaitFixture):
         with patch.object(shared_records, "atomic_write", side_effect=AssertionError("read-only")), \
              patch.object(ci_waits, "sync_dir", side_effect=AssertionError("read-only")):
             pending = self.pending()
-            self.assertTrue(_role_events_due(self.project, self.project.snapshots.get(), "worker"))
+            self.assertTrue(_role_events_due(self.project, "worker"))
         self.assertFalse((self.project.root / "shared-records").exists())
         events, manifest = self.page()
         expected = sorted(items, key=lambda i: (i["updated_at"], i["id"]))
@@ -486,7 +486,7 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertEqual(self.pending("reviewer"), [])
         self.assertEqual(len(self.receipts()), 1)
         self.assertEqual(self.store.get(item["id"]), item)
-        self.assertFalse(_role_events_due(self.project, self.project.snapshots.get(), "reviewer"))
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
         self.assertEqual(engine.run(self.project, "reviewer").get("skipped"), "unchanged")
 
     def test_wait_openings_report_only_frozen_sources_and_evidence(self):
@@ -639,9 +639,9 @@ class PublicationNoticeTests(CiWaitFixture):
         self.configure(request_grant=True)
         item = self.block()
         snapshot = self.project.snapshots.get()
-        self.assertFalse(_role_events_due(self.project, snapshot, "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         receipt = self.publish()
-        self.assertTrue(_role_events_due(self.project, snapshot, "worker"))
+        self.assertTrue(_role_events_due(self.project, "worker"))
         with (patch("mizu.ci_waits.poll", side_effect=AssertionError("read-only probe")),
               patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("read-only probe")),
               patch.object(shared_records.SharedRecords, "put",
@@ -671,7 +671,7 @@ class PublicationNoticeTests(CiWaitFixture):
                          "publication-delivered-v1")
         self.complete(context, [token])
         self.assertEqual(self.pending(), [])
-        self.assertFalse(_role_events_due(self.project, snapshot, "worker"))
+        self.assertFalse(_role_events_due(self.project, "worker"))
         self.assertEqual(len(self.receipts()), 1)
         self.assertEqual(self.store.get(item["id"]), item)
         self.assertEqual(self.liveness()["state"], "pending")

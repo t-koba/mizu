@@ -573,7 +573,7 @@ class FailureEventRoutingTests(Fixture):
                 dispatch = engine._dispatch_state(
                     self.project, "reviewer", config.roles["reviewer"], event_trigger=True)
                 self.assertEqual("skip" not in dispatch, due)
-                self.assertEqual(_role_events_due(self.project, snap, "reviewer"), due)
+                self.assertEqual(_role_events_due(self.project, "reviewer"), due)
 
     def test_coarse_watch_follows_the_subscription(self):
         from mizu.services import event_watches
@@ -628,29 +628,28 @@ class SignalsDaemonAdmissionTests(Fixture):
         self.subscribe("reviewer", ("unit_failure",), daemon=True)
         self.settle_reviewer()
         snap = self.project.snapshots.get()
-        self.assertFalse(_role_events_due(self.project, snap, "reviewer"))
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
         self.assertFalse(should_run(self.project, snap, role_name="reviewer"))
         self.emit_worker_failure()
-        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
         self.assertTrue(should_run(self.project, snap, role_name="reviewer"))
 
     def test_unselected_role_ignores_the_failure(self):
         from mizu.role_admission import _role_events_due
         self.subscribe("reviewer", (), daemon=True)
         self.emit_worker_failure()
-        self.assertFalse(_role_events_due(
-            self.project, self.project.snapshots.get(), "reviewer"))
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
 
     def test_delivered_generation_does_not_readmit_but_new_one_does(self):
         from mizu.role_admission import _role_events_due
         self.subscribe("reviewer", ("unit_failure",), daemon=True)
         snap = self.project.snapshots.get()
         self.emit_worker_failure("r1")
-        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
         self.delivered()
-        self.assertFalse(_role_events_due(self.project, snap, "reviewer"))
+        self.assertFalse(_role_events_due(self.project, "reviewer"))
         self.emit_worker_failure("r2")
-        self.assertTrue(_role_events_due(self.project, snap, "reviewer"))
+        self.assertTrue(_role_events_due(self.project, "reviewer"))
 
 
 class MissingFinishFactTests(Fixture):
