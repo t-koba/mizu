@@ -399,7 +399,8 @@ class PublicationReceiptTests(PublishFixture):
         self.assertEqual(receipt, {**store.identity, "schema": store.schema,
                          "publication_id": digest(canonical(store.identity)),
                          "approval": approval["id"], "run": ctx.run_dir.name,
-                         "snapshot_id": ctx.snapshot["id"], "published_sha": "b" * 40})
+                         "snapshot_id": ctx.snapshot["id"], "published_sha": "b" * 40,
+                         "branch_parent": None})
         self.assertEqual(out["publication_id"], store.id)
         self.assertEqual(out["published_sha"], "b" * 40)
         self.assertEqual(self.project.root / out["receipt"], store.path("receipt"))
@@ -664,6 +665,49 @@ class PublicationReceiptTests(PublishFixture):
             with self.assertRaises(LimitExceeded):
                 ctx.handle("vcs_publish", args)
         adapter.assert_not_called()
+
+class BranchLineTests(PublishFixture):
+    def context(self):
+        config, role = with_caps(self, "worker", ["vcs_publish"])
+        return make_context(self, config, role, review=False)
+
+    def record(self, sha, branch_parent=None):
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        self.stamp = getattr(self, "stamp", 0) + 1
+        # Distinct stamps keep the receipt order deterministic within a second.
+        with patch("mizu.publication.now",
+                   return_value=f"2026-01-01T00:00:0{self.stamp}+00:00"):
+            return Publication.record_external(
+                self.project.root, branch="main", published_sha=sha,
+                code_digest=current_digest(self), approval="approval",
+                projection=public_source_identity(captured.get("files", {})),
+                branch_parent=branch_parent)
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-c", f"core.hooksPath={os.devnull}", "-C",
+             str(self.project.workspace), *args],
+            env=git_env(), check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_branch_parent_asserts_only_what_the_workspace_proves(self):
+        from mizu.context_vcs_publish_tools import _UNKNOWN
+        context = self.context()
+        # No receipt yet: the branch's first line starts here.
+        self.assertIsNone(context._branch_parent("main", self.source_commit))
+        first = self.record(self.source_commit)
+        self.assertEqual(context._branch_parent("main", self.source_commit),
+                         first["publication_id"])
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                 "commit", "--allow-empty", "-m", "next")
+        next_sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(context._branch_parent("main", next_sha),
+                         first["publication_id"])
+        self.record(next_sha, branch_parent=first["publication_id"])
+        # An earlier commit is not on the recorded head's line.
+        self.assertIsNone(context._branch_parent("main", self.source_commit))
+        # A commit this repository does not have cannot be placed.
+        self.assertIs(_UNKNOWN, context._branch_parent("main", "f" * 40))
+
 
 class PublicationLineageTests(PublishFixture):
     """A single bounded adapter observation, never inferred from content."""

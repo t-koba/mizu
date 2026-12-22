@@ -10,12 +10,38 @@ from __future__ import annotations
 
 from . import held_fact_events, reviews
 from . import vcs as _vcs
-from .errors import Denied
+from .errors import Denied, MizuError
 from .fs import lock
-from .publication import Publication, source_commit
+from .publication import Publication, repository_contains, source_commit
+
+#: Distinguishes "cannot decide" from an asserted line start (None).
+_UNKNOWN = object()
 
 
 class ContextVcsPublishMixin:
+    def _branch_parent(self, branch, published_sha):
+        """Assert the line this publication continues, when locally decidable.
+
+        The branch's previous head comes from the local receipt inventory and
+        the workspace repository decides containment. A branch with no
+        receipt starts a line (null). A missing head or an unanswerable
+        ancestry question stays unasserted instead of claiming a line start,
+        so a reader never inherits an older line it cannot be placed on.
+        """
+        try:
+            pages, omitted = Publication.branch_pages(
+                self.project.root, self.config.publication_evidence)
+            page = pages.get(branch)
+            if page is None:
+                return None if not omitted else _UNKNOWN
+            head = next(page)
+            if repository_contains(self.workspace)(
+                    head["published_sha"], published_sha):
+                return head["publication_id"]
+            return None
+        except (MizuError, OSError, ValueError, StopIteration):
+            return _UNKNOWN
+
     def _op_vcs_publish(self, args: dict) -> dict:
         # External publication: push/PR via the trusted adapter behind a
         # recorded human GO approval bound to branch and code digest.
@@ -69,9 +95,11 @@ class ContextVcsPublishMixin:
                             cancel=self.tools_cancelled, before_invoke=before_invoke)
                     except (Denied, OSError) as exc:
                         raise Denied(f"VCS publication {publication.id}: {exc}") from exc
+                    parent = self._branch_parent(args["branch"], data["published_sha"])
                     receipt = publication.complete(
                         intent, data["published_sha"], data.get("lineage"),
                         snapshot_id=snapshot_id, snapshots=self.project.snapshots,
+                        **({} if parent is _UNKNOWN else {"branch_parent": parent}),
                         policy=self.config.publication_evidence)
                 else:
                     # Retain a run-local observation even on a durable replay.
