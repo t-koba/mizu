@@ -38,6 +38,7 @@ MAX_MISSING_FINISH_GENERATION = (1 << 62) - 1
 # creates no action (see ``outcome_facts``).
 FAILURE_COUNT_FACT = "consecutive_failures"
 MISSING_FINISH_COUNT_FACT = "consecutive_missing_finish"
+FINISH_ONLY_COUNT_FACT = "consecutive_finish_only"
 MAX_OBSERVED_COUNT = MAX_MISSING_FINISH_STREAK
 
 
@@ -254,12 +255,13 @@ def observed_facts(project, roles=None):
 def outcome_facts(health) -> dict[str, int]:
     """Expose already-recorded per-role outcome counts as bounded named facts.
 
-    A failure count and a missing-finish count are read from a role health
-    record; nothing is counted, inferred or written here. Values must be
-    exact non-negative integers no greater than ``MAX_OBSERVED_COUNT``:
-    absent, malformed, negative and oversized values are omitted entirely so
-    a declared policy sees them as zero through its own default. Fail closed
-    on any unexpected input, never raise and never mutate the input.
+    A failure count, a missing-finish count and a finish-only count are read
+    from a role health record; nothing is counted, inferred or written here.
+    Values must be exact non-negative integers no greater than
+    ``MAX_OBSERVED_COUNT``: absent, malformed, negative and oversized values
+    are omitted entirely so a declared policy sees them as zero through its
+    own default. Fail closed on any unexpected input, never raise and never
+    mutate the input.
 
     These are named facts only. The kernel interprets no threshold from them
     and creates no action; a caller passes them to declared policy, which
@@ -268,7 +270,8 @@ def outcome_facts(health) -> dict[str, int]:
     facts = {}
     try:
         if isinstance(health, dict):
-            for name in (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT):
+            for name in (FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT,
+                         FINISH_ONLY_COUNT_FACT):
                 value = health.get(name)
                 if type(value) is int and 0 <= value <= MAX_OBSERVED_COUNT:
                     facts[name] = value
@@ -535,6 +538,48 @@ def _clear_missing_finish_streak(project, role_name):
         write_json(path, health)
 
 
+def finish_only_activity(activity) -> bool:
+    """Whether an activity summary has no tool call other than finish.
+
+    ``counts`` names each tool operation as ``tool_call:<operation>``; engine
+    native calls and model requests are not tools. This is the same bounded
+    fact the status finish-only rate uses. Malformed input is not finish-only,
+    so it never advances a rotation streak. Never raises.
+    """
+    counts = activity.get("counts") if isinstance(activity, dict) else None
+    if not isinstance(counts, dict):
+        return False
+    for key, value in counts.items():
+        if not isinstance(key, str) or type(value) is not int or value < 0:
+            return False
+        if key.startswith("tool_call:") and key != "tool_call:finish" and value > 0:
+            return False
+    return True
+
+
+def record_sealed_unit(project, role_name, run_id, activity, *, at=None):
+    """Record a sealed unit's success facts and its finish-only streak.
+
+    A sealed unit resets the consecutive-failure and missing-finish streaks.
+    It advances ``consecutive_finish_only`` when its activity contains no tool
+    call other than finish, and resets that streak otherwise, so declared
+    reaction rules can rotate a persistent session that only parks. The streak
+    is bounded by ``MAX_MISSING_FINISH_STREAK``. Best-effort: never raises, so
+    bookkeeping cannot fail the run it observes.
+    """
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        health, _ = _health_record(project, role_name)
+        previous = health.get(FINISH_ONLY_COUNT_FACT, 0)
+        if type(previous) is not int or previous < 0:
+            previous = 0
+        streak = (min(previous + 1, MAX_MISSING_FINISH_STREAK)
+                  if finish_only_activity(activity) else 0)
+        write_json(project.root / "health" / f"{role_name}.json",
+                   {"consecutive_failures": 0, "consecutive_missing_finish": 0,
+                    FINISH_ONLY_COUNT_FACT: streak,
+                    "last_run": run_id, "updated_at": at or now()})
+
+
 # The run-entry policy window lives in [usage]. These fixed safety ceilings
 # bound one untrusted record and total status-read content.
 MAX_RATE_FILE_BYTES = 64 * 1024
@@ -735,9 +780,7 @@ def finish_only_rates(project, *, as_of=None) -> dict:
                     or not activity_valid(record.get("activity"))):
                 issue("incomplete_activity", role)
                 continue
-            counts = record["activity"]["counts"]
-            if not any(key.startswith("tool_call:") and key != "tool_call:finish" and value > 0
-                       for key, value in counts.items()):
+            if finish_only_activity(record["activity"]):
                 row["finish_only_units"] += 1
     except OSError:
         issue("unavailable_runs")

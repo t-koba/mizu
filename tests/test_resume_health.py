@@ -181,10 +181,12 @@ class ResumeHealthTests(Fixture):
 
     def test_resume_keeps_last_run_evidence(self):
         write_json(self.project.root / "health" / "worker.json",
-                   {"consecutive_failures": 2, "last_run": "abc", "updated_at": "t"})
+                   {"consecutive_failures": 2, "consecutive_finish_only": 3,
+                    "last_run": "abc", "updated_at": "t"})
         project = Project(self.config, "sample")
         reset = project.reset_health()
         self.assertEqual(reset, {"worker": 0})
         record = read_json(self.project.root / "health" / "worker.json")
         self.assertEqual(record["consecutive_failures"], 0)
+        self.assertEqual(record["consecutive_finish_only"], 0)
         self.assertEqual(record["last_run"], "abc")

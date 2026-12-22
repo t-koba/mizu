@@ -23,9 +23,11 @@ consult_role = "consult"
 exclude = [".git", ".pi", ".env", ".env.*", ".venv", "node_modules", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache"]
 
 # Rotate a persistent session on its next admitted dispatch with ready work
-# after two consecutive missing finishes. Set reaction_rules = [] to disable.
+# after two consecutive missing finishes or two consecutive finish-only units.
+# Set reaction_rules = [] to disable.
 reaction_rules = [
     { name = "missing_finish_rotation", fact = "consecutive_missing_finish", at_least = 2, action = { kind = "rotate" } },
+    { name = "finish_only_rotation", fact = "consecutive_finish_only", at_least = 2, action = { kind = "rotate" } },
 ]
 
 # Read-only report detail/sample budgets; defaults shown, not hard maxima.

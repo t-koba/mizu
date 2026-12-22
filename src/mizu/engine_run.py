@@ -37,7 +37,7 @@ from .evidence_records import MAX_STARTED_EVIDENCE_BYTES
 from .fs import canonical, digest, mkdir
 from .run_health import (_capture_cause, _clear_missing_finish_streak,
                          _record_health_failure, _record_missing_finish_only,
-                         emit_success_event, observed_facts)
+                         emit_success_event, observed_facts, record_sealed_unit)
 from mizu_development.finish import finish_facts, progress_record
 from .wake_evidence import _operator_woke, _role_cursor, _wake_generation_digest
 
@@ -543,7 +543,6 @@ class EngineRunMixin:
     def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,
                           snapshot: dict, finished: dict, check_wait) -> None:
         """Acknowledge delivered events, complete selected waits and record run health."""
-        from .runtime import now, write_json
         delivery_settlement.begin(context, finished)
         selected_tokens = set(finished.get("ack_events", []))
         selected_failures = [e for e in context.failure_events
@@ -569,9 +568,7 @@ class EngineRunMixin:
         else:
             with contextlib.suppress(OSError):
                 check_jobs.clear_wait(project, role_name)
-        write_json(project.root / "health" / f"{role_name}.json",
-                   {"consecutive_failures": 0, "consecutive_missing_finish": 0,
-                    "last_run": run_id, "updated_at": now()})
+        record_sealed_unit(project, role_name, run_id, context.activity_summary())
         # A sealed unit is the durable success fact that a fact-ended
         # scoped pause waits for. Best-effort: bookkeeping never fails
         # the run it observes.

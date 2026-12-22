@@ -214,8 +214,8 @@ class Project(ProjectSettings):
     def reset_health(self) -> dict:
         """Reset per-role consecutive failure counters (resume rebase).
 
-        Both the failure brake and the consecutive-missing-finish rotation
-        streak reset to zero.
+        The failure brake and the consecutive rotation streaks
+        (missing-finish and finish-only) reset to zero.
 
         Schema: returns ``{role: 0}`` for each reset record. Bounds: health
         dir only, ``*.json`` regular files. Trust: local operator state.
@@ -237,6 +237,7 @@ class Project(ProjectSettings):
                     continue
                 record = {**record, "consecutive_failures": 0,
                           "consecutive_missing_finish": 0,
+                          "consecutive_finish_only": 0,
                           "updated_at": now(), "resumed": True}
                 write_json(path, record)
                 reset[path.stem] = 0

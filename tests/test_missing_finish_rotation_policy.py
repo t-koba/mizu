@@ -11,7 +11,8 @@ from mizu.config import load
 from mizu.engine_config import effective, save_session, session_generation, session_record
 from mizu.errors import ConfigError
 from mizu.fs import write_json
-from mizu.run_health import FAILURE_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
+from mizu.run_health import (FAILURE_COUNT_FACT, FINISH_ONLY_COUNT_FACT,
+                             MISSING_FINISH_COUNT_FACT, outcome_facts)
 from mizu.unit_prompts import session_prompt
 
 
@@ -83,7 +84,9 @@ class MissingFinishRotationPolicyTests(support.Fixture):
         config = self.configured()
         rule = {"name": "missing_finish_rotation", "fact": MISSING_FINISH_COUNT_FACT,
                 "at_least": 2, "action": {"kind": "rotate"}}
-        self.assertEqual(config.reaction_rules, (rule,))
+        finish_only = {"name": "finish_only_rotation", "fact": FINISH_ONLY_COUNT_FACT,
+                       "at_least": 2, "action": {"kind": "rotate"}}
+        self.assertEqual(config.reaction_rules, (rule, finish_only))
         self.assertEqual(self.config.reaction_rules, config.reaction_rules)
         _, below = self.prompt(config=config, health={MISSING_FINISH_COUNT_FACT: 1})
         self.assertIsNone(below[3])
@@ -96,12 +99,22 @@ class MissingFinishRotationPolicyTests(support.Fixture):
         self.assertFalse(path.exists())
         self.assertEqual(session_generation(path.parent), 1)
 
+    def test_finish_only_fact_rotates_the_session(self):
+        config = self.configured()
+        _, below = self.prompt(config=config, health={FINISH_ONLY_COUNT_FACT: 1})
+        self.assertIsNone(below[3])
+        path, due = self.prompt(config=config, health={FINISH_ONLY_COUNT_FACT: 2})
+        self.assertTrue(due[3]["rotated"])
+        self.assertEqual(due[3]["reason"], "finish-only units 2 >=2")
+        self.assertFalse(path.exists())
+        self.assertEqual(session_generation(path.parent), 1)
+
     def test_custom_threshold_keeps_reason_from_first_matching_rotation_rule(self):
         config = self.configured(f"[{self.declaration('3')}]")
         _, below = self.prompt(config=config, health={MISSING_FINISH_COUNT_FACT: 2})
         self.assertIsNone(below[3])
 
-        rules = ", ".join((self.declaration("1", name="unrelated", fact=FAILURE_COUNT_FACT),
+        rules = ", ".join((self.declaration("5", name="unrelated", fact=FAILURE_COUNT_FACT),
                            self.declaration("1", name="foreign", action='{ kind = "pause" }'),
                            self.declaration("4", name="not_due"), self.declaration("3"),
                            self.declaration("2", name="also_due")))

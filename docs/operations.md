@@ -24,7 +24,10 @@ prompt, answer and summary contents are not inspected or returned.
 
 **The target is zero.** A known nonzero rate is a defect signal for unnecessary
 units, not useful progress; this metric does not itself change admission or
-scheduling. A known zero requires a nonempty denominator and complete inspected
+scheduling. The same fact is kept as a consecutive sealed-unit streak in the
+role health record, and the default reaction rule rotates a persistent session
+on its next admitted dispatch with ready work after two consecutive finish-only
+units. A known zero requires a nonempty denominator and complete inspected
 evidence. An empty window reports `status: "no_completed_units", rate: null`,
 not zero. Missing, malformed, unsafe, oversized, truncated, unclosed activity,
 or otherwise incomplete evidence reports `unknown` or `incomplete`, always

@@ -598,11 +598,12 @@ required). Operator tooling that concatenates configs
 
 The top-level `reaction_rules` array is operator policy. Omitting it uses the
 following default; an explicit array replaces it, so `reaction_rules = []`
-disables missing-finish rotation.
+disables session rotation.
 
 ```toml
 reaction_rules = [
     { name = "missing_finish_rotation", fact = "consecutive_missing_finish", at_least = 2, action = { kind = "rotate" } },
+    { name = "finish_only_rotation", fact = "consecutive_finish_only", at_least = 2, action = { kind = "rotate" } },
 ]
 ```
 
@@ -615,21 +616,30 @@ Malformed, duplicate, or oversized declarations fail configuration loading
 with `ConfigError`. Selection is synchronous and does not retry or enqueue work.
 
 On an already admitted persistent-session dispatch, Mizu uses the first
-matching rule on `consecutive_missing_finish` with the action `{ kind = "rotate" }`.
-Other facts and actions are not used for session rotation. Change `at_least` in
-that declaration to change the threshold. Rotation still requires actionable
-open or doing work without an unresolved wait; it never admits a dispatch or
-rotates for an empty or fully blocked queue. It bumps the session generation
-and records `missing-finish units N >=T` in `rotation.json` and in
-`prompt_projection.json` under `rotation`.
+declared rule whose observed fact reaches `at_least` and whose action is
+`{ kind = "rotate" }`. Other actions are not used for session rotation. Change
+`at_least` in a declaration to change its threshold. Rotation still requires
+actionable open or doing work without an unresolved wait; it never admits a
+dispatch or rotates for an empty or fully blocked queue. It bumps the session
+generation and records `<label> units N >=T` in `rotation.json` and in
+`prompt_projection.json` under `rotation`; the label is `missing-finish` or
+`finish-only` for those facts and the declared fact name otherwise.
 
-The fact counts consecutive units that exhaust `missing_finish_followups`
-without a sealed finish, up to 1,073,741,824. A seal, another kind of failure, a bounded
-drain/deadline/authority outcome, or an infrastructure defer resets the streak.
-The default threshold of 2 is below the default `max_failures` of 3. The
-configured failure-pause policy is independent and still applies after rotation.
-To migrate an existing config, remove `[limits] missing_finish_recovery_after`
-and put its value in `at_least` in the top-level rule.
+`consecutive_missing_finish` counts consecutive units that exhaust
+`missing_finish_followups` without a sealed finish, up to 1,073,741,824. A seal,
+another kind of failure, a bounded drain/deadline/authority outcome, or an
+infrastructure defer resets the streak. The default threshold of 2 is below the
+default `max_failures` of 3. The configured failure-pause policy is independent
+and still applies after rotation. To migrate an existing config, remove
+`[limits] missing_finish_recovery_after` and put its value in `at_least` in the
+top-level rule.
+
+`consecutive_finish_only` counts consecutive sealed units whose activity has no
+tool call other than `finish` - the same bounded fact as the status finish-only
+rate. Any sealed unit with another tool call resets it, and it shares the same
+streak ceiling. The default threshold of 2 rotates a persistent session that
+would otherwise keep parking without inspecting anything, so a transcript that
+imitates its own prior waits is not continued.
 
 ## Limits
 

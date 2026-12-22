@@ -1730,6 +1730,8 @@ def _validate_review_capabilities(name, workspace, capabilities):
 def _reaction_rule_config(value: Any) -> tuple[dict, ...]:
     if value is None:  # TOML has no null; only omission uses the default.
         value = [{"name": "missing_finish_rotation", "fact": "consecutive_missing_finish",
+                  "at_least": 2, "action": {"kind": "rotate"}},
+                 {"name": "finish_only_rotation", "fact": "consecutive_finish_only",
                   "at_least": 2, "action": {"kind": "rotate"}}]
     if not isinstance(value, list) or len(value) > reaction_rules.MAX_RULES:
         raise ConfigError(f"reaction_rules must be an array of at most {reaction_rules.MAX_RULES} rules")

@@ -93,6 +93,33 @@ class MissingFinishRecoveryTests(Fixture):
         self.assertEqual(health(self.project)["consecutive_failures"], 0)
         self.assertEqual(open_pages.page_ready(self.project.work_items, limit=10)["items"], [])
 
+    def test_consecutive_finish_only_units_rotate_with_open_work(self):
+        seed_open_work(self.project)
+        path = save_worker_session(self)
+        # ScriptDriver seals with a wait and no tool call besides finish.
+        for _ in range(2):
+            result = Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+            self.assertEqual(result["status"], "completed")
+        self.assertEqual(health(self.project)["consecutive_finish_only"], 2)
+        # The next admitted unit rotates before dispatch: the transcript that
+        # only parked is not continued.
+        result = Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        run_dir = self.project.root / "runs" / result["run"]
+        rotation = read_json(run_dir / "rotation.json")
+        self.assertTrue(rotation["rotated"])
+        self.assertIn("finish-only units 2 >=2", rotation["reason"])
+        self.assertEqual(session_generation(path.parent), 1)
+        self.assertFalse(path.exists())
+
+    def test_real_tool_activity_resets_finish_only_streak(self):
+        seed_open_work(self.project)
+        Engine(self.config, driver=ScriptDriver()).run(self.project, "worker")
+        self.assertEqual(health(self.project)["consecutive_finish_only"], 1)
+        Engine(self.config, driver=ScriptDriver(
+            callback=lambda context, prompt, profile: context.handle(
+                "work_items_read", {"limit": 1}))).run(self.project, "worker")
+        self.assertEqual(health(self.project)["consecutive_finish_only"], 0)
+
     def test_success_resets_streak(self):
         seed_open_work(self.project)
         with self.assertRaises(MissingFinish):

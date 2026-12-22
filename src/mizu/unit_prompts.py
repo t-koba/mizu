@@ -34,8 +34,12 @@ from .errors import ConfigError, Denied, LimitExceeded
 from .fs import DIGEST, canonical, digest, read_json
 from .protocol import DEFINITIONS, tool_definitions
 from .report import previous as _previous_report
-from .run_health import MISSING_FINISH_COUNT_FACT, outcome_facts
+from .run_health import FINISH_ONLY_COUNT_FACT, MISSING_FINISH_COUNT_FACT, outcome_facts
 from mizu_development.progress import no_progress_recovery_due, validate_next_step
+
+#: Operator-facing names for declared rotation facts in the audit reason.
+ROTATION_FACT_LABELS = {MISSING_FINISH_COUNT_FACT: "missing-finish",
+                        FINISH_ONLY_COUNT_FACT: "finish-only"}
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only, never a runtime cycle.
     from .runtime import Context
@@ -756,31 +760,32 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     recovery_reason = (
         f"no-progress units {progress['no_progress_count']} "
         f">={context.config.limits.no_progress_recovery_after}") if recovery_due else None
-    missing_reason = None
+    rotation_reason = None
     try:
         rules = context.config.reaction_rules
         if rules:
             health = read_json(context.project.root / "health" / f"{context.role.name}.json", {})
             if isinstance(health, dict):
                 facts = outcome_facts(health)
-                # Keep each selection tied to its declaration for the audit reason.
+                # Keep each selection tied to its declaration for the audit
+                # reason. The first matching rotation rule decides, even when
+                # the ready-work guard refuses this dispatch's rotation.
                 for rule in rules:
-                    if rule["fact"] != MISSING_FINISH_COUNT_FACT:
-                        continue
                     if reaction_rules.select(facts, (rule,)) != [{"kind": "rotate"}]:
                         continue
                     if open_pages._has_ready_work(context.project, context.role):
-                        streak = facts.get(MISSING_FINISH_COUNT_FACT, 0)
-                        missing_reason = f"missing-finish units {streak} >={rule['at_least']}"
+                        label = ROTATION_FACT_LABELS.get(rule["fact"], rule["fact"])
+                        rotation_reason = (f"{label} units {facts.get(rule['fact'], 0)} "
+                                           f">={rule['at_least']}")
                     break
     except Exception:
-        missing_reason = None
+        rotation_reason = None
     if saved is None:
         if recovery_due:
             record = rotate_session(path, run_dir, recovery_reason)
             return prompt_for(context), "full", key, record, session_dir
-        if missing_reason:
-            record = rotate_session(path, run_dir, missing_reason)
+        if rotation_reason:
+            record = rotate_session(path, run_dir, rotation_reason)
             return prompt_for(context), "full", key, record, session_dir
         return prompt_for(context), "full", key, None, session_dir
     due, reason = rotation_due(context.config.limits, saved, settings.get("engine", "unknown"))
@@ -793,8 +798,8 @@ def session_prompt(context: Context, role, run_dir: Path) -> tuple:
     if recovery_due:
         record = rotate_session(path, run_dir, recovery_reason)
         return prompt_for(context), "full", key, record, session_dir
-    if missing_reason:
-        record = rotate_session(path, run_dir, missing_reason)
+    if rotation_reason:
+        record = rotate_session(path, run_dir, rotation_reason)
         return prompt_for(context), "full", key, record, session_dir
     context.previous_state_session_dir = session_dir
     try:
