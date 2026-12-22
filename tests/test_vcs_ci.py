@@ -405,21 +405,24 @@ class CiStatusTests(Fixture):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
         newer, older = self._ordered_publications(SHA_B, SHA_C)
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
-        state = {"failures": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+        for rollup in ("success", "failure"):
+            state = {"failures": {"main": [{"sha": newer["published_sha"],
+                                            "check": "unit"}]}}
 
-        def reader(settings, op, params):
-            if params.get("sha") is None:
-                return {"checks": [{"check": "unit", "state": "success",
-                                    "sha": older["published_sha"]}],
-                        "trust": "external-untrusted"}
-            return {"checks": [], "trust": "external-untrusted"}
+            def reader(settings, op, params, rollup=rollup):
+                if params.get("sha") is None:
+                    return {"checks": [{"check": "unit", "state": rollup,
+                                        "sha": older["published_sha"]}],
+                            "trust": "external-untrusted"}
+                return {"checks": [], "trust": "external-untrusted"}
 
-        out = poll_ci(config, self.project, state, now=0.0, interval=15.0, reader=reader)
-        self.assertTrue(out["ok"])
-        # A branch rollup may carry other commits' checks; an older commit's
-        # pass is not an answer for the newer cached failure.
-        self.assertEqual(state["failures"]["main"],
-                         [{"sha": newer["published_sha"], "check": "unit"}])
+            out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                          reader=reader)
+            self.assertTrue(out["ok"])
+            # A branch rollup may carry other commits' checks; an older
+            # commit's answer is not an answer for the newer cached failure.
+            self.assertEqual(state["failures"]["main"],
+                             [{"sha": newer["published_sha"], "check": "unit"}])
 
     def test_poll_older_head_rollup_row_cannot_suppress_a_newer_followed_read(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
