@@ -139,6 +139,7 @@ class RetryGateTests(unittest.TestCase):
         # The handler authorizes each workflow through every preceding exact
         # attempt; a refusal must precede any adapter call or reservation.
         context = Mock()
+        context._request_publication = ContextVcsRequestToolsMixin._request_publication.__get__(context)
         context._covered_waits.return_value = []
         def require(publication_id, sha, workflow, attempt, *, rows):
             if workflow == fail_workflow:
@@ -174,6 +175,7 @@ class RetryGateTests(unittest.TestCase):
         for problem in ("missing", "corrupt"):
             with self.subTest(problem=problem):
                 context = Mock()
+                context._request_publication = ContextVcsRequestToolsMixin._request_publication.__get__(context)
                 context._covered_waits.return_value = []
                 store = Mock()
                 store.attempt_records.return_value = (None, None)
