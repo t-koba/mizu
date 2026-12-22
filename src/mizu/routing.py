@@ -20,7 +20,6 @@ from __future__ import annotations
 from .errors import Denied
 from .fs import DIGEST, ID, canonical, mkdir, now, read_json, write_json
 
-MAX_PROFILE_CHARS = 63
 MAX_REASON_CHARS = 256
 MAX_RECORD_BYTES = 1024
 

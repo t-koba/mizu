@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .bridge import Bridge
-from .drivers import admit_invocation
+from .drivers import ERROR_TAIL_CHARS, admit_invocation
 from .engine_channel import Channel
 from .config import system_context_text
 from .engine_config import effective, connected_servers, mizu_server, session_record, save_session
@@ -200,7 +200,7 @@ class CodexDriver:
                             if method == 'turn/start' and isinstance(error, dict):
                                 raise ModelFailure('codex', kind='turn/start', code=error.get('code'),
                                                    message=error.get('message', ''), retry_at=error.get('retry_at'))
-                            raise ProtocolError('Codex '+method+' failed: '+str(error)[:4000])
+                            raise ProtocolError('Codex '+method+' failed: '+str(error)[:ERROR_TAIL_CHARS])
                         return event.get('result', {})
                     else:
                         postponed.append(event)
@@ -269,7 +269,7 @@ class CodexDriver:
                                                code=failure.get('code'), message=failure.get('message', ''),
                                                retry_at=failure.get('retry_at'))
                         if terminal.get('status') != 'completed':
-                            raise ProtocolError('Codex turn '+str(terminal.get('status'))+': '+str(terminal.get('error'))[:4000])
+                            raise ProtocolError('Codex turn '+str(terminal.get('status'))+': '+str(terminal.get('error'))[:ERROR_TAIL_CHARS])
                         # Completed turns without a seal are handed to the
                         # central bounded follow-up policy. Persist this thread
                         # first so the follow-up can continue its context.

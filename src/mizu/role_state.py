@@ -16,12 +16,6 @@ from .errors import Busy, Denied, LimitExceeded
 from .fs import canonical, identifier, lock, now, read_json, write_json
 
 
-#: Distinct read outcomes: ``absent`` (never written), ``unavailable``
-#: (unreadable or malformed: fail closed, preserve for manual recovery),
-#: ``current`` (a usable record). Absence of state never reads as
-#: "nothing researched": callers report the status, not an empty summary.
-READ_STATUSES = frozenset({"absent", "unavailable", "current"})
-
 #: Maximum nesting depth of a stored state object.
 MAX_DEPTH = 4
 

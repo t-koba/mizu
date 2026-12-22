@@ -65,9 +65,6 @@ except AttributeError:
 
 HAS_DIR_FD = bool(_HAS_DIR_FD) and IS_POSIX
 
-#: Platforms with a service renderer in services.py.
-SERVICE_SYSTEMS = ("linux", "macos", "windows")
-
 
 def is_root() -> bool:
     """Portable privilege check. Windows has no geteuid; treat as non-root."""

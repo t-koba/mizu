@@ -1708,13 +1708,6 @@ def publish_via(settings: dict, op: str, params: dict, *, cancel=lambda: False,
     return {**data, "lineage": observed, "trust": "external-untrusted"}
 
 
-#: Branch lifecycle classes for the retire path. Only ``owned`` temporary
-#: integration branches are retire-eligible; every other class is
-#: preserved: ``protected`` long-lived development/release refs,
-#: ``external`` fork/pull namespaces outside local heads, ``tracking``
-#: remote-tracking refs, and ``other`` active work of unknown ownership.
-BRANCH_CLASSES = frozenset({"owned", "protected", "external", "tracking", "other"})
-
 
 def _check_prefix(prefix) -> str:
     if (not isinstance(prefix, str) or not prefix or len(prefix) > 256

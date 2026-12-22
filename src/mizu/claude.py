@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .bridge import Bridge
-from .drivers import admit_invocation
+from .drivers import ERROR_TAIL_CHARS, admit_invocation
 from .engine_channel import Channel
 from .config import system_context_text
 from .engine_config import effective, connected_servers, mizu_server, resource_digest, session_record, save_session
@@ -68,7 +68,7 @@ def terminal_result(event):
             raise ModelFailure('claude', kind=event['terminal_reason'], code=event.get('subtype'),
                                message=event.get('errors') or event.get('subtype', ''),
                                details={'api_error_status': status} if status is not None else None)
-        raise ProtocolError('Claude query failed: '+str(event.get('terminal_reason'))+' '+str(event.get('errors') or event.get('subtype'))[:4000])
+        raise ProtocolError('Claude query failed: '+str(event.get('terminal_reason'))+' '+str(event.get('errors') or event.get('subtype'))[:ERROR_TAIL_CHARS])
 
 
 def _skill_target_name(source: Path) -> str:
@@ -255,7 +255,7 @@ class ClaudeDriver:
                 # process exit; the shared record keeps the larger interval.
                 record_startup(self.config, 'claude', time.monotonic() - spawned, RUNTIME_ENDPOINT)
                 if ready.get('type') != 'ready' or not context.hello.is_set():
-                    raise ProtocolError('Claude SDK handshake failed: '+str(ready)[:4000])
+                    raise ProtocolError('Claude SDK handshake failed: '+str(ready)[:ERROR_TAIL_CHARS])
                 admit_invocation(context, unit='query')
                 channel.send({'type': 'query', 'prompt': prompt})
                 while True:
@@ -265,7 +265,7 @@ class ClaudeDriver:
                             context.end_request(0)
                             raise ModelFailure('claude', kind=event.get('error_type'), code=event.get('code'),
                                                message=event.get('error', ''), retry_at=event.get('retry_at'))
-                        raise ProtocolError(str(event.get('error'))[:4000])
+                        raise ProtocolError(str(event.get('error'))[:ERROR_TAIL_CHARS])
                     if event.get('type') == 'result':
                         context.end_request(0)
                         result = event
