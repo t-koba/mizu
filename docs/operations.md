@@ -1186,8 +1186,10 @@ The CLI is the canonical task-list reader, including for dashboards. Its pages
 come from the current-state index ([architecture](architecture.md#current-state-index)).
 
 When `smoke-ownership.json` is present (even an unsafe entry), native writes
-are frozen. `mizu status` then reports `native_source.status: frozen`, unknown
-`blocked_work` totals and `work_order.status: unavailable`. For independent
+are frozen. `mizu status` then reports `native_source.status: frozen` and
+unknown `blocked_work` totals; `work_order` is read from its own queue as usual
+(`absent`, `current`, `review_due` or `unavailable`), since the plan is separate
+stored state rather than native work. For independent
 retained inventory use the development example's
 [`--catalog-status`](../examples/development/README.md); the marker does not
 switch runtime authority.

@@ -326,7 +326,9 @@ class Project(ProjectSettings):
                 "blocked_work": {"items": [], "total": None, "counts": None,
                                  "overflow_count": None, "truncated": None,
                                  "coverage_complete": False, "diagnostic": "native_frozen"},
-                "work_order": {"status": "unavailable", "rev": None, "generation": None}}
+                # The work-order plan is separate stored state, not native
+                # work: its freshness stays readable and fails closed on its own.
+                "work_order": self.work_order_status()}
         else:
             work_status = {"blocked_work": open_pages.blocked_liveness(
                 self.work_items, writer_roles=wait_writer_roles(self.config, self.roles)),

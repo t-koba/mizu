@@ -602,7 +602,8 @@ class RetainedWork(DevelopmentWorkFixture):
             self.assertEqual(frozen["native_source"]["status"], "frozen")
             self.assertIsNone(frozen["blocked_work"]["total"])
             self.assertFalse(frozen["blocked_work"]["coverage_complete"])
-            self.assertEqual(frozen["work_order"]["status"], "unavailable")
+            # The work-order plan is independent of the native work marker.
+            self.assertEqual(frozen["work_order"]["status"], "absent")
 
     def test_catalog_status_uses_retained_inventory_without_consuming(self):
         def state():
