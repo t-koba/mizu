@@ -960,12 +960,14 @@ storage-owned `maintain_automatic_prune` calls the existing
 is never enabled implicitly, the no-pause exclusions and reference scan are
 reused unchanged, and shared smoke bundles are untouched. The independent
 snapshot-retention pass then runs under the same due check (below). A refused
-run-prune scan leaves snapshots untouched as well.
+run-prune scan still performs reference-independent cleanup (event-log
+compression and removal) but leaves snapshots untouched as well.
 Serialization is nonblocking (`locks/automatic-prune.lock` plus the prune
 exclusions): busy contention returns `busy` without consuming the cadence.
-Malformed due state returns `unavailable`; an incomplete scan or I/O failure is
-recorded as `refused`/`unavailable` without deleting uncertain state and without
-failing the requested run. The latest bounded result is
+Malformed due state returns `unavailable`; an incomplete scan is recorded as
+`refused` with its reason after reference-independent cleanup, and an I/O failure
+as `unavailable`, without deleting uncertain state and without failing the
+requested run. The latest bounded result is
 `maintenance/automatic-prune.json` (`checked_at` Unix seconds, `status`, and an
 `error` class with a bounded `reason` on refusal, plus the snapshot pass result). A later boundary retries when due.
 

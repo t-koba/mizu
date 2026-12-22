@@ -299,8 +299,10 @@ automatic run pruning and snapshot GC; manual `mizu prune`/`mizu storage` stay) 
 (`keep_artifacts=0`, so no count-based artifact deletion) at safe execution
 boundaries before admission/execution locks, alongside workspace-cache maintenance.
 There is no background timer. Busy contention never consumes the cadence; an
-incomplete scan or I/O failure never fails the requested run nor deletes uncertain
-state. The latest bounded result is `maintenance/automatic-prune.json`; shared
+incomplete scan never fails the requested run, still performs reference-independent
+cleanup (event-log compression and removal) while refusing run removal, and is
+recorded with its reason; an I/O failure is recorded as unavailable. Neither
+deletes uncertain state. The latest bounded result is `maintenance/automatic-prune.json`; shared
 smoke bundles use their independent cadence. Snapshot GC shares this per-project
 due check but has a separate retention policy (below).
 `[limits].run_retention_days` defaults to 31 (integer 0–3650;

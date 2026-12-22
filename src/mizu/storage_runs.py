@@ -353,7 +353,8 @@ def plan(project, *, settlement_pins=None, scan=None):
         try:
             settlement_pins, _, _ = delivery_settlement.inventory(root, scan)
         except (Denied, LimitExceeded, OSError, ValueError, TypeError) as exc:
-            return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
+            return {"complete": False, "days": days, "components": [],
+                    "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
     try:
         from .source_refs import parse_source_ref
         from .web import portable_source_scope
@@ -380,7 +381,11 @@ def plan(project, *, settlement_pins=None, scan=None):
                     "plan_sha256": digest(canonical(facts))}
     except (Denied, LimitExceeded, OSError, ValueError, TypeError, KeyError,
             OverflowError, RecursionError) as exc:
-        return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
+        # ``limited`` separates a capacity bound (history larger than one pass)
+        # from unsafe, malformed or unreadable state; only the former permits
+        # cleanup that needs no reference graph.
+        return {"complete": False, "days": days, "components": [],
+                "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
     graph, eligible, pins = {}, set(), set()
 
     def existing(value):
@@ -524,7 +529,11 @@ def plan(project, *, settlement_pins=None, scan=None):
                 "source_empty_dirs": source_empty_dirs,
                 "plan_sha256": digest(canonical(facts))}
     except (Denied, LimitExceeded, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
-        return {"complete": False, "days": days, "components": [], "reason": str(exc)[:256]}
+        # ``limited`` separates a capacity bound (history larger than one pass)
+        # from unsafe, malformed or unreadable state; only the former permits
+        # cleanup that needs no reference graph.
+        return {"complete": False, "days": days, "components": [],
+                "limited": isinstance(exc, LimitExceeded), "reason": str(exc)[:256]}
 
 
 def preview(plan):

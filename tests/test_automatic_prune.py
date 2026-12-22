@@ -139,6 +139,18 @@ class AutomaticPruneTests(Fixture):
         self.assertEqual(result["reason"], message)
         self.assertEqual(json.loads(self.state.read_bytes()), result)
 
+    def test_incomplete_run_plan_is_refused_with_reason(self):
+        self.run_record()
+        incomplete = {"applied": True,
+                      "run_retention": {"complete": False, "days": 31,
+                                        "reason": "Run-reference entry bound exceeded"}}
+        with mock.patch.object(storage, "prune", return_value=incomplete):
+            result = storage.maintain_automatic_prune(self.project)
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual(result["reason"], "Run-reference entry bound exceeded")
+        self.assertNotIn("snapshots", result)
+        self.assertEqual(json.loads(self.state.read_bytes()), result)
+
     def test_engine_run_attempts_automatic_prune_before_locks(self):
         from mizu.runtime import Engine
         from support import ScriptDriver

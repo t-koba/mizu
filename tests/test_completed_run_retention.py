@@ -376,11 +376,17 @@ class CompletedRunRetentionTests(Fixture):
         self.assertEqual(preview["run_count"], len(names))
         self.assertEqual(len(preview["runs"]), runs.PREVIEW_ROWS)
         self.assertTrue(preview["truncated"])
-        for bound in ("MAX_ENTRIES", "MAX_BYTES"):
-            with mock.patch.object(runs, bound, 1):
-                self.assertFalse(prune(self.project)["run_retention"]["complete"])
-                with self.assertRaises(Denied):
-                    prune(self.project, apply=True)
+        # A capacity-bound scan refuses run removal but not cleanup that needs
+        # no reference graph; an over-bound apply audit still refuses everything.
+        with mock.patch.object(runs, "MAX_ENTRIES", 1):
+            self.assertFalse(prune(self.project)["run_retention"]["complete"])
+            applied = prune(self.project, apply=True)
+            self.assertFalse(applied["run_retention"]["complete"])
+            self.assertTrue(applied["run_retention"]["limited"])
+        with mock.patch.object(runs, "MAX_BYTES", 1):
+            self.assertFalse(prune(self.project)["run_retention"]["complete"])
+            with self.assertRaises(Denied):
+                prune(self.project, apply=True)
         self.assertEqual(len(list((self.project.root / "runs").iterdir())), len(names))
 
     def test_dry_run_is_immutable_and_apply_recomputes(self):
@@ -477,6 +483,14 @@ class CompletedRunRetentionTests(Fixture):
             prune(self.project, apply=True)
         self.assertTrue(all((self.project.root / "runs" / r).is_dir() for r in expected))
 
+    def assert_limited_without_run_deletion(self, expected):
+        # Capacity bounds refuse run removal but not reference-independent cleanup.
+        self.assertFalse(prune(self.project)["run_retention"]["complete"])
+        applied = prune(self.project, apply=True)
+        self.assertFalse(applied["run_retention"]["complete"])
+        self.assertTrue(applied["run_retention"]["limited"])
+        self.assertTrue(all((self.project.root / "runs" / r).is_dir() for r in expected))
+
     def test_missing_linked_member_refuses_unrelated_deletion(self):
         parent, free = self.run_record(), self.run_record()
         missing = uuid.uuid4().hex
@@ -504,7 +518,7 @@ class CompletedRunRetentionTests(Fixture):
         self.project.config = dataclasses.replace(
             self.project.config, usage=dataclasses.replace(self.config.usage, runs_scanned=100000))
         c = self.run_record()
-        self.assert_refused_without_deletion([a, b, c])
+        self.assert_limited_without_run_deletion([a, b, c])
 
     def test_nested_payload_links_are_never_traversed_or_deleted(self):
         old, free = self.run_record(), self.run_record()
@@ -592,5 +606,5 @@ class CompletedRunRetentionTests(Fixture):
         for _ in range(runs.MAX_DEPTH + 1):
             directory = directory / "nested"
             directory.mkdir()
-        self.assert_refused_without_deletion([old, free])
+        self.assert_limited_without_run_deletion([old, free])
 

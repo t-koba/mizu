@@ -542,8 +542,9 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
     sessions are not candidates. No shared smoke artifacts are handled here.
 
     Every invocation recomputes under workspace, sorted role, editor-ingest,
-    record exclusions, nonblocking and without pause. Apply refuses any
-    incomplete reference scan before deletion; dry-run changes no evidence.
+    record exclusions, nonblocking and without pause. Apply refuses run removal on an
+    incomplete reference scan while still performing cleanup that needs no
+    reference graph (event logs, web cache); dry-run changes no evidence.
     Apply records full bounded intent and completion audits; response lists
     are previews (100 names, 256 serialized bytes each, counts/digests). I/O errors
     propagate, leaving recoverable quarantine intent, never false success.
@@ -587,7 +588,13 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         if not apply and any(p.name.startswith("staging-") for p, _ in leftovers):
             run_preview["complete"] = False
             run_preview["reason"] = "Uncommitted quarantine; next apply restores it before rescanning"
-        if apply and not run_plan["complete"]:
+        # A capacity-bound scan (history larger than one pass) refuses run
+        # removal but not cleanup that needs no reference graph: event logs are
+        # disposable projections, so the scan's own bounds must never freeze
+        # their retention permanently. Unsafe, malformed or unreadable state
+        # still refuses the whole apply.
+        limited = apply and not run_plan["complete"] and bool(run_plan.get("limited"))
+        if apply and not run_plan["complete"] and not limited:
             raise Denied("Incomplete run-reference scan; prune refused: " + run_plan.get("reason", ""))
         retiring = {run for component in run_plan["components"] for run in component}
         for run_dir in sorted((project.root / "runs").glob("*")):
@@ -596,7 +603,7 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
             if run_dir.name in retiring or run_dir.name in settlement_pins:
                 continue
             finished = (run_dir / "result.json").exists() or (run_dir / "error.json").exists() or (run_dir / "consultation.json").exists()
-            if finished and (run_dir / "input").is_dir():
+            if not limited and finished and (run_dir / "input").is_dir():
                 candidates.append(run_dir / "input")
             raw, compressed = _event_log_paths(run_dir)
             for path in raw:
@@ -636,13 +643,14 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
         if apply:
             delivery_settlement.recover(project.root, settled_deliveries, settlement_temps,
                                         queues=project.kernel_queues)
-            # Persist the bounded complete plan before any destructive action.
-            intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
-            write_json(intent, run_plan)
-            run_preview["intent"] = intent.relative_to(project.root).as_posix()
-            storage_runs.archive_sources(project, run_plan, storage_runs.Scan(project.root))
-            storage_runs.retire(project, run_plan, leftovers)
-            storage_runs.remove_source_victims(project, run_plan, storage_runs.Scan(project.root))
+            if run_plan["complete"]:
+                # Persist the bounded complete plan before any destructive action.
+                intent = project.root / "maintenance" / f"prune-runs-{uuid.uuid4().hex}.json"
+                write_json(intent, run_plan)
+                run_preview["intent"] = intent.relative_to(project.root).as_posix()
+                storage_runs.archive_sources(project, run_plan, storage_runs.Scan(project.root))
+                storage_runs.retire(project, run_plan, leftovers)
+                storage_runs.remove_source_victims(project, run_plan, storage_runs.Scan(project.root))
             for candidate in candidates:
                 if candidate.is_symlink():
                     raise Denied("Refusing a symlink during prune")
@@ -758,9 +766,13 @@ def maintain_automatic_prune(project: Project) -> dict:
             result: dict = {"checked_at": instant, "status": "refused"}
             try:
                 with lock_diagnostics.operation("write"):
-                    prune(project, apply=True, keep_artifacts=0)
-                    result["status"] = "pruned"
-                    result["snapshots"] = _automatic_snapshot_gc(project, instant)
+                    pruned = prune(project, apply=True, keep_artifacts=0)
+                    if pruned["run_retention"]["complete"]:
+                        result["status"] = "pruned"
+                        result["snapshots"] = _automatic_snapshot_gc(project, instant)
+                    else:
+                        result["status"] = "refused"
+                        result["reason"] = str(pruned["run_retention"].get("reason") or "")[:256]
             except Busy:
                 return {"status": "busy"}
             except (Denied, LimitExceeded, OSError, ValueError) as exc:

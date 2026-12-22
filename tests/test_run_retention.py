@@ -4,8 +4,10 @@ import os
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import Fixture
+from mizu import storage_runs
 from mizu.fs import write_json
 from mizu.storage import prune
 from mizu.usage import summarize
@@ -94,6 +96,23 @@ class RunRetentionTests(Fixture):
         facts = summarize(self.project)
         self.assertEqual(facts["totals"]["runs"], 3)
         self.assertEqual(facts["totals"]["requests"], 3)
+
+    def test_incomplete_run_plan_still_cleans_disposable_logs(self):
+        self.project.set_control(paused=True)
+        old = self._run_with_logs("old", 40)
+        incomplete = {"complete": False, "days": 31, "components": [], "limited": True,
+                      "reason": "Run-reference entry bound exceeded"}
+        with mock.patch.object(storage_runs, "plan", return_value=incomplete):
+            applied = prune(self.project, apply=True)
+        self.assertFalse(applied["run_retention"]["complete"])
+        self.assertEqual(applied["run_retention"]["reason"],
+                         "Run-reference entry bound exceeded")
+        # Run removal stays refused: the run and its records survive.
+        self.assertTrue((old / "result.json").is_file())
+        self.assertTrue((old / "started.json").is_file())
+        # Reference-independent cleanup still happens for aged logs.
+        self.assertFalse((old / "pi-events.jsonl").exists())
+        self.assertFalse((old / "pi-events.jsonl.gz").exists())
 
     def test_compressed_copy_keeps_mtime_so_drop_clock_does_not_restart(self):
         self.project.set_control(paused=True)
