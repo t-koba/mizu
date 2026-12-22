@@ -798,10 +798,7 @@ def _notice_observation(store, item, *, receipt_keys=None):
     event = publication_notice(store, item, receipt_keys=receipt_keys)
     if event is None:
         return None
-    shared = shared_store(store)
-    envelope = _envelope(item, event)
-    shared._validate(envelope)
-    return envelope, _existing(shared, envelope)
+    return _observed(store, item, event)
 
 
 def _cancellation(item, row):
@@ -919,14 +916,19 @@ def _existing(shared, envelope):
     return None
 
 
-def terminal_evidence(store, item, *, sync=False):
-    event = _evidence(store, item, sync=sync)
-    if event is None:
-        return None
+def _observed(store, item, event):
+    """Validate one host-built envelope against the shared CI wait store."""
     shared = shared_store(store)
     envelope = _envelope(item, event)
     shared._validate(envelope)
     return envelope, _existing(shared, envelope)
+
+
+def terminal_evidence(store, item, *, sync=False):
+    event = _evidence(store, item, sync=sync)
+    if event is None:
+        return None
+    return _observed(store, item, event)
 
 
 def unreachable(store, item):
