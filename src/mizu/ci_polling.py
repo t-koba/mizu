@@ -149,6 +149,50 @@ def _status_tick(checks, max_checks) -> tuple[list, list, list]:
     return rows, passed_rows, summaries
 
 
+def _publication_order(project, config, wanted: dict) -> tuple[dict, set]:
+    """Rank wanted SHAs in each branch's own publication order.
+
+    ``wanted`` maps branch -> SHAs of interest. Returns ``ranks`` (branch ->
+    {sha: index}, 0 is the newest publication) and the set of branches whose
+    order was read completely, so a missing SHA is known older than every
+    entry. A branch with no trustworthy page is in neither: its SHAs have
+    unknown age and callers fail closed.
+    """
+    ranks: dict = {}
+    complete: set = set()
+    if not wanted:
+        return ranks, complete
+    try:
+        pages, _omitted = Publication.branch_pages(
+            project.root, config.publication_evidence)
+    except (MizuError, OSError, ValueError, RecursionError):
+        return ranks, complete
+    for branch, shas in wanted.items():
+        page = pages.get(branch)
+        if page is None:
+            continue
+        order = ranks[branch] = {}
+        try:
+            head = next(page)
+            order.setdefault(head["published_sha"], 0)
+            if shas <= set(order):
+                complete.add(branch)
+                continue
+            receipts, truncated = next(page)
+            index = 1
+            for receipt in receipts:
+                order.setdefault(receipt["published_sha"], index)
+                index += 1
+                if shas <= set(order):
+                    break
+        except (MizuError, OSError, ValueError, RecursionError):
+            ranks.pop(branch, None)
+            continue
+        if not truncated or shas <= set(order):
+            complete.add(branch)
+    return ranks, complete
+
+
 def poll_ci(config, project, state: dict, *, now: float, interval: float,
             branches=None, reader=None) -> dict | None:
     """Best-effort periodic CI polling into the dedicated CI notification cache.
@@ -216,15 +260,19 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             and len(state["failures"]) > cache_branches)
         tick: dict = {}
         answered: dict = {}
-        def _absorb(branch, checks):
+        read_rank: dict = {}
+        def _absorb(branch, checks, rank):
             # Merge one ordered read (newest first): a check already answered
-            # by a newer read is never re-added from an older one.
+            # by a newer read is never re-added from an older one. Every row
+            # keeps the rank of the read that produced it.
             nonlocal failures, check_rows_dropped
             rows, passed_rows, summaries = _status_tick(checks, max_checks)
             seen = answered.setdefault(branch, set())
             fresh = [row for row in rows if row["check"] not in seen]
             seen.update(row["check"] for row in rows)
             seen.update(row["check"] for row in passed_rows)
+            for row in fresh + passed_rows:
+                read_rank.setdefault((branch, row["sha"], row["check"]), rank)
             failures += len(fresh)
             combined = tick.get(branch, []) + fresh
             if len(combined) > max_checks:
@@ -239,7 +287,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
             # to a count, and the parser bounds the complete observation.
-            _absorb(branch, _vcs.parse_status_checks(data))
+            _absorb(branch, _vcs.parse_status_checks(data), 0)
         # Follow this installation's dispatched requests to their end, newest
         # dispatch first: a concluded run's result belongs to the published
         # history even after a newer head moved on. Bounded by one exact-SHA
@@ -271,13 +319,35 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 if not any(row.get("owner") == owner for row in indexed[publication]):
                     continue
                 followed[sha] = branch
-                try:
-                    data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
-                    _absorb(branch, _vcs.parse_status_checks(data))
-                except (Denied, OSError, ValueError):
-                    continue
         except (MizuError, OSError, ValueError, TypeError, RecursionError):
             pass
+        # Rank every read against the branch's own publication order so an
+        # older followed SHA can never overwrite a newer cached answer.
+        wanted: dict = {}
+        for sha, branch in followed.items():
+            wanted.setdefault(branch, set()).add(sha)
+        interest = set(tick) | set(wanted)
+        for cached in (state.get("failures"), state.get("successes")):
+            if isinstance(cached, dict):
+                for branch, cached_rows in cached.items():
+                    if branch not in interest or not isinstance(cached_rows, list):
+                        continue
+                    for row in cached_rows:
+                        if isinstance(row, dict) and isinstance(row.get("sha"), str):
+                            wanted.setdefault(branch, set()).add(row["sha"])
+        ranks, ranked = _publication_order(project, config, wanted)
+        def _read_rank(branch, sha):
+            # Unknown age: None, so a followed read supersedes nothing.
+            if branch not in ranked:
+                return None
+            return ranks[branch].get(sha, len(ranks[branch]))
+        for sha, branch in followed.items():
+            try:
+                data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
+                _absorb(branch, _vcs.parse_status_checks(data),
+                        _read_rank(branch, sha))
+            except (Denied, OSError, ValueError):
+                continue
         live = None
         if branches is None:
             try:
@@ -286,17 +356,48 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 pass
         previous_failures = state.get("failures")
         failures_map = _clean_ci_failures(previous_failures, config, live_branches=live)
+        cached_successes = _clean_ci_successes(
+            state.get("successes"), config, live_branches=live)
+        def _tick_rank(branch, row):
+            return read_rank.get((branch, row.get("sha"), row.get("check")), 0)
+        def _cached_rank(branch, row):
+            # An incomplete page leaves the age unknown: treat the cached row
+            # as newest so a followed read can never supersede it.
+            rank = _read_rank(branch, row.get("sha"))
+            return 0 if rank is None else rank
         for branch, rows in tick.items():
             if live is None or branch in live:
-                # A result for a check answers every earlier failure of that
-                # check: the tick's failure replaces it and its success clears
-                # it. A moved head with no result answers nothing, so a
-                # recorded failure stays until its check concludes again.
-                answered = {row["check"] for row in rows}
-                answered.update(row["check"] for row in success_tick.get(branch, ()))
-                kept = [row for row in failures_map.get(branch, ())
-                        if row["check"] not in answered]
-                failures_map[branch] = rows + kept
+                # A result for a check answers earlier failures of that check
+                # only when its read is not older than theirs: a followed SHA
+                # never overwrites newer cached evidence, and a cached row of
+                # unknown age counts as newest. A moved head with no result
+                # answers nothing.
+                passes = success_tick.get(branch, ())
+                cached = list(failures_map.get(branch, ()))
+                cached_answers = cached + list(cached_successes.get(branch, ()))
+                kept = []
+                for row in cached:
+                    ages = [_tick_rank(branch, answer) for answer in [*rows, *passes]
+                            if answer["check"] == row["check"]]
+                    ages = [age for age in ages if age is not None]
+                    if ages and min(ages) <= _cached_rank(branch, row):
+                        continue
+                    kept.append(row)
+                kept_rows = []
+                for row in rows:
+                    rank = _tick_rank(branch, row)
+                    if rank is None:
+                        # Unknown age supersedes nothing: it may only add a
+                        # failure when the cache holds no answer for that check.
+                        blocked = any(answer["check"] == row["check"]
+                                      for answer in cached_answers)
+                    else:
+                        blocked = any(answer["check"] == row["check"]
+                                      and _cached_rank(branch, answer) < rank
+                                      for answer in cached_answers)
+                    if not blocked:
+                        kept_rows.append(row)
+                failures_map[branch] = kept_rows + kept
         for empty in [b for b, rows in failures_map.items() if not rows]:
             failures_map.pop(empty, None)
         merged = _clean_ci_failures(failures_map, config, live_branches=live)

@@ -12,6 +12,7 @@ from mizu.ci_polling import poll_ci
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
+SHA_C = "c" * 40
 
 
 def adapter_settings(code, timeout=5, maximum=524288):
@@ -252,10 +253,10 @@ class CiStatusTests(Fixture):
         self.assertEqual(third["branches"], ["d", "main", "a", "b"])
         self.assertEqual(set(seen), {"a", "b", "c", "d", "main"})
 
-    def _published(self, branch="main", sha=SHA_A):
+    def _published(self, branch="main", sha=SHA_A, code_digest="c" * 64):
         from mizu.distribution import public_source_identity
         from mizu.publication import Publication
-        publication = Publication(self.project.root, "e" * 40, "c" * 64, branch,
+        publication = Publication(self.project.root, "e" * 40, code_digest, branch,
                                   "push", projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
         publication.mark_dispatch()
@@ -278,6 +279,20 @@ class CiStatusTests(Fixture):
                       "url": "https://ci.invalid/unit"}],
             "possibly_duplicate_spend": False})
         return identity
+
+    def _ordered_publications(self, *shas, branch="main"):
+        """Publish each SHA and return their receipts newest first."""
+        from mizu.publication import Publication
+        receipts = {sha: self._published(branch=branch, sha=sha,
+                                        code_digest=(sha * 2)[:64])
+                    for sha in shas}
+        pages, _ = Publication.branch_pages(
+            self.project.root, self.config.publication_evidence)
+        page = pages[branch]
+        head = next(page)
+        older, _ = next(page)
+        order = [head["published_sha"]] + [row["published_sha"] for row in older]
+        return [receipts[sha] for sha in order]
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -321,6 +336,63 @@ class CiStatusTests(Fixture):
         self.assertNotIn("main", state.get("failures", {}))
         self.assertEqual(state["successes"]["main"],
                          [{"sha": SHA_A, "check": "unit"}])
+
+    def _follow_reader(self, sha, result):
+        def reader(settings, op, params):
+            if params.get("sha") == sha:
+                return {"checks": [{"check": "unit", "state": result, "sha": sha}],
+                        "trust": "external-untrusted"}
+            return {"checks": [], "trust": "external-untrusted"}
+        return reader
+
+    def test_poll_older_followed_success_cannot_erase_a_newer_cached_failure(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(older)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                      reader=self._follow_reader(older["published_sha"], "success"))
+        self.assertTrue(out["ok"])
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": newer["published_sha"], "check": "unit"}])
+
+    def test_poll_older_followed_failure_cannot_re_add_over_a_newer_cached_success(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(older)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"successes": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                      reader=self._follow_reader(older["published_sha"], "failure"))
+        self.assertTrue(out["ok"])
+        self.assertEqual(state.get("failures", {}), {})
+
+    def test_poll_newer_followed_read_updates_an_older_cached_row(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(newer)
+        config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"main": [{"sha": older["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                      reader=self._follow_reader(newer["published_sha"], "success"))
+        self.assertTrue(out["ok"])
+        self.assertNotIn("main", state.get("failures", {}))
+
+    def test_poll_incomplete_publication_page_cannot_clear_a_cached_failure(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        newer, older = self._ordered_publications(SHA_B, SHA_C)
+        self._dispatched(older)
+        evidence = dataclasses.replace(self.config.publication_evidence, record_limit=1)
+        config = dataclasses.replace(
+            self.config, publication_evidence=evidence,
+            vcs=adapter_settings(status_code({"checks": []})))
+        state = {"failures": {"main": [{"sha": newer["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0,
+                      reader=self._follow_reader(older["published_sha"], "success"))
+        self.assertTrue(out["ok"])
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": newer["published_sha"], "check": "unit"}])
 
 
 if __name__ == "__main__":
