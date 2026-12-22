@@ -54,6 +54,36 @@ class ChargeLedgerTests(unittest.TestCase):
                 sizes.append(ledger.log_path.stat().st_size - before)
         return sizes
 
+    def test_every_sidecar_state_of_a_durable_append_recovers(self):
+        base = DayLedger(self.root / "base", self.DAY)
+        base.root.mkdir(parents=True)
+        with base.lock():
+            for i in range(2):
+                base.append(self._even(i))
+        third = self._even(2)
+        line = charge_line(third)
+        with open(base.log_path, "ab") as stream:
+            stream.write(line)
+        offset = base.log_path.stat().st_size
+        # The log line is durable first; the sidecars follow in order, so only
+        # these prefixes are reachable states after a crash.
+        for done in ((), ("key",), ("key", "counts"), ("key", "counts", "offset")):
+            with self.subTest(written=done):
+                ledger = DayLedger(self.root / ("sidecar-" + ("-".join(done) or "none")), self.DAY)
+                shutil.copytree(base.root, ledger.root)
+                if "key" in done:
+                    ledger._add_key(ledger._key(third.project, third.id))
+                if "counts" in done:
+                    ledger._write_counts({"shared": 3, "projects": {"alpha": 3}})
+                if "offset" in done:
+                    ledger._write_offset(3, offset)
+                with ledger.lock():
+                    ledger.recover()
+                    self.assertEqual(ledger.counts()["shared"], 3)
+                    self.assertTrue(ledger.has(third.project, third.id))
+                    ledger.append(self._even(3))
+                self.assertEqual(ledger.log_path.read_bytes().count(b"\n"), 4)
+
     def test_a_torn_tail_from_an_unacknowledged_append_is_dropped(self):
         self._append(self.ledger, 2)
         whole = self.ledger.log_path.read_bytes()
