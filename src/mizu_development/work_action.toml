@@ -1,4 +1,8 @@
-# Opt in only in a disposable deployment. Pin both paths to reviewed installs.
+# The host routes create/transition/reopen through this driver and stores the
+# returned records itself, so native work authority is unchanged. The
+# driver's other write actions append to the configured work queue and,
+# like queue ownership smoke (--activate-smoke), are for a disposable
+# deployment only. Pin both paths to reviewed installs.
 [drivers.work_action]
 command = ["/usr/bin/python3", "-I", "-S", "/opt/mizu/release/src/mizu_development/work_action.py"]
 timeout_seconds = 15
@@ -9,7 +13,7 @@ diagnostic_bytes = 128 # Show the bounded catch-up retry notice.
 # Inline JSON can contain over 32000 small values, plus request fields.
 max_value_nodes = 65536
 roles = ["worker"]
-description = "Rehearsal. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. create: item, title, idempotency_key, optional description/origin/scope/smoke_refs/source_refs. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. This is rehearsal, not native work authority."
+description = "Work-record driver. discover: catalog pages; ready: advisory ready/due, unknown. read: exact item/event; rev/event select expected_rev/expected_event. create: item, title, idempotency_key, optional description/origin/scope/smoke_refs/source_refs. doing/open: item, expected_rev, optional reason/scope; a blocked-to-open action requires the exact operator request when applicable. bind: held doing item and retained snapshot_id. blocked/wait: held item, expected_rev, one supported wait source; blocked advances rev, wait changes the same-revision overlay. resolve: held blocked item with exact predecessor and validated evidence. done: held item or dropped correction; the deployment completion rule selects holder, reason, evidence, delivery and snapshot requirements. dropped: open/doing/blocked item and nonblank reason; revision 256 allows only drop. reopen: configured roles only; clears completion evidence and reactivates catalog. pin_ci/pin_merge/ci_result inspect exact held-wait evidence. open_request is worker-only; reconcile reopens one due resolution from complete catalog evidence. The host stores the records it asks this driver to produce and keeps native work authority; the driver's direct write actions are rehearsal-only."
 [drivers.work_action.tool.request_schema]
 type = "object"
 required = ["action"]
