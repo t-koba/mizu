@@ -521,38 +521,31 @@ def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
     return response
 
 
-def validate_request(driver: Driver, value: Any) -> None:
-    """Validate a model request against the driver's declared request schema."""
+def _validate_message(driver: Driver, value: Any, schema: str, label: str) -> None:
+    """Validate one driver message against its declared schema (never trusts it)."""
     if driver.tool is None:
         raise Denied(f"Driver has no callable tool: {driver.name}")
     if not isinstance(value, dict):
-        raise Denied("Driver request must be an object")
+        raise Denied(f"Driver {label} must be an object")
     try:
         _check_shape(value, driver.tool.max_value_nodes)
     except RecursionError as exc:
-        raise Denied("Driver request exceeds depth bound") from exc
+        raise Denied(f"Driver {label} exceeds depth bound") from exc
     from ..protocol import validate
     try:
-        validate(value, driver.tool.request_schema, "request")
+        validate(value, getattr(driver.tool, schema), label)
     except RecursionError as exc:
-        raise Denied("Driver request exceeds depth bound") from exc
+        raise Denied(f"Driver {label} exceeds depth bound") from exc
+
+
+def validate_request(driver: Driver, value: Any) -> None:
+    """Validate a model request against the driver's declared request schema."""
+    _validate_message(driver, value, "request_schema", "request")
 
 
 def validate_response(driver: Driver, value: Any) -> None:
     """Validate a driver response against the declared response schema."""
-    if driver.tool is None:
-        raise Denied(f"Driver has no callable tool: {driver.name}")
-    if not isinstance(value, dict):
-        raise Denied("Driver response must be an object")
-    try:
-        _check_shape(value, driver.tool.max_value_nodes)
-    except RecursionError as exc:
-        raise Denied("Driver response exceeds depth bound") from exc
-    from ..protocol import validate
-    try:
-        validate(value, driver.tool.response_schema, "response")
-    except RecursionError as exc:
-        raise Denied("Driver response exceeds depth bound") from exc
+    _validate_message(driver, value, "response_schema", "response")
 
 
 def record_observations(store: Any, driver: Driver, response: dict) -> dict:

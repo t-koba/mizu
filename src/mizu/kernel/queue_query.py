@@ -1055,9 +1055,9 @@ def query_queue(store: QueueStore, queue: str, actor: str, *, query: dict,
         return {**page, "view_at": view_at}
 
 
-def _read_key(store: QueueStore, queue: str) -> bytes | None:
-    path = store._query_key_path(queue).relative_to(store.root)
-    key = _state(store, path.as_posix())
+def _read_stored_key(store: QueueStore, path, label: str) -> bytes | None:
+    """Read one bounded 32-byte hex key, refusing a corrupt stored value."""
+    key = _state(store, path.relative_to(store.root).as_posix())
     if key is None:
         return None
     try:
@@ -1067,19 +1067,12 @@ def _read_key(store: QueueStore, queue: str) -> bytes | None:
                 return raw
     except ValueError:
         pass
-    raise Denied("Corrupt queue query revision state")
+    raise Denied(f"Corrupt queue query {label} state")
+
+
+def _read_key(store: QueueStore, queue: str) -> bytes | None:
+    return _read_stored_key(store, store._query_key_path(queue), "revision")
 
 
 def _read_fence_key(store: QueueStore, queue: str) -> bytes | None:
-    path = store._query_fence_key_path(queue).relative_to(store.root)
-    key = _state(store, path.as_posix())
-    if key is None:
-        return None
-    try:
-        if isinstance(key, str) and len(key) == 64:
-            raw = bytes.fromhex(key)
-            if len(raw) == 32:
-                return raw
-    except ValueError:
-        pass
-    raise Denied("Corrupt queue query fence state")
+    return _read_stored_key(store, store._query_fence_key_path(queue), "fence")
