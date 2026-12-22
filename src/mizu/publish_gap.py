@@ -5,6 +5,9 @@ from .head_state_observation import MAX_IDENTITIES, _poll_cache
 from .publication import ObsoletePublicationKeyIndex, Publication
 from .vcs import MAX_CI_WORKFLOWS
 
+#: Distinguishes an absent line assertion from an asserted line start (None).
+_ABSENT = object()
+
 
 def _correlated_workflows(runs):
     """Workflow results from each request record's own terminal conclusion."""
@@ -59,29 +62,24 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
         head = next(page)
         fact["head"] = revision(head)
 
-        def ordered():
-            # The page is consumed one receipt at a time: a tested head ends
+        def following():
+            # The page is consumed one receipt at a time: a tested receipt ends
             # the walk before any older receipt is read.
-            yield head
             receipts, off = next(page)
             yield from receipts
             return off
 
-        stream = ordered()
+        stream = following()
         pending = []
+        current = head
         while True:
-            try:
-                receipt = next(stream)
-            except StopIteration as end:
-                off_page = end.value
-                break
-            sha = receipt["published_sha"]
-            rows, uncertain = store.exact_rows(receipt["publication_id"], sha)
+            sha = current["published_sha"]
+            rows, uncertain = store.exact_rows(current["publication_id"], sha)
             runs = [{**run, "conclusion": row["conclusion"]} if "conclusion" in row else run
                     for row in rows for run in row["runs"]]
             observed = observed_by_sha.get(sha, [])
             if runs or observed:
-                fact.update(ancestor=revision(receipt), gap=len(pending),
+                fact.update(ancestor=revision(current), gap=len(pending),
                             workflows=_correlated_workflows(runs),
                             observed_checks=observed[:MAX_IDENTITIES],
                             may_be_incomplete=(incomplete or uncertain or len(runs) > MAX_CI_WORKFLOWS
@@ -92,8 +90,29 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
                 fact["reason"] = ("unreadable_request_evidence" if uncertain
                                   else "incomplete_observation")
                 return fact
-            pending.append(revision(receipt))
+            pending.append(revision(current))
             fact["pending"] = pending[:MAX_IDENTITIES]
+            # Only an asserted line places older receipts under this one: a
+            # rewritten branch starts a new line and an unrecorded one is
+            # unknown, so neither inherits an older run.
+            parent = current.get("branch_parent", _ABSENT)
+            if parent is _ABSENT:
+                fact["reason"] = "unrecorded_line"
+                return fact
+            if parent is None:
+                # The line is complete and has no run: the count is what is
+                # known, and the reason explains the empty ancestor.
+                fact.update(gap=len(pending), reason="no_run_on_line",
+                            may_be_incomplete=len(pending) > MAX_IDENTITIES)
+                return fact
+            try:
+                current = next(stream)
+            except StopIteration as end:
+                off_page = end.value
+                break
+            if current["publication_id"] != parent:
+                fact["reason"] = "line_broken"
+                return fact
         if not incomplete and not off_page:
             # Complete source history with no recorded run yet.
             fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)

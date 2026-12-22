@@ -243,6 +243,11 @@ def _record_commands(sub) -> None:
     record.add_argument("--source-commit", default=None, help="Source commit of the published tree (40 or 64 hex)")
     record.add_argument("--run", default=None, help="Optional publisher run reference")
     record.add_argument("--lineage", default=None, help="Optional lineage observation as JSON (bounded, validated against published SHA)")
+    line = record.add_mutually_exclusive_group(required=True)
+    line.add_argument("--contains-publication", default=None,
+                      help="Publication ID of the branch's previous head this publication contains (64 hex)")
+    line.add_argument("--line-start", action="store_true",
+                      help="Assert that this publication starts a new line (the branch was rewritten or has no earlier head)")
     listing = publication.add_parser("list", help="List recorded publication receipts; read-only")
     listing.add_argument("project", help="Managed project name")
     listing.add_argument("--code-digest", default=None, help="Filter by exact code digest (64 hex)")
@@ -556,6 +561,7 @@ def _cmd_publication_record(config, project, args):
         projection={"schema": args.projection_schema, "algorithm": args.projection_algorithm,
                     "digest": args.projection_digest},
         lineage=lineage_value, lineage_target=project.lineage_target, queues=config.queues,
+        branch_parent=None if args.line_start else args.contains_publication,
         policy=config.publication_evidence)
     snapshot_id = receipt.get("snapshot_id")
     if snapshot_id is None:

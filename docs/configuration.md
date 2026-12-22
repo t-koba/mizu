@@ -2668,10 +2668,13 @@ recorded run or observed check (`ancestor`, possibly the head, carrying its
 `recorded_at` publish time when the receipt has one). `pending`
 lists those newer publications nearest first as
 `{publication_id, published_sha, snapshot_id}`; two receipts at one SHA count
-twice and are never collapsed. The branch’s own recorded receipt order is
-its history: no snapshot binding or ancestry proof is involved, so an
-unbound receipt is no less exact. Before the first run, a complete history
-counts every publication. A run on one
+twice and are never collapsed. A receipt carries `branch_parent`: the
+earlier publication on the branch it contains, or null when it starts a new
+line after a rewrite. The walk follows only asserted containment, so a run on
+an earlier line never covers a rewritten branch and a receipt without the
+assertion is unknown rather than assumed to continue. No snapshot binding or
+remote ancestry proof is involved, so an unbound receipt is no less exact.
+Before the first run, a complete history counts every publication. A run on one
 branch does not close another branch’s gap. Validated request `workflows` carry `{workflow, run_id, result}` where
 `result` is the request record's own sealed terminal conclusion
 (`success`/`failure`) once its run is completed and observed, else
@@ -2686,9 +2689,12 @@ means no established answer for that branch and `reason` names why:
 `unreadable_request_evidence` (a request record or seek file could not be
 read), `incomplete_observation` (the poll cache admits dropped rows),
 `history_page_truncated` (the page of up to 100 receipts holds no tested
-receipt and older history follows) or `unreadable_publication_evidence`
-(a receipt or inventory failed validation). `reason` is null when the gap is
-known.
+receipt and older history follows), `unreadable_publication_evidence`
+(a receipt or inventory failed validation), `unrecorded_line` (a receipt
+predates the line assertion, so older receipts are unknown), `line_broken`
+(the asserted parent is not the next retained receipt) or `no_run_on_line`
+(the line is complete and holds no run; `gap` counts its publications).
+`reason` is null for an ordinary known distance.
 Openings read `branch-heads.json` and revalidate visited receipts against
 indexed metadata one receipt at a time: a tested head ends the walk before
 any older receipt is read, so cost follows what the answer needs.

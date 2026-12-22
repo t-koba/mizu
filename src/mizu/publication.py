@@ -101,6 +101,19 @@ def _check_snapshot_binding(snapshots, record):
         raise Denied("Publication snapshot digest mismatch")
 
 
+#: Distinguishes "no line asserted" from an asserted line start (None).
+_UNSET = object()
+
+
+def _check_branch_parent(value):
+    """Validate an asserted branch line: an earlier publication ID or None."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not DIGEST.fullmatch(value):
+        raise Denied("Invalid branch parent for publication")
+    return value
+
+
 def _snapshot_store(project_root):
     from .config import Limits
     from .snapshot import Snapshots
@@ -445,8 +458,10 @@ def _external_record(record, publication_id: str) -> dict:
     expected = fields[schema]
     if schema == EXTERNAL_SNAPSHOT_SCHEMA and "lineage" in record:
         expected = expected | {"lineage"}
-    if set(record) != expected:
+    if set(record) != expected and set(record) != expected | {"branch_parent"}:
         raise Denied(f"Invalid external publication receipt: {publication_id}")
+    if "branch_parent" in record:
+        _check_branch_parent(record["branch_parent"])
     _check_projection(*(record[k] for k in PROJECTION_KEYS))
     if (record.get("op") != EXTERNAL_OP
             or record.get("publication_id") != publication_id):
@@ -491,7 +506,7 @@ def _check_product_binding(record, publication_id, *, receipt=False):
     fields = {"source_commit", "code_digest", "branch", "op", "schema",
               "publication_id", "approval", "run", *PROJECTION_KEYS}
     identity_keys = ("source_commit", "code_digest", "branch", "op", *PROJECTION_KEYS)
-    optional = {"lineage", "snapshot_id"} if receipt else set()
+    optional = {"lineage", "snapshot_id", "branch_parent"} if receipt else set()
     expected = fields | ({"published_sha"} if receipt else set())
     if set(record) - optional != expected:
         label = "receipt" if receipt else "intent"
@@ -522,11 +537,14 @@ def _check_product_receipt(intent, receipt):
     published_sha = receipt.get("published_sha")
     if (type(receipt.get("schema")) is not int
             or not isinstance(published_sha, str) or not SHA.fullmatch(published_sha)
-            or {k: v for k, v in receipt.items() if k not in ("lineage", "snapshot_id")}
+            or {k: v for k, v in receipt.items()
+                if k not in ("lineage", "snapshot_id", "branch_parent")}
             != {**intent, "published_sha": published_sha}):
         raise Denied(f"Invalid publication receipt: {intent['publication_id']}")
     if "snapshot_id" in receipt:
         _check_snapshot_id(receipt["snapshot_id"])
+    if "branch_parent" in receipt:
+        _check_branch_parent(receipt["branch_parent"])
 
 
 def _history_stat(info):
@@ -551,6 +569,8 @@ def _summary(record: dict) -> dict:
         summary["recorded_at"] = record["recorded_at"]
     if "snapshot_id" in record:
         summary["snapshot_id"] = record["snapshot_id"]
+    if "branch_parent" in record:
+        summary["branch_parent"] = record["branch_parent"]
     return summary
 
 
@@ -796,6 +816,7 @@ class Publication:
                         run: str | None = None, projection: dict | None = None,
                         lineage=None, lineage_target=None, queues=(),
                         snapshot_id: str | None = None, snapshots=None,
+                        branch_parent=_UNSET,
                         policy: PublicationEvidence | None = None) -> dict:
         """Record one operator-run publication as a durable receipt.
 
@@ -822,6 +843,10 @@ class Publication:
         binding is checked under snapshot GC exclusion, even on replay. The
         manifest need not still be in rolling history. Unbound receipts keep
         the existing identity: operation, branch, code digest, SHA, projection.
+        ``branch_parent`` asserts the receipt's place on its branch: the
+        earlier publication ID this one contains, or None for a new line. It
+        must name an existing receipt on the same branch, stays outside the
+        identity, and an unasserted receipt reads as an unknown line.
         Bounds: 8 KiB record, 256 characters per
         reference, lineage JSON at most 4096 UTF-8 bytes. Trust: the operator
         asserts this content; the product never infers a published SHA or
@@ -840,6 +865,12 @@ class Publication:
         if source_commit is not None and (not isinstance(source_commit, str)
                                           or not SHA.fullmatch(source_commit)):
             raise Denied("Invalid source commit for external publication")
+        if branch_parent is not _UNSET:
+            _check_branch_parent(branch_parent)
+            if branch_parent is not None:
+                parent = cls.read_receipt(project_root, branch_parent)
+                if parent["branch"] != branch:
+                    raise Denied("Branch parent names another branch")
         approval = _reference(approval, "approval")
         if run is not None:
             run = _reference(run, "run")
@@ -896,6 +927,8 @@ class Publication:
             record["lineage"] = validated
         if snapshot_id is not None:
             record["schema"] = EXTERNAL_SNAPSHOT_SCHEMA
+        if branch_parent is not _UNSET:
+            record["branch_parent"] = branch_parent
         with kernel_lock(Path(project_root) / "locks" / "publication.lock"):
             if snapshot_id is not None:
                 snapshots = snapshots if snapshots is not None else _snapshot_store(project_root)
@@ -917,6 +950,9 @@ class Publication:
                 raise Denied(f"Invalid external publication receipt: {publication_id}") from exc
             if existing is not None:
                 stored = _external_record(existing, publication_id)
+                if ("branch_parent" in record
+                        and stored.get("branch_parent") != record["branch_parent"]):
+                    raise Denied(f"Conflicting external publication receipt: {publication_id}")
                 if any(stored.get(key) != record.get(key) for key in compared):
                     raise Denied(f"Conflicting external publication receipt: {publication_id}")
                 cls._update_key_index(store, stored, "external", policy, before_stamp)
@@ -1669,6 +1705,7 @@ class Publication:
 
     def complete(self, intent: dict, published_sha: str, observation=None, *,
                  snapshot_id: str | None = None, snapshots=None,
+                 branch_parent=_UNSET,
                  policy: PublicationEvidence | None = None) -> dict:
         if not isinstance(published_sha, str) or not SHA.fullmatch(published_sha):
             raise Denied(f"Invalid published SHA: {self.id}")
@@ -1680,6 +1717,8 @@ class Publication:
         if snapshot_id is not None:
             _check_snapshot_id(snapshot_id)
             receipt["snapshot_id"] = snapshot_id
+        if branch_parent is not _UNSET:
+            receipt["branch_parent"] = _check_branch_parent(branch_parent)
         with kernel_lock(self.root.parent.parent / "locks" / "publication.lock"):
             if snapshot_id is not None:
                 if snapshots is None or snapshots.root != self.root.parent.parent:

@@ -516,7 +516,7 @@ class ExternalPublicationTests(Fixture):
             "--branch", BRANCH, "--published-sha", SHA, "--approval", APPROVAL,
             "--code-digest", code_digest, "--projection-schema", str(projection["schema"]),
             "--projection-algorithm", projection["algorithm"], "--projection-digest", projection["digest"],
-            *extra]))
+            "--line-start", *extra]))
 
     def park_writer(self):
         current = self.project.snapshots.get()
@@ -591,7 +591,7 @@ class ExternalPublicationTests(Fixture):
             "--config", str(self.file), "publication", "record", "sample",
             "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
             "--approval", APPROVAL, "--source-commit", "e" * 40, "--run", "operator-run",
-            "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
+            "--line-start", "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
             "--projection-digest", public_source_identity({})["digest"]])
         record = execute(args)
         self.assertEqual(record["op"], "external")
@@ -623,7 +623,7 @@ class ExternalPublicationTests(Fixture):
     def test_cli_refuses_missing_or_invalid_projection_identity(self):
         base = ["--config", str(self.file), "publication", "record", "sample",
                 "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
-                "--approval", APPROVAL]
+                "--approval", APPROVAL, "--line-start"]
         flags = {"--projection-schema": "1", "--projection-algorithm": public_source_identity({})["algorithm"],
                  "--projection-digest": public_source_identity({})["digest"]}
         for missing in flags:
@@ -639,6 +639,47 @@ class ExternalPublicationTests(Fixture):
             with self.subTest(key=key), self.assertRaises(Denied):
                 execute(parser().parse_args(argv))
         self.assertFalse((self.root / "evidence/publications").exists())
+
+    def test_line_assertion_recorded_and_summarized(self):
+        with self.retained(), patch("mizu.publication.now",
+                                    side_effect=lambda i=iter(range(1, 10)):
+                                    f"2026-01-01T00:00:0{next(i)}+00:00"):
+            first = self.record()
+            second = self.record(published_sha=OTHER_SHA,
+                                 branch_parent=first["publication_id"])
+            start = self.record(branch="other", branch_parent=None)
+        self.assertNotIn("branch_parent", first)
+        self.assertEqual(second["branch_parent"], first["publication_id"])
+        self.assertIsNone(start["branch_parent"])
+        self.assertEqual(Publication.read_receipt(self.root, second["publication_id"]), second)
+        pages, _ = Publication.branch_pages(self.root, self.config.publication_evidence)
+        head = next(pages[BRANCH])
+        self.assertEqual(head["publication_id"], second["publication_id"])
+        self.assertEqual(head["branch_parent"], first["publication_id"])
+        # The assertion is outside the publication identity: the identical
+        # request replays the stored receipt.
+        with self.retained():
+            self.assertEqual(
+                self.record(published_sha=OTHER_SHA,
+                            branch_parent=first["publication_id"]), second)
+
+    def test_line_assertion_validated_with_its_parent(self):
+        with self.assertRaisesRegex(Denied, "branch parent"):
+            self.record(branch_parent="not-a-publication")
+        with self.assertRaises(Denied):
+            self.record(branch_parent="f" * 64)  # No such receipt.
+        other = self.record(branch="other")
+        with self.assertRaisesRegex(Denied, "another branch"):
+            self.record(branch_parent=other["publication_id"])
+
+    def test_conflicting_line_assertion_on_replay_is_refused(self):
+        first = self.record()
+        self.record(published_sha=OTHER_SHA, branch_parent=first["publication_id"])
+        with self.assertRaisesRegex(Denied, "Conflicting external publication"):
+            self.record(published_sha=OTHER_SHA, branch_parent=None)
+        # An unasserted retry of an existing request replays it unchanged.
+        self.assertEqual(self.record(published_sha=OTHER_SHA)["branch_parent"],
+                         first["publication_id"])
 
 class ExternalLineageTests(Fixture):
     """Optional bounded lineage on external receipts; same shape as product path."""
@@ -877,7 +918,7 @@ class ExternalLineageTests(Fixture):
         args = parser().parse_args([
             "--config", str(self.file), "publication", "record", "sample",
             "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
-            "--approval", APPROVAL,
+            "--approval", APPROVAL, "--line-start",
             "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
             "--projection-digest", public_source_identity({})["digest"],
             "--lineage", json.dumps(fact)])
@@ -889,14 +930,14 @@ class ExternalLineageTests(Fixture):
         replay = execute(parser().parse_args([
             "--config", str(self.file), "publication", "record", "sample",
             "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
-            "--approval", APPROVAL,
+            "--approval", APPROVAL, "--line-start",
             "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
             "--projection-digest", public_source_identity({})["digest"],
             "--lineage", json.dumps(fact)]))
         self.assertEqual(replay, record)
         base = ["--config", str(self.file), "publication", "record", "sample",
                 "--branch", "cli-bad", "--published-sha", OTHER_SHA, "--code-digest", OTHER_DIGEST,
-                "--approval", APPROVAL,
+                "--approval", APPROVAL, "--line-start",
                 "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
                 "--projection-digest", public_source_identity({})["digest"]]
         bad_fact = self.fact(published_sha=OTHER_SHA, remote="upstream")
@@ -1111,7 +1152,7 @@ class LineageTargetExternalTests(Fixture):
             args = parser().parse_args([
                 "--config", str(self.file), "publication", "record", project.name,
                 "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
-                "--approval", APPROVAL, "--projection-schema", "1",
+                "--approval", APPROVAL, "--line-start", "--projection-schema", "1",
                 "--projection-algorithm", public_source_identity({})["algorithm"],
                 "--projection-digest", public_source_identity({})["digest"],
                 "--lineage", json.dumps(fact)])
@@ -1129,7 +1170,7 @@ class LineageTargetExternalTests(Fixture):
         args = parser().parse_args([
             "--config", str(self.file), "publication", "record", "sample",
             "--branch", BRANCH, "--published-sha", SHA, "--code-digest", DIGEST,
-            "--approval", APPROVAL,
+            "--approval", APPROVAL, "--line-start",
             "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
             "--projection-digest", public_source_identity({})["digest"],
             "--lineage", json.dumps(fact)])
@@ -1145,7 +1186,7 @@ class LineageTargetExternalTests(Fixture):
             execute(parser().parse_args([
                 "--config", str(self.file), "publication", "record", "sample",
                 "--branch", "other", "--published-sha", OTHER_SHA, "--code-digest", OTHER_DIGEST,
-                "--approval", APPROVAL,
+                "--approval", APPROVAL, "--line-start",
                 "--projection-schema", "1", "--projection-algorithm", public_source_identity({})["algorithm"],
                 "--projection-digest", public_source_identity({})["digest"],
                 "--lineage", json.dumps(bad)]))

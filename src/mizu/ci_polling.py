@@ -21,6 +21,9 @@ from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_default_branch, vcs_poll_max_branches,
                               vcs_poll_status_timeout)
 
+#: Distinguishes an absent line assertion from an asserted line start (None).
+_ABSENT = object()
+
 
 def _merge_ci_success_rows(existing, incoming, config=None) -> list:
     """Keep the newest same-branch evidence first, unique by sha/check."""
@@ -180,15 +183,25 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set]:
                 continue
             receipts, truncated = next(page)
             index = 1
+            previous = head
+            line_ended = False
             for receipt in receipts:
+                # Only an asserted line places an older receipt under the
+                # head: a rewritten branch starts a new line and an
+                # unrecorded one is unknown, so neither is ranked.
+                parent = previous.get("branch_parent", _ABSENT)
+                if parent is _ABSENT or receipt["publication_id"] != parent:
+                    line_ended = True
+                    break
                 order.setdefault(receipt["published_sha"], index)
                 index += 1
+                previous = receipt
                 if shas <= set(order):
                     break
         except (MizuError, OSError, ValueError, RecursionError):
             ranks.pop(branch, None)
             continue
-        if not truncated or shas <= set(order):
+        if not truncated or line_ended or shas <= set(order):
             complete.add(branch)
     return ranks, complete
 

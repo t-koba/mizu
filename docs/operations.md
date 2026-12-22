@@ -1450,6 +1450,7 @@ source-to-published identity and a CI wait can be pinned to that exact SHA:
 ```sh
 mizu publication record demo \
   --branch mizu \
+  --contains-publication 89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567 \
   --published-sha 0123456789abcdef0123456789abcdef01234567 \
   --code-digest 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
   --snapshot-id 89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567 \
@@ -1458,6 +1459,14 @@ mizu publication record demo \
   --projection-digest fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 \
   --approval '<operator approval message id>'
 ```
+
+Exactly one of `--contains-publication` and `--line-start` is required. The
+first names the branch's previous head that this publication contains; the
+second asserts a new line, for a rewritten branch or the branch's first
+publication. The assertion is recorded beside the receipt, never in its
+publication identity, and a run on an earlier line never covers a rewritten
+branch. A receipt recorded without it reads as an unknown line: gap openings
+stop there and inherit nothing older.
 
 `--code-digest` names the approved whole capture, not the filtered Git tree.
 All three `--projection-*` flags are required: obtain them from the approved
@@ -1480,6 +1489,16 @@ acceptance.
 Mizu's own VCS writer records
 its exact opening snapshot when that is the captured tree, without changing
 its dispatch ID or rebinding an existing receipt on replay.
+
+Before upgrading, operations must complete the line assertion on receipts
+recorded without it: for each branch, walk the receipts oldest first and
+decide whether the next one contains the previous one from the published
+repository's own history (`git merge-base --is-ancestor PREVIOUS NEXT`).
+Write `branch_parent` as the previous publication ID when it is contained and
+null when the next receipt starts a new line, and stop at any pair the
+repository cannot answer. The field stays outside the publication identity
+and the key index, so IDs and inventory entries do not change; readers fail
+closed on an uncompleted receipt, so finish this before installing.
 
 Before upgrading, operations must rewrite unprojected product intents and
 receipts (schema 1) and external receipts (schema 2) offline. Preserve the

@@ -25,7 +25,7 @@ class PublishGapTests(Fixture):
                                           vcs=adapter_settings(runs(sha), ci_branch=branch))
         return self.context()
 
-    def publish(self, letter, stamp, branch="main", bound=True):
+    def publish(self, letter, stamp, branch="main", bound=True, line="continue"):
         snaps = self.project.snapshots
         (self.project.workspace / "app.py").write_text(letter)
         snap = snaps.create(snaps.capture_files(self.project.workspace), goal="Goal", state="",
@@ -33,12 +33,23 @@ class PublishGapTests(Fixture):
         snaps.publish(snap)
         if stamp is None:
             return
+        lines = self.__dict__.setdefault("_lines", {})
+        if line == "continue":
+            assertion = {"branch_parent": lines.get(branch)}
+        elif line == "start":
+            assertion = {"branch_parent": None}
+        elif line == "unrecorded":
+            assertion = {}
+        else:  # An explicit, possibly wrong, earlier publication.
+            assertion = {"branch_parent": line}
         with patch("mizu.publication.now", return_value=f"2026-01-01T00:00:0{stamp}+00:00"):
-            return Publication.record_external(
+            receipt = Publication.record_external(
                 self.project.root, branch=branch, published_sha=letter * 40,
                 code_digest=snap["code_digest"], approval="approval",
                 projection=public_source_identity(snap["files"]), snapshots=snaps,
-                snapshot_id=snap["id"] if bound else None)
+                snapshot_id=snap["id"] if bound else None, **assertion)
+        lines[branch] = receipt["publication_id"]
+        return receipt
 
     def dispatch(self, receipt):
         self.opening(sha=receipt["published_sha"]).handle("vcs_request", {
@@ -283,7 +294,8 @@ class PublishGapTests(Fixture):
                     published_sha=f"{i:040x}",
                     code_digest=snap["code_digest"], approval="approval",
                     projection=public_source_identity(snap["files"]),
-                    snapshots=snaps, snapshot_id=snap["id"]))
+                    snapshots=snaps, snapshot_id=snap["id"],
+                    branch_parent=(receipts[-1]["publication_id"] if receipts else None)))
         ancestor, head = receipts[-2], receipts[-1]
         self.dispatch(ancestor)
         self.config = dataclasses.replace(self.config, publication_evidence=dataclasses.replace(
@@ -375,7 +387,8 @@ class PublishGapTests(Fixture):
                         self.project.root, branch=branch, published_sha=f"{i:040x}",
                         code_digest=snap["code_digest"], approval="approval",
                         projection=public_source_identity(snap["files"]),
-                        snapshots=snaps, snapshot_id=snap["id"]))
+                        snapshots=snaps, snapshot_id=snap["id"],
+                        branch_parent=(receipts[-1]["publication_id"] if receipts else None)))
             unpublished = snaps.create(captured, goal="Goal", state="", run="offline",
                                        outcome="wait", summary="bulk-gap")
             snaps.publish(unpublished)
@@ -389,12 +402,52 @@ class PublishGapTests(Fixture):
                     published_sha=f"{total_receipts - 1:040x}",
                     code_digest=head_snap["code_digest"], approval="approval",
                     projection=public_source_identity(head_snap["files"]),
-                    snapshots=snaps, snapshot_id=head_snap["id"]))
+                    snapshots=snaps, snapshot_id=head_snap["id"],
+                    branch_parent=receipts[-1]["publication_id"]))
         store = Publication._receipt_store(self.project.root)
         policy = self.config.publication_evidence
         index = Publication._build_key_index(store, policy)
         Publication._write_key_index(store, index, None)
         return receipts, unpublished
+
+    def test_rewritten_branch_does_not_inherit_an_older_run(self):
+        old = self.publish("a", 1)
+        self.dispatch(old)
+        self.publish("b", 2)
+        head = self.publish("c", 3, line="start")
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        # The rewritten line holds one publication and no run: the tested
+        # publication on the old line is not an ancestor and not a distance.
+        self.assertEqual(row["gap"], 1)
+        self.assertEqual(row["reason"], "no_run_on_line")
+        self.assertIsNone(row["ancestor"])
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [head["publication_id"]])
+
+    def test_unrecorded_line_is_not_continued(self):
+        old = self.publish("a", 1)
+        self.dispatch(old)
+        self.publish("b", 2)
+        unrecorded = self.publish("c", 3, line="unrecorded")
+        head = self.publish("d", 4)
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        # The earlier form asserts nothing: older receipts are unknown, not
+        # assumed to be on this line.
+        self.assertIsNone(row["gap"])
+        self.assertEqual(row["reason"], "unrecorded_line")
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [head["publication_id"], unrecorded["publication_id"]])
+
+    def test_line_that_skips_its_predecessor_is_broken(self):
+        first = self.publish("a", 1)
+        self.publish("b", 2)
+        third = self.publish("c", 3, line=first["publication_id"])
+        head = self.publish("d", 4)
+        row = by_branch(publish_gap_fact(self.opening()), "main")
+        self.assertIsNone(row["gap"])
+        self.assertEqual(row["reason"], "line_broken")
+        self.assertEqual([item["publication_id"] for item in row["pending"]],
+                         [head["publication_id"], third["publication_id"]])
 
     def test_truncated_page_work_follows_the_page_not_the_branch(self):
         receipts, _ = self._bulk_branch_with_gap(250)

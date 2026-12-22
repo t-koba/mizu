@@ -1133,7 +1133,7 @@ class ConfiguredPolicyTests(RetentionFixture):
                 "--code-digest", f"{1020:064x}", "--approval", APPROVAL,
                 "--projection-schema", str(PROJECTION["schema"]),
                 "--projection-algorithm", PROJECTION["algorithm"],
-                "--projection-digest", PROJECTION["digest"]]
+                "--projection-digest", PROJECTION["digest"], "--line-start"]
         with patch("mizu.publication.Publication.record_external",
                    wraps=Publication.record_external) as recorded:
             execute(parser().parse_args(argv))

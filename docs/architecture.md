@@ -949,11 +949,16 @@ external receipt: one create-only file
 `evidence/publications/<publication_id>.external.json` holding exactly the
 operation `external`, the branch, the published SHA, the whole-capture code
 digest, the versioned public-source projection (schema/algorithm/digest), the
-approval reference, the optional source commit and run reference, and the
-recording time. Its identity is the digest of the operation, branch, code
+approval reference, the optional source commit and run reference, the
+recording time, and, when asserted, `branch_parent`: the earlier publication on
+the branch this one contains, or null when it starts a new line after a
+rewrite. Its identity is the digest of the operation, branch, code
 digest, published SHA and projection identity, so one publication keeps one ID
 across recordings. Projection-less writes are refused and unprojected schema-1/2 records are refused on read with no in-place conversion (ADR-049 describes the original introduction). Re-record with the genuine projection identity and update every dependent publication ID; never fabricate a projection digest and never rewrite provider correlations.
-The write is create-only and idempotent: an identical request replays the
+A line is what a run on a branch covers: readers follow `branch_parent` from the
+head and stop at a line start or at a receipt that asserts nothing, so a
+rewrite never inherits older results and the earlier form is unknown, not
+assumed. The write is create-only and idempotent: an identical request replays the
 stored receipt unchanged, a request that disagrees about the approval,
 source commit or run reference is refused by naming the conflicting
 publication ID, and nothing is ever overwritten.

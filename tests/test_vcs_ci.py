@@ -135,7 +135,7 @@ class CiLogSelectorTests(Fixture):
             "request": args, "log": "bounded log", "trust": "external-untrusted"})
 
 
-def publish(project, branch, sha, code_digest):
+def publish(project, branch, sha, code_digest, parent=None):
     """Record one publication receipt and return it."""
     from mizu.distribution import public_source_identity
     from mizu.publication import Publication
@@ -143,13 +143,17 @@ def publish(project, branch, sha, code_digest):
                               "push", projection=public_source_identity({}))
     intent, _ = publication.prepare("approval", "run")
     publication.mark_dispatch()
-    return publication.complete(intent, sha)
+    return publication.complete(intent, sha, branch_parent=parent)
 
 
 def ordered_publications(project, config, *shas, branch="main"):
     """Publish each SHA and return their receipts in the branch's own order."""
     from mizu.publication import Publication
-    receipts = {sha: publish(project, branch, sha, (sha * 2)[:64]) for sha in shas}
+    receipts, parent = {}, None
+    for sha in shas:
+        receipt = publish(project, branch, sha, (sha * 2)[:64], parent=parent)
+        receipts[sha] = receipt
+        parent = receipt["publication_id"]
     pages, _ = Publication.branch_pages(project.root, config.publication_evidence)
     page = pages[branch]
     head = next(page)
@@ -276,8 +280,12 @@ class CiStatusTests(Fixture):
         self.assertEqual(third["branches"], ["d", "main", "a", "b"])
         self.assertEqual(set(seen), {"a", "b", "c", "d", "main"})
 
-    def _published(self, branch="main", sha=SHA_A, code_digest="c" * 64):
-        return publish(self.project, branch, sha, code_digest)
+    def _published(self, branch="main", sha=SHA_A, code_digest="c" * 64, line=True):
+        lines = self.__dict__.setdefault("_lines", {})
+        receipt = publish(self.project, branch, sha, code_digest,
+                          parent=lines.get(branch) if line else None)
+        lines[branch] = receipt["publication_id"]
+        return receipt
 
     def _dispatched(self, receipt, workflow="ci",
                     dispatched_at="2026-10-20T00:00:00+00:00"):
@@ -299,6 +307,18 @@ class CiStatusTests(Fixture):
 
     def _ordered_publications(self, *shas, branch="main"):
         return ordered_publications(self.project, self.config, *shas, branch=branch)
+
+    def test_publication_order_stops_at_a_line_start(self):
+        from mizu.ci_polling import _publication_order
+        older = self._published(sha=SHA_C, code_digest="e" * 64)
+        rewritten = self._published(sha=SHA_B, code_digest="d" * 64, line=False)
+        head = self._published(sha=SHA_A, code_digest="c" * 64)
+        ranks, complete = _publication_order(
+            self.project, self.config,
+            {"main": {head["published_sha"], older["published_sha"]}})
+        # Only the head's line is ranked; the old line keeps no place in it.
+        self.assertEqual(ranks["main"], {SHA_A: 0, SHA_B: 1})
+        self.assertIn("main", complete)
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
