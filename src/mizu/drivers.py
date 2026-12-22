@@ -47,11 +47,6 @@ def engine_of(config, profile: str) -> str:
     return config.engine(profile)
 
 
-def command_for(config, engine: str) -> tuple[str, ...]:
-    """Return the operator-owned trusted argv for an engine."""
-    return config.command(engine)
-
-
 def driver_for(config, profile: str, cache: dict):
     """Return the cached driver for a profile's engine. No model defaults."""
     # Lazy: codex/claude import this registry, so a top-level import would cycle.

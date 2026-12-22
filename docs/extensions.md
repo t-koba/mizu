@@ -48,7 +48,7 @@ runtime code. A fourth engine needs, in this order:
    message ends with an empty detail.
 2. `src/mizu/<engine>.py`: trusted argv builder, isolated per-run config,
    event parser, `requires_sandbox = True`, no new host authority.
-3. `command_for` entry plus `engines.NAME.command` trusted argv config.
+3. A `driver_for` route plus `engines.NAME.command` trusted argv config.
 4. Fake-runner contract tests plus a real-subprocess MCP proxy test; live
    `doctor`/`smoke --live` gates stay separate and unpinned until reviewed.
 5. `docs/configuration.md`, `docs/security.md` and `docs/testing.md` deltas.
