@@ -1952,7 +1952,9 @@ def _execute_publish(project, job, directory, cache, workspace, record):
                         reset_cache(project)  # Also discard partially collected outputs.
                     except Denied:
                         pass  # The explicit refusal already excludes acceptance.
-            if job.get('cache_diagnostics'):
+            if record is not None and job.get('cache_diagnostics'):
+                # An interrupted job may have diagnostics from before the
+                # record existed; they stay on the job, never on None.
                 record['cache_diagnostics'] = job['cache_diagnostics']
             if completed:
                 write_json(directory / 'result.json', record)

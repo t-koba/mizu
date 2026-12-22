@@ -2091,6 +2091,23 @@ class CacheInputTests(CheckJobFixture):
         self.assertNotIn('cache_output', record)
         self.assertFalse((directory / 'result.json').exists())
 
+    def test_an_interrupted_check_keeps_diagnostics_on_the_job(self):
+        self.seed('previous')
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        self.cache.replace(workspace / 'target')
+        directory = self.root / 'job-1'
+        directory.mkdir()
+        diagnostics = [{'phase': 'input', 'reason': 'unstable'}]
+        job = {'id': 'job-1', 'kind': 'verify', 'status': 'interrupted',
+               'cache_diagnostics': list(diagnostics)}
+        # An interrupted job may have no result record yet.
+        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
+                                    workspace, None)
+        self.assertEqual(job['cache_diagnostics'], diagnostics)
+        self.assertEqual((self.cache / 'object').read_text(), 'previous')
+        self.assertFalse((directory / 'result.json').exists())
+
     def fingerprint(self):
         with check_jobs.cache_guard(self.project):
             return check_jobs.cache_input(self.project)
