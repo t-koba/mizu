@@ -481,123 +481,136 @@ class SteerTests(SteerFixture):
 
     def test_indexed_pages_are_bounded_by_page_size_not_retained_history(self):
         page = check_jobs.MAX_CHECK_STEER_CHANGE_ROWS
-        steps_by_scale = {}
-        for retained in (224, 4096):
-            with self.subTest(retained=retained):
-                case = SteerTests(self._testMethodName)
-                case.setUp()
-                self.addCleanup(case.doCleanups)
-                self.addCleanup(case.tearDown)
-                base = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
-                ticks = itertools.count()
+        retained, small = 4096, 224
+        case = SteerTests(self._testMethodName)
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        base = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
+        ticks = itertools.count()
 
-                def distinct_now():
-                    return (base + dt.timedelta(seconds=next(ticks))).isoformat(timespec='seconds')
+        def distinct_now():
+            return (base + dt.timedelta(seconds=next(ticks))).isoformat(timespec='seconds')
 
-                seed = case.job()
-                with case.project.ledger.read('check_jobs', locked=True) as db:
-                    columns = [row[1] for row in db.execute('PRAGMA table_info(check_jobs)')]
-                    slots = {name: index for index, name in enumerate(columns)}
-                    template = db.execute('SELECT * FROM check_jobs WHERE id=?',
-                                          (seed['id'],)).fetchone()
+        seed = case.job()
+        with case.project.ledger.read('check_jobs', locked=True) as db:
+            columns = [row[1] for row in db.execute('PRAGMA table_info(check_jobs)')]
+            slots = {name: index for index, name in enumerate(columns)}
+            template = db.execute('SELECT * FROM check_jobs WHERE id=?',
+                                  (seed['id'],)).fetchone()
 
-                insert_sql = f"INSERT INTO check_jobs VALUES ({','.join('?' * len(columns))})"
-                change_sql = ('INSERT INTO check_completion_changes(role, job_id, created_at) '
-                              'VALUES (?, ?, ?)')
+        insert_sql = f"INSERT INTO check_jobs VALUES ({','.join('?' * len(columns))})"
+        change_sql = ('INSERT INTO check_completion_changes(role, job_id, created_at) '
+                      'VALUES (?, ?, ?)')
 
-                def prepared(job_id, created_at):
-                    row = list(template)
-                    row[slots['id']] = job_id
-                    row[slots['created_at']] = created_at
-                    record = json.loads(row[slots['job']])
-                    record['id'], record['created_at'] = job_id, created_at
-                    row[slots['job']] = json.dumps(record)
-                    return row
+        def prepared(job_id, created_at):
+            row = list(template)
+            row[slots['id']] = job_id
+            row[slots['created_at']] = created_at
+            record = json.loads(row[slots['job']])
+            record['id'], record['created_at'] = job_id, created_at
+            row[slots['job']] = json.dumps(record)
+            return row
 
-                def insert_batch(entries):
-                    # Commit a whole setup batch in one transaction. Committing
-                    # each retained row separately cost an fsync per row and made
-                    # this fixture take ~488 s on Windows, starving the rest of
-                    # the suite of its timeout budget. What this test measures is
-                    # index-bounded reads during _steer_changes, not how the
-                    # fixture rows were committed, so one commit is equivalent.
-                    rows = [prepared(job_id, created_at) for job_id, created_at in entries]
-                    with case.project.ledger.read('check_jobs', locked=True) as db:
-                        db.executemany(insert_sql, rows)
-                        db.executemany(change_sql,
-                                       [('worker', job_id, created_at)
-                                        for job_id, created_at in entries])
+        def insert_batch(entries):
+            # Commit a whole setup batch in one transaction. Committing
+            # each retained row separately cost an fsync per row and made
+            # this fixture take ~488 s on Windows, starving the rest of
+            # the suite of its timeout budget. What this test measures is
+            # index-bounded reads during _steer_changes, not how the
+            # fixture rows were committed, so one commit is equivalent.
+            rows = [prepared(job_id, created_at) for job_id, created_at in entries]
+            with case.project.ledger.read('check_jobs', locked=True) as db:
+                db.executemany(insert_sql, rows)
+                db.executemany(change_sql,
+                               [('worker', job_id, created_at)
+                                for job_id, created_at in entries])
 
-                # History retained before the unit opened has lower seq values
-                # than its cursor floor, whatever its creation timestamps.
-                insert_batch([('f' * 32 + f'{index + 1:032x}',
-                               (base - dt.timedelta(seconds=index + 1)).isoformat(timespec='seconds'))
-                              for index in range(retained)])
-                position = check_jobs.completion_position(case.project)
-                # A long-running job completed after the boundary can still be
-                # created before all the retained history it now sits beside.
-                insert_batch([('a' * 32, (base - dt.timedelta(days=10)).isoformat(timespec='seconds'))])
-                with patch.object(check_jobs, 'now', distinct_now):
-                    jobs = [case.job(f'printf bounded-{index}') for index in range(2 * page)]
-                newest_first = [job['id'] for job in reversed(jobs)]
-                def fresh_cursor():
-                    return check_jobs.CheckSteerCursor(
-                        floor=position.seq, generation=position.generation)
+        # History retained before the unit opened has lower seq values
+        # than its cursor floor, whatever its creation timestamps.
+        retained_ids = [('f' * 32 + f'{index + 1:032x}') for index in range(retained)]
+        insert_batch([(job_id, (base - dt.timedelta(seconds=index + 1)).isoformat(timespec='seconds'))
+                      for index, job_id in enumerate(retained_ids)])
+        position = check_jobs.completion_position(case.project)
+        # A long-running job completed after the boundary can still be
+        # created before all the retained history it now sits beside.
+        insert_batch([('a' * 32, (base - dt.timedelta(days=10)).isoformat(timespec='seconds'))])
+        with patch.object(check_jobs, 'now', distinct_now):
+            jobs = [case.job(f'printf bounded-{index}') for index in range(2 * page)]
+        newest_first = [job['id'] for job in reversed(jobs)]
 
-                full = check_jobs.steer_pending(case.project, 'worker', (), cursor=fresh_cursor())
-                self.assertEqual([row['id'] for row in full],
-                                 newest_first[:check_jobs.MAX_CHECK_STEER_NOTIFICATIONS])
+        def fresh_cursor():
+            return check_jobs.CheckSteerCursor(
+                floor=position.seq, generation=position.generation)
 
-                cursor = fresh_cursor()
-                original_read = case.project.ledger.read
-                pages, steps = [], []
-                for _ in range(3):
-                    counted = [0]
+        full = check_jobs.steer_pending(case.project, 'worker', (), cursor=fresh_cursor())
+        self.assertEqual([row['id'] for row in full],
+                         newest_first[:check_jobs.MAX_CHECK_STEER_NOTIFICATIONS])
 
-                    def tick():
-                        counted[0] += 1
-                        return 0
+        original_read = case.project.ledger.read
 
-                    @contextlib.contextmanager
-                    def counting(*args, **kwargs):
-                        with original_read(*args, **kwargs) as db:
-                            db.set_progress_handler(tick, 1)
-                            try:
-                                yield db
-                            finally:
-                                db.set_progress_handler(None, 1)
+        def measured_pages():
+            cursor = fresh_cursor()
+            pages, steps = [], []
+            for _ in range(3):
+                counted = [0]
 
-                    with patch.object(case.project.ledger, 'read', counting):
-                        pages.append(check_jobs._steer_changes(case.project, 'worker', cursor))
-                    steps.append(counted[0])
+                def tick():
+                    counted[0] += 1
+                    return 0
 
-                self.assertEqual([len(p) for p in pages], [page, page, 1])
-                self.assertEqual(pages[0], newest_first[:page])
-                self.assertEqual(pages[1], newest_first[page:2 * page])
-                self.assertEqual(pages[2], ['a' * 32])
-                self.assertEqual(
-                    [row['id'] for row in check_jobs.steer_pending(
-                        case.project, 'worker', (), cursor=fresh_cursor())],
-                    [row['id'] for row in full])
+                @contextlib.contextmanager
+                def counting(*args, **kwargs):
+                    with original_read(*args, **kwargs) as db:
+                        db.set_progress_handler(tick, 1)
+                        try:
+                            yield db
+                        finally:
+                            db.set_progress_handler(None, 1)
 
-                with case.project.ledger.read('check_jobs', locked=False) as db:
-                    plan = db.execute(
-                        'EXPLAIN QUERY PLAN ' + check_jobs._STEER_CHANGES_QUERY
-                        + ' AND (c.created_at, c.job_id) < (?, ?)'
-                        + ' ORDER BY c.created_at DESC, c.job_id DESC LIMIT ?',
-                        ('worker', 0, position.seq, 'z' * 32, 'z' * 32, page)).fetchall()
-                self.assertIn('INDEXED BY check_completion_changes_role',
-                              check_jobs._STEER_CHANGES_QUERY)
-                self.assertTrue(any('check_completion_changes_role' in str(row[3])
-                                    for row in plan), plan)
-                self.assertTrue(any('TEMP B-TREE' in str(row[3]) for row in plan), plan)
-                steps_by_scale[retained] = steps
+                with patch.object(case.project.ledger, 'read', counting):
+                    pages.append(check_jobs._steer_changes(case.project, 'worker', cursor))
+                steps.append(counted[0])
+            return pages, steps
+
+        pages, large_steps = measured_pages()
+        self.assertEqual([len(p) for p in pages], [page, page, 1])
+        self.assertEqual(pages[0], newest_first[:page])
+        self.assertEqual(pages[1], newest_first[page:2 * page])
+        self.assertEqual(pages[2], ['a' * 32])
+        self.assertEqual(
+            [row['id'] for row in check_jobs.steer_pending(
+                case.project, 'worker', (), cursor=fresh_cursor())],
+            [row['id'] for row in full])
+
+        before = check_jobs.completion_position(case.project)
+        with case.project.ledger.read('check_jobs', locked=True) as db:
+            dropped = retained_ids[small:]
+            marks = ','.join('?' * len(dropped))
+            db.execute(f'DELETE FROM check_completion_changes WHERE job_id IN ({marks})', dropped)
+            db.execute(f'DELETE FROM check_jobs WHERE id IN ({marks})', dropped)
+        self.assertEqual(check_jobs.completion_position(case.project), before)
+        # The same completions paged over the smaller retained history.
+        small_pages, small_steps = measured_pages()
+        self.assertEqual(small_pages, pages)
+
+        with case.project.ledger.read('check_jobs', locked=False) as db:
+            plan = db.execute(
+                'EXPLAIN QUERY PLAN ' + check_jobs._STEER_CHANGES_QUERY
+                + ' AND (c.created_at, c.job_id) < (?, ?)'
+                + ' ORDER BY c.created_at DESC, c.job_id DESC LIMIT ?',
+                ('worker', 0, position.seq, 'z' * 32, 'z' * 32, page)).fetchall()
+        self.assertIn('INDEXED BY check_completion_changes_role',
+                      check_jobs._STEER_CHANGES_QUERY)
+        self.assertTrue(any('check_completion_changes_role' in str(row[3])
+                            for row in plan), plan)
+        self.assertTrue(any('TEMP B-TREE' in str(row[3]) for row in plan), plan)
 
         # Neither a late page nor a completion created before retained history
         # grows with the retained index. Allow 2x plus fixed headroom for
         # SQLite-version differences; the old pre-opening scan grew ~15x.
-        for small, large in zip(steps_by_scale[224], steps_by_scale[4096]):
-            self.assertLessEqual(large, small * 2 + 500, (steps_by_scale, large))
+        for index, (few, many) in enumerate(zip(small_steps, large_steps)):
+            self.assertLessEqual(many, few * 2 + 500, (index, small_steps, large_steps))
 
     def test_completion_change_index_covers_overlay_and_rebuild(self):
         self.config = dataclasses.replace(self.config, sandbox=dataclasses.replace(self.config.sandbox, check_reuse=True))
