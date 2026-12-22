@@ -441,7 +441,9 @@ class EngineRunMixin:
             if role.workspace == "none":
                 mkdir(workspace)
             else:
-                project.snapshots.materialize(snapshot, workspace)
+                # The run's input is a disposable copy of a retained snapshot:
+                # a crash rebuilds it, so it needs visibility, not durability.
+                project.snapshots.materialize(snapshot, workspace, durable=False)
         return driver, workspace
 
     def _release_finish_checks(self, project: Project, role_name: str, context, finished: dict,

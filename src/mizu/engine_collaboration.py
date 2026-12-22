@@ -99,7 +99,9 @@ class EngineCollaborationMixin:
                 write_json(run_dir / "started.json", {"run": run_dir.name,
                            "parent_run": parent.run_dir.name, "role": role.name,
                            "profile": profile, "snapshot": snap["id"], "started_at": now()})
-                parent.project.snapshots.materialize(snap, workspace)
+                # A consultation workspace is a disposable copy of a retained
+                # snapshot: a crash rebuilds it, so it needs visibility only.
+                parent.project.snapshots.materialize(snap, workspace, durable=False)
                 ctx = Context(self.config, parent.project, role,
                               run_dir, snap, workspace, stop=parent.stop, goal=parent.goal)
                 ctx.ephemeral = True
