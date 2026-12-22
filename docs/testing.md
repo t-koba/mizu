@@ -527,17 +527,15 @@ success on the exact published SHA before claiming real-OCI validation.
 
 ### Structured wait and obligation receipts
 
-`test_wait_receipts`, `test_waits`, `test_dependencies`, `test_decision_receipts`,
-`test_work_item_events`, `test_event_batch_limits` and `test_ci_waits` exercise
-real local stores with fake model dispatch, not RPC/provider or live CI evidence.
-They cover explicit mixed/partial/empty/omitted selections, role/source/payload
-binding before finish intent, exact registration consumption and same-timestamp
-re-registration, restart/backup/restore and idempotent/interrupted writes, result/publication
-failure, full/delta prompts, malformed registration IDs, UTF-8 byte bounds and
-corrupt/unsafe receipt paths. CI waiter results now carry explicit shared-record
-tokens; omitted selections replay, there are no per-item acknowledgement files,
-and finishing by itself is deliberately not handling. Fake role handlers share
-`support.delivered_ack_tokens`.
+`test_ci_waits`, `test_ci_wait_shared`, `test_work_item_events` and
+`test_delivery_settlement` exercise real local stores with fake model dispatch,
+not RPC/provider or live CI evidence. They cover explicit mixed/partial/empty/omitted
+selections, role/source/payload binding before finish intent, exact registration
+consumption and same-timestamp re-registration, malformed registration IDs,
+UTF-8 byte bounds and corrupt/unsafe receipt paths. CI waiter results carry
+explicit shared-record tokens; omitted selections replay, there are no per-item
+acknowledgement files, and finishing by itself is deliberately not handling.
+Fake role handlers share `support.delivered_ack_tokens`.
 
 `test_proposal_waits` uses offline fake proposal adapter responses and real local
 Publication, WorkItems and SharedRecords stores. It covers publication/head/base
