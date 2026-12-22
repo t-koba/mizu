@@ -510,11 +510,13 @@ def _run_facts(scan, directory, clock):
         if record and "parent_run" in record:
             refs.append(record["parent_run"])
     for name in ("consultations", "delegations"):
-        paths = scan.children(directory / name)
-        if paths:
-            seen(directory / name)
-        for path in paths:
-            record = scan.record(path)
+        listed = False
+        for path in scan.each(directory / name):
+            if not listed:
+                seen(directory / name)
+                listed = True
+            # One record is one step: a run may keep any number of them.
+            record = Scan(directory).record(path)
             seen(path)
             if name == "delegations":
                 refs.append(record.get("run"))

@@ -797,7 +797,7 @@ its own step bound.
 A bounded step - one run's records, one receipt, one directory entry - is
 capped at 100,000 filesystem entries and 64 MiB of metadata reads. Steps do not
 share one pass total: pin sources, the settlement inventory, the archive
-inventory, each receipt and each run's records are enumerated one entry at a
+inventory, each receipt and each run record are enumerated one entry at a
 time and read under their own limits, so neither live references nor retained
 history can exceed a constant that refuses the plan. Payload bytes are hashed
 only when a local receipt is moved into the archive. Individual ordinary run
