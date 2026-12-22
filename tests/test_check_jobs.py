@@ -2191,6 +2191,23 @@ class CacheInputTests(CheckJobFixture):
         self.assertGreater((workspace / 'kept.py').stat().st_mtime_ns, 9_000_000_000)
         self.assertFalse(pending.exists())
 
+    def test_a_rebound_cache_retimes_sources_without_a_prepared_identity(self):
+        self.seed('one')
+        directory = check_jobs.root(self.project) / 'job-1'
+        workspace = directory / 'input'
+        (workspace / 'build').mkdir(parents=True)
+        (workspace / 'kept.py').write_bytes(b'kept')
+        (workspace / 'build' / 'object').write_bytes(b'built')
+        for name in ('kept.py', 'build/object'):
+            os.utime(workspace / name, ns=(1_000_000_000, 1_000_000_000))
+        # Submitted while another check owned the cache: no identity was prepared.
+        (self.cache / 'object').write_text('newer')
+        os.utime(self.cache / 'object', ns=(9_000_000_000, 9_000_000_000))
+        check_jobs.refresh_cache_identity(self.project, {'id': 'job-1'})
+        self.assertGreater((workspace / 'kept.py').stat().st_mtime_ns, 9_000_000_000)
+        self.assertGreater((workspace / 'build' / 'object').stat().st_mtime_ns, 9_000_000_000)
+        self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
+
     def _publish_completed(self, record):
         self.seed('one')
         workspace = self.root / 'workspace'

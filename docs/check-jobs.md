@@ -361,7 +361,9 @@ or changed file gets a time later than every retained output. An mtime-based
 build tool then rebuilds only what actually changed. A missing, damaged or
 stale identity (one recorded for another cache state) rewrites nothing, so
 every file looks new exactly as before; a cache that changed after the input
-was prepared likewise discards the prepared times instead of trusting them. Times are only hints: the digest kept
+was prepared likewise discards the prepared times instead of trusting them,
+retiming the whole staged tree when no identity was prepared (an input staged
+while another check owned the cache). Times are only hints: the digest kept
 with the cache decides whether a file counts as unchanged, so a wrong time can
 cost a rebuild but never makes different content look unchanged. Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
