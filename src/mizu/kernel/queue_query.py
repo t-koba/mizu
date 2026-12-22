@@ -39,7 +39,7 @@ delivery fact (deliveries); audited targets require explicit selection. Nested
 filters are scalar only::
 
     {"op": "not_exists", "relation": "references", "on": {"id": "to_id"},
-     "where": {"op": "eq", "field": "author", "value": "role:worker"}}
+     "where": {"op": "eq", "field": "author", "value": "role:clerk"}}
     {"op": "not_exists", "relation": "deliveries", "on": {"id": "msg_id"}}
 
 ``seq``-to-``seq`` is also accepted for deliveries. A delivery join must

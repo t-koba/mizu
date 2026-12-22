@@ -3,9 +3,10 @@
 The kernel is mechanism: a deployment brings its own queues, roles and rules.
 An intake desk (tickets in, replies out) shares nothing with the development
 workflow, and keeps working even when ``mizu_development`` cannot be imported
-at all. This pins the boundary: kernel code names no development role, queue
-or state, and the same store, grants and pages serve any workflow.
+at all. This pins the boundary: the kernel imports no development policy and names
+no development role, and the same store, grants and pages serve any workflow.
 """
+import ast
 import json
 import os
 import subprocess
@@ -52,3 +53,39 @@ class IndependentWorkflowTest(unittest.TestCase):
         self.assertEqual(observed["tickets"], [{"title": "Broken printer"}])
         self.assertEqual(observed["authors"], ["operator"])
         self.assertEqual(observed["refused"], "Denied")
+
+
+DEVELOPMENT_ROLES = ("worker", "reviewer", "reporter", "consult")
+
+
+def kernel_modules():
+    return sorted((ROOT / "src/mizu/kernel").glob("*.py"))
+
+
+class KernelBoundaryTest(unittest.TestCase):
+    """The kernel stays usable by any deployment: no development policy inside."""
+
+    def test_kernel_imports_no_development_policy(self):
+        for path in kernel_modules():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                else:
+                    continue
+                for name in names:
+                    self.assertFalse(name == "mizu_development" or name.startswith("mizu_development."),
+                                     f"{path.name} imports development policy {name}")
+
+    def test_kernel_names_no_development_role(self):
+        references = {f"role:{role}" for role in DEVELOPMENT_ROLES}
+        for path in kernel_modules():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                for reference in references:
+                    self.assertNotIn(reference, node.value,
+                                     f"{path.name}:{node.lineno} names {reference}")
