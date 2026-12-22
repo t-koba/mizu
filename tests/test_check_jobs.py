@@ -3,10 +3,8 @@ import dataclasses
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -50,32 +48,22 @@ class BrokenSandbox(FakeSandbox):
         raise Denied('Container cleanup failed')
 
 
-BUILD_TOOL = """\
-from pathlib import Path
-rebuilt = []
-for source in sorted(Path('app').glob('*.py')):
-    if source.name == 'build.py':
-        continue
-    output = Path('target') / (source.name + '.o')
-    if output.exists() and output.stat().st_mtime_ns >= source.stat().st_mtime_ns:
-        continue
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(source.read_bytes())
-    rebuilt.append(source.name)
-print('rebuilt:', *rebuilt)
-"""
-
-
-class LocalSandbox:
-    """Test double that really runs a check command inside its workspace."""
-    def __init__(self, config, project, role, directory, **kwargs):
-        pass
-
+class MtimeBuildSandbox(FakeSandbox):
+    """Test double that builds app/*.py into target/ only when a source is newer."""
     def execute(self, workspace, script, **kwargs):
-        done = subprocess.run(shlex.split(script), cwd=workspace, capture_output=True,
-                              text=True, timeout=120)
-        return {'id': 'c' * 32, 'exit_code': done.returncode, 'reason': 'exited',
-                'script': script, 'stdout': done.stdout, 'stderr': done.stderr}
+        self.calls.append((workspace, script, self.role))
+        rebuilt = []
+        for source in sorted((workspace / 'app').glob('*.py')):
+            if source.name == 'build.py':
+                continue
+            output = workspace / 'target' / (source.name + '.o')
+            if output.exists() and output.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+                continue
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(source.read_bytes())
+            rebuilt.append(source.name)
+        return {'id': 'c' * 32, 'exit_code': 0, 'reason': 'exited', 'script': script,
+                'stdout': 'rebuilt:' + ''.join(' ' + name for name in rebuilt)}
 
 
 class CheckJobFixture(Fixture):
@@ -3407,20 +3395,20 @@ class CacheInputTests(CheckJobFixture):
         (workspace / 'app').mkdir()
         (workspace / 'app' / 'one.py').write_text('ONE = 1\n')
         (workspace / 'app' / 'two.py').write_text('TWO = 2\n')
-        (workspace / 'app' / 'build.py').write_text(BUILD_TOOL)
-        self.project.verify = (f'{sys.executable} app/build.py',)
+        (workspace / 'app' / 'build.py').write_text('# the tool is the sandbox double\n')
+        self.project.verify = ('app/build.py',)
 
         def build():
             ctx = self.context()
             job = check_jobs.submit(ctx, fresh=True)
-            self.assertEqual(self.run_job(LocalSandbox)['status'], 'completed')
+            self.assertEqual(self.run_job(MtimeBuildSandbox)['status'], 'completed')
             return check_jobs.result(ctx, job['id'])['result']['commands'][0]['stdout']
 
-        self.assertEqual(build(), 'rebuilt: one.py two.py\n')
+        self.assertEqual(build(), 'rebuilt: one.py two.py')
         # The same sources are written again but keep their times: nothing rebuilds.
-        self.assertEqual(build(), 'rebuilt:\n')
+        self.assertEqual(build(), 'rebuilt:')
         (workspace / 'app' / 'one.py').write_text('ONE = 3\n')
-        self.assertEqual(build(), 'rebuilt: one.py\n')
+        self.assertEqual(build(), 'rebuilt: one.py')
 
 class ExplicitWaitWakeTests(CheckJobFixture):
     """Opting out of automatic wakes preserves exact explicit-wait behavior."""
