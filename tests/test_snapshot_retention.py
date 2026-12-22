@@ -1,18 +1,14 @@
 """Reference-aware snapshot GC at the existing safe maintenance boundary."""
-import contextlib
 import dataclasses
 import datetime as dt
-import io
 import json
-import multiprocessing
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 from unittest import mock
 
-from support import Fixture, bind_delivery
-from mizu import cli, continuations, storage
+from support import Fixture
+from mizu import storage
 from mizu.admission import check_slot_exclusion
 from mizu.config import load
 from mizu.errors import Busy, ConfigError, Denied
@@ -32,16 +28,6 @@ def _lock_is_busy(path):
             return False
     except Busy:
         return True
-
-
-def _hold_reference_locks(paths, ready, release):
-    """Separate process: exercise kernel contention, not the local lock guard."""
-    with contextlib.ExitStack() as stack:
-        for path in paths:
-            stack.enter_context(lock(path, blocking=False))
-        ready.set()
-        if not release.wait(600):
-            raise AssertionError('reference-lock holder release timed out')
 
 
 class SnapshotRetentionTests(Fixture):

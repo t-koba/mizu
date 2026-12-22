@@ -3,12 +3,11 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture, ROOT, bind_delivery, forget_ledger
 from mizu.cli import parser, execute
-from mizu.errors import ConfigError, Denied, LimitExceeded
+from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES
 from mizu_development.work_rows import MAX_ROW_BYTES
@@ -336,17 +335,4 @@ class WorkItemsCliViewTests(Fixture):
         open_pages.page(self.store, cursor=None, limit=25, readonly=True)
         closed_pages.page_readonly(self.store, limit=5)
         self.assertFalse(lock_path.exists())
-
-    def _archive_origin(self, insight_id):
-        import datetime as dt
-        from mizu.fs import read_json
-        from support import history_write_json as write_json
-        dec_path = self.project.root / "decisions" / f"{insight_id}.json"
-        decision = read_json(dec_path)
-        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40)).isoformat()
-        decision["created_at"] = old
-        write_json(dec_path, decision)
-        removed = self.project.insights.gc_decided()
-        self.assertEqual(removed, 1)
-        self.assertFalse((self.project.root / "inbox" / f"{insight_id}.json").exists())
 

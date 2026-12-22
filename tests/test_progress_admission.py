@@ -328,17 +328,6 @@ class ProgressAdmissionTests(ProgressFixture):
         self.assertFalse(edited["progress"]["signals"]["tool"])
         self.assertEqual(edited["progress"]["no_progress_count"], 0)
 
-    def _publish_progress(self, progress, outcome):
-        current = self.project.snapshots.get()
-        snapshot = self.project.snapshots.create(
-            self.project.snapshots.capture_files(self.project.workspace), goal=self.project.goal,
-            state="Now: unchanged input.\nNext: Inspect the result", run=None, outcome=outcome,
-            summary="Counted no-progress finish", wake_at=4102444800,
-            wake_generation=self.project.control().get("wake_generation", ""),
-            progress=progress, parent=current["id"])
-        self.project.snapshots.publish(snapshot)
-        return self.project.snapshots.get()
-
     def test_streak_increments_and_resets_on_selected_progress_role_or_policy_change(self):
         selected = ("code",)
         facts = dict(ready_work=None, ready_work_signature=None, ready_inventory={"status": "unknown"})
