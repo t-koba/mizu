@@ -2697,6 +2697,9 @@ missing or obsolete inventories require [offline preparation](operations.md#publ
 The local, untrusted projection never polls, writes or dispatches.
 
 CI observation retention is configured independently of polling and presentation.
+A recorded failure is kept until its check concludes again: a later failure for
+the same check replaces it and a success clears it, while a moved head, an
+empty answer or a pending/cancelled run answers nothing and keeps it visible.
 Each failure/success mapping retains at most 2048 rows, a fixed local safety
 ceiling (not a provider contract). Invalid types, ranges, or effective products
 fail configuration load; malformed runtime overrides fall back to 128 branches
