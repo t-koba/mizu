@@ -17,7 +17,7 @@ import datetime as dt
 import shutil
 import time
 import math
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
@@ -684,40 +684,21 @@ def _retime_tree(tree, fresh):
 
 
 def refresh_cache_identity(project, job):
-    """Discard prepared source times when the cache was rebound before the run.
+    """Make every staged source new when the cache was rebound before the run.
 
     The input tree was prepared against the cache known at submission. If
     another check completed since, the staged tree's outputs may be newer than
     every time the input kept, and a tool could then skip a rebuild it needs.
     Nothing is preserved in that case and no identity is kept: every source
-    looks new, exactly as it does without a cache. A submission made while
-    another check owned the cache prepared no identity at all, so its whole
-    staged tree is retimed rather than trusted.
+    looks new, exactly as it does without a cache.
     """
     directory = root(project) / job['id']
-    pending = directory / PENDING_IDENTITY_NAME
-    try:
-        value = read_json(pending, None, max_bytes=MAX_CACHE_IDENTITY_BYTES)
-    except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
-        value = None
     # The staged cache is frozen here, so the current time is later than any
     # output even when the clock disagrees with the recorded times.
     fresh = max(_retained_output_time(project) or 0, time.time_ns()) + MTIME_HINT_STEP_NS
-    if (isinstance(value, dict) and set(value) == {'files'} and isinstance(value['files'], dict)
-            and _identity({'version': CACHE_IDENTITY_VERSION, 'cache_input': '0' * 64,
-                           'output_mtime_ns': 0, 'files': value['files']}) is not None):
-        for name in value['files']:
-            relative = PurePosixPath(name)
-            if relative.is_absolute() or '..' in relative.parts:
-                continue
-            try:
-                os.utime(directory / 'input' / name, ns=(fresh, fresh))
-            except OSError:
-                continue
-    else:
-        _retime_tree(directory / 'input', fresh)
+    _retime_tree(directory / 'input', fresh)
     with contextlib.suppress(OSError):
-        pending.unlink()
+        (directory / PENDING_IDENTITY_NAME).unlink()
 
 
 def keep_cache_identity(project, directory, record):
