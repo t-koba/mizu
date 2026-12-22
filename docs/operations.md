@@ -2155,8 +2155,8 @@ the new descriptor. Legacy unbound receipts (schema 1, `origin` /
 report `unknown` / `unbound` and never become ready retroactively.
 
 `unknown` also uses `receipt_missing_or_invalid`, `observation_missing`,
-`observation_invalid`, `repository_mismatch`, `target_mismatch`,
-`unconfigured`, `unbound`, `descriptor_mismatch`, or `not_ancestor`. Without a
+`observation_invalid`, `target_mismatch`, `unconfigured`, `unbound`,
+`descriptor_mismatch`, or `not_ancestor`. Without a
 valid, matching current observation the historical standing is unknown too:
 movement has not been established. Wrong repositories, remotes or refs
 against the configured target, wrong published OIDs, ambiguous merge bases
