@@ -6,6 +6,8 @@ from support import Fixture
 from mizu import ci_observation, ci_wake
 from mizu.ci_observation import ci_cache_limits, wake_ci_failures
 from mizu.ci_polling import poll_ci
+from mizu.publication import Publication
+from mizu.distribution import public_source_identity
 from mizu.ci_wake import _ci_due_for, write_ci_wake
 from mizu.fs import write_json
 
@@ -27,6 +29,35 @@ class CiWakeFactTests(Fixture):
                         branches=list(branches), reader=lambda *args: {"checks": rows})
         write_json(self.project.root / "vcs-poll.json", state)
         return event
+
+    def record(self, sha, branch_parent=None):
+        return Publication.record_external(
+            self.project.root, branch="main", published_sha=sha,
+            code_digest="c" * 64, approval="approval",
+            projection=public_source_identity({}), branch_parent=branch_parent)
+
+    def test_poll_cache_drops_rows_of_an_older_line(self):
+        stamps = [f"2026-01-01T00:00:0{index}+00:00" for index in range(1, 5)]
+        with patch("mizu.publication.now", side_effect=stamps):
+            first = self.record("a" * 40)
+            state = {}
+            self.assertTrue(self.poll(state, [{"sha": "a" * 40, "check": "unit",
+                                               "state": "failure"}])["ok"])
+            self.assertEqual([row["line"] for row in state["failures"]["main"]],
+                             [first["publication_id"]])
+            # A rewrite asserts a new line: the old line's failure no longer
+            # speaks for the branch.
+            second = self.record("b" * 40)
+            self.poll(state, [], now=1015)
+            self.assertNotIn("main", state.get("failures", {}))
+            # A fast-forward keeps the line: its failure is still evidence.
+            third = self.record("c" * 40, branch_parent=second["publication_id"])
+            self.poll(state, [{"sha": "c" * 40, "check": "unit", "state": "failure"}],
+                      now=1030)
+            self.record("d" * 40, branch_parent=third["publication_id"])
+            self.poll(state, [], now=1045)
+            self.assertEqual([row["sha"] for row in state["failures"]["main"]],
+                             ["c" * 40])
 
     def fact(self, sha=SHA_A, count=1, incomplete=False, subject="main"):
         return {"subject": subject, "revision": sha, "outcome": "failure",

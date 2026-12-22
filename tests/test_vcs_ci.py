@@ -313,12 +313,17 @@ class CiStatusTests(Fixture):
         older = self._published(sha=SHA_C, code_digest="e" * 64)
         rewritten = self._published(sha=SHA_B, code_digest="d" * 64, line=False)
         head = self._published(sha=SHA_A, code_digest="c" * 64)
-        ranks, complete = _publication_order(
+        ranks, complete, lines = _publication_order(
             self.project, self.config,
             {"main": {head["published_sha"], older["published_sha"]}})
         # Only the head's line is ranked; the old line keeps no place in it.
         self.assertEqual(ranks["main"], {SHA_A: 0, SHA_B: 1})
         self.assertIn("main", complete)
+        # The rewrite is an asserted line start: the walk closes there.
+        self.assertEqual(lines["main"]["head"], head["publication_id"])
+        self.assertTrue(lines["main"]["closed"])
+        self.assertEqual(lines["main"]["seen"], {head["publication_id"],
+                                                 rewritten["publication_id"]})
 
     def test_poll_follows_a_dispatched_request_after_the_head_moved_on(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
@@ -467,10 +472,18 @@ class CiStatusTests(Fixture):
         self.assertEqual(state["failures"]["main"],
                          [{"sha": newer["published_sha"], "check": "unit"}])
 
-    def test_poll_reads_no_publication_order_without_cache_or_followed_reads(self):
+    def test_poll_reads_only_the_head_line_without_cache_or_followed_reads(self):
+        from mizu.publication import Publication
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"checks": []})))
-        with patch("mizu.ci_polling.Publication.branch_pages",
-                   side_effect=AssertionError("publication order must not be read")):
+        self._published(sha=SHA_A, code_digest="c" * 64)
+        original = Publication.branch_pages
+        def bounded(root, policy):
+            pages, omitted = original(root, policy)
+            def one(page):
+                yield next(page)
+                raise AssertionError("history must not be read without a cache")
+            return {branch: one(page) for branch, page in pages.items()}, omitted
+        with patch("mizu.ci_polling.Publication.branch_pages", side_effect=bounded):
             out = poll_ci(config, self.project, {}, now=0.0, interval=15.0,
                           branches=["main"])
         self.assertTrue(out["ok"])

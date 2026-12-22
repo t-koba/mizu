@@ -130,6 +130,10 @@ def _clean_ci_failures(value, config=None, *, live_branches=None, defer_branch_c
             kept_run = _valid_ci_run(entry.get("run"))
             if kept_run is not None:
                 row["run"] = kept_run
+            kept_line = entry.get("line")
+            if (isinstance(kept_line, str) and len(kept_line) == 64
+                    and all(char in "0123456789abcdef" for char in kept_line)):
+                row["line"] = kept_line
             kept.append(row)
         out[branch] = kept
     return out

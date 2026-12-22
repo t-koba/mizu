@@ -152,24 +152,28 @@ def _status_tick(checks, max_checks) -> tuple[list, list, list]:
     return rows, passed_rows, summaries
 
 
-def _publication_order(project, config, wanted: dict) -> tuple[dict, set]:
+def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
     """Rank wanted SHAs in each branch's own publication order.
 
     ``wanted`` maps branch -> SHAs of interest. Returns ``ranks`` (branch ->
-    {sha: index}, 0 is the newest publication) and the set of branches whose
+    {sha: index}, 0 is the newest publication), the set of branches whose
     order was read completely, so a missing SHA is known older than every
-    entry. A branch with no trustworthy page is in neither: its SHAs have
-    unknown age and callers fail closed.
+    entry, and ``lines`` (branch -> {head, seen, closed}) for the head's
+    asserted line. ``closed`` means the walk reached an asserted line start,
+    so every publication not in ``seen`` belongs to an older line; otherwise
+    what lies beyond is unknown. A branch with no trustworthy page is in none
+    of them: its SHAs have unknown age and callers fail closed.
     """
     ranks: dict = {}
     complete: set = set()
+    lines: dict = {}
     if not wanted:
-        return ranks, complete
+        return ranks, complete, lines
     try:
         pages, _omitted = Publication.branch_pages(
             project.root, config.publication_evidence)
     except (MizuError, OSError, ValueError, RecursionError):
-        return ranks, complete
+        return ranks, complete, lines
     for branch, shas in wanted.items():
         page = pages.get(branch)
         if page is None:
@@ -178,6 +182,10 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set]:
         try:
             head = next(page)
             order.setdefault(head["published_sha"], 0)
+            seen = {head["publication_id"]}
+            closed = head.get("branch_parent", _ABSENT) is None
+            lines[branch] = {"head": head["publication_id"], "seen": seen,
+                             "closed": closed}
             if shas <= set(order):
                 complete.add(branch)
                 continue
@@ -190,20 +198,27 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set]:
                 # head: a rewritten branch starts a new line and an
                 # unrecorded one is unknown, so neither is ranked.
                 parent = previous.get("branch_parent", _ABSENT)
+                if parent is None:
+                    line_ended = True
+                    closed = True
+                    lines[branch]["closed"] = True
+                    break
                 if parent is _ABSENT or receipt["publication_id"] != parent:
                     line_ended = True
                     break
                 order.setdefault(receipt["published_sha"], index)
                 index += 1
                 previous = receipt
+                seen.add(receipt["publication_id"])
                 if shas <= set(order):
                     break
         except (MizuError, OSError, ValueError, RecursionError):
             ranks.pop(branch, None)
+            lines.pop(branch, None)
             continue
         if not truncated or line_ended or shas <= set(order):
             complete.add(branch)
-    return ranks, complete
+    return ranks, complete, lines
 
 
 def poll_ci(config, project, state: dict, *, now: float, interval: float,
@@ -330,7 +345,11 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     for row in cached_rows:
                         if isinstance(row, dict) and isinstance(row.get("sha"), str):
                             wanted.setdefault(branch, set()).add(row["sha"])
-        ranks, ranked = _publication_order(project, config, wanted)
+        # Every polled head is read so its rows carry their line identity,
+        # even when nothing is cached or followed yet.
+        for branch in polled:
+            wanted.setdefault(branch, set())
+        ranks, ranked, lines = _publication_order(project, config, wanted)
         def _read_rank(branch, sha):
             # Unknown age: None, so a read supersedes nothing.
             if branch not in ranked:
@@ -340,7 +359,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             # Unknown age is older than every known one.
             return float("inf") if rank is None else rank
         _ABSENT = object()
-        def _absorb(branch, checks, rank_of, head=False):
+        def _absorb(branch, checks, rank_of, head=False, line=None):
             # Merge one ordered read (newest first): a check already answered
             # by a newer read is never re-added from an older one. Rows of one
             # read are distinct observations on their own commits and are all
@@ -363,6 +382,8 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 if best is _ABSENT or _rank_key(rank) < _rank_key(best):
                     seen[row["check"]] = rank
             for row in fresh + passed_rows:
+                if line is not None:
+                    row.setdefault("line", line)
                 read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
             failures += len(fresh)
             combined = tick.get(branch, []) + fresh
@@ -375,8 +396,10 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             summary_tick[branch] = summary_tick.get(branch, []) + [
                 row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch, checks in head_reads:
+            recorded = lines.get(branch)
             _absorb(branch, checks,
-                    lambda row, branch=branch: _read_rank(branch, row["sha"]), head=True)
+                    lambda row, branch=branch: _read_rank(branch, row["sha"]),
+                    head=True, line=None if recorded is None else recorded["head"])
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
@@ -410,7 +433,20 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 # answers nothing.
                 passes = success_tick.get(branch, ())
                 cached = list(failures_map.get(branch, ()))
-                cached_answers = cached + list(cached_successes.get(branch, ()))
+                cached_success = list(cached_successes.get(branch, ()))
+                line = lines.get(branch)
+                if line is not None and line["closed"]:
+                    # The head asserts a line start and every publication on its
+                    # line was visited: a cached observation stamped with any
+                    # other line speaks for an older one. Unstamped rows (older
+                    # forms, followed reads) stay: their line is unknown.
+                    def _on_line(row):
+                        return "line" not in row or row["line"] in line["seen"]
+                    cached = [row for row in cached if _on_line(row)]
+                    cached_success = [row for row in cached_success if _on_line(row)]
+                    if branch in cached_successes:
+                        cached_successes[branch] = cached_success
+                cached_answers = cached + cached_success
                 kept = []
                 for row in cached:
                     ages = [_tick_rank(branch, answer) for answer in [*rows, *passes]
