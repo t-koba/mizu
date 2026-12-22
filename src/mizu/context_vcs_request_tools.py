@@ -48,6 +48,22 @@ class ContextVcsRequestToolsMixin:
             raise Denied("Snapshot has no unique recorded publication; pass publication_id")
         return page["publications"][0]["publication_id"]
 
+    def _latest_publication(self, branch: str) -> dict | None:
+        """The newest recorded publication of a branch, for a refused request.
+
+        A caller whose exact publication is no longer the remote head can
+        retry on the current one without another status read. This is
+        recorded evidence only: nothing is dispatched from it.
+        """
+        page = Publication.list_receipts(
+            self.project.root, branch=branch, limit=1,
+            policy=self.config.publication_evidence)
+        rows = page["publications"]
+        if not rows:
+            return None
+        return {key: rows[0][key] for key in ("publication_id", "published_sha", "snapshot_id")
+                if key in rows[0]}
+
     def _op_vcs_request(self, args: dict) -> dict:
         publication_id = args.get("publication_id")
         if args.get("snapshot_id") is not None:
@@ -203,6 +219,10 @@ class ContextVcsRequestToolsMixin:
             if len(outcomes) == 1:
                 result.update({key: outcomes[0][key] for key in ("reason_code", "diagnostic")
                                if key in outcomes[0]})
+        if any(row.get("reason_code") == "pre_dispatch_refusal" for row in outcomes):
+            # The exact publication is not the remote head any more. Name the
+            # latest recorded one so the caller can retry on it directly.
+            result["latest_publication"] = self._latest_publication(receipt["branch"])
         if response:
             evidence_id, evidence = self._new_invocation_evidence("vcs-request")
             write_json(self.run_dir / evidence,

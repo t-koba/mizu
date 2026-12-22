@@ -676,6 +676,11 @@ class CiRequestTests(PublicationFixture):
         self.assertEqual(first["outcome"], "not_dispatched")
         self.assertEqual(first["reason_code"], "pre_dispatch_refusal")
         self.assertEqual(first["runs"], [])
+        # The refusal names the branch's recorded head, so a retry needs no
+        # extra status read.
+        self.assertEqual(first["latest_publication"]["publication_id"],
+                         self.receipt["publication_id"])
+        self.assertEqual(first["latest_publication"]["published_sha"], SHA)
         stored = CiRequests(self.project.root).outcome(identity)
         self.assertEqual(stored["outcome"], "not_dispatched")
         row = CiRequests(self.project.root).daily()["days"][0]["items"][0]
