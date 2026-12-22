@@ -667,7 +667,10 @@ def _history_stat(info):
 def _summary(record: dict) -> dict:
     """Project one validated receipt onto its caller-visible fields."""
     summary = {k: record[k] for k in ("publication_id", "op", "branch", "published_sha",
-                                     "code_digest", "approval", "source_commit", "run", *PROJECTION_KEYS)}
+                                     "code_digest", "approval", "source_commit", "run",
+                                     *PROJECTION_KEYS)}
+    if "recorded_at" in record:
+        summary["recorded_at"] = record["recorded_at"]
     if "snapshot_id" in record:
         summary["snapshot_id"] = record["snapshot_id"]
     return summary
@@ -1710,7 +1713,8 @@ class Publication:
         Schema: one bounded page, ``{"publications": [...], "total": int,
         "truncated": bool, "scan_stopped": bool, "next_cursor": str | None}``.
         A summary carries the publication ID, operation, branch, published SHA,
-        code digest, approval and the optional source commit and run reference.
+        code digest, approval, the optional source commit and run reference, and
+        the recording time when the receipt has one.
         Receipts sort by ``recorded_at`` descending and publication ID
         descending for equal instants; unstamped product receipts sort
         last. ``next_cursor`` continues strictly after the last returned row;

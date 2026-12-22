@@ -2664,7 +2664,8 @@ bounds receipt validations across the opening projection. Heads take priority
 in branch order, then history uses the remaining budget in that order. Omitted
 branches set top-level `may_be_incomplete`. Per branch, from the newest
 receipt (`head`), `gap` counts publications since the nearest receipt with a
-recorded run or observed check (`ancestor`, possibly the head). `pending`
+recorded run or observed check (`ancestor`, possibly the head, carrying its
+`recorded_at` publish time when the receipt has one). `pending`
 lists those newer publications nearest first as
 `{publication_id, published_sha, snapshot_id}`; two receipts at one SHA count
 twice and are never collapsed. The branch’s own recorded receipt order is
@@ -2681,9 +2682,13 @@ cache, reusing its validation and keeping rows without an identity; they are
 shown independently of the workflow correlation. Each list shows up to
 eight entries. Per-branch `may_be_incomplete` flags omissions and the top
 level repeats any branch or inventory incompleteness; per-branch `gap: null`
-means no established answer for that branch, including missing seek
-evidence, an unreadable receipt, or a truncated history page (up to 100
-receipts) with no tested receipt on it.
+means no established answer for that branch and `reason` names why:
+`unreadable_request_evidence` (a request record or seek file could not be
+read), `incomplete_observation` (the poll cache admits dropped rows),
+`history_page_truncated` (the page of up to 100 receipts holds no tested
+receipt and older history follows) or `unreadable_publication_evidence`
+(a receipt or inventory failed validation). `reason` is null when the gap is
+known.
 Openings read `branch-heads.json` and revalidate visited receipts against
 indexed metadata one receipt at a time: a tested head ends the walk before
 any older receipt is read, so cost follows what the answer needs.

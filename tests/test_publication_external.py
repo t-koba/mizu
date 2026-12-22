@@ -166,7 +166,8 @@ class ExternalPublicationTests(Fixture):
         row = next(row for row in listed if row["publication_id"] == first["publication_id"])
         self.assertEqual(set(row), {"publication_id", "op", "branch", "published_sha",
                                     "code_digest", "approval", "source_commit", "run",
-                                    "projection_schema", "projection_algorithm", "projection_digest"})
+                                    "recorded_at", "projection_schema", "projection_algorithm",
+                                    "projection_digest"})
         self.assertEqual(row["op"], "external")
         self.assertEqual(row["published_sha"], SHA)
         self.assertEqual(

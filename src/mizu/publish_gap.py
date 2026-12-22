@@ -51,12 +51,14 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
     receipts before it are the publications since then. No snapshot ancestry
     is involved, and a receipt without a snapshot binding is no less exact.
     """
-    fact = {"branch": branch, "head": None, "ancestor": None, "gap": None,
+    fact = {"branch": branch, "head": None, "ancestor": None, "gap": None, "reason": None,
             "pending": [], "workflows": [], "observed_checks": [],
             "may_be_incomplete": True}
 
     def revision(receipt):
-        return {key: receipt.get(key) for key in ("publication_id", "published_sha", "snapshot_id")}
+        return {key: receipt[key] for key in
+                ("publication_id", "published_sha", "snapshot_id", "recorded_at")
+                if key in receipt}
 
     try:
         head = next(page)
@@ -91,15 +93,20 @@ def _branch_gap(branch, page, store, observed_by_sha, incomplete):
                                                or len(pending) > MAX_IDENTITIES))
                 return fact
             if uncertain or incomplete:
+                fact["reason"] = ("unreadable_request_evidence" if uncertain
+                                  else "incomplete_observation")
                 return fact
             pending.append(revision(receipt))
             fact["pending"] = pending[:MAX_IDENTITIES]
         if not incomplete and not off_page:
             # Complete source history with no recorded run yet.
             fact.update(gap=len(pending), may_be_incomplete=len(pending) > MAX_IDENTITIES)
+        else:
+            fact["reason"] = ("incomplete_observation" if incomplete
+                              else "history_page_truncated")
     except ObsoletePublicationKeyIndex:
         raise
     except (MizuError, OSError, ValueError, KeyError, RecursionError):
-        # Unreadable evidence cannot establish a gap; the row says so.
-        pass
+        # Unreadable evidence cannot establish a gap; the row says why.
+        fact["reason"] = "unreadable_publication_evidence"
     return fact
