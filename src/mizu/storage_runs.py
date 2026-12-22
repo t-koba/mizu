@@ -362,15 +362,16 @@ def _source_archive_inventory(project, scan, live_refs):
     return sorted(victims), sorted(empty_runs)
 
 
-JOURNAL = "maintenance/run-retention.json"
+JOURNAL = "maintenance/run-retention"
 JOURNAL_VERSION = 1
-#: Safety ceiling on reading the carried-state cache. Exceeding it discards the
-#: journal (it is a cache, rebuilt by later passes), never blocks deletion.
-JOURNAL_BYTES = 1 << 30
+#: One carried run is one record: it is read under the same 64 MiB bound as
+#: every other managed record. Exceeding it drops that entry only (the cache
+#: is rebuilt by a later pass), never blocks deletion.
+JOURNAL_ENTRY_BYTES = MAX_BYTES
 
 
 def _journal_entry(run, entry):
-    """Validate one carried run fact; any defect discards the whole journal."""
+    """Validate one carried run fact; any defect drops that entry only."""
     if (not isinstance(run, str) or not run or len(run) > 255 or run in (".", "..")
             or "/" in run or "\\" in run or not isinstance(entry, dict)):
         return None
@@ -418,42 +419,53 @@ def _journal_entry(run, entry):
 class Journal:
     """Per-run facts carried between bounded retention passes.
 
+    Each run's facts are their own record under
+    ``maintenance/run-retention/runs/<run>``, so a pass reads and writes only
+    the runs it touched: no single file holds the whole history and no constant
+    decides how much of it may exist.
+
     A cache, never evidence: an entry is reused only while the exact record
     metadata it was derived from is unchanged, and a missing, corrupt or
-    oversized journal is discarded and rebuilt by later passes. Nothing is
+    oversized entry is discarded and rebuilt by a later pass. Nothing is
     deleted from its contents alone; the complete carried graph is closed over
     the live pin sources of the same pass before any retirement.
     """
 
     def __init__(self, project):
-        self.path = project.root / JOURNAL
-        self.runs = {}
-        self._load()
+        self.directory = project.root / JOURNAL / "runs"
 
-    def _load(self):
+    def _path(self, run):
+        return self.directory / run
+
+    def get(self, run):
         try:
-            raw = read_json(self.path, None, max_bytes=JOURNAL_BYTES)
+            raw = read_json(self._path(run), None, max_bytes=JOURNAL_ENTRY_BYTES)
         except (Denied, LimitExceeded, OSError, ValueError):
-            return
-        if not isinstance(raw, dict) or raw.get("version") != JOURNAL_VERSION:
-            return
-        entries = raw.get("runs")
-        if not isinstance(entries, dict):
-            return
-        runs = {}
-        for run, entry in entries.items():
-            facts = _journal_entry(run, entry)
-            if facts is None:
-                return
-            runs[run] = facts
-        self.runs = runs
+            return None
+        if (not isinstance(raw, dict) or raw.get("version") != JOURNAL_VERSION
+                or raw.get("run") != run):
+            return None
+        return _journal_entry(run, raw.get("facts"))
 
-    def save(self):
-        write_json(self.path, {"version": JOURNAL_VERSION, "runs": self.runs})
+    def put(self, run, facts):
+        write_json(self._path(run), {"version": JOURNAL_VERSION, "run": run, "facts": facts})
 
     def forget(self, runs):
         for run in runs:
-            self.runs.pop(run, None)
+            try:
+                self._path(run).unlink()
+            except FileNotFoundError:
+                pass
+
+    def names(self):
+        try:
+            with os.scandir(self.directory) as entries:
+                return [entry.name for entry in entries]
+        except FileNotFoundError:
+            return []
+
+    def __len__(self):
+        return len(self.names())
 
 
 def _run_directories(root):
@@ -610,36 +622,31 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
         read_scan = scan if journal is None else Scan(root)
         for directory in directories:
             run = directory.name
-            facts = journal.runs.get(run) if journal is not None else None
+            facts = journal.get(run) if journal is not None else None
             if facts is None or not _journal_current(facts, directory):
                 if journal is not None and reads >= max(1, project.config.limits.run_retention_scan_runs):
-                    journal.save()
                     return {"complete": False, "days": days, "components": [], "limited": True,
-                            "progress": {"carried": len(journal.runs), "listed": len(directories)},
+                            "progress": {"carried": len(journal), "listed": len(directories)},
                             "reason": "Run-retention pass budget reached"}
                 try:
                     facts = _run_facts(read_scan, directory, clock)
                 except LimitExceeded as exc:
                     if journal is None:
                         raise
-                    journal.save()
                     return {"complete": False, "days": days, "components": [], "limited": True,
-                            "progress": {"carried": len(journal.runs), "listed": len(directories)},
+                            "progress": {"carried": len(journal), "listed": len(directories)},
                             "reason": str(exc)[:256]}
                 except (Denied, ValueError, TypeError, KeyError, OverflowError, RecursionError):
-                    if journal is not None:
-                        journal.save()
                     raise
                 if journal is not None:
-                    journal.runs[run] = facts
+                    journal.put(run, facts)
                     reads += 1
             for ref in facts["refs"]:
                 edge(run, ref)
             if days and facts["terminal"] and clock - facts["stamp"] > days * 86400:
                 eligible.add(run)
         if journal is not None:
-            journal.forget(set(journal.runs) - set(graph))
-            journal.save()
+            journal.forget(set(journal.names()) - set(graph))
 
         # A current typed review owns its immutable run receipt. Replacing the
         # observer cursor releases it; historical snapshot.run is still audit

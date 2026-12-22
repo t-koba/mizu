@@ -652,7 +652,6 @@ def prune(project: Project, *, apply: bool = False, keep_artifacts: int = DEFAUL
                 storage_runs.retire(project, run_plan, leftovers)
                 if run_journal is not None:
                     run_journal.forget(retiring)
-                    run_journal.save()
                 storage_runs.remove_source_victims(project, run_plan)
             for candidate in candidates:
                 if candidate.is_symlink():

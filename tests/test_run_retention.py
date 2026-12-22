@@ -1,6 +1,5 @@
 """M11: run-evidence retention keeps bulky logs bounded. Offline only."""
 import gzip
-import json
 import os
 import time
 import unittest
@@ -132,22 +131,24 @@ class RunRetentionTests(Fixture):
         self.project.set_control(paused=True)
         for index in range(6):
             self._run_with_logs(f"run{index}", 1)
-        journal = self.project.root / "maintenance/run-retention.json"
+        journal = self.project.root / "maintenance/run-retention/runs"
         with mock.patch.object(storage_runs, "MAX_BYTES", 1500):
             first = prune(self.project, apply=True)
             self.assertFalse(first["run_retention"]["complete"])
             self.assertTrue(first["run_retention"]["limited"])
             self.assertGreater(first["run_retention"]["progress"]["carried"], 0)
-            self.assertTrue(journal.is_file())
-            carried = len(json.loads(journal.read_bytes())["runs"])
+            self.assertTrue(journal.is_dir())
+            carried = len(list(journal.iterdir()))
             self.assertEqual(carried, first["run_retention"]["progress"]["carried"])
+            # One corrupt entry drops itself only; later passes rebuild it.
+            next(iter(journal.iterdir())).write_text("{")
             result = first
             for _ in range(20):
                 result = prune(self.project, apply=True)
                 if result["run_retention"]["complete"]:
                     break
             self.assertTrue(result["run_retention"]["complete"], result["run_retention"])
-            later = len(json.loads(journal.read_bytes())["runs"])
+            later = len(list(journal.iterdir()))
             self.assertGreaterEqual(later, carried)
         # Established facts are reused: a complete journal needs no record reads.
         with mock.patch.object(storage_runs, "_run_facts",
