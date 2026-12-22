@@ -217,7 +217,8 @@ class DayLedger:
         if len(body) > MAX_COUNTS_BYTES:
             raise InfraExceeded("Charge counts sidecar exceeds its byte bound")
         mkdir(self.root)
-        atomic_write(self.counts_path, body)
+        # The log is the record; recover() rebuilds the counts after a crash.
+        atomic_write(self.counts_path, body, durable=False)
 
     def _write_offset(self, shared: int, offset: int) -> None:
         """Publish a byte checkpoint for the counts generation just written."""
@@ -228,7 +229,8 @@ class DayLedger:
         if len(body) > MAX_OFFSET_BYTES:
             raise InfraExceeded("Charge offset sidecar exceeds its byte bound")
         mkdir(self.root)
-        atomic_write(self.offset_path, body)
+        # A checkpoint only speeds replay from the durable log.
+        atomic_write(self.offset_path, body, durable=False)
 
     def _checkpoint(self, seq: int, log_size: int) -> int | None:
         """Return a trusted seek position for ``seq``, or None to scan from 0.
@@ -278,7 +280,9 @@ class DayLedger:
             raise Denied("Charge id index is not a directory")
         mkdir(self.index_dir)
         try:
-            atomic_write(self.index_dir / key, b"", exclusive=True)
+            # A membership entry is derived from the durable log and rebuilt
+            # by recover(), so atomic visibility is enough.
+            atomic_write(self.index_dir / key, b"", exclusive=True, durable=False)
         except Denied as exc:
             raise Denied("Duplicate charge request id") from exc
 
