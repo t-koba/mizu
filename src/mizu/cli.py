@@ -614,15 +614,18 @@ def _cmd_publication_complete_lines(config, project, args):
     """Assert each retained receipt's branch line from commit ancestry, once.
 
     Schema: ``{"branches": [{"branch", "receipts", "completed", "asserted",
-    "line_starts"}], "undecided": [{"publication_id", "previous", "reason"}],
-    "applied": bool}``. For each branch the receipts are visited in recorded
-    order; the later publication records the earlier one as ``branch_parent``
-    only when ``git merge-base --is-ancestor`` says it contains it, otherwise
-    it records a line start. Existing assertions are never changed. Without
-    ``--apply`` nothing is written. With it, undecided pairs refuse the write
-    before anything changes, and the key inventory is rebuilt afterwards.
-    Failure: ``Denied`` for an incomplete inventory, an unreadable receipt or
-    undecided ancestry on apply.
+    "line_starts", "stopped"?}],
+    "undecided": [{"publication_id", "previous", "reason"}],
+    "conflicts": [{"publication_id", "reason", ...}], "applied": bool}``. For
+    each branch the receipts are visited in recorded order; the later
+    publication records the earlier one as ``branch_parent`` only when ``git
+    merge-base --is-ancestor`` says it contains it, otherwise it records a line
+    start. An order that ancestry proves inverted is reported and stops the
+    branch. Existing assertions are never changed; an inconsistent one is
+    reported without blocking. Without ``--apply`` nothing is written. With
+    it, undecided pairs refuse the write before anything changes, and the key
+    inventory is rebuilt afterwards. Failure: ``Denied`` for an incomplete
+    inventory, an unreadable receipt or undecided ancestry on apply.
     """
     from .publication import Publication
     return Publication.complete_lines(
