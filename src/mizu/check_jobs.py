@@ -21,7 +21,7 @@ from pathlib import Path
 from .admission import check_slot_exclusion
 from .config import MEBIBYTE_BYTES, outcome_effects
 from .errors import Busy, CaptureLimitExceeded, Denied, LimitExceeded
-from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, SCRIPT_MAX
+from .fs import text_preview, canonical, digest, lock, mkdir, now, read_json, safe_read, safe_read_managed, write_json, loads_finite, DIGEST, MTIME_HINT_STEP_NS, SCRIPT_MAX
 from .ledger import generation as _domain_generation
 from .sandbox import Sandbox, cleanup, cleanup_refused, scratch_selection
 from .acceptance import MAX_CHECK_REQUEST_SEQUENCE, valid_environment_bounds, validate_request, validate_result, write_job
@@ -555,6 +555,153 @@ def recover_cache(project, job, phase, *, state=None):
 def cache_matches(project, job, current):
     return (job.get('kind') != 'verify' or not project.config.sandbox.check_cache_paths
             or current is not None and job.get('cache_input') == current)
+
+
+# A retained build tree is kept together with the identity of the source tree
+# it was built from: every path with its content digest, executable bit and the
+# modification time it had. A tool that compares modification times then sees
+# exactly the files that changed - unchanged sources keep their old time, new
+# or changed ones get a time later than every retained output. Times are only
+# hints for the tool; digests remain the validity evidence, so a wrong time can
+# cost a rebuild but never change an answer.
+CACHE_IDENTITY_NAME = '.identity.json'
+PENDING_IDENTITY_NAME = 'identity.pending.json'
+CACHE_IDENTITY_VERSION = 1
+MAX_CACHE_IDENTITY_BYTES = 4 * MEBIBYTE_BYTES
+CACHE_IDENTITY_OUTPUT_ENTRIES = 250_000  # bounded walk of the retained outputs
+
+
+def cache_base(project):
+    return project.root / 'check-cache' / execution_key(project.config)
+
+
+def _identity(value):
+    """Validate one source identity, returning its normalized form or None."""
+    if (not isinstance(value, dict)
+            or set(value) != {'version', 'cache_input', 'output_mtime_ns', 'files'}
+            or type(value['version']) is not int or value['version'] != CACHE_IDENTITY_VERSION
+            or not isinstance(value['cache_input'], str) or not DIGEST.fullmatch(value['cache_input'])
+            or type(value['output_mtime_ns']) is not int or value['output_mtime_ns'] < 0
+            or not isinstance(value['files'], dict)):
+        return None
+    files = {}
+    for name, entry in value['files'].items():
+        if (not isinstance(name, str)
+                or not isinstance(entry, list) or len(entry) != 3
+                or not isinstance(entry[0], str) or not DIGEST.fullmatch(entry[0])
+                or type(entry[1]) is not int or entry[1] not in (0, 1)
+                or type(entry[2]) is not int or entry[2] < 0):
+            return None
+        files[name] = (entry[0], entry[1], entry[2])
+    return {'version': CACHE_IDENTITY_VERSION, 'cache_input': value['cache_input'],
+            'output_mtime_ns': value['output_mtime_ns'], 'files': files}
+
+
+def _read_cache_identity(project):
+    """Return the retained source identity, or None when it cannot be trusted."""
+    try:
+        value = read_json(cache_base(project) / CACHE_IDENTITY_NAME, None,
+                          max_bytes=MAX_CACHE_IDENTITY_BYTES)
+    except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
+        return None
+    return _identity(value)
+
+
+def apply_cache_identity(project, capture, workspace, current):
+    """Reapply the times of the source tree that produced the retained cache.
+
+    ``current`` is the cache fingerprint the caller just measured; an identity
+    recorded for another tree is ignored, as is a missing or damaged one. Only a
+    file whose path, digest and executable bit match keeps its recorded time; a
+    new or changed file gets a time later than every retained output and every
+    recorded source. Without a matching identity nothing is rewritten, so every
+    file looks new exactly as before. Returns the identity to keep with the
+    cache as name -> [digest, executable, time], or None when no cache applies.
+    """
+    if not project.config.sandbox.check_cache_paths or current is None:
+        return None
+    identity = _read_cache_identity(project)
+    if identity is not None and identity['cache_input'] != current:
+        identity = None
+    latest = 0
+    if identity is not None:
+        latest = identity['output_mtime_ns']
+        for _, _, mtime in identity['files'].values():
+            latest = max(latest, mtime)
+    fresh = latest + MTIME_HINT_STEP_NS
+    applied = {}
+    for name, entry in capture['files'].items():
+        executable = 1 if entry.get('executable') else 0
+        recorded = identity['files'].get(name) if identity is not None else None
+        path = workspace / name
+        try:
+            if recorded is not None and recorded[0] == entry['sha256'] and recorded[1] == executable:
+                mtime = recorded[2]
+                os.utime(path, ns=(mtime, mtime))
+            elif identity is not None:
+                mtime = fresh
+                os.utime(path, ns=(mtime, mtime))
+            else:
+                mtime = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        applied[name] = [entry['sha256'], executable, mtime]
+    return applied
+
+
+def _retained_output_time(project):
+    """Newest modification time in the retained build trees, or None if unbounded."""
+    newest, seen = 0, 0
+    for name in project.config.sandbox.check_cache_paths:
+        tree = cache_base(project) / name
+        if not tree.is_dir() or tree.is_symlink():
+            continue
+        for directory, dirs, files in os.walk(tree):
+            seen += len(dirs) + len(files)
+            if seen > CACHE_IDENTITY_OUTPUT_ENTRIES:
+                return None
+            for entry in files:
+                try:
+                    info = os.lstat(os.path.join(directory, entry))
+                except OSError:
+                    return None
+                if stat.S_ISREG(info.st_mode):
+                    newest = max(newest, info.st_mtime_ns)
+    return newest
+
+
+def keep_cache_identity(project, directory, record):
+    """Keep the prepared source identity with the cache a completed check returned.
+
+    The pending identity was written when the input tree was prepared, so it
+    describes exactly the tree the check ran on. It is kept only when the source
+    tree stayed unchanged: otherwise its times could vouch for outputs built
+    from other content.
+    """
+    pending = directory / PENDING_IDENTITY_NAME
+    try:
+        if record is None or not (record.get('unchanged_during_verification')
+                                  and record.get('dependencies_unchanged')):
+            return
+        try:
+            value = read_json(pending, None, max_bytes=MAX_CACHE_IDENTITY_BYTES)
+        except (Denied, LimitExceeded, OSError, ValueError, UnicodeError, RecursionError):
+            return
+        newest = _retained_output_time(project)
+        if newest is None or not isinstance(value, dict) or set(value) != {'files'}:
+            return
+        identity = _identity({'version': CACHE_IDENTITY_VERSION,
+                              'cache_input': record.get('cache_output'),
+                              'output_mtime_ns': newest, 'files': value['files']})
+        if identity is None or len(canonical(identity)) > MAX_CACHE_IDENTITY_BYTES:
+            return
+        try:
+            write_json(cache_base(project) / CACHE_IDENTITY_NAME, identity, durable=False)
+        except (OSError, Denied):
+            pass  # A hint that cannot be kept costs a rebuild, never a check.
+    finally:
+        with contextlib.suppress(OSError):
+            pending.unlink()
 
 
 def reusable(job):
@@ -1099,6 +1246,15 @@ def submit(context, script=None, *, commands=None, kind="experiment", fresh=Fals
                 # after this call and discarded with the job, so a crash costs
                 # a rebuild, not a fact.
                 project.snapshots.materialize(capture, directory / 'input', durable=False)
+                if cache_configured:
+                    # Unchanged sources keep the time they had when the retained
+                    # tree was built; the identity is kept only if this check
+                    # completes and returns that tree.
+                    applied = apply_cache_identity(project, capture, directory / 'input', current)
+                    if applied is not None:
+                        with contextlib.suppress(OSError, Denied):
+                            write_json(directory / PENDING_IDENTITY_NAME, {'files': applied},
+                                       durable=False)
                 job = {'id': job_id, 'role': owner, 'producer_role': context.role.name, 'run': context.run_dir.name,
                        'kind': identity['kind'],
                        'code_digest': capture['code_digest'], 'execution': identity['execution'],
@@ -1952,6 +2108,9 @@ def _execute_publish(project, job, directory, cache, workspace, record):
                         reset_cache(project)  # Also discard partially collected outputs.
                     except Denied:
                         pass  # The explicit refusal already excludes acceptance.
+            # Only a completed check keeps its tree's source identity; an
+            # unfinished one discards the prepared identity with its job.
+            keep_cache_identity(project, directory, record)
             if record is not None and job.get('cache_diagnostics'):
                 # An interrupted job may have diagnostics from before the
                 # record existed; they stay on the job, never on None.

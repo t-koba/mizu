@@ -2108,6 +2108,82 @@ class CacheInputTests(CheckJobFixture):
         self.assertEqual((self.cache / 'object').read_text(), 'previous')
         self.assertFalse((directory / 'result.json').exists())
 
+    def write_identity(self, files, *, cache_input, newest):
+        base = self.cache.parent
+        base.mkdir(parents=True, exist_ok=True)
+        (base / check_jobs.CACHE_IDENTITY_NAME).write_bytes(fs.canonical(
+            {'version': 1, 'cache_input': cache_input, 'output_mtime_ns': newest, 'files': files}))
+
+    def test_unchanged_sources_keep_their_time_and_changed_ones_get_a_newer_one(self):
+        self.seed('one')
+        current = self.fingerprint()
+        workspace = self.root / 'input'
+        workspace.mkdir()
+        for name, body in (('kept.py', b'kept'), ('changed.py', b'new'), ('added.py', b'added')):
+            (workspace / name).write_bytes(body)
+        old = 1_000_000_000
+        self.write_identity({'kept.py': [fs.digest(b'kept'), 0, old],
+                             'changed.py': [fs.digest(b'old'), 0, old]},
+                            cache_input=current, newest=5_000_000_000)
+        capture = {'files': {name: {'sha256': fs.digest(body), 'bytes': len(body),
+                                    'executable': False}
+                             for name, body in (('kept.py', b'kept'), ('changed.py', b'new'),
+                                                ('added.py', b'added'))}}
+        applied = check_jobs.apply_cache_identity(self.project, capture, workspace, current)
+        fresh = 5_000_000_000 + fs.MTIME_HINT_STEP_NS
+        self.assertEqual((workspace / 'kept.py').stat().st_mtime_ns, old)
+        self.assertEqual((workspace / 'changed.py').stat().st_mtime_ns, fresh)
+        self.assertEqual((workspace / 'added.py').stat().st_mtime_ns, fresh)
+        self.assertEqual(applied, {'kept.py': [fs.digest(b'kept'), 0, old],
+                                   'changed.py': [fs.digest(b'new'), 0, fresh],
+                                   'added.py': [fs.digest(b'added'), 0, fresh]})
+
+    def test_a_stale_identity_leaves_every_time_alone(self):
+        self.seed('one')
+        current = self.fingerprint()
+        workspace = self.root / 'input'
+        workspace.mkdir()
+        (workspace / 'kept.py').write_bytes(b'kept')
+        before = (workspace / 'kept.py').stat().st_mtime_ns
+        capture = {'files': {'kept.py': {'sha256': fs.digest(b'kept'), 'bytes': 4,
+                                         'executable': False}}}
+        self.write_identity({'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]},
+                            cache_input='0' * 64, newest=5_000_000_000)
+        applied = check_jobs.apply_cache_identity(self.project, capture, workspace, current)
+        self.assertEqual((workspace / 'kept.py').stat().st_mtime_ns, before)
+        self.assertEqual(applied['kept.py'], [fs.digest(b'kept'), 0, before])
+
+    def _publish_completed(self, record):
+        self.seed('one')
+        workspace = self.root / 'workspace'
+        workspace.mkdir()
+        self.cache.replace(workspace / 'target')
+        (workspace / 'target' / 'object').write_text('built')
+        os.utime(workspace / 'target' / 'object', ns=(7_000_000_000, 7_000_000_000))
+        directory = self.root / 'job-1'
+        directory.mkdir()
+        files = {'kept.py': [fs.digest(b'kept'), 0, 1_000_000_000]}
+        (directory / check_jobs.PENDING_IDENTITY_NAME).write_bytes(fs.canonical({'files': files}))
+        job = {'id': 'job-1', 'kind': 'verify', 'status': 'completed'}
+        check_jobs._execute_publish(self.project, job, directory, self.cache.parent,
+                                    workspace, record)
+        return directory, files
+
+    def test_a_completed_check_keeps_the_source_identity(self):
+        record = {'unchanged_during_verification': True, 'dependencies_unchanged': True}
+        directory, files = self._publish_completed(record)
+        identity = json.loads((self.cache.parent / check_jobs.CACHE_IDENTITY_NAME).read_bytes())
+        self.assertEqual(identity['cache_input'], record['cache_output'])
+        self.assertEqual(identity['output_mtime_ns'], 7_000_000_000)
+        self.assertEqual(identity['files'], files)
+        self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
+
+    def test_a_changed_source_discards_the_identity(self):
+        record = {'unchanged_during_verification': False, 'dependencies_unchanged': True}
+        directory, _ = self._publish_completed(record)
+        self.assertFalse((self.cache.parent / check_jobs.CACHE_IDENTITY_NAME).exists())
+        self.assertFalse((directory / check_jobs.PENDING_IDENTITY_NAME).exists())
+
     def fingerprint(self):
         with check_jobs.cache_guard(self.project):
             return check_jobs.cache_input(self.project)

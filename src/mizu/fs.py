@@ -143,7 +143,7 @@ def identifier(value: str) -> str:
     return value
 
 
-_MTIME_HINT_STEP_NS = 1_000_000_000  # exceeds coarse filesystem timestamp granularity
+MTIME_HINT_STEP_NS = 1_000_000_000  # exceeds coarse filesystem timestamp granularity
 
 
 def mkdir(path: Path) -> None:
@@ -163,7 +163,7 @@ def touch_directory(path: Path) -> None:
         if path.is_symlink():
             return
         st = path.stat()
-        target = max(time.time_ns(), st.st_mtime_ns + _MTIME_HINT_STEP_NS)
+        target = max(time.time_ns(), st.st_mtime_ns + MTIME_HINT_STEP_NS)
         os.utime(path, ns=(st.st_atime_ns, target))
     except (OSError, NotImplementedError, ValueError):
         pass

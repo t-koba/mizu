@@ -352,7 +352,17 @@ waiting for ownership consumes no compute slot. The live writer's
 build tree is never accessed. Environment changes select a separate cache.
 A cancelled or interrupted verification still returns its configured cache
 directories (only a completed check rebinds the cache), while an experiment
-discards its scratch contents unless it completes cleanly. Cache storage requires ordinary
+discards its scratch contents unless it completes cleanly. A completed check
+also keeps the identity of the source tree it ran on next to the cache (path,
+content digest, executable bit and modification time of each file, at most 4
+MiB and the configured input count): when the next input tree is prepared, a
+file whose path, digest and mode are unchanged keeps its old time, while a new
+or changed file gets a time later than every retained output. An mtime-based
+build tool then rebuilds only what actually changed. A missing, damaged or
+stale identity (one recorded for another cache state) rewrites nothing, so
+every file looks new exactly as before; times are only hints, and the digest
+remains the validity evidence, so a wrong time can cost a rebuild but never
+change an answer. Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
 wait: full and delta prompt `published_snapshot` headers expose null
