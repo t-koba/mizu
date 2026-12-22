@@ -40,11 +40,7 @@ def _merge_ci_success_rows(existing, incoming, config=None) -> list:
             if identity in seen:
                 continue
             seen.add(identity)
-            kept = {"sha": identity[0], "check": identity[1]}
-            for name in ("run", "line"):
-                if name in row:
-                    kept[name] = row[name]
-            out.append(kept)
+            out.append({"sha": identity[0], "check": identity[1]})
             if len(out) >= max_checks:
                 return out
     return out
@@ -363,7 +359,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             # Unknown age is older than every known one.
             return float("inf") if rank is None else rank
         _ABSENT = object()
-        def _absorb(branch, checks, rank_of, head=False, line_of=None):
+        def _absorb(branch, checks, rank_of, head=False):
             # Merge one ordered read (newest first): a check already answered
             # by a newer read is never re-added from an older one. Rows of one
             # read are distinct observations on their own commits and are all
@@ -386,9 +382,6 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 if best is _ABSENT or _rank_key(rank) < _rank_key(best):
                     seen[row["check"]] = rank
             for row in fresh + passed_rows:
-                stamp = line_of(row) if line_of is not None else None
-                if stamp is not None:
-                    row.setdefault("line", stamp)
                 read_rank.setdefault((branch, row["sha"], row["check"]), rank_of(row))
             failures += len(fresh)
             combined = tick.get(branch, []) + fresh
@@ -401,17 +394,9 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             summary_tick[branch] = summary_tick.get(branch, []) + [
                 row for row in summaries if row["sha"] in fresh_shas and row["sha"] not in known]
         for branch, checks in head_reads:
-            recorded = lines.get(branch)
-            # A head status read is a branch rollup and may carry checks for
-            # other commits: only a row whose own SHA was found on the head's
-            # asserted line is stamped with it; the rest stay unknown.
-            on_line = ranks.get(branch, {})
             _absorb(branch, checks,
                     lambda row, branch=branch: _read_rank(branch, row["sha"]),
-                    head=True,
-                    line_of=None if recorded is None else
-                    lambda row, on_line=on_line, head=recorded["head"]:
-                    head if row["sha"] in on_line else None)
+                    head=True)
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
@@ -449,15 +434,17 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                 line = lines.get(branch)
                 if line is not None and line["closed"]:
                     # The head asserts a line start and every publication on its
-                    # line was visited: a cached observation stamped with any
-                    # other line speaks for an older one. Unstamped rows (older
-                    # forms, followed reads) stay: their line is unknown.
-                    def _on_line(row):
-                        return "line" not in row or row["line"] in line["seen"]
-                    cached = [row for row in cached if _on_line(row)]
-                    cached_success = [row for row in cached_success if _on_line(row)]
-                    if branch in cached_successes:
+                    # line was visited: a cached row whose own SHA was not
+                    # found on that line speaks for an older one, and failures
+                    # and successes are kept and dropped by the same rule. The
+                    # filtered success map is what the poll persists.
+                    ranked = ranks.get(branch, {})
+                    cached = [row for row in cached if row["sha"] in ranked]
+                    cached_success = [row for row in cached_success if row["sha"] in ranked]
+                    if cached_success:
                         cached_successes[branch] = cached_success
+                    else:
+                        cached_successes.pop(branch, None)
                 cached_answers = cached + cached_success
                 kept = []
                 for row in cached:
