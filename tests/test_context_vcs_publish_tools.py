@@ -2,7 +2,7 @@
 import contextlib
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from support import Fixture
 from mizu.distribution import public_source_identity
@@ -94,7 +94,7 @@ class ContextVcsPublishMixinTests(unittest.TestCase):
         publication.mark_dispatch.assert_called_once_with()
         publication.complete.assert_called_once_with(
             "intent", SHA, {"pushed": True}, snapshot_id=None,
-            snapshots=context.project.snapshots,
+            snapshots=context.project.snapshots, branch_parent=ANY,
             policy=context.config.publication_evidence)
         expected = {**receipt, "published": True, "review": [{"role": "reviewer"}],
                     "receipt": RECEIPT_PATH, "trust": "external-untrusted", "result": data}
