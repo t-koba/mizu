@@ -5,10 +5,11 @@ This adapter drops the index from the read path: it walks the same immutable
 host-written history and serves the surface the paging code uses, so a page
 can be compared with the indexed one before the index leaves the product.
 
-The scan is a full history replay per page call: the queue is append-only and
+One store view replays the history once: the queue is append-only and
 ``history_inventory`` validates every link, so a page is either complete or an
-error. A cheaper active-row read can return if a real history approaches the
-read bound.
+error, and every lookup in one operation shares that validated view. Construct
+a new store to see later appends. A cheaper active-row read can return if a
+real history approaches the read bound.
 """
 
 from mizu.config import wait_ci_request_roles, wait_writer_roles
@@ -36,18 +37,33 @@ class QueueWorkStore:
         self.wait_settings = lambda: project.settings
         self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)
         self._work = project.work_items
+        self._rows = None
+
+    def _latest(self):
+        """Latest history row per item, replayed once for this store view.
+
+        Every lookup (open page, closed page, single item, existence) shares
+        one validated replay, so a status page costs one pass over the
+        history instead of one per blocked row or dependency hop.
+        """
+        if self._rows is None:
+            rows = {}
+            for kind, entry in self._work.ledger_entries():
+                rows[entry[0]] = entry
+            self._rows = rows
+        return self._rows
 
     def _active_rows(self, *, locked):
         # The history is append-only and every record immutable, so a
         # read-only replay already sees one consistent state: the lock buys
         # nothing. Rows keep the index row shape the paging code decodes.
-        for kind, entry in self._work.ledger_entries():
+        for entry in self._latest().values():
             if entry[2] in lifecycle.OPEN_STATUSES:
                 yield entry
 
     def terminal_rows(self, *, locked=False):
         """Stream terminal history rows in the shape the closed pages read."""
-        for kind, entry in self._work.ledger_entries():
+        for entry in self._latest().values():
             if entry[2] in lifecycle.TERMINALS:
                 yield entry[0], entry[2], entry[5], entry[6], entry[11]
 
@@ -58,11 +74,10 @@ class QueueWorkStore:
         return item, since, view
 
     def get(self, item_id):
-        """Current record of one item, from its replayed history chain."""
-        rows = self._work.ledger_item(item_id, None)
-        if not rows:
+        """Current record of one item, from the shared history replay."""
+        entry = self._latest().get(item_id)
+        if entry is None:
             raise Denied(f"Work item {item_id} has no immutable seed")
-        entry = rows[0][1]
         return self._work._decode(entry[11], entry[9], entry[10])[0]
 
     #: The host's strict head read is the same history replay here.
@@ -70,7 +85,7 @@ class QueueWorkStore:
 
     def has_seed(self, item_id):
         """Whether any immutable history exists for this identity."""
-        return self._work._history_revisions(item_id) is not None
+        return item_id in self._latest()
 
     #: Presence in the history is the only identity evidence there is.
     history_known = has_seed
