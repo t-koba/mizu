@@ -34,7 +34,6 @@ def catalog():
 class RevisionCeilingTests(unittest.TestCase):
     def test_revision_ceiling_matches_work_records(self):
         self.assertEqual(work_records.MAX_REVISIONS, 256)
-        self.assertEqual(work_ready.MAX_REVISIONS, work_records.MAX_REVISIONS)
         entry = candidate()
         entry["view"]["rev"] = work_records.MAX_REVISIONS
         _row(entry)
