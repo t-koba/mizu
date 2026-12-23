@@ -395,11 +395,14 @@ class ContextTests(Fixture):
             ctx.handle("work_items_read", {"after_rev": 0})
 
     def test_work_items_read_preserves_default_and_store_errors(self):
+        from mizu_development import work_tools
         ctx = self.context("worker")
-        with patch.object(self.project.work_items, "page_open", return_value={"items": []}) as page_open:
+        with patch.object(work_tools.QueueWorkStore, "page_open",
+                          return_value={"items": []}) as page_open:
             self.assertEqual(ctx.handle("work_items_read", {}), {"items": []})
             page_open.assert_called_once_with(cursor=None, limit=25)
-        with patch.object(self.project.work_items, "page_open", side_effect=Denied("store rejected cursor")):
+        with patch.object(work_tools.QueueWorkStore, "page_open",
+                          side_effect=Denied("store rejected cursor")):
             with self.assertRaisesRegex(Denied, "store rejected cursor"):
                 ctx.handle("work_items_read", {})
 

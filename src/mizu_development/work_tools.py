@@ -8,6 +8,7 @@ from mizu.protocol import grant_aware_definition, operation_allowed, validate
 from mizu.work_items import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
 
 from . import closed_pages, creation, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from .work_queue_store import QueueWorkStore
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
@@ -62,8 +63,8 @@ def read(context, args: dict) -> dict:
         raise Denied("Work-item closed filters require closed=true")
     if "after_rev" in args:
         raise Denied("Work-item after_rev requires id")
-    return context.project.work_items.page_open(cursor=args.get("cursor"),
-                                                limit=args.get("limit", 25))
+    return QueueWorkStore(context.project).page_open(cursor=args.get("cursor"),
+                                                     limit=args.get("limit", 25))
 
 
 def create(context, args: dict) -> dict:
