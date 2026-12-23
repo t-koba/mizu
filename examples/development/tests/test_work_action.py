@@ -30,7 +30,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_replay, work_view
     from mizu_development import work_writer
 
-from mizu import acceptance, host_records, proposal_waits, vcs
+from mizu import acceptance, host_records, proposal_waits, vcs, work_items
 from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity
@@ -851,7 +851,10 @@ class WorkAction(DevelopmentWorkFixture):
         work_action.validate_request(self.config.drivers["work_action"], dict(
             action="dropped", item=item, expected_rev=work_records.MAX_REVISIONS, reason="obsolete"))
         # Exercise an existing overlay without permitting a new one at the ceiling.
-        with patch.object(work_view, "MAX_REVISIONS", 2), self.assertRaises(ValueError):
+        # The ceiling is read as a local copy by each development module, so the
+        # scenario must lower all of them together.
+        with patch.multiple(work_view, MAX_REVISIONS=2), patch.object(work_replay, "MAX_REVISIONS", 2), \
+                patch.object(work_items, "MAX_REVISIONS", 2), self.assertRaises(ValueError):
             self.apply(**wait)
         overlay = self.apply(**wait)
         drop = dict(action="dropped", item=item, expected_rev=2, expected_event=overlay["event"])
@@ -860,7 +863,8 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaisesRegex(Denied, "slots full"):
             self.apply(**claim)
         shutil.rmtree(pair)
-        with patch.object(work_view, "MAX_REVISIONS", 2):
+        with patch.multiple(work_view, MAX_REVISIONS=2), patch.object(work_replay, "MAX_REVISIONS", 2), \
+                patch.object(work_items, "MAX_REVISIONS", 2):
             for bad in (dict(drop, reason="obsolete", smoke_refs=[]), drop, dict(drop, reason="  "), dict(drop, action="open"),
                         dict(drop, reason="obsolete", expected_event=doing["event"])):
                 with self.assertRaises((ValueError, work_records.ConversionError)):
