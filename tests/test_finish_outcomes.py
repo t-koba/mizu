@@ -460,8 +460,8 @@ class BareWaitHeldItemsTests(Fixture):
                 ctx = self.context("worker")
                 if seed == "blocked_shared":
                     writers = frozenset({"worker", "other-writer"})
-                    with patch.object(ctx.project.work_items, "writer_roles_lookup",
-                                       return_value=writers):
+                    with patch("mizu_development.work_queue_store.wait_writer_roles",
+                               return_value=writers):
                         if expected is None:
                             self.assertEqual(self._bare(ctx), {"sealed": True})
                         else:

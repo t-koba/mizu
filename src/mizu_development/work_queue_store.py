@@ -34,6 +34,7 @@ class QueueWorkStore:
         self.vcs = project.config.vcs
         self.ci_wait_settings = project.vcs_settings
         self.publication_evidence = project.config.publication_evidence
+        self.record_kinds = project.config.record_kinds
         self.ci_request_roles = lambda: wait_ci_request_roles(project.config, project.roles)
         self.wait_settings = lambda: project.settings
         self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)

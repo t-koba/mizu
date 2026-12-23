@@ -1,6 +1,6 @@
 """Focused finish validation and finish-fact recording without a model call."""
 import dataclasses
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from mizu import held_fact_events
 from mizu.config import outcome_effects
@@ -10,6 +10,7 @@ from mizu.runtime import Engine
 from mizu_development.progress import progress_projection, validate_progress
 from mizu.engine_run import finish_progress
 from mizu_development import open_pages
+from mizu_development.work_queue_store import QueueWorkStore
 from support import Fixture, ScriptDriver
 
 HANDOFF_REFUSAL = "Next-step handoff unavailable:"
@@ -221,12 +222,12 @@ class UnitFinishTests(Fixture):
 
     def test_writer_without_seal_facts_uses_only_a_presence_probe(self):
         ctx = self.context()
-        store = self.project.work_items
         for items in ([], [{}]):
             with patch.object(open_pages, "page_ready", return_value={"items": items}) as probe:
                 progress = finish_progress(ctx, ctx.snapshot, {"outcome": "wait", "state": ""},
                                            captured=ctx.snapshot)
-            probe.assert_called_once_with(store, limit=1, role_name="worker")
+            probe.assert_called_once_with(ANY, limit=1, role_name="worker")
+            self.assertIsInstance(probe.call_args.args[0], QueueWorkStore)
             self.assertIs(progress["ready_work"], bool(items))
             self.assertEqual(progress["schema"], 8)
             self.assertEqual(progress["ready_inventory"], {"status": "unknown"})

@@ -17,6 +17,7 @@ from mizu.fs import canonical, digest
 
 from . import open_pages
 from .work_bounds import MAX_PAGE_ROWS
+from .work_queue_store import QueueWorkStore
 from .progress import (PROGRESS_SIGNALS, ObsoleteProgressRecord,
                        validate_progress, validate_ready_inventory)
 
@@ -85,7 +86,7 @@ def finish_facts(context) -> dict:
         # Only a writer without a full seal observation needs the fallback probe.
         try:
             ready = bool(open_pages.page_ready(
-                context.project.work_items, limit=1, role_name=context.role.name)["items"])
+                QueueWorkStore(context.project), limit=1, role_name=context.role.name)["items"])
         except (Denied, OSError):
             pass
     return dict(ready_work=ready, ready_work_signature=signature,
@@ -108,7 +109,7 @@ def record_ready_inventory(context):
     """Only a complete bounded page can replace the unknown observation."""
     try:
         page = open_pages.page_ready(
-            context.project.work_items, role_name=context.role.name, limit=MAX_PAGE_ROWS)
+            QueueWorkStore(context.project), role_name=context.role.name, limit=MAX_PAGE_ROWS)
         if (not isinstance(page, dict) or page.get("truncated") is not False
                 or type(page.get("overflow_count")) is not int or page["overflow_count"] != 0):
             raise Denied("Ready inventory is incomplete, unknown, or exceeds the bounded page")

@@ -1,7 +1,7 @@
 """Idle-with-open-work diagnostic: recorded-at-finish observation, never live-joined."""
 import dataclasses
 from contextlib import ExitStack
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from support import Fixture, ScriptDriver
 from mizu.config import outcome_effects
@@ -9,6 +9,7 @@ from mizu.errors import Denied
 from mizu.runtime import Engine
 from mizu_development import open_pages
 from mizu_development.finish import idle_with_open_work, progress_record as _progress_record
+from mizu_development.work_queue_store import QueueWorkStore
 from mizu_development.progress import ObsoleteProgressRecord, PROGRESS_SIGNALS, progress_projection, validate_progress
 from mizu_development.work_bounds import MAX_PAGE_ROWS as MAX_OPEN_PAGE_ROWS
 
@@ -281,7 +282,8 @@ class IdleWithOpenWorkTests(Fixture):
 
         probe = Mock(side_effect=capture)
         snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
-        probe.assert_called_once_with(self.project.work_items, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        probe.assert_called_once_with(ANY, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        self.assertIsInstance(probe.call_args.args[0], QueueWorkStore)
         self.assertEqual(snap["outcome"], "wait")
         progress = snap["progress"]
         self.assertEqual(progress["schema"], 8)
@@ -385,7 +387,8 @@ class IdleWithOpenWorkTests(Fixture):
         self.item("ready-unreadable")
         probe = Mock(side_effect=OSError("gone"))
         snap = self.run_writer("wait", state=self.ensure_baseline()["state"], finish_page=probe)
-        probe.assert_called_once_with(self.project.work_items, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        probe.assert_called_once_with(ANY, limit=MAX_OPEN_PAGE_ROWS, role_name="worker")
+        self.assertIsInstance(probe.call_args.args[0], QueueWorkStore)
         self.assertEqual(snap["outcome"], "wait")
         self.assertEqual(snap["progress"]["schema"], 8)
         self.assertIsNone(snap["progress"]["ready_work"])
