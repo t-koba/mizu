@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from mizu.errors import Denied, LimitExceeded
-from mizu.fs import canonical
+from mizu.fs import canonical, digest
 from mizu.work_items import MAX_PROJECTION_BYTES
 
 from . import work_bounds
@@ -10,18 +10,29 @@ from . import work_bounds
 _PREFIX = "wc2|"
 
 
-def _position(cursor):
+def _line(store) -> str:
+    """Stable identity of the work-history line a cursor belongs to.
+
+    The project root, not the rebuildable index: a cursor stays valid across
+    an index rebuild and is refused by another project.
+    """
+    return digest(str(store.root).encode("utf-8"))[:16]
+
+
+def _position(store, cursor):
     """Decode the exclusive change position, refusing cursors from another line."""
     if cursor is None:
         return None
-    if (not isinstance(cursor, str) or not cursor.startswith(_PREFIX)
-            or not cursor[len(_PREFIX):].isdigit()):
+    line = _line(store)
+    prefix = f"{_PREFIX}{line}|"
+    if (not isinstance(cursor, str) or not cursor.startswith(prefix)
+            or not cursor[len(prefix):].isdigit()):
         raise Denied("Invalid work-item change cursor; full resync required")
-    return int(cursor[len(_PREFIX):])
+    return int(cursor[len(prefix):])
 
 
-def _token(after: int) -> str:
-    return f"{_PREFIX}{after}"
+def _token(store, after: int) -> str:
+    return f"{_PREFIX}{_line(store)}|{after}"
 
 
 def page(store, *, cursor=None, limit=25) -> dict:
@@ -34,7 +45,7 @@ def page(store, *, cursor=None, limit=25) -> dict:
     (including empty/completed pages) and upsert by ID/rev.
     """
     work_bounds.validate_page_limit(limit)
-    after = _position(cursor)
+    after = _position(store, cursor)
     if after is not None and after == store.change_head():
         # Nothing was appended since the cursor: no item can have changed,
         # so an unchanged poll costs one head read, not a history replay.
@@ -67,7 +78,7 @@ def page(store, *, cursor=None, limit=25) -> dict:
         raise LimitExceeded("Work-item change row exceeds page byte bound")
     more = bool(changed) and changed[-1][0] > position
     result = {"items": selected, "cursor": cursor,
-              "next_cursor": _token(position if more else fence), "has_more": more}
+              "next_cursor": _token(store, position if more else fence), "has_more": more}
     if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Work-item page exceeds byte bound")
     return result

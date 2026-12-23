@@ -1314,8 +1314,9 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
   131849 canonical UTF-8 bytes; the entire response is at most 1 MiB. The
   byte budget can shorten a page before its row limit. No inventory totals or
   subscriptions are scanned: selection orders items by their latest history
-  sequence and reads one current record per selected item from the same
-  validated replay.
+  sequence and reads one current record per selected item from that item's
+  own history, so a page costs one history pass plus at most `limit` item
+  reads.
 - Each request reads one validated replay of the work history. A page fixes
   its fence (the highest history sequence it sees) at request start but does
   not freeze membership across requests. An item updated before it is visited
@@ -1325,14 +1326,15 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
   bootstrap to catch concurrent changes. Ordering is by increasing history
   sequence, independent of timestamps; absent intervening writes, pagination
   is deterministic.
-- Tokens are `wc2|<history position>`: a plain bounded position in the work
-  queue's sequence, not authority or permission grants. The append-only
-  sequence is never reused for different records, so a position needs no
-  authentication of its own. Malformed tokens and tokens ahead of the current
-  history fail closed with no partial page: discard the local incremental
-  baseline and start a full resync with `--changes`. Older token formats fail
-  the same way. A rebuilt, restored or missing index does not invalidate them;
-  an ordinary restart does not either.
+- Tokens are `wc2|<line>|<history position>`: a bounded position in the work
+  queue's sequence, scoped to the project that issued it, not authority or
+  permission grants. The append-only sequence is never reused for different
+  records, so a position needs no authentication of its own. Malformed
+  tokens, tokens from another project and tokens ahead of the current history
+  fail closed with no partial page: discard the local incremental baseline and
+  start a full resync with `--changes`. Older token formats fail the same way.
+  A rebuilt, restored or missing index does not invalidate them; an ordinary
+  restart does not either, and a project moved to another path resyncs once.
 - Unlike ordinary inventory reads, change reads do not depend on the
   current-state index: a damaged, missing or mid-rebuild index neither refuses
   a change read nor moves its positions. The read acquires no record lock and

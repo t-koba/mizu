@@ -76,10 +76,16 @@ class QueueWorkStore:
         return self._work.change_positions()
 
     def change_row(self, item_id):
-        """(item, doing start) of one item from the shared history replay."""
-        entry = self._latest().get(item_id)
-        if entry is None:
+        """(item, doing start) of one item, read from that item's own history.
+
+        The change feed's cursor must never pass a row it did not deliver, so
+        this read is current even when this store view predates the position
+        that selected the row; a newer row is then delivered again.
+        """
+        rows = self._work.ledger_item(item_id, hint=None)
+        if not rows:
             raise Denied(f"Work item {item_id} has no immutable seed")
+        entry = rows[0][1]
         item, since = self._work._decode(entry[11], entry[9], entry[10])
         return item, since
 

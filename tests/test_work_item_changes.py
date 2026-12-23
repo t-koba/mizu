@@ -83,9 +83,9 @@ class WorkItemChangesTests(Fixture):
     def test_invalid_cursors_and_limits_fail_closed(self):
         self.item()
         cursor = self.page()["next_cursor"]
-        fence = int(cursor[len("wc2|"):])
+        line, fence = cursor.rsplit("|", 1)[0], int(cursor.rsplit("|", 1)[1])
         for value in ("", "wc1." + "a" * 16, "wc2|", "wc2|-1", "wc2| 1", "wc2|1x",
-                      f"wc2|{fence + 1}"):
+                      f"wc2|{fence + 1}", f"{line}|{fence + 1}", f"wc2|{'0' * 16}|{fence}"):
             with self.subTest(cursor=value), self.assertRaisesRegex(Denied, "full resync"):
                 self.page(cursor=value)
         for value in (0, 101, True, "1"):
@@ -217,6 +217,18 @@ else:
             self.assertEqual(seen, 4)
         with patch("mizu_development.work_changes.MAX_PROJECTION_BYTES", 1), self.assertRaises(LimitExceeded):
             self.page()
+
+    def test_a_store_view_never_mints_a_cursor_past_an_undelivered_update(self):
+        item = self.item()
+        store = QueueWorkStore(self.project)
+        page = work_changes.page(store, limit=25)
+        self.assertEqual(page["items"][0]["item"]["rev"], 1)
+        self.store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
+        # The reused store view is older than the position that selects the
+        # item; the update must still be delivered, not skipped by the cursor.
+        page = work_changes.page(store, cursor=page["next_cursor"], limit=25)
+        self.assertEqual(page["items"][0]["item"]["rev"], 2)
+        self.assertEqual(work_changes.page(store, cursor=page["next_cursor"])["items"], [])
 
     def test_unchanged_poll_reads_no_history(self):
         self.item()
