@@ -15,7 +15,7 @@ real history approaches the read bound.
 from mizu.config import wait_ci_request_roles, wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.work_items import MAX_PROJECTION_BYTES
-from mizu_development import lifecycle, open_pages, waits, work_rows
+from mizu_development import lifecycle, open_pages, waits, work_current_view, work_rows
 
 
 class QueueWorkStore:
@@ -40,17 +40,16 @@ class QueueWorkStore:
         self._rows = None
 
     def _latest(self):
-        """Latest history row per item, replayed once for this store view.
+        """Latest history row per item, from the derived view when it is exact.
 
         Every lookup (open page, closed page, single item, existence) shares
-        one validated replay, so a status page costs one pass over the
-        history instead of one per blocked row or dependency hop.
+        one result, so a status page costs one view read instead of a pass
+        over the whole history per blocked row or dependency hop. The view is
+        advanced from the history itself and falls back to the validating
+        replay; see ``work_current_view``.
         """
         if self._rows is None:
-            rows = {}
-            for kind, entry in self._work.ledger_entries():
-                rows[entry[0]] = entry
-            self._rows = rows
+            self._rows = work_current_view.rows(self._work)
         return self._rows
 
     def _active_rows(self, *, locked):

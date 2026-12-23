@@ -1,0 +1,113 @@
+"""The derived current-item view is exact, or it is not served."""
+import json
+from unittest.mock import patch
+
+import support  # noqa: F401  (puts src on the path)
+from support import Fixture
+from mizu.fs import canonical, digest
+from mizu.kernel.queues import QueueStore
+from mizu.work_items import WorkItems
+from mizu_development import work_current_view
+from mizu_development.work_queue_store import QueueWorkStore
+
+KEYS = ("schema", "position", "head_id", "items")
+
+
+class WorkCurrentViewTests(Fixture):
+    def work(self):
+        return self.project.work_items
+
+    def replay(self):
+        return {entry[0]: entry for _, entry in self.work().ledger_entries()}
+
+    def seed(self, key):
+        return self.work().create(idempotency_key=key, title=key.title(), actor="worker")["record"]["work_item"]
+
+    def populate(self):
+        """One item per shape the fold must reproduce: open, doing, blocked, terminal."""
+        alpha, beta, gamma = self.seed("alpha"), self.seed("beta"), self.seed("gamma")
+        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+        self.work().transition(beta["id"], expected_rev=1, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        self.work().transition(gamma["id"], expected_rev=1, status="dropped", actor="worker", reason="Unneeded")
+        return alpha["id"], beta["id"], gamma["id"]
+
+    def path(self):
+        return self.work().root / work_current_view.NAME
+
+    def stored(self):
+        return json.loads(self.path().read_text())
+
+    def test_rows_match_the_validating_replay(self):
+        self.populate()
+        expected = self.replay()
+        self.assertEqual(work_current_view.rows(self.work()), expected)   # Built and stored.
+        self.assertEqual(work_current_view.rows(self.work()), expected)   # Served unchanged.
+        self.assertEqual(work_current_view.rows(self.work()), expected)
+        self.assertEqual(self.stored()["position"], self.work().change_head())
+
+    def test_an_append_is_folded_without_a_full_replay(self):
+        alpha, beta, _ = self.populate()
+        work_current_view.rows(self.work())
+        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        self.work().transition(beta, expected_rev=2, status="open", actor="worker")
+        expected = self.replay()
+        with patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("replay")):
+            served = work_current_view.rows(self.work())
+        self.assertEqual(served, expected)
+
+    def test_an_append_opens_only_the_new_messages(self):
+        alpha, _, _ = self.populate()
+        work_current_view.rows(self.work())
+        position = self.work().change_head()
+        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        opened = []
+        real = QueueStore._message
+
+        def counting(store, queue, seq):
+            opened.append(seq)
+            return real(store, queue, seq)
+
+        with patch.object(QueueStore, "_message", counting):
+            work_current_view.rows(self.work())
+        self.assertTrue(opened)
+        self.assertTrue(all(seq > position for seq in opened), opened)
+
+    def test_a_malformed_view_is_ignored_and_rebuilt(self):
+        self.populate()
+        work_current_view.rows(self.work())
+        payload = self.stored()
+        payload["items"]["wi_" + "0" * 32] = ["{}", None, None, None, 1]
+        self.path().write_text(json.dumps(payload))
+        expected = self.replay()
+        self.assertEqual(work_current_view.rows(self.work()), expected)
+        self.assertNotIn("wi_" + "0" * 32, self.stored()["items"])
+
+    def test_a_view_bound_to_another_head_is_not_served(self):
+        self.populate()
+        work_current_view.rows(self.work())
+        payload = self.stored()
+        payload["head_id"] = "0" * 32
+        payload["digest"] = digest(canonical({key: payload[key] for key in KEYS}))
+        self.path().write_text(canonical(payload).decode())
+        expected = self.replay()
+        self.assertEqual(work_current_view.rows(self.work()), expected)
+        self.assertNotEqual(self.stored()["head_id"], "0" * 32)
+
+    def test_a_view_ahead_of_the_history_is_not_served(self):
+        self.populate()
+        work_current_view.rows(self.work())
+        payload = self.stored()
+        payload["position"] = self.work().change_head() + 1
+        payload["digest"] = digest(canonical({key: payload[key] for key in KEYS}))
+        self.path().write_text(canonical(payload).decode())
+        self.assertEqual(work_current_view.rows(self.work()), self.replay())
+        self.assertEqual(self.stored()["position"], self.work().change_head())
+
+    def test_an_empty_history_has_an_empty_view(self):
+        self.assertEqual(work_current_view.rows(self.work()), {})
+        self.assertEqual(self.stored(), {"schema": 1, "position": 0, "head_id": None, "items": {},
+                                         "digest": self.stored()["digest"]})
+        self.assertEqual(work_current_view.rows(self.work()), {})

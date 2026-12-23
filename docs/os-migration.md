@@ -311,6 +311,10 @@ delivery. `work_retained.py` checks catalog coverage against retained queue
 history, reports inventory status and supports isolated smoke ownership
 rehearsals. `work_writer.py` appends directly with exact retries. Shared
 primitives live in the shipped `mizu_development.work_records`; see [record shapes](operations.md#work-queue-record-shapes).
+`work_current_view` is derived state for the store adapter: it holds the
+replayed current rows at one exact `work_history` position, serves them only
+while the queue head equals that position, advances by folding the messages
+appended since, and otherwise defers to the validating replay.
 There is no native work import or runtime dual-write. `Project.work_items`
 remains authoritative.
 
