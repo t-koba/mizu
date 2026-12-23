@@ -404,6 +404,15 @@ class WorkItems:
         with _queue_read_stable(self.root):
             return self._history_revisions_locked(item_id, recover=False)
 
+    def has_seed(self, item_id: str) -> bool:
+        """Whether the current-state index holds this item's immutable seed."""
+        with self._ledger.read("items", locked=True) as db:
+            return bool(_rows(db, "SELECT id FROM items WHERE id=?", (item_id,)))
+
+    def history_known(self, item_id: str) -> bool:
+        """Whether any immutable history exists for this identity."""
+        return self._history_revisions(item_id, recover=False) is not None
+
     def _history_revisions_locked(self, item_id: str, *, recover: bool = False) -> set[int] | None:
         """Follow only this chain; a missing pointer must also be a proven tail."""
         if recover:

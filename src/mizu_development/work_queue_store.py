@@ -69,6 +69,15 @@ class QueueWorkStore:
     #: The host's strict head read is the same replay read here.
     _get = get
 
+    def has_seed(self, item_id):
+        """Whether the replay holds this item's immutable seed."""
+        return any(entry["item"] == item_id for entry in self._entries())
+
+    def history_known(self, item_id):
+        """Any retained work message for this identity proves its history."""
+        return any(isinstance(row.get("body"), dict) and row["body"].get("item") == item_id
+                   for row in work_replay.read_global_messages(self._queue_query))
+
     def _ci_unreachable_hints(self, *, role_name=None):
         """Ask the adapter about current CI waiters without the records lock."""
         from mizu import ci_waits

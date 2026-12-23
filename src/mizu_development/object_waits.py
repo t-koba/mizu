@@ -66,12 +66,9 @@ def require_acyclic(store, waiter, subject):
 
 
 def work_item_state(store, subject):
-    from mizu.work_items import _rows
     # A complete ledger plus no on-disk history establishes absence. A known
     # identity whose history cannot be replayed is unknown, not missing.
-    with store._ledger.read('items', locked=True) as db:
-        exists = _rows(db, 'SELECT id FROM items WHERE id=?', (subject['id'],))
-    if not exists and store._history_revisions(subject['id'], recover=False) is None:
+    if not store.has_seed(subject['id']) and not store.history_known(subject['id']):
         return 'impossible', 'target_missing'
     item = target(store, subject['id'])
     return ('due', 'target_terminal') if item['status'] in ('done', 'dropped') else ('pending', 'target_active')

@@ -417,6 +417,10 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(since, b_doing["at"])
 
         self.assertEqual(store.get(item)["blocked_since"], blocked["at"])
+        self.assertTrue(store.has_seed(item))
+        self.assertTrue(store.history_known(item))
+        self.assertFalse(store.has_seed("wi_" + "f" * 32))
+        self.assertFalse(store.history_known("wi_" + "f" * 32))
         opened = store.page_open(limit=25)
         self.assertEqual(opened["total"], 2)
         self.assertEqual({row["id"] for row in opened["items"]}, {item, bound})
