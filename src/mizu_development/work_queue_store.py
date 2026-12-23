@@ -28,7 +28,7 @@ class QueueWorkStore:
         self.root = project.root
         self.snapshots = project.snapshots
         self.queues = project.config.queues
-        self.roles = project.roles
+        self.roles = project.config.roles
         self.vcs = project.config.vcs
         self.ci_wait_settings = project.vcs_settings
         self.publication_evidence = project.config.publication_evidence

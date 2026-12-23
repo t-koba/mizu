@@ -164,6 +164,18 @@ class QueueReplyTests(Fixture):
         refs.write_bytes(canonical([{}] * (MAX_REFS + 1)))
         self.assertEqual(self.state(), "unknown")
 
+    def test_history_store_serves_the_same_wait_liveness(self):
+        from mizu_development.work_queue_store import QueueWorkStore
+        self.block()
+        self.reply()
+        history = QueueWorkStore(self.project)
+        current = history.get(self.item["id"])
+        self.assertEqual(current["wait"], self.store.get(self.item["id"])["wait"])
+        for store in (self.store, history):
+            with self.subTest(store=type(store).__name__):
+                self.assertEqual(
+                    waits.liveness(store, current["wait"], None, item=current)["state"], "due")
+
     def test_protocol_binding_and_unbound_history_refused(self):
         validate(self.request, WORK_ITEM_WAIT_SCHEMA)
         for change in (dict(reply_target_v1={}), dict(queue="q" * 64), dict(message_id="0" * 33),
