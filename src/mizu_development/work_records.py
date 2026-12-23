@@ -183,13 +183,17 @@ def _declared_schema(path: str) -> dict:
     return schema_of(_declared_queues(path))
 
 
-def declaration() -> dict:
+def declaration(queues=None) -> dict:
     """The declared work queue schema of the selected configuration.
 
     Parsed once per resolved config path; callers get their own copy because
     another test or role may select a different configuration meanwhile.
+    Callers that already hold a loaded configuration pass its queue
+    declarations instead of selecting a path from the environment.
     """
     try:
+        if queues is not None:
+            return deepcopy(schema_of(queues))
         return deepcopy(_declared_schema(_selected_path()))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ConversionError("cannot read work queue schema: " + bounded(exc)) from exc

@@ -384,7 +384,12 @@ class WorkView(DevelopmentWorkFixture):
             return query_queue(self.project.kernel_queues, request["queue"], "operator",
                                query=request["query"], cursor=request.get("cursor"))
         store = QueueWorkStore(self.project, queue_query)
-        rows = store._active_rows(locked=False)
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"MIZU_CONFIG": "/nonexistent/config.toml"}):
+            # The adapter reads the project's own configuration, never the
+            # environment-selected one.
+            rows = store._active_rows(locked=False)
         self.assertEqual([row["item"] for row in rows], [item])
         current, since, view = store._project(rows[0])
         self.assertEqual(current["id"], item)
