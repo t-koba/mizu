@@ -170,6 +170,11 @@ class CiWakeFactTests(Fixture):
         self.assertEqual(frozen, facts)
 
     def test_summary_replaced_on_refresh_and_unreadable_checks_are_not_exact(self):
+        # A recorded line places both SHAs: B is the newer head, so its read
+        # answers A's failure. (An unplaceable failure is never inherited - see
+        # test_vcs_ci's legacy-receipt regression test.)
+        self.record(SHA_A)
+        self.record(SHA_B)
         state = {}
         rows = [{"sha": SHA_A, "check": "unit", "state": "failure"}]
         self.poll(state, rows)
