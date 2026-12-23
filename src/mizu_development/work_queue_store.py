@@ -4,6 +4,11 @@ The native store pages an indexed table. The queue-backed store replays the
 declared work messages and exposes the small surface the paging code uses:
 the snapshot reader, the active rows with the caller's lock semantics, and
 the per-row projection.
+
+Paging is a deliberate full replay for now: the ledger is append-only and
+``read_global_messages`` refuses (never truncates) once the history exceeds
+its row budget, so a page is either complete or an error. An index over
+active rows can replace the replay when a real queue approaches that bound.
 """
 
 from mizu.work_items import MAX_PROJECTION_BYTES
