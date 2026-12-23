@@ -646,14 +646,14 @@ def _cmd_work_items(config, project, args):
     arrives through generic work-notice queues; per-role progress and
     acknowledgement reporting lives in standalone userland tooling.
     """
-    store = project.work_items
-    page_size = {"limit": args.limit} if args.limit is not None else {}
     from mizu_development.work_queue_store import QueueWorkStore
+    store = QueueWorkStore(project)
+    page_size = {"limit": args.limit} if args.limit is not None else {}
     if args.changes or args.change_cursor is not None:
         from mizu_development import work_changes
-        return work_changes.page(QueueWorkStore(project), cursor=args.change_cursor, **page_size)
+        return work_changes.page(store, cursor=args.change_cursor, **page_size)
     from mizu_development import closed_pages
-    open_page = QueueWorkStore(project).page_open(
+    open_page = store.page_open(
         cursor=args.cursor, limit=args.limit if args.limit is not None else 25)
     limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS
     closed = (closed_pages.page(store, cursor=args.closed_cursor or None, limit=limit)
