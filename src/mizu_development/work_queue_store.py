@@ -69,9 +69,9 @@ class QueueWorkStore:
         """Highest history sequence, for cheap unchanged polls."""
         return self._work.change_head()
 
-    def change_positions(self):
-        """Latest history sequence of every item, from the derived view."""
-        return work_current_view.positions(self._work)
+    def change_positions(self, after=None):
+        """Latest history sequence per item and the fence, from the derived view."""
+        return work_current_view.positions(self._work, after)
 
     def items_head(self):
         """Item-store identity and head sequence, for waiter-scan invalidation.

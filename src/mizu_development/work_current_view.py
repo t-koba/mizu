@@ -35,11 +35,11 @@ from .wait_resolutions import reduce_message
 
 NAME = "work-view.json"
 TERMINAL = "work-view-closed"
-SCHEMA = 2
+SCHEMA = 3
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
-_KEYS = ("schema", "position", "head_id", "terminal", "items")
+_KEYS = ("schema", "position", "head_id", "terminal", "terminal_seq", "items")
 #: One item entry: current record, creator, doing start, blocked start,
 #: latest revision and the history sequence that wrote it.
 _RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
@@ -104,17 +104,31 @@ def rows(work):
         return {entry[0]: entry for _, entry in work.ledger_entries()}
 
 
-def positions(work):
-    """Latest history sequence of every item, from the same exact view."""
+def positions(work, after=None):
+    """Latest history sequence per item and the fence, from the exact view.
+
+    ``after`` is a change cursor: a terminal entry is immutable, so it can
+    only matter while the cursor is behind the newest one, and the terminal
+    files are opened only then.
+    """
     view = _current(work)
     try:
-        entries = dict(view["items"])
-        entries.update(_terminal_entries(work, view))
+        entries = _positioned(work, view, after)
     except Unfoldable:
         view = _rebuild(work, work.change_head())
-        entries = dict(view["items"])
-        entries.update(_terminal_entries(work, view))
-    return {item_id: entry[_SEQ] for item_id, entry in entries.items()}
+        entries = _positioned(work, view, after)
+    latest = {item_id: entry[_SEQ] for item_id, entry in entries.items()}
+    return latest, max(view["terminal_seq"], max(latest.values(), default=0))
+
+
+def _positioned(work, view, after):
+    """Current entries the cursor can still reach, terminal files only if needed."""
+    if after is not None and after >= view["terminal_seq"]:
+        _terminal_names(work, view)  # the stored set still proves exact
+        return dict(view["items"])
+    entries = dict(view["items"])
+    entries.update(_terminal_entries(work, view))
+    return entries
 
 
 def _current(work):
@@ -164,6 +178,8 @@ def _checked(raw):
         raise ValueError("work view head")
     if type(raw["terminal"]) is not int or raw["terminal"] < 0:
         raise ValueError("work view terminal count")
+    if (type(raw["terminal_seq"]) is not int or not 0 <= raw["terminal_seq"] <= raw["position"]):
+        raise ValueError("work view terminal position")
     items = raw["items"]
     if not isinstance(items, dict):
         raise ValueError("work view items")
@@ -315,7 +331,7 @@ def _rebuild(work, position):
     rows = {entry[0]: entry for _, entry in work.ledger_entries()}
     entries = _entries(work, rows)
     view = {"schema": SCHEMA, "position": position, "head_id": None,
-            "terminal": 0, "items": {}}
+            "terminal": 0, "terminal_seq": 0, "items": {}}
     closed = {}
     for item_id, entry in entries.items():
         if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
@@ -324,6 +340,7 @@ def _rebuild(work, position):
             closed[item_id] = entry
     _replace_terminal(work, closed)
     view["terminal"] = len(closed)
+    view["terminal_seq"] = max((entry[_SEQ] for entry in closed.values()), default=0)
     # The replay may have seen appends after the position was read, so its
     # exact position is unknown unless none landed; only then is it stored.
     if work.change_head() == position:
@@ -359,6 +376,7 @@ def _advance(work, view):
             pass
     for item_id, entry in state["terminal"].items():
         _write_terminal(work, item_id, entry)
+        view["terminal_seq"] = max(view["terminal_seq"], entry[_SEQ])
     if last is not None:
         view["head_id"] = last["id"]
         view["position"] = head

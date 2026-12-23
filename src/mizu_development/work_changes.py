@@ -50,8 +50,7 @@ def page(store, *, cursor=None, limit=25) -> dict:
         # Nothing was appended since the cursor: no item can have changed,
         # so an unchanged poll costs one head read, not a history replay.
         return {"items": [], "cursor": cursor, "next_cursor": cursor, "has_more": False}
-    positions = store.change_positions()
-    fence = max(positions.values(), default=0)
+    positions, fence = store.change_positions(after)
     if after is not None and after > fence:
         raise Denied("Invalid work-item change cursor; full resync required")
     after = after or 0

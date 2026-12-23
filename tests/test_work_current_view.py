@@ -10,7 +10,7 @@ from mizu.work_items import WorkItems
 from mizu_development import work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
-KEYS = ("schema", "position", "head_id", "terminal", "items")
+KEYS = ("schema", "position", "head_id", "terminal", "terminal_seq", "items")
 
 
 class WorkCurrentViewTests(Fixture):
@@ -121,10 +121,16 @@ class WorkCurrentViewTests(Fixture):
 
     def test_positions_match_the_indexed_inventory(self):
         alpha, _, _ = self.populate()
-        self.assertEqual(work_current_view.positions(self.work()), self.work().change_positions())
+
+        def check():
+            positions, fence = work_current_view.positions(self.work())
+            self.assertEqual(positions, self.work().change_positions())
+            self.assertEqual(fence, max(positions.values()))
+
+        check()
         self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
                                wait={"kind": "code_change"})
-        self.assertEqual(work_current_view.positions(self.work()), self.work().change_positions())
+        check()
 
     def test_the_change_feed_reads_positions_from_the_view(self):
         alpha, _, _ = self.populate()
@@ -208,9 +214,48 @@ class WorkCurrentViewTests(Fixture):
         self.assertEqual([name for name, _ in writes], [work_current_view.NAME])
         self.assertLess(writes[0][1], 4096)
 
+    def test_a_change_page_past_the_terminal_position_opens_no_terminal_file(self):
+        alpha = self.seed("alpha")
+        opened = []
+
+        def count(after):
+            opened.clear()
+            original = work_current_view._read_terminal
+            with patch.object(work_current_view, "_read_terminal",
+                              side_effect=lambda work, item_id: (opened.append(item_id),
+                                                                 original(work, item_id))[1]):
+                return work_current_view.positions(self.work(), after)
+
+        def closed(start, count_):
+            for index in range(start, start + count_):
+                item = self.seed(f"closed-{index}")
+                self.work().transition(item["id"], expected_rev=1, status="dropped",
+                                       actor="worker", reason="Unneeded")
+
+        def cost():
+            _, fence = count(None)  # A fresh cursor must consider every item.
+            every = len(opened)
+            positions, skipped = count(fence)
+            self.assertEqual(list(positions), [alpha["id"]])
+            self.assertEqual(skipped, fence)
+            return every, len(opened)
+
+        closed(0, 3)
+        few = cost()
+        closed(3, 9)
+        more = cost()
+        self.assertEqual(few[1], 0)
+        self.assertEqual(more[1], 0)
+        self.assertGreater(more[0], few[0])
+        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+        _, fence = count(None)
+        positions, skipped = count(fence)
+        self.assertEqual(skipped, fence)
+        self.assertEqual(list(positions), [alpha["id"]])
+
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})
-        self.assertEqual(self.stored(), {"schema": 2, "position": 0, "head_id": None,
-                                         "terminal": 0, "items": {},
+        self.assertEqual(self.stored(), {"schema": 3, "position": 0, "head_id": None,
+                                         "terminal": 0, "terminal_seq": 0, "items": {},
                                          "digest": self.stored()["digest"]})
         self.assertEqual(work_current_view.rows(self.work()), {})
