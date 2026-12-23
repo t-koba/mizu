@@ -1174,6 +1174,20 @@ class AcceptanceTests(Fixture):
             with self.assertRaisesRegex(OSError, 'cache I/O'):
                 acceptance.effective(self.project, ctx.snapshot)
 
+    def test_cache_busy_still_judges_a_code_with_nothing_retained(self):
+        self.configure_cache()
+        ctx, _, _ = self.produce()
+        with check_jobs.cache_guard(self.project):
+            # No receipt can exist for this code, so the answer does not depend
+            # on the live scope the busy cache hides: it is a judgement.
+            self.assertEqual(
+                acceptance.effective_projection(self.project, {'code_digest': 'c' * 64}),
+                (None, None))
+            # A receipt does exist here, so applicability stays undecided.
+            self.assertEqual(
+                acceptance.effective_projection(self.project, ctx.snapshot),
+                (None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}))
+
     def test_scope_has_no_caller_controlled_cache_lock_bypass(self):
         self.configure_cache()
         cache_lock = self.project.root / 'locks/check-cache.lock'

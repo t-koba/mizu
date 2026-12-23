@@ -2102,7 +2102,9 @@ return. Effective-proof consumers (including unit prompts and work-item
 completion), unlike status, still fingerprint fresh inputs. While the cache is
 owned, prompts report null effective proof with a `cache_owned`/`uncomputable`
 diagnostic and unknown `owner_job: null`; completion cannot use that receipt.
-Retry cache-aware joins or other effective-proof decisions after release. Changed
+A code with no indexed receipt at all is still judged to have none, since no scope
+could select it, so only a possible receipt is deferred. Retry cache-aware joins or
+other effective-proof decisions after release. Changed
 or unavailable inputs still prevent reuse; unsafe paths, malformed evidence and
 I/O errors are not cache-busy results.
 

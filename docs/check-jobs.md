@@ -372,7 +372,9 @@ wait: full and delta prompt `published_snapshot` headers expose null
 `effective_verification` and a separate `effective_verification_diagnostic` of
 `{status: "uncomputable", reason: "cache_owned", owner_job: null}`. Null owner
 means unknown, not an assertion about which job owns the lock; this diagnostic
-is not proof or authority. Other bounded cache-input/policy diagnostics are described under retained acceptance below.
+is not proof or authority. A code with no indexed receipt at all is judged instead
+of deferred: no scope could select a receipt that does not exist, so the busy cache
+does not hide that answer and the lookup reports ordinary missing verification. Other bounded cache-input/policy diagnostics are described under retained acceptance below.
 Historical snapshot `verification` remains unchanged and distinct. Selection
 and completion cannot use unvalidated inputs. After the lock is released,
 a retry validates the current cache; unsafe paths, malformed

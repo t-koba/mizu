@@ -591,6 +591,12 @@ def effective_projection(project, snapshot):
                              'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
             return None, diagnostic
     except CacheOwned:
+        # A busy cache hides the live scope, not the answer when nothing is
+        # retained for this code: no scope can select a receipt that does not
+        # exist. Judge that case instead of reporting an unjudged projection.
+        code = snapshot.get('code_digest')
+        if is_digest(code) and not _present(project.root, f'{_BASE}/index/{code}'):
+            return None, None
         return None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}
 
 
