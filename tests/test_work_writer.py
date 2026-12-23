@@ -676,7 +676,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     item["id"], expected_rev=2, status="open", actor="worker",
                     reason="Release store slot")
 
-    @patch.object(work_replay, "MAX_REVISIONS", 4)
+    @patch.object(work_records, "MAX_REVISIONS", 4)
     def test_retirement_is_one_terminal_completion_at_the_ceiling(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
@@ -725,7 +725,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                            row["payload"]["status"]) for row in rows],
                          [(view["item"], 4, "dropped")])
 
-    @patch.object(work_replay, "MAX_REVISIONS", 4)
+    @patch.object(work_records, "MAX_REVISIONS", 4)
     def test_retirement_follows_a_doing_wait_overlay(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
@@ -898,7 +898,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertEqual((final["rev"], final["status"]), (3, "open"))
         self.assertIsNone(final.get("wait"))
 
-    @patch.object(work_replay, "MAX_REVISIONS", 5)
+    @patch.object(work_records, "MAX_REVISIONS", 5)
     def test_retirement_clears_a_blocked_wait_at_the_ceiling(self):
         seed = work_writer.append_seed(
             self.project.kernel_queues, SCHEMA, actor="worker",
