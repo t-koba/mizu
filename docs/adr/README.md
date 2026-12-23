@@ -463,17 +463,19 @@ than binding a tree that does not carry the delivery.
 The claim is the binding, not a copy of it: the record's copied verification
 carries the bound snapshot's code digest, and that digest is the tree the
 closure names. The record repeats it in `delivered_tree`, which also marks the
-closure as one made under this guard; a record written before the claim
-existed states no tree and stays readable history. The product's own write and
-restore paths never rewrite a record's fields, so the claim cannot be lost by
-them; an operator's repair that rewrites records must preserve the field,
-because the ledger keeps no era marker that could tell a rewritten record from
-a legacy one.
+closure as one made under this guard. The recorded `completion_rule` decides
+whether that proof is required: a done record whose rule required a snapshot
+but states no tree is refused, never read as history. A rule that did not
+require a snapshot (holder attestation) is bare by design, and only a record
+whose provenance is unknown stays readable without the claim. The product's
+own write and restore paths never rewrite a record's fields, so the claim
+cannot be lost by them; an operator's repair that rewrites records must
+preserve the field.
 
 The guard is a property of the ledger that accepts the closure, not of the
-published tree: a deployment that does not carry this tree accepts closures
-without the claim, and the records it writes state no tree. The published tree
-carries the mechanism; the operator's deployment puts it in force.
+published tree: the mechanism ships in the product, and the managed histories
+state the tree on every done record, so the claim is present wherever a
+closure can be read.
 
 ## ADR-039 — The container sweep runs under the role's admission exclusion
 A role invocation holds its role's exclusion for its whole run, so the

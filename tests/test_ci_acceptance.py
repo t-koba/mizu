@@ -222,6 +222,20 @@ class CIAcceptanceTests(Fixture):
             validate_completion(self.project.work_items, {**record, 'snapshot_id': other['id']})
         self.assertIsNone(acceptance.effective(self.project, other))
 
+    def test_recorded_rule_decides_whether_completion_proof_may_be_absent(self):
+        bare = {'status': 'done', 'snapshot_id': None, 'verification': None,
+                'delivered_tree': None, 'verification_scope': None}
+        # A rule that did not require a snapshot leaves an attestation completion bare.
+        validate_completion(self.project.work_items, {**bare, 'completion_rule': {'require_snapshot': False}})
+        # The same absent proof under a snapshot rule is a dropped claim, not history.
+        with self.assertRaises(Denied):
+            validate_completion(self.project.work_items, {**bare, 'completion_rule': {'require_snapshot': True}})
+        # Unknown provenance stays readable history.
+        validate_completion(self.project.work_items, dict(bare))
+        # Partial proof is never accepted.
+        with self.assertRaises(Denied):
+            validate_completion(self.project.work_items, {**bare, 'snapshot_id': self.snapshot['id']})
+
     def test_provenance_and_partial_scope_fail_closed(self):
         scope = ci_acceptance.bound(self.project, self.snapshot, self.local)
         bad_attempt = {'schema': 2, 'code_digest': self.snapshot['code_digest'],

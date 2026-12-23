@@ -168,6 +168,12 @@ def snapshot_completion(record):
     return record["status"] == "done" and record.get("snapshot_id") is not None
 
 
+def requires_snapshot(record):
+    """Whether the rule recorded on the completion required snapshot proof."""
+    rule = record.get("completion_rule")
+    return isinstance(rule, dict) and rule.get("require_snapshot") is True
+
+
 def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
     if snapshot_id is None:
         raise Denied(f"{policy}: Completion requires a snapshot_id")
@@ -283,10 +289,15 @@ def _retained_scope(store, verification, code_digest, snapshot_id):
 
 def validate_completion(store, record):
     """Always check attached proof, even when skipping old delivery manifests."""
-    if not any(record[key] is not None for key in PROOF_FIELDS):
-        return
+    attached = any(record[key] is not None for key in PROOF_FIELDS)
     if record["status"] != "done":
-        raise Denied("Only completed work items carry snapshot evidence")
+        if attached:
+            raise Denied("Only completed work items carry snapshot evidence")
+        return
+    if not attached:
+        if requires_snapshot(record):
+            raise Denied("Completion rule requires snapshot evidence")
+        return
     sid, verification = record["snapshot_id"], record["verification"]
     if (not isinstance(sid, str) or not DIGEST.fullmatch(sid)
             or not isinstance(verification, dict) or type(verification.get("passed")) is not bool):
@@ -337,6 +348,8 @@ def closed_fields(item):
         if (not isinstance(row["delivered_tree"], str)
                 or not DIGEST.fullmatch(row["delivered_tree"])):
             raise Denied("Closed done item carries an invalid delivery tree")
-    elif row["snapshot_id"] is not None or row["delivered_tree"] is not None:
+    elif any(item.get(key) is not None for key in PROOF_FIELDS):
         raise Denied("Only completed work items carry snapshot evidence")
+    elif item["status"] == "done" and requires_snapshot(item):
+        raise Denied("Closed done item lacks snapshot evidence")
     return row
