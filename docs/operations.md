@@ -1187,8 +1187,9 @@ come from the current-state index ([architecture](architecture.md#current-state-
 
 When `smoke-ownership.json` is present (even an unsafe entry), native writes
 are frozen. `mizu status` then reports `native_source.status: frozen` and reads
-`blocked_work` from the work queue, labeled `diagnostic: queue_only` with
-`coverage_complete: false` because the marker does not prove the queue holds
+`blocked_work` from the work_history replay (the documented work-item authority),
+labeled `diagnostic: queue_only` with `coverage_complete: false` because the
+marker proves only that native writes are frozen, not that work_history holds
 every record - it is not a global inventory. `work_order` is read from its own queue as usual
 (`absent`, `current`, `review_due` or `unavailable`), since the plan is separate
 stored state rather than native work. For independent

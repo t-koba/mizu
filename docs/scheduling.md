@@ -589,9 +589,9 @@ Manual transitions create no automatic proof or resolution notice.
 
 `Project.status().blocked_work` is a read-only live diagnostic over the ledger,
 not a new authority or watcher. While the ownership marker freezes native work
-it is read from the work queue and labeled `queue_only` with
-`coverage_complete: false`, since the marker does not prove the queue holds
-every record. It never locks, recovers, writes, assigns or
+it is read from the work_history replay and labeled `queue_only` with
+`coverage_complete: false`, since the marker proves native writes are frozen
+but not that work_history holds every record. It never locks, recovers, writes, assigns or
 transitions work. Rows carry `id`, `rev`, `holder`, `wait_kind`, `state`, and a
 bounded reason code, plus `blocked_since`, `blocked_age_seconds` (integer seconds,
 clamped to zero after clock rollback). States are
