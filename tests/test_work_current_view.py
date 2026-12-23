@@ -10,7 +10,7 @@ from mizu.work_items import WorkItems
 from mizu_development import work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
-KEYS = ("schema", "position", "head_id", "terminal", "terminal_seq", "items")
+KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items")
 
 
 class WorkCurrentViewTests(Fixture):
@@ -166,6 +166,28 @@ class WorkCurrentViewTests(Fixture):
         self.assertTrue(calls)
         self.assertIn(gamma, served)
 
+    def test_a_swapped_terminal_file_is_detected_by_the_set_digest(self):
+        _, _, gamma = self.populate()
+        self.assertIn(gamma, work_current_view.terminal(self.work()))
+        directory = self.work().root / work_current_view.TERMINAL
+        foreign = "wi_" + "e" * 32
+        (directory / f"{gamma}.json").rename(directory / f"{foreign}.json")
+        # A lost file plus another valid-named one: the count still matches,
+        # so only a digest of the stored set can prove the view exact.
+        self.assertFalse(foreign in work_current_view.terminal(self.work()))
+        self.assertIn(gamma, work_current_view.terminal(self.work()))
+        self.assertTrue(work_current_view.known(self.work(), gamma))
+
+    def test_an_unwritable_view_still_answers_from_the_replay(self):
+        _, _, gamma = self.populate()
+        self.assertIn(gamma, work_current_view.terminal(self.work()))
+        (self.work().root / work_current_view.TERMINAL / f"{gamma}.json").unlink()
+        with patch.object(work_current_view, "write_json", side_effect=OSError("read-only")):
+            served = work_current_view.terminal(self.work())
+            known = work_current_view.known(self.work(), gamma)
+        self.assertIn(gamma, served)
+        self.assertTrue(known)
+
     def test_page_cost_does_not_follow_terminal_items(self):
         alpha = self.seed("alpha")
         self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
@@ -255,7 +277,8 @@ class WorkCurrentViewTests(Fixture):
 
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})
-        self.assertEqual(self.stored(), {"schema": 3, "position": 0, "head_id": None,
-                                         "terminal": 0, "terminal_seq": 0, "items": {},
+        self.assertEqual(self.stored(), {"schema": 4, "position": 0, "head_id": None,
+                                         "terminal_digest": digest(canonical([])),
+                                         "terminal_seq": 0, "items": {},
                                          "digest": self.stored()["digest"]})
         self.assertEqual(work_current_view.rows(self.work()), {})

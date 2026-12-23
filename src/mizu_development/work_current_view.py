@@ -35,11 +35,11 @@ from .wait_resolutions import reduce_message
 
 NAME = "work-view.json"
 TERMINAL = "work-view-closed"
-SCHEMA = 3
+SCHEMA = 4
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
-_KEYS = ("schema", "position", "head_id", "terminal", "terminal_seq", "items")
+_KEYS = ("schema", "position", "head_id", "terminal_digest", "terminal_seq", "items")
 #: One item entry: current record, creator, doing start, blocked start,
 #: latest revision and the history sequence that wrote it.
 _RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
@@ -61,14 +61,26 @@ def active(work):
 
 def terminal(work):
     """Index rows of terminal items, one stored file each."""
-    view = _current(work)
     try:
-        entries = _terminal_entries(work, view)
-        return {item_id: _row(work, entry) for item_id, entry in entries.items()}
-    except Unfoldable:
-        entries = _terminal_entries(work, _rebuild(work, work.change_head()))
-        return {item_id: _row(work, entry) for item_id, entry in entries.items()}
+        return {item_id: _row(work, entry) for item_id, entry in _terminal_rows(work).items()}
     except (KeyError, TypeError, ValueError):
+        return {entry[0]: entry for _, entry in work.ledger_entries()
+                if entry[2] in lifecycle.TERMINALS}
+
+
+def _terminal_rows(work):
+    """Terminal entries from the stored side, its rebuild, or the replay.
+
+    Derived state only ever costs a replay: a view that cannot be stored or
+    does not fold is replaced, never raised out of a read.
+    """
+    try:
+        return _terminal_entries(work, _current(work))
+    except Unfoldable:
+        pass
+    try:
+        return _terminal_entries(work, _rebuild(work, work.change_head()))
+    except Unfoldable:
         return {entry[0]: entry for _, entry in work.ledger_entries()
                 if entry[2] in lifecycle.TERMINALS}
 
@@ -87,7 +99,13 @@ def known(work, item_id):
     try:
         _terminal_names(work, view)
     except Unfoldable:
-        _terminal_names(work, _rebuild(work, work.change_head()))
+        repaired = _rebuild(work, work.change_head())
+        if item_id in repaired["items"] or _stored_terminal(work, repaired, item_id) is not None:
+            return True
+        try:
+            _terminal_names(work, repaired)
+        except Unfoldable:
+            return any(entry[0] == item_id for _, entry in work.ledger_entries())
     return False
 
 
@@ -113,12 +131,16 @@ def positions(work, after=None):
     """
     view = _current(work)
     try:
-        entries = _positioned(work, view, after)
+        entries, terminal_seq = _positioned(work, view, after), view["terminal_seq"]
     except Unfoldable:
-        view = _rebuild(work, work.change_head())
-        entries = _positioned(work, view, after)
+        try:
+            view = _rebuild(work, work.change_head())
+            entries, terminal_seq = _positioned(work, view, after), view["terminal_seq"]
+        except Unfoldable:
+            entries = {entry[0]: entry for _, entry in work.ledger_entries()}
+            terminal_seq = 0
     latest = {item_id: entry[_SEQ] for item_id, entry in entries.items()}
-    return latest, max(view["terminal_seq"], max(latest.values(), default=0))
+    return latest, max(terminal_seq, max(latest.values(), default=0))
 
 
 def _positioned(work, view, after):
@@ -176,10 +198,11 @@ def _checked(raw):
         raise ValueError("work view header")
     if raw["head_id"] is not None and not isinstance(raw["head_id"], str):
         raise ValueError("work view head")
-    if type(raw["terminal"]) is not int or raw["terminal"] < 0:
-        raise ValueError("work view terminal count")
     if (type(raw["terminal_seq"]) is not int or not 0 <= raw["terminal_seq"] <= raw["position"]):
         raise ValueError("work view terminal position")
+    if (not isinstance(raw["terminal_digest"], str) or len(raw["terminal_digest"]) != 64
+            or any(char not in "0123456789abcdef" for char in raw["terminal_digest"])):
+        raise ValueError("work view terminal digest")
     items = raw["items"]
     if not isinstance(items, dict):
         raise ValueError("work view items")
@@ -238,13 +261,22 @@ def _write_terminal(work, item_id, entry):
         pass  # Derived state: a failed view write never fails the read.
 
 
-def _terminal_names(work, view):
+def _names(work):
     try:
-        names = [path.name for path in (work.root / TERMINAL).iterdir()]
+        return sorted(path.name for path in (work.root / TERMINAL).iterdir())
     except FileNotFoundError:
-        names = []
-    if len(names) != view["terminal"]:
-        raise Unfoldable("terminal view count moved")
+        return []
+
+
+def _names_digest(names):
+    return digest(canonical(names))
+
+
+def _terminal_names(work, view):
+    """The stored item set, proved by its digest rather than by a count."""
+    names = _names(work)
+    if _names_digest(names) != view["terminal_digest"]:
+        raise Unfoldable("terminal view set moved")
     for name in names:
         if not name.endswith(".json") or creation.ITEM_ID.fullmatch(name[:-5]) is None:
             raise Unfoldable("terminal view name")
@@ -331,7 +363,7 @@ def _rebuild(work, position):
     rows = {entry[0]: entry for _, entry in work.ledger_entries()}
     entries = _entries(work, rows)
     view = {"schema": SCHEMA, "position": position, "head_id": None,
-            "terminal": 0, "terminal_seq": 0, "items": {}}
+            "terminal_digest": _names_digest([]), "terminal_seq": 0, "items": {}}
     closed = {}
     for item_id, entry in entries.items():
         if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
@@ -339,7 +371,9 @@ def _rebuild(work, position):
         else:
             closed[item_id] = entry
     _replace_terminal(work, closed)
-    view["terminal"] = len(closed)
+    # The intended set, not the directory: a failed write leaves a mismatch
+    # that the next read detects and answers from the replay.
+    view["terminal_digest"] = _names_digest(sorted(f"{item_id}.json" for item_id in closed))
     view["terminal_seq"] = max((entry[_SEQ] for entry in closed.values()), default=0)
     # The replay may have seen appends after the position was read, so its
     # exact position is unknown unless none landed; only then is it stored.
@@ -357,7 +391,7 @@ def _advance(work, view):
         head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         if prefix or view["position"] > head:
             raise Unfoldable("work history boundary moved")
-        state = {"terminal": {}, "reopened": set(), "delta": 0}
+        state = {"terminal": {}, "reopened": set()}
         last = None
         for seq in range(view["position"] + 1, head + 1):
             last = store._message(HISTORY_QUEUE, seq)
@@ -380,7 +414,10 @@ def _advance(work, view):
     if last is not None:
         view["head_id"] = last["id"]
         view["position"] = head
-    view["terminal"] += state["delta"]
+    names = set(_names(work))
+    names.difference_update(f"{item_id}.json" for item_id in state["reopened"])
+    names.update(f"{item_id}.json" for item_id in state["terminal"])
+    view["terminal_digest"] = _names_digest(sorted(names))
 
 
 def _place(work, view, state, item_id, entry):
@@ -392,13 +429,10 @@ def _place(work, view, state, item_id, entry):
             except ValueError:
                 existed = False
             if existed:
-                state["delta"] -= 1
                 state["reopened"].add(item_id)
         view["items"][item_id] = entry
         state["terminal"].pop(item_id, None)
     else:
-        if item_id in view["items"]:
-            state["delta"] += 1
         view["items"].pop(item_id, None)
         state["terminal"][item_id] = entry
 
