@@ -364,6 +364,34 @@ class WorkView(DevelopmentWorkFixture):
                      "role:worker", refs=[blocked["id"]])
         self.assertNotIn("doing_since", self.replayed_items()[item])
 
+    def test_queue_work_store_projects_active_rows(self):
+        from mizu_development.work_queue_store import QueueWorkStore
+        item = "wi_" + "2" * 32
+        queue = self.project.kernel_queues
+        base = dict(item=item, title="Example")
+        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
+        doing = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=2,
+                                         status="doing", holder="role:worker"),
+                             "role:worker", refs=[seed["id"]])
+        blocked = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=3,
+                                           status="blocked", holder="role:worker"),
+                               "role:worker", refs=[doing["id"]])
+        queue.append("work", dict(base, kind="wait", rev=3, status="blocked",
+                                  body=json.dumps({"kind": "code_change"})),
+                     "role:worker", refs=[blocked["id"]])
+
+        def queue_query(request):
+            return query_queue(self.project.kernel_queues, request["queue"], "operator",
+                               query=request["query"], cursor=request.get("cursor"))
+        store = QueueWorkStore(self.project, queue_query)
+        rows = store._active_rows(locked=False)
+        self.assertEqual([row["item"] for row in rows], [item])
+        current, since, view = store._project(rows[0])
+        self.assertEqual(current["id"], item)
+        self.assertIsNone(since)
+        self.assertEqual(view["item"], item)
+        self.assertEqual(view["blocked_since"], blocked["at"])
+
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
 
