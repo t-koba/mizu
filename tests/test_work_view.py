@@ -21,7 +21,8 @@ from unittest.mock import call, patch
 
 import support  # noqa: F401  (puts src on the path)
 from support import (DevelopmentWorkFixture, bind_delivery, capture_main,
-                     history_fingerprint, retired_store, select_work_config)
+                     corrupt_history_record, history_fingerprint, retired_store,
+                     select_work_config)
 from test_kernel_queues import seed_messages
 from mizu.config import load
 from mizu.errors import Denied
@@ -31,7 +32,7 @@ from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source as MessageAckSource
 from mizu.project import Project
-from mizu.work_items import MAX_EVENT_BYTES, MAX_REVISIONS
+from mizu.work_items import HISTORY_RETIREMENT_ORDINAL, MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "src" / "mizu_development" / "work_view.py"
@@ -433,6 +434,25 @@ class WorkView(DevelopmentWorkFixture):
                                                cursor=first["next_cursor"]))
         self.assertEqual(closed_pages.page_readonly(store, limit=10, include_items=True),
                          closed_pages.page_readonly(self.store, limit=10, include_items=True))
+
+        # The replay and retirement binding are one routine for both stores.
+        with patch("mizu.work_items.MAX_REVISIONS", 2):
+            exhausted = self.make_item("history-exhausted", "Exhausted item", "Description")
+            self.store.transition(exhausted, expected_rev=1, status="doing", actor="worker")
+            self.store.transition(exhausted, expected_rev=2, status="dropped",
+                                  actor="worker", reason="Exhausted")
+            expected_retirement = {}
+            expected = list(self.store.history(exhausted, retirement=expected_retirement))
+            actual_retirement = {}
+            self.assertEqual(list(store.history(exhausted, retirement=actual_retirement)),
+                             expected)
+            self.assertEqual(actual_retirement, expected_retirement)
+            corrupt_history_record(self.project, exhausted, HISTORY_RETIREMENT_ORDINAL,
+                                   lambda value: {**value, "chain_sha256": "f" * 64})
+            with self.assertRaises(Denied):
+                list(self.store.history(exhausted))
+            with self.assertRaises(Denied):
+                list(store.history(exhausted))
 
     def test_queue_work_store_serves_wait_liveness_like_the_index(self):
         from mizu_development import waits

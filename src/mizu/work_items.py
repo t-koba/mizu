@@ -399,12 +399,18 @@ class WorkItems:
             raise Denied(f"Work item {item_id} has no immutable seed")
         return record["work_item"]
 
-    def _history_revisions(self, item_id: str, *, recover: bool = False) -> set[int] | None:
-        """Follow only this chain; a missing pointer must also be a proven tail."""
+    def _history_revisions(self, item_id: str, *, recover: bool = False,
+                           witness: bool = True) -> set[int] | None:
+        """Follow only this chain; a missing pointer must also be a proven tail.
+
+        ``witness`` cross-checks the chain against the current-state index. A
+        reader that owns no index (the queue is its authority) passes False and
+        keeps the same chain, tail guard and ordering checks.
+        """
         if recover:
-            return self._history_revisions_locked(item_id, recover=True)
+            return self._history_revisions_locked(item_id, recover=True, witness=witness)
         with _queue_read_stable(self.root):
-            return self._history_revisions_locked(item_id, recover=False)
+            return self._history_revisions_locked(item_id, recover=False, witness=witness)
 
     def has_seed(self, item_id: str) -> bool:
         """Whether the current-state index holds this item's immutable seed."""
@@ -415,7 +421,8 @@ class WorkItems:
         """Whether any immutable history exists for this identity."""
         return self._history_revisions(item_id, recover=False) is not None
 
-    def _history_revisions_locked(self, item_id: str, *, recover: bool = False) -> set[int] | None:
+    def _history_revisions_locked(self, item_id: str, *, recover: bool = False,
+                                  witness: bool = True) -> set[int] | None:
         """Follow only this chain; a missing pointer must also be a proven tail."""
         if recover:
             self._recover_history()
@@ -425,9 +432,9 @@ class WorkItems:
         hid = history_id(item_id, 1)
         head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         seq = _pointer(store, hid)
-        witness = ITEMS.witness(self._ledger, item_id)
+        lower = ITEMS.witness(self._ledger, item_id) if witness else 0
         if seq is None:
-            if witness or store._refs_to(hid):
+            if lower or store._refs_to(hid):
                 raise Denied("Missing work-item history seed")
             return None
         revisions = set()
@@ -445,7 +452,7 @@ class WorkItems:
                 revisions.add(ordinal)
             seq, hid = following, successor
         store._check_expected_tail(HISTORY_QUEUE, hid)
-        if witness > len(revisions) + 1:
+        if lower > len(revisions) + 1:
             raise Denied("Work-item history lost an indexed revision")
         return revisions
 

@@ -12,15 +12,10 @@ Single-item reads follow that item's own chain instead of the view, so their
 cost is proportional to the item's history, not the project's.
 """
 
-import hashlib
-
 from mizu.config import wait_ci_request_roles, wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.fs import canonical, identifier
-from mizu.kernel import QueueStore
-from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL,
-                             MAX_PROJECTION_BYTES, MAX_REVISIONS, _pointer,
-                             _queue_read_stable, history_id)
+from mizu.fs import identifier
+from mizu.work_items import HISTORY_QUEUE, MAX_PROJECTION_BYTES
 from mizu_development import lifecycle, open_pages, waits, work_current_view, work_rows
 
 
@@ -89,64 +84,16 @@ class QueueWorkStore:
         """
         return HISTORY_QUEUE, self._work.change_head()
 
-    def _history_revisions(self, item_id):
-        """Ordinals on this item's chain except the seed and retirement.
-
-        The indexed store cross-checks its index witness here; the queue is
-        this store's authority, so the immutable chain and its tail guard
-        are the whole proof.
-        """
-        store = QueueStore(self.root, self.queues)
-        hid = history_id(item_id, 1)
-        head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
-        seq = _pointer(store, hid)
-        if seq is None:
-            if store._refs_to(hid):
-                raise Denied("Missing work-item history seed")
-            return None
-        revisions = set()
-        if prefix or seq > head:
-            raise Denied("Invalid work-item history boundary")
-        for index in range(2, MAX_REVISIONS + 2):
-            ordinal = index if index <= MAX_REVISIONS else HISTORY_RETIREMENT_ORDINAL
-            successor = history_id(item_id, ordinal)
-            following = _pointer(store, successor)
-            if following is None:
-                break
-            if not seq < following <= head:
-                raise Denied("Unordered work-item history")
-            if ordinal != HISTORY_RETIREMENT_ORDINAL:
-                revisions.add(ordinal)
-            seq, hid = following, successor
-        store._check_expected_tail(HISTORY_QUEUE, hid)
-        return revisions
-
     def history(self, item_id, *, retirement=None):
-        """Each validated revision of one item, replayed from its own chain.
+        """Each validated revision of one item, from its own history chain.
 
-        Same records and retirement binding as the indexed store, read from
-        the history queue without an index witness and validated against
-        the declared lifecycle transition by transition.
+        The chain walk reads the history queue alone, without the index
+        witness; the replay, smoke-ref checks and retirement binding are the
+        indexed store's own routine, so both paths validate identically.
         """
-        with _queue_read_stable(self.root):
-            revisions = self._history_revisions(item_id)
-        records = [self._work._seed(item_id)]
-        for ordinal in sorted(revisions or ()):
-            record = self._work._history_record(item_id, ordinal, records[-1])
-            if record is None:
-                raise Denied("Gapped work-item history")
-            lifecycle.validate_transition(self._work, records[-1], record,
-                                          verify_snapshots=True, allow_missing_proof=True)
-            records.append(record)
-        terminal = self._work._history_record(item_id, HISTORY_RETIREMENT_ORDINAL)
-        chain = hashlib.sha256()
-        for record in records:
-            chain.update(canonical(record) + b"\n")
-        if retirement is not None:
-            retirement.update(chain_sha256=chain.hexdigest(), record=terminal,
-                              head=lifecycle.replay_retirement(records[-1], terminal,
-                                                               chain.hexdigest()))
-        yield from records
+        revisions = self._work._history_revisions(item_id, witness=False)
+        yield from self._work._iter_chain(item_id, history_revisions=revisions,
+                                          retirement=retirement)
 
     def change_row(self, item_id):
         """(item, doing start) of one item, read from that item's own history.
