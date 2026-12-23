@@ -16,7 +16,6 @@ from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
 from mizu.project import Project
-from mizu.protocol import validate
 from mizu.publication import Publication
 from mizu_development import open_pages, waits, work_rows
 from mizu.distribution import public_source_identity
