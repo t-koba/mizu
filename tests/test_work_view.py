@@ -392,6 +392,25 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(view["item"], item)
         self.assertEqual(view["blocked_since"], blocked["at"])
 
+        from mizu_development import work_records
+        snap = self.project.snapshots.get()
+        bound = "wi_" + "3" * 32
+        bound_base = dict(item=bound, title="Bound")
+        b_seed = queue.append("work", dict(bound_base, kind="item", rev=1, status="open"), "role:worker")
+        b_doing = queue.append("work", dict(bound_base, **UNBOUND_DELIVERY, kind="transition", rev=2,
+                                           status="doing", holder="role:worker"),
+                              "role:worker", refs=[b_seed["id"]])
+        delivery = {"snapshot_id": snap["id"], "code_digest": snap["code_digest"],
+                    "scope_digest": work_records.queue_scope_digest(None), "binding_rev": 3}
+        queue.append("work", dict(bound_base, delivery_schema=1,
+                                  delivery=work_records.canonical(delivery).decode(),
+                                  kind="transition", rev=3, status="doing", holder="role:worker"),
+                     "role:worker", refs=[b_doing["id"]])
+        rows = store._active_rows(locked=False)
+        self.assertEqual([row["item"] for row in rows], [item, bound])
+        current, since, view = store._project(rows[1])
+        self.assertEqual(since, b_doing["at"])
+
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
 
