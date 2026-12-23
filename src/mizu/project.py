@@ -327,10 +327,14 @@ class Project(ProjectSettings):
             queue_store = QueueWorkStore(
                 self, lambda request: work_view._operator_query(self.kernel_queues, request),
                 work_action.catalog_lookup(self.kernel_queues))
+            blocked = open_pages.blocked_liveness(
+                queue_store, writer_roles=wait_writer_roles(self.config, self.roles))
+            # The marker proves native is frozen, not that the queue holds every
+            # record: label the page queue-only so its coverage is not read as global.
+            blocked.update(coverage_complete=False, diagnostic="queue_only")
             work_status = {
                 "native_source": {"status": "frozen"},
-                "blocked_work": open_pages.blocked_liveness(
-                    queue_store, writer_roles=wait_writer_roles(self.config, self.roles)),
+                "blocked_work": blocked,
                 # The work-order plan is separate stored state, not native
                 # work: its freshness stays readable and fails closed on its own.
                 "work_order": self.work_order_status()}

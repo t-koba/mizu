@@ -603,7 +603,8 @@ class RetainedWork(DevelopmentWorkFixture):
             # The queue owns the records while native is frozen: the blocked page
             # is read from there (empty here) instead of reporting nothing at all.
             self.assertEqual(frozen["blocked_work"]["total"], 0)
-            self.assertTrue(frozen["blocked_work"]["coverage_complete"])
+            self.assertFalse(frozen["blocked_work"]["coverage_complete"])
+            self.assertEqual(frozen["blocked_work"]["diagnostic"], "queue_only")
             # The work-order plan is independent of the native work marker.
             self.assertEqual(frozen["work_order"]["status"], "absent")
 
