@@ -238,14 +238,22 @@ class WorkCurrentViewTests(Fixture):
 
     def test_a_change_page_past_the_terminal_position_opens_no_terminal_file(self):
         alpha = self.seed("alpha")
-        opened = []
+        opened, listed = [], []
 
         def count(after):
             opened.clear()
+            listed.clear()
             original = work_current_view._read_terminal
+            names = work_current_view._names
+
+            def listing(work):
+                listed.append(work)
+                return names(work)
+
             with patch.object(work_current_view, "_read_terminal",
                               side_effect=lambda work, item_id: (opened.append(item_id),
-                                                                 original(work, item_id))[1]):
+                                                                 original(work, item_id))[1]), \
+                    patch.object(work_current_view, "_names", listing):
                 return work_current_view.positions(self.work(), after)
 
         def closed(start, count_):
@@ -260,6 +268,9 @@ class WorkCurrentViewTests(Fixture):
             positions, skipped = count(fence)
             self.assertEqual(list(positions), [alpha["id"]])
             self.assertEqual(skipped, fence)
+            # Past the fence neither a terminal file nor the stored set is read.
+            self.assertEqual(len(opened), 0)
+            self.assertEqual(len(listed), 0)
             return every, len(opened)
 
         closed(0, 3)
@@ -274,6 +285,27 @@ class WorkCurrentViewTests(Fixture):
         positions, skipped = count(fence)
         self.assertEqual(skipped, fence)
         self.assertEqual(list(positions), [alpha["id"]])
+
+    def test_an_open_change_lists_no_terminal_file(self):
+        alpha = self.seed("alpha")
+        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+        for index in range(3):
+            item = self.seed(f"closed-{index}")
+            self.work().transition(item["id"], expected_rev=1, status="dropped",
+                                   actor="worker", reason="Unneeded")
+        work_current_view.active(self.work())
+        listed = []
+        names = work_current_view._names
+
+        def listing(work):
+            listed.append(work)
+            return names(work)
+
+        with patch.object(work_current_view, "_names", listing):
+            self.work().transition(alpha["id"], expected_rev=2, status="blocked",
+                                   actor="worker", wait={"kind": "code_change"})
+            self.assertEqual(list(work_current_view.active(self.work())), [alpha["id"]])
+        self.assertEqual(listed, [])
 
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})

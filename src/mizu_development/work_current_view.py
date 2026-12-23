@@ -144,9 +144,13 @@ def positions(work, after=None):
 
 
 def _positioned(work, view, after):
-    """Current entries the cursor can still reach, terminal files only if needed."""
+    """Current entries the cursor can still reach, terminal files only if needed.
+
+    A terminal entry is immutable and sits at or below the fence, so once the
+    cursor is past it no terminal entry can still be delivered and the stored
+    set is not read: a damaged file only costs the next full read.
+    """
     if after is not None and after >= view["terminal_seq"]:
-        _terminal_names(work, view)  # the stored set still proves exact
         return dict(view["items"])
     entries = dict(view["items"])
     entries.update(_terminal_entries(work, view))
@@ -414,10 +418,13 @@ def _advance(work, view):
     if last is not None:
         view["head_id"] = last["id"]
         view["position"] = head
-    names = set(_names(work))
-    names.difference_update(f"{item_id}.json" for item_id in state["reopened"])
-    names.update(f"{item_id}.json" for item_id in state["terminal"])
-    view["terminal_digest"] = _names_digest(sorted(names))
+    if state["terminal"] or state["reopened"]:
+        # Only a change that moves an item across the terminal boundary can
+        # change the stored set; anything else keeps its proved digest.
+        names = set(_names(work))
+        names.difference_update(f"{item_id}.json" for item_id in state["reopened"])
+        names.update(f"{item_id}.json" for item_id in state["terminal"])
+        view["terminal_digest"] = _names_digest(sorted(names))
 
 
 def _place(work, view, state, item_id, entry):
