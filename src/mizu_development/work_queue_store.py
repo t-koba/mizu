@@ -43,7 +43,6 @@ class QueueWorkStore:
         # Host acceptance facts stay with the native store until completion
         # moves; the work records themselves come from the history queue.
         self.effective_verification_projection = self._work.effective_verification_projection
-        self.acceptance_receipt = self._work.acceptance_receipt
         self._rows = None
 
     def _latest(self):
@@ -133,6 +132,10 @@ class QueueWorkStore:
     #: The host's strict head and current reads are the same history replay here.
     _get = get
     current = get
+
+    def acceptance_receipt(self, receipt_id):
+        from mizu import acceptance
+        return acceptance.get(self.root, receipt_id)
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False):
