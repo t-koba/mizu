@@ -1134,7 +1134,8 @@ class AcceptanceTests(Fixture):
                     self.assertTrue(acceptance.read_job(self.project, queued['id'])['cache_binding_pending'])
                     with self.assertRaises(check_jobs.CacheOwned):
                         check_jobs.join(ctx, job['id'])
-                    with self.assertRaisesRegex(Denied, 'verification: cache_owned'):
+                    with self.assertRaisesRegex(Denied, 'Completion not decided: configured check cache is busy; '
+                                               'retry after its owner releases it'):
                         self.project.work_items.transition(item['id'], expected_rev=binding['rev'],
                             status='done', actor='worker', snapshot_id=ctx.snapshot['id'])
                     custom = check_jobs.submit(ctx, script='true')
@@ -1357,7 +1358,8 @@ class AcceptanceTests(Fixture):
         item = self.project.work_items.create(actor='worker', idempotency_key='unbound-cache-refusal',
             title='Refuse uncomputable cache input')['record']['work_item']
         binding = bind_delivery(self.project, item['id'], ctx.snapshot['id'])
-        with self.assertRaisesRegex(Denied, 'verification: cache_input_unbound'):
+        with self.assertRaisesRegex(Denied, 'Completion not decided: check cache input is unbound; '
+                                               'retry once the cache is readable and within its bounds'):
             ctx.handle('work_items_transition', {'id': item['id'], 'expected_rev': binding['rev'],
                 'status': 'done', 'snapshot_id': ctx.snapshot['id']})
         self.assertEqual(self.project.work_items.get(item['id']), binding)

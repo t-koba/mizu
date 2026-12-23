@@ -604,7 +604,10 @@ receipts even when the class index already selects an earlier producer.
 Changing policy never rewrites or promotes a receipt. A rejected nonempty proof
 returns a bounded diagnostic `{status: "inapplicable", reason:
 "nonempty_cache_input", allow_nonempty_cache: false, receipt_id}`. A work-item
-completion refusal appends only the fixed reason token (for example,
+completion refusal that could not be judged says so and names the condition and
+what ends it (for example, `Completion not decided: configured check cache is
+busy; retry after its owner releases it`), while a judged refusal appends only
+the fixed reason token (for example,
 `nonempty_cache_input (allow_nonempty_cache=false)`); arbitrary diagnostic data is
 never echoed. Every cache-backed local scope, including lookup, requires both
 fields from the same guarded traversal. Lookup validates today's inputs but

@@ -174,6 +174,31 @@ def requires_snapshot(record):
     return isinstance(rule, dict) and rule.get("require_snapshot") is True
 
 
+#: Why an uncomputable projection decided nothing, and what ends it.
+_UNDECIDED = {
+    "cache_owned": "configured check cache is busy; retry after its owner releases it",
+    "cache_input_unbound": "check cache input is unbound; retry once the cache is readable and within its bounds",
+}
+
+
+def _verification_refusal(policy, diagnostic):
+    """Keep an unjudged snapshot distinct from one judged to lack verification.
+
+    Emit only fixed wording, never receipt contents, paths, or arbitrary
+    diagnostic text from a callback.
+    """
+    if isinstance(diagnostic, dict):
+        cause = diagnostic.get("reason")
+        if cause in _UNDECIDED:
+            return f"{policy}: Completion not decided: {_UNDECIDED[cause]}"
+        if cause == "nonempty_cache_input":
+            message = f"{policy}: Completion snapshot must have passing digest-bound verification: {cause}"
+            if diagnostic.get("allow_nonempty_cache") is False:
+                message += " (allow_nonempty_cache=false)"
+            return message
+    return f"{policy}: Completion snapshot must have passing digest-bound verification"
+
+
 def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
     if snapshot_id is None:
         raise Denied(f"{policy}: Completion requires a snapshot_id")
@@ -195,16 +220,7 @@ def _snapshot_proof(store, record, policy, rule, snapshot_id, delivery):
             verification, diagnostic = store.effective_verification_projection(snapshot)
         if (not isinstance(verification, dict) or verification.get("passed") is not True
                 or verification.get("code_digest") != snapshot["code_digest"]):
-            message = f"{policy}: Completion snapshot must have passing digest-bound verification"
-            # Emit only fixed reason tokens, never receipt contents,
-            # paths, or arbitrary diagnostic text from a callback.
-            if isinstance(diagnostic, dict):
-                cause = diagnostic.get("reason")
-                if cause in ("nonempty_cache_input", "cache_input_unbound", "cache_owned"):
-                    message += f": {cause}"
-                    if cause == "nonempty_cache_input" and diagnostic.get("allow_nonempty_cache") is False:
-                        message += " (allow_nonempty_cache=false)"
-            raise Denied(message)
+            raise Denied(_verification_refusal(policy, diagnostic))
         if rule.require_retained and verification.get("source") != "retained_acceptance":
             raise Denied(f"{policy}: Completion requires independently retained acceptance")
         record["verification_scope"] = _retained_scope(store, verification, snapshot["code_digest"], snapshot_id)
