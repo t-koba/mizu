@@ -100,7 +100,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
             if body["kind"] == "completion":
-                if newer or rev != work_replay.MAX_REVISIONS or status != "dropped":
+                if newer or rev != work_records.MAX_REVISIONS or status != "dropped":
                     raise ValueError
                 kind = "completion"
             if newer and newer["kind"] == "completion":
@@ -897,7 +897,7 @@ def admitted_target(action, request):
     if set(request) - fields or not work_records.ITEM_ID.fullmatch(request["item"]):
         raise ValueError
     # Evidence pins do not append to the work thread.
-    if request.get("expected_rev") == work_replay.MAX_REVISIONS:
+    if request.get("expected_rev") == work_records.MAX_REVISIONS:
         if action == "dropped" and "smoke_refs" not in request:
             reason = work_records.text_field(request.get("reason"), "retirement reason").strip()
             request = dict(request, reason=reason)
@@ -1082,7 +1082,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
-        retirement = action == "dropped" and current["rev"] == work_replay.MAX_REVISIONS
+        retirement = action == "dropped" and current["rev"] == work_records.MAX_REVISIONS
 
         def activate(write):
             _publish_activation_intent(store, schema, item, lookup, write, thread["events"][0][0]["id"])

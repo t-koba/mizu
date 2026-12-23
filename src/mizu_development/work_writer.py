@@ -55,7 +55,7 @@ from mizu_development.work_records import (
     wait_field,
 )
 from mizu_development.completion import CompletionEvidence, effective_provenance, validate_inline
-from mizu_development import work_object_waits
+from mizu_development import work_object_waits, work_records
 from mizu_development import work_open_requests
 from mizu_development import work_replay, work_view
 
@@ -770,7 +770,7 @@ def append_drop(queue, schema: dict, *, previous: dict,
     if previous.get("status") == "open" and previous.get("holder") not in (None, "role:" + actor):
         raise ConversionError("held-open work belongs to its holder")
     _revision(previous, expected_rev)
-    if expected_rev >= work_replay.MAX_REVISIONS:
+    if expected_rev >= work_records.MAX_REVISIONS:
         raise ConversionError("retirement at the revision ceiling requires append_retirement")
     reason = _checked_reason(reason)
     if reason is None:
@@ -826,7 +826,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
-    if previous.get("rev") != work_replay.MAX_REVISIONS:
+    if previous.get("rev") != work_records.MAX_REVISIONS:
         raise ConversionError("retirement requires an exhausted item")
     if previous.get("status") not in ("open", "doing", "blocked"):
         raise ConversionError("retirement requires a nonterminal item")
@@ -834,7 +834,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (previous.get("status") == "open"
             and previous.get("holder") not in (None, "role:" + actor)):
         raise ConversionError("held-open work belongs to its holder")
-    if (type(expected_rev) is not int or expected_rev != work_replay.MAX_REVISIONS
+    if (type(expected_rev) is not int or expected_rev != work_records.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
     reason = _checked_reason(reason)

@@ -21,7 +21,7 @@ SCHEMA = tomllib.loads(
 )["queues"]["work"]["schema"]
 sys.path.insert(0, str(ROOT / "examples" / "development"))
 from mizu_development import work_records
-from mizu_development import work_replay, work_view
+from mizu_development import work_records, work_replay, work_view
 from mizu_development import work_writer
 from mizu_development import work_wait_results
 
@@ -2386,7 +2386,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
         cases = (
             ({**previous, "holder": "role:reviewer"}, 1, "held-open"),
             ({**previous, "status": "done"}, 1, "nonterminal"),
-            ({**previous, "rev": work_replay.MAX_REVISIONS}, work_replay.MAX_REVISIONS,
+            ({**previous, "rev": work_records.MAX_REVISIONS}, work_records.MAX_REVISIONS,
              "append_retirement"),
         )
         for changed, expected_rev, error in cases:

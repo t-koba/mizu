@@ -161,7 +161,7 @@ class WorkAction(DevelopmentWorkFixture):
         item = self.apply(**CREATE)["item"]
         seed, = self.messages()
         pages = {}
-        limit = work_replay.MAX_REVISIONS
+        limit = work_records.MAX_REVISIONS
         for seq in range(1, limit + 2):
             rev = min(seq, limit)
             if seq == 1:
@@ -853,7 +853,7 @@ class WorkAction(DevelopmentWorkFixture):
         # Exercise an existing overlay without permitting a new one at the ceiling.
         # The ceiling is read as a local copy by each development module, so the
         # scenario must lower all of them together.
-        with patch.multiple(work_view, MAX_REVISIONS=2), patch.object(work_replay, "MAX_REVISIONS", 2), \
+        with patch.object(work_records, "MAX_REVISIONS", 2), \
                 patch.object(work_items, "MAX_REVISIONS", 2), self.assertRaises(ValueError):
             self.apply(**wait)
         overlay = self.apply(**wait)
@@ -863,7 +863,7 @@ class WorkAction(DevelopmentWorkFixture):
         with self.assertRaisesRegex(Denied, "slots full"):
             self.apply(**claim)
         shutil.rmtree(pair)
-        with patch.multiple(work_view, MAX_REVISIONS=2), patch.object(work_replay, "MAX_REVISIONS", 2), \
+        with patch.object(work_records, "MAX_REVISIONS", 2), \
                 patch.object(work_items, "MAX_REVISIONS", 2):
             for bad in (dict(drop, reason="obsolete", smoke_refs=[]), drop, dict(drop, reason="  "), dict(drop, action="open"),
                         dict(drop, reason="obsolete", expected_event=doing["event"])):

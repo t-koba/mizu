@@ -445,8 +445,9 @@ from collections.abc import Callable, Iterable
 from functools import cache
 from pathlib import Path
 
+from mizu_development import work_records
 from mizu_development.work_records import (
-    WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, is_item_id, MAX_REVISIONS,
+    WAIT_RESOLUTION_REASON, ConversionError, IDENTIFIER, is_item_id,
     MESSAGE_ID, bounded, canonical, declaration, declared, integer, reject_constant,
     timestamp,
 )
@@ -484,7 +485,7 @@ from mizu_development import work_open_requests
 MAX_DEPENDENCY_THREADS = 64
 # A byte-limited query may return just one event per page. Allow a state
 # and companion per revision plus a final same-revision retirement.
-MAX_THREAD_PAGES = 2 * MAX_REVISIONS + 1
+MAX_THREAD_PAGES = 2 * work_records.MAX_REVISIONS + 1
 
 
 def status_choices(schema: dict | None = None) -> tuple[str, ...]:
@@ -829,7 +830,7 @@ def _indexed_threads(queue_query, schema, *, snapshot_lookup, message_lookup,
         # newly fetched dependency, using the validated current state.
         for view in replay[0]:
             if (view["item"] in new_dependencies and view["status"] == "dropped"
-                    and view["rev"] < MAX_REVISIONS):
+                    and view["rev"] < work_records.MAX_REVISIONS):
                 charge_page()
         return replay
 

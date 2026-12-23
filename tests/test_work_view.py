@@ -5678,7 +5678,8 @@ class QueryPageRules(unittest.TestCase):
             return {"rows": [], "view_at": self.stamp, "next": str(calls),
                     "pending": True, "more": None}
 
-        limit = 2 * VIEW.MAX_REVISIONS + 1
+        from mizu_development import work_records
+        limit = 2 * work_records.MAX_REVISIONS + 1
         with self.assertRaisesRegex(VIEW.ConversionError, f"work query exceeds {limit} pages"):
             VIEW.project_by_id(query, ITEM_A, SCHEMA)
         self.assertEqual(calls, limit)

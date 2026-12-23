@@ -14,9 +14,9 @@ import sys
 
 from mizu.fs import is_digest
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
-from mizu_development import work_lineage, work_open_requests
+from mizu_development import work_lineage, work_open_requests, work_records
 from mizu_development.work_records import (
-    ConversionError, MAX_EVENT_BYTES, MAX_REOPEN_REV, MAX_REVISIONS, MAX_TEXT,
+    ConversionError, MAX_EVENT_BYTES, MAX_REOPEN_REV, MAX_TEXT,
     MESSAGE_ID, WAIT_RESOLUTION_REASON, bounded, canonical,
     checked_completion_policy, declaration, declared, delivery_field,
     is_item_id, origin_field, queue_scope_digest, reject_constant, scope_field,
@@ -589,7 +589,7 @@ def apply_completion(current: dict | None, row: dict, body: dict, **selection) -
         reason = body.get("reason")
         retirement = (
             current["status"] in {"open", "doing", "blocked"}
-            and current["rev"] == MAX_REVISIONS
+            and current["rev"] == work_records.MAX_REVISIONS
             and body["status"] == "dropped"
             and isinstance(reason, str) and bool(reason.strip())
             and reason.strip() == reason
@@ -876,7 +876,7 @@ def _replay(messages, schema: dict, *, snapshot_lookup: FactLookup | None,
                     or wait.get("subject") != {"type": "work_item", "id": target}
                     or not is_digest(evidence["digest"])
                     or type(evidence["rev"]) is not int
-                    or not 1 <= evidence["rev"] <= MAX_REVISIONS
+                    or not 1 <= evidence["rev"] <= work_records.MAX_REVISIONS
                     or evidence["state"] not in ("done", "dropped")):
                 raise ConversionError("object resolution lacks its matching terminal reference")
             object_claims.append((resolution_row["seq"], evidence))
