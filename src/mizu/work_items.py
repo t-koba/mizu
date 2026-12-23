@@ -866,6 +866,17 @@ class WorkItems:
             inventory = history_inventory(self.root, self.queues)
         return {item_id: max(slots.values()) for item_id, slots in inventory.items()}
 
+    def items_head(self) -> tuple[str, int]:
+        """Durable item head for CI-wait invalidation, without enumerating items.
+
+        Both an index rebuild (new token key) and any item change (new
+        sequence) invalidate a caught-up waiter scan. A non-durable index is
+        refused rather than replaced by a private in-memory generation.
+        """
+        with self._ledger.read("items", locked=False, durable=True) as db:
+            key, high = ITEMS.change_position(db)
+        return key.hex(), high
+
     def terminal_rows(self, *, locked: bool = False):
         """Stream (id, status, updated_key, origin, item) for terminal items.
 

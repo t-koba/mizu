@@ -14,7 +14,8 @@ cost is proportional to the item's history, not the project's.
 
 from mizu.config import wait_ci_request_roles, wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
-from mizu.work_items import MAX_PROJECTION_BYTES
+from mizu.fs import identifier
+from mizu.work_items import HISTORY_QUEUE, MAX_PROJECTION_BYTES
 from mizu_development import lifecycle, open_pages, waits, work_current_view, work_rows
 
 
@@ -74,6 +75,17 @@ class QueueWorkStore:
         """Latest history sequence of every item, from the derived view."""
         return work_current_view.positions(self._work)
 
+    def items_head(self):
+        """Item-store identity and head sequence, for waiter-scan invalidation.
+
+        Every work change appends one immutable history message and the
+        append-only history never reuses a sequence, so the head alone
+        changes whenever an item does. Unlike the native index there is no
+        rebuild that could reset the counter, so the token only names the
+        line the sequence belongs to.
+        """
+        return HISTORY_QUEUE, self._work.change_head()
+
     def change_row(self, item_id):
         """(item, doing start) of one item, read from that item's own history.
 
@@ -102,8 +114,35 @@ class QueueWorkStore:
         entry = rows[0][1]
         return self._work._decode(entry[11], entry[9], entry[10])[0]
 
-    #: The host's strict head read is the same history replay here.
+    #: The host's strict head and current reads are the same history replay here.
     _get = get
+    current = get
+
+    def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
+                      include_unheld=False, include_blocked_since=False):
+        """Snapshot records in ID order, filtered like the native index."""
+        if statuses is not None:
+            statuses = tuple(statuses)
+            if not statuses or any(status not in lifecycle.STATUSES for status in statuses):
+                raise Denied("Invalid work-item status filter")
+        if wait_kinds is not None:
+            kinds = tuple(wait_kinds)
+            if not statuses or not kinds or any(not isinstance(kind, str) for kind in kinds):
+                raise Denied("Invalid work-item wait selection")
+        if holder is not None:
+            identifier(holder)
+        found = []
+        for entry in sorted(self._latest().values(), key=lambda entry: entry[0]):
+            if statuses is not None and entry[2] not in statuses:
+                continue
+            if wait_kinds is not None and entry[8] not in wait_kinds:
+                continue
+            if holder is not None and entry[3] != holder and not (
+                    include_unheld and entry[3] is None):
+                continue
+            found.append(self._work._decode(
+                entry[11], entry[9], entry[10] if include_blocked_since else None)[0])
+        return found
 
     def has_seed(self, item_id):
         """Whether any immutable history exists for this identity."""

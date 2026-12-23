@@ -395,6 +395,22 @@ class WorkView(DevelopmentWorkFixture):
         self.assertTrue(store.history_known(item))
         self.assertFalse(store.has_seed("wi_" + "f" * 32))
         self.assertFalse(store.history_known("wi_" + "f" * 32))
+        self.assertEqual(store.current(item), self.store.current(item))
+        for options in ({}, {"statuses": ("blocked",)},
+                        {"statuses": ("blocked",), "wait_kinds": ("code_change",)},
+                        {"statuses": ("blocked",), "holder": "worker"},
+                        {"statuses": ("blocked",), "holder": "worker", "include_unheld": True},
+                        {"statuses": ("dropped",), "holder": "worker"},
+                        {"statuses": ("dropped",), "holder": "worker", "include_unheld": True},
+                        {"statuses": ("blocked",), "include_blocked_since": True}):
+            with self.subTest(current=options):
+                self.assertEqual(store.current_items(**options),
+                                 self.store.current_items(**options))
+        token, head = store.items_head()
+        self.assertIsInstance(token, str)
+        self.assertEqual(head, self.store.change_head())
+        self.make_item("history-later", "Later item", "Description")
+        self.assertGreater(store.items_head()[1], head)
         self.assertEqual(store._ci_unreachable_hints(role_name="worker"), {})
         from mizu_development import closed_pages
         for options in ({}, {"limit": 1}, {"status": "dropped"}, {"origin": "self"},
@@ -409,6 +425,42 @@ class WorkView(DevelopmentWorkFixture):
                                                cursor=first["next_cursor"]))
         self.assertEqual(closed_pages.page_readonly(store, limit=10, include_items=True),
                          closed_pages.page_readonly(self.store, limit=10, include_items=True))
+
+    def test_queue_work_store_serves_wait_liveness_like_the_index(self):
+        from mizu_development import waits
+        from mizu_development.work_queue_store import QueueWorkStore
+        target = self.make_item("liveness-target", "Target", "Description")
+        waiter = self.make_item("liveness-waiter", "Waiter", "Description")
+        self.store.transition(waiter, expected_rev=1, status="blocked", actor="worker",
+                              reason="Wait for target",
+                              wait={"kind": "object_resolved",
+                                    "subject": {"type": "work_item", "id": target}})
+        question = self.project.kernel_queues.append_generic(
+            "questions", {"question": "hello"}, "role:worker")
+        asker = self.make_item("liveness-asker", "Asker", "Description")
+        self.store.transition(asker, expected_rev=1, status="blocked", actor="worker",
+                              reason="Ask the operator",
+                              wait={"kind": "queue_reply", "queue": "questions",
+                                    "message_id": question["id"], "responder": "operator"})
+        store = QueueWorkStore(self.project)
+
+        def verdicts(reader):
+            observed = {}
+            for item_id in (waiter, asker):
+                item = reader.get(item_id)
+                result = waits.liveness(reader, item["wait"], None, item=item)
+                observed[item_id] = (result["state"], result["reason"])
+            return observed
+
+        self.assertEqual(verdicts(store), verdicts(self.store))
+        self.assertEqual(verdicts(store)[waiter], ("pending", "target_active"))
+        self.project.kernel_queues.append_generic(
+            "questions", {"answer": "reply"}, "operator", refs=[question["id"]])
+        self.assertEqual(verdicts(store), verdicts(self.store))
+        self.assertEqual(verdicts(store)[asker], ("due", "reply_due"))
+        self.store.transition(target, expected_rev=1, status="dropped", actor="worker",
+                              reason="Declined")
+        self.assertEqual(verdicts(store)[waiter], ("due", "target_terminal"))
 
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
