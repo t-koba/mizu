@@ -606,6 +606,7 @@ class RetainedWork(DevelopmentWorkFixture):
         self.assertNotIn("open_count", live)
         self.assertEqual(live["blocked_work"]["total"], 1)
         self.assertEqual(live["work_order"]["status"], "absent")
+        live_row = live["blocked_work"]["items"][0]
         self.mark()
         marker = self.project.root / "smoke-ownership.json"
         for unsafe in (False, True):
@@ -614,11 +615,14 @@ class RetainedWork(DevelopmentWorkFixture):
                 marker.mkdir()
             frozen = self.project.status()
             self.assertEqual(frozen["native_source"]["status"], "frozen")
-            # The queue owns the records while native is frozen: the blocked page
-            # is read from there (empty here) instead of reporting nothing at all.
+            # The work-queue projection is not current state: while native is
+            # frozen the blocked page still reports the committed history, so a
+            # rehearsal writer's uncommitted messages do not appear as work.
             row = frozen["blocked_work"]["items"][0]
-            self.assertEqual((row["id"], row["rev"], row["holder"], row["wait_kind"]),
-                             (queued, 3, "role:worker", "code_change"))
+            self.assertEqual((row["id"], row["rev"], row["wait_kind"]),
+                             (item, 2, "code_change"))
+            self.assertEqual(row["holder"], live_row["holder"])
+            self.assertNotIn(queued, [entry["id"] for entry in frozen["blocked_work"]["items"]])
             self.assertFalse(frozen["blocked_work"]["coverage_complete"])
             # The work-order plan is independent of the native work marker.
             self.assertEqual(frozen["work_order"]["status"], "absent")

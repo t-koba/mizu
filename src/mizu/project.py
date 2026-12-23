@@ -322,11 +322,8 @@ class Project(ProjectSettings):
         except Denied:
             # Even an unsafe marker freezes native work. Do not present it as current:
             # the queue owns the records, so read the blocked work from there.
-            from mizu_development import work_action, work_view
             from mizu_development.work_queue_store import QueueWorkStore
-            queue_store = QueueWorkStore(
-                self, lambda request: work_view._operator_query(self.kernel_queues, request),
-                work_action.catalog_lookup(self.kernel_queues))
+            queue_store = QueueWorkStore(self)
             blocked = open_pages.blocked_liveness(
                 queue_store, writer_roles=wait_writer_roles(self.config, self.roles))
             # The marker proves native is frozen, not that the queue holds every
