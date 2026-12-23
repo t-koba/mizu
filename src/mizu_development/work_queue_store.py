@@ -115,11 +115,9 @@ class QueueWorkStore:
         this read is current even when this store view predates the position
         that selected the row; a newer row is then delivered again.
         """
-        rows = self._work.ledger_item(item_id, hint=None)
-        if not rows:
-            raise Denied(f"Work item {item_id} has no immutable seed")
-        entry = rows[0][1]
-        item, since = self._work._decode(entry[11], entry[9], entry[10])
+        revisions = self._work._history_revisions(item_id, witness=False)
+        item, since, _ = self._work._current_hold(
+            item_id, history_revisions=revisions, verify_snapshots=False)
         return item, since
 
     def _project(self, entry):
@@ -130,11 +128,7 @@ class QueueWorkStore:
 
     def get(self, item_id):
         """Current record of one item, read from that item's own history."""
-        rows = self._work.ledger_item(item_id, hint=None)
-        if not rows:
-            raise Denied(f"Work item {item_id} has no immutable seed")
-        entry = rows[0][1]
-        return self._work._decode(entry[11], entry[9], entry[10])[0]
+        return self._work.get(item_id)
 
     #: The host's strict head and current reads are the same history replay here.
     _get = get
