@@ -11,15 +11,15 @@ from __future__ import annotations
 
 import heapq
 import re
-from dataclasses import asdict
 
 from .ci_observation import POLL_STATE_FILE
 from .errors import Denied, LimitExceeded
 from .fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
 from .kernel.queues import QueueStore
 from .publication import Publication
-from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy,
-                             SharedRecords, _token, wait_page_bytes as _page_bytes)
+from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
+                             _token, complete_selected, validate_selected,
+                             wait_page_bytes as _page_bytes)
 from .smoke_refs import validate_refs
 from .work_items import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
@@ -323,28 +323,12 @@ def readiness_events(state):
     return _events(state["shared"], state["role"], state["selected"], persist=False)[0]
 
 
-def _selected(context, tokens):
-    store = context.project.work_items
-    shared = shared_store(store)
-    return shared, shared._selected(context, context.proposal_wait_manifest, tokens, "Proposal")
-
-
 def validate_selection(context, tokens):
-    with lock(context.project.root / "locks" / "records.lock"):
-        _selected(context, tokens)
+    validate_selected(context, shared_store(context.project.work_items),
+                      context.proposal_wait_manifest, tokens, "Proposal")
 
 
 def complete(context, finished):
     """Apply explicitly selected frozen proposal-wait receipts after success."""
-    if (not context.proposal_wait_manifest or finished.get("wait_for_check")
-            or finished.get("bound") or context.bound_hit):
-        return
-    tokens = set(finished.get("ack_events", []))
-    selected = [entry.ack_token for entry in context.proposal_wait_manifest
-                if entry.ack_token in tokens]
-    if not selected:
-        return
-    with lock(context.project.root / "locks" / "records.lock"):
-        shared, entries = _selected(context, selected)
-        shared.acknowledge(context.role.name, [asdict(entry) for entry in entries],
-                           manifest=context.proposal_wait_manifest)
+    complete_selected(context, finished, shared_store(context.project.work_items),
+                      context.proposal_wait_manifest, "Proposal")

@@ -40,14 +40,14 @@ import os
 import re
 import stat
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Callable, Mapping
 
 from .errors import Denied, LimitExceeded
 from .fs import (ATOMIC_WRITE_TEMP_PREFIX, DIGEST, MAX_JSON_DEPTH, READ_PAGE_CHARS,
-                 atomic_write, canonical, digest, identifier, loads_finite, now,
+                 atomic_write, canonical, digest, identifier, loads_finite, lock, now,
                  safe_read, sync_dir)
 
 RECORD_BYTES = 1024 * 1024 + 4096
@@ -532,3 +532,26 @@ class SharedRecords:
                 if not self.received(role, entry.record_id, entry.record_digest):
                     raise
             self.received(role, entry.record_id, entry.record_digest)
+
+
+def validate_selected(context, shared, manifest, tokens, family):
+    """Refuse any token the frozen manifest does not select; acknowledge nothing."""
+    with lock(context.project.root / "locks" / "records.lock"):
+        shared._selected(context, manifest, tokens, family)
+
+
+def complete_selected(context, finished, shared, manifest, family):
+    """Acknowledge only explicitly selected frozen receipts after success.
+
+    A check wait or a bound hit owns its receipts elsewhere, and a unit that
+    finished without selecting a token acknowledges nothing.
+    """
+    if not manifest or finished.get("wait_for_check") or finished.get("bound") or context.bound_hit:
+        return
+    tokens = set(finished.get("ack_events", []))
+    chosen = [entry.ack_token for entry in manifest if entry.ack_token in tokens]
+    if not chosen:
+        return
+    with lock(context.project.root / "locks" / "records.lock"):
+        entries = shared._selected(context, manifest, chosen, family)
+        shared.acknowledge(context.role.name, [asdict(entry) for entry in entries], manifest=manifest)

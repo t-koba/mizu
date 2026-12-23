@@ -12,7 +12,6 @@ import contextlib
 import heapq
 import os
 import uuid
-from dataclasses import asdict
 from time import time
 
 from . import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
@@ -21,7 +20,9 @@ from .errors import Busy, ConfigError, Denied, LimitExceeded
 from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
 from .fs import now as observed_now
-from .shared_records import RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords, _token, wait_page_bytes as _page_bytes
+from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
+                             _token, complete_selected, validate_selected,
+                             wait_page_bytes as _page_bytes)
 from .publication import Publication, SHA
 from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
@@ -1017,29 +1018,15 @@ def delivery(store, role, *, limit=10):
         return _shared_page(store, role, limit=limit, persist=True)
 
 
-def _selected(context, tokens):
-    shared = shared_store(context.project.work_items)
-    return shared, shared._selected(context, context.ci_wait_manifest, tokens, "CI")
-
-
 def validate_selection(context, tokens):
-    with lock(context.project.root / "locks" / "records.lock"):
-        _selected(context, tokens)
+    validate_selected(context, shared_store(context.project.work_items),
+                      context.ci_wait_manifest, tokens, "CI")
 
 
 def complete(context, finished):
     """Apply explicitly selected frozen CI/publication-wait receipts after success."""
-    if (not context.ci_wait_manifest or finished.get("wait_for_check")
-            or finished.get("bound") or context.bound_hit):
-        return
-    tokens = set(finished.get("ack_events", []))
-    selected = [entry.ack_token for entry in context.ci_wait_manifest if entry.ack_token in tokens]
-    if not selected:
-        return
-    with lock(context.project.root / "locks" / "records.lock"):
-        shared, entries = _selected(context, selected)
-        shared.acknowledge(context.role.name, [asdict(entry) for entry in entries],
-                           manifest=context.ci_wait_manifest)
+    complete_selected(context, finished, shared_store(context.project.work_items),
+                      context.ci_wait_manifest, "CI")
 
 
 def _candidates(store, item, descendants, *, newest_first=False, wait_distance=None,
