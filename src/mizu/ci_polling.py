@@ -213,7 +213,10 @@ def _publication_order(project, config, wanted: dict) -> tuple[dict, set, dict]:
             ranks.pop(branch, None)
             lines.pop(branch, None)
             continue
-        if not truncated or line_ended or shas <= set(order):
+        # A walk that stopped at an unasserted receipt leaves what lies
+        # beyond it unknown: only a walk that read everything, closed at a
+        # line start, or found every wanted SHA may call a missing SHA older.
+        if (not truncated and not line_ended) or closed or shas <= set(order):
             complete.add(branch)
     return ranks, complete, lines
 
@@ -348,10 +351,16 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             wanted.setdefault(branch, set())
         ranks, ranked, lines = _publication_order(project, config, wanted)
         def _read_rank(branch, sha):
-            # Unknown age: None, so a read supersedes nothing.
-            if branch not in ranked:
+            # A found SHA has a known rank. A missing one is older than every
+            # entry only when the order was read completely; otherwise its
+            # age is unknown (None), so a read supersedes nothing.
+            order = ranks.get(branch)
+            if order is None:
                 return None
-            return ranks[branch].get(sha, len(ranks[branch]))
+            rank = order.get(sha)
+            if rank is not None:
+                return rank
+            return len(order) if branch in ranked else None
         def _rank_key(rank):
             # Unknown age is older than every known one.
             return float("inf") if rank is None else rank
@@ -421,10 +430,10 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         for branch, rows in tick.items():
             if live is None or branch in live:
                 # A result for a check answers earlier failures of that check
-                # only when its read is not older than theirs: a followed SHA
-                # never overwrites newer cached evidence, and a cached row of
-                # unknown age counts as newest. A moved head with no result
-                # answers nothing.
+                # only when its read is strictly newer: unknown ages all tie
+                # at the newest rank, so a tie never inherits an unplaced
+                # failure, a followed SHA never overwrites newer cached
+                # evidence, and a moved head with no result answers nothing.
                 passes = success_tick.get(branch, ())
                 cached = list(failures_map.get(branch, ()))
                 cached_success = list(cached_successes.get(branch, ()))
@@ -448,7 +457,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
                     ages = [_tick_rank(branch, answer) for answer in [*rows, *passes]
                             if answer["check"] == row["check"]]
                     ages = [age for age in ages if age is not None]
-                    if ages and min(ages) <= _cached_rank(branch, row):
+                    if ages and min(ages) < _cached_rank(branch, row):
                         continue
                     if any(answer["sha"] == row["sha"]
                            and answer["check"] == row["check"]

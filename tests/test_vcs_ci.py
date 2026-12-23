@@ -455,6 +455,30 @@ class CiStatusTests(Fixture):
         self.assertEqual(state["failures"]["main"],
                          [{"sha": newer["published_sha"], "check": "unit"}])
 
+    def test_poll_head_success_cannot_clear_a_cached_failure_of_unknown_age(self):
+        vcs.inject_refs(self.project.root, {"main": SHA_A})
+        oldest = self._published(sha=SHA_C)
+        # A receipt recorded without a line assertion: the walk cannot place
+        # anything beyond it, so the older failure's age stays unknown.
+        from mizu.distribution import public_source_identity
+        from mizu.publication import Publication
+        legacy = Publication(self.project.root, "e" * 40, "b" * 64, "main", "push",
+                             projection=public_source_identity({}))
+        intent, _ = legacy.prepare("approval", "run")
+        legacy.mark_dispatch()
+        legacy = legacy.complete(intent, SHA_B)
+        head = publish(self.project, "main", SHA_A, "a" * 64,
+                       parent=legacy["publication_id"])
+        config = dataclasses.replace(
+            self.config,
+            vcs=adapter_settings(status_code({"checks": [{"check": "unit", "state": "success",
+                                                          "sha": head["published_sha"]}]})))
+        state = {"failures": {"main": [{"sha": oldest["published_sha"], "check": "unit"}]}}
+        out = poll_ci(config, self.project, state, now=0.0, interval=15.0)
+        self.assertTrue(out["ok"])
+        self.assertEqual(state["failures"]["main"],
+                         [{"sha": oldest["published_sha"], "check": "unit"}])
+
     def test_poll_head_rollup_row_at_an_older_sha_cannot_erase_a_newer_cached_failure(self):
         vcs.inject_refs(self.project.root, {"main": SHA_A})
         newer, older = self._ordered_publications(SHA_B, SHA_C)
