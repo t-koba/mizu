@@ -57,7 +57,7 @@ def read(context, args: dict) -> dict:
         if "after_rev" in args:
             raise Denied("Work-item closed page cannot use by-ID after_rev")
         return closed_pages.page(
-            QueueWorkStore(context.project), cursor=args.get("cursor"),
+            context.project.work_items, cursor=args.get("cursor"),
             limit=args.get("limit", 25), **filters)
     if filters:
         raise Denied("Work-item closed filters require closed=true")
