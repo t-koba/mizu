@@ -95,6 +95,8 @@ def _scheduled_roles(config: Config, project: Project, executable: Path):
         base = _role_base(project, name)
         args = [str(executable.resolve()), "--config", str(config.file),
                 "daemon" if role.daemon else "run", project.name, "--role", name]
+        if not role.daemon:
+            args.append("--service")
         yield name, role, base, args
 
 
@@ -218,7 +220,7 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
                    "cleanup", project.name, "--role", name]
         event_base = base + "-event"
         event_args = [str(executable.resolve()), "--config", str(config.file),
-                      "run", project.name, "--role", name, "--event"]
+                      "run", project.name, "--role", name, "--event", "--service"]
         event_service = ["[Unit]", f"Description=Mizu event dispatch for {project.name} / {name}", "After=network-online.target",
                    "StartLimitIntervalSec=0",
                    "", "[Service]", "Type=oneshot", "UMask=0077", "KillMode=control-group", "Delegate=yes",
@@ -278,7 +280,7 @@ def _render_launchd(config: Config, project: Project, executable: Path) -> dict[
         base = _role_base(project, name)
         event_base = base + "-event"
         event_args = [resolved, "--config", str(config.file),
-                      "run", project.name, "--role", name, "--event"]
+                      "run", project.name, "--role", name, "--event", "--service"]
         event_body = [f"  <key>Label</key><string>{event_base}</string>",
                       "  <key>ProgramArguments</key>", "  <array>",
                       _plist_args(event_args).rstrip("\n"), "  </array>"]
@@ -371,7 +373,7 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
         base = _role_base(project, name)
         event_base = base + "-event"
         event_args = [resolved, "--config", str(config.file),
-                      "run", project.name, "--role", name, "--event"]
+                      "run", project.name, "--role", name, "--event", "--service"]
         command, arguments = _xml(sys.executable), _windows_arguments(event_args)
         trigger = (f"<TimeTrigger><StartBoundary>2026-01-01T00:00:00{zone_suffix}</StartBoundary>"
                    f"<Repetition><Interval>PT{poll}S</Interval>"

@@ -135,7 +135,7 @@ def _project_commands(sub) -> None:
                                        "drain": "Stop new runs; persistent units wrap up at safe boundaries when enabled"}[name])
         p.add_argument("project", help="Managed project name")
     for name in ("run", "daemon", "cleanup"):
-        p = sub.add_parser(name, help={"run": "Run one work unit (single JSON to stdout; --event logs one line per run)",
+        p = sub.add_parser(name, help={"run": "Run one work unit (single JSON to stdout; --service logs one line per unit)",
                                        "daemon": "Poll and run; JSON Lines for events, one line per unit",
                                        "cleanup": "Remove leftover labelled containers; a running role's are left alone"}[name])
         p.add_argument("project", help="Managed project name")
@@ -146,6 +146,8 @@ def _project_commands(sub) -> None:
             p.add_argument("--attributes", type=Path, help="Operator JSON attributes for this execution")
             p.add_argument("--event", action="store_true",
                            help="Event-triggered dispatch: exit without model use unless a queue message, event or wait is due")
+            p.add_argument("--service", action="store_true",
+                           help="Service-managed invocation: log one identity/outcome line per unit instead of the result document")
     p = sub.add_parser("check-jobs", help="Execute a bounded batch of frozen-input sandbox checks; no model")
     p.add_argument("project")
     p.add_argument("--recover", action="store_true", help="Recover quarantined compute slots only after container cleanup")
@@ -465,11 +467,11 @@ def _cmd_run(config, project, args):
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    if not getattr(args, "event", False):
+    if not getattr(args, "service", False):
         return result
-    # A scheduler dispatch has no caller reading the document, and the run
-    # record already holds it: log one line per unit, and nothing when no
-    # event admitted one (the daemon is silent on idle iterations too).
+    # A service-managed invocation has no caller reading the document, and the
+    # run record already holds it: log one line per unit, and nothing when an
+    # event admitted none (the daemon is silent on idle iterations too).
     if not result.get("skipped"):
         print(run_log_line(role, result), flush=True)
     return None

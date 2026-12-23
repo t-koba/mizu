@@ -21,11 +21,11 @@ class LockDiagnosticsTests(Fixture):
             current, f"lock_diagnostics = {str(enabled).lower()}", 1)
         self.file.write_text(text)
 
-    def invoke(self):
+    def invoke(self, *extra):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 patch.object(cli._platform, "is_root", return_value=False):
-            code = cli.main(["--config", str(self.file), "run", "sample", "--role", "worker", "--event"])
+            code = cli.main(["--config", str(self.file), "run", "sample", "--role", "worker", "--event", *extra])
         return code, out.getvalue(), err.getvalue()
 
     def summary(self, text):
@@ -211,7 +211,7 @@ class LockDiagnosticsTests(Fixture):
             enabled = self.invoke()
             self.enable(False)
             disabled = self.invoke()
-        self.assertEqual(disabled, (0, "", ""))
+        self.assertEqual(disabled, (0, '{\n  "skipped": "fixture"\n}\n', ""))
         self.assertEqual(enabled[:2], disabled[:2])
         rows = self.summary(enabled[2])["observations"]
         startup_writes = [r for r in rows if r["phase"] == "pre-admission-startup"
@@ -221,15 +221,18 @@ class LockDiagnosticsTests(Fixture):
         self.assertEqual((rows[-1]["phase"], rows[-1]["outcome"]),
                          ("pre-admission-dispatch", "success"))
 
-    def test_event_run_logs_one_line_and_stays_silent_when_skipped(self):
+    def test_service_run_logs_one_line_and_stays_silent_when_skipped(self):
         result = {"run": "r1", "role": "worker", "status": "completed",
                   "finished_at": "2026-01-01T00:00:00+00:00"}
         with patch.object(Engine, "run", return_value=result):
-            code, out, _ = self.invoke()
+            code, out, _ = self.invoke("--service")
         self.assertEqual(code, 0)
         self.assertEqual(out, "run r1 role worker status completed finished 2026-01-01T00:00:00+00:00\n")
-        with patch.object(Engine, "run", return_value={"skipped": "no-event"}):
+        with patch.object(Engine, "run", return_value=result):
             code, out, _ = self.invoke()
+        self.assertEqual(json.loads(out), result)
+        with patch.object(Engine, "run", return_value={"skipped": "no-event"}):
+            code, out, _ = self.invoke("--service")
         self.assertEqual((code, out), (0, ""))
 
     def test_post_admission_failure_keeps_exception_identity(self):

@@ -80,7 +80,7 @@ class EventBatchRendererTests(unittest.TestCase):
                     self.assertIn('OnUnitInactiveSec=120s\n', timer)
                 elif system == 'macos':
                     job = plistlib.loads(outputs[event + '.plist'].encode())
-                    self.assertEqual(job['ProgramArguments'][-1], '--event')
+                    self.assertEqual(job['ProgramArguments'][-2:], ['--event', '--service'])
                     self.assertEqual(job['WatchPaths'], ['/project/wake',
                                                          '/project/held-facts/events'])
                     self.assertEqual(job['StartInterval'], 120)
@@ -120,7 +120,7 @@ class EventBatchRendererTests(unittest.TestCase):
                             job = plistlib.loads(after[event + '.plist'].encode())
                             self.assertNotIn('WatchPaths', job)
                             self.assertEqual(job['StartInterval'], seconds)
-                            self.assertEqual(job['ProgramArguments'][-1], '--event')
+                            self.assertEqual(job['ProgramArguments'][-2:], ['--event', '--service'])
                         else:
                             job = ET.fromstring(after[event + '.xml'])
                             self.assertEqual(job.find('t:Triggers/t:TimeTrigger/t:Repetition/t:Interval', ns).text,

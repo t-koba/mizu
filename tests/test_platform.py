@@ -603,7 +603,7 @@ class ServiceRendererTests(unittest.TestCase):
         # the wake directory; its event trigger watches that directory.
         event = plistlib.loads(units["mizu-3-svc-reporter-event.plist"].encode())
         self.assertEqual(event["Label"], "mizu-3-svc-reporter-event")
-        self.assertEqual(event["ProgramArguments"][-1], "--event")
+        self.assertEqual(event["ProgramArguments"][-2:], ["--event", "--service"])
         self.assertTrue(any(Path(entry).name == "wake" for entry in event["WatchPaths"]))
 
     def test_windows_render_is_valid_task_xml(self):
