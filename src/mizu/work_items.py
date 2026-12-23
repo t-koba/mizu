@@ -412,10 +412,6 @@ class WorkItems:
         with _queue_read_stable(self.root):
             return self._history_revisions_locked(item_id, recover=False, witness=witness)
 
-    def has_seed(self, item_id: str) -> bool:
-        """Whether the current-state index holds this item's immutable seed."""
-        with self._ledger.read("items", locked=True) as db:
-            return bool(_rows(db, "SELECT id FROM items WHERE id=?", (item_id,)))
 
     def history_known(self, item_id: str) -> bool:
         """Whether any immutable history exists for this identity."""
@@ -608,14 +604,28 @@ class WorkItems:
         """Current record of one item, without locks or writes."""
         return self._plain(item_id)
 
-    def _plain(self, item_id: str, *, locked: bool = False, durable: bool = False) -> dict:
+    def _plain(self, item_id: str) -> dict:
+        """Current record of one item, read from its immutable history.
+
+        The chain is followed, never validated against live snapshots or
+        other current state: the record is returned as it was committed, so a
+        caller that needs more asks for it explicitly.
+        """
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
-        with self._ledger.read("items", locked=locked, durable=durable) as db:
-            found = _rows(db, "SELECT item FROM items WHERE id=?", (item_id,))
-        if not found:
-            raise Denied(f"Work item {item_id} has no immutable seed")
-        return json.loads(found[0][0])
+        with _queue_read_stable(self.root):
+            current = self._seed(item_id)
+            for index in range(2, MAX_REVISIONS + 2):
+                ordinal = index if index <= MAX_REVISIONS else HISTORY_RETIREMENT_ORDINAL
+                record = self._history_record(
+                    item_id, ordinal,
+                    prior=current if ordinal != HISTORY_RETIREMENT_ORDINAL else None)
+                if record is None:
+                    break
+                if ordinal == HISTORY_RETIREMENT_ORDINAL:
+                    return self._get(item_id, verify_snapshots=False)
+                current = record
+        return current
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False) -> list[dict]:
@@ -747,7 +757,7 @@ class WorkItems:
     def get(self, item_id: str) -> dict:
         """Read one item's current record under records.lock."""
         with lock(self.root / "locks" / "records.lock"):
-            return self._plain(item_id, locked=True)
+            return self._plain(item_id)
 
 
     def _projection_unlocked(self, item_id: str) -> dict:
@@ -907,7 +917,7 @@ class WorkItems:
         from . import ci_waits
         bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
-            item = self._plain(item_id, locked=False, durable=True)
+            item = self._plain(item_id)
         except bounded:
             return None
         wait = item.get("wait")

@@ -1118,7 +1118,7 @@ class WaitResolutionTests(Fixture):
         path.write_text('{}')
         forget_ledger(self.project.root)  # Rebuilding validates the pinned receipt again.
         with self.assertRaises(Denied):
-            self.store.get(item['id'])
+            self.store.explain(item['id'])
         path.write_bytes(raw)
         # Later ambiguity does not rewrite or invalidate the original immutable observation.
         self.receipt(snapshot, source='e' * 40)

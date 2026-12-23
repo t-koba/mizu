@@ -392,9 +392,7 @@ class WorkView(DevelopmentWorkFixture):
                          stable(open_pages.blocked_liveness(self.store)))
         self.assertEqual(store.get(item), self.store.get(item))
         self.assertEqual(store.get(closed), self.store.get(closed))
-        self.assertTrue(store.has_seed(item))
         self.assertTrue(store.history_known(item))
-        self.assertFalse(store.has_seed("wi_" + "f" * 32))
         self.assertFalse(store.history_known("wi_" + "f" * 32))
         self.assertEqual(store.current(item), self.store.current(item))
         for item_id in (item, closed):

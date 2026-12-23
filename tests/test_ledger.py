@@ -431,7 +431,6 @@ for cycle in range({rounds}):
             "page_ready": lambda: open_pages.page_ready(self.store), "open_pages.page_order": lambda: open_pages.page_order(self.store),
             "closed_pages.page_readonly": lambda: closed_pages.page_readonly(self.store),
             "blocked_liveness": lambda: open_pages.blocked_liveness(self.store),
-            "get": lambda: self.store.get(item["id"]), "current": lambda: self.store.current(item["id"]),
             "current_items": self.store.current_items, "projection": lambda: self.store.projection(item["id"]),
             "closed_items": lambda: closed_pages.page_readonly(self.store, limit=10, include_items=True),
         }

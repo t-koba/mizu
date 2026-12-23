@@ -178,12 +178,9 @@ class QueueWorkStore:
 
         return explain(self, item_id, after_rev=after_rev, limit=limit)
 
-    def has_seed(self, item_id):
+    def history_known(self, item_id):
         """Whether any immutable history exists for this identity."""
         return work_current_view.known(self._work, item_id)
-
-    #: Presence in the history is the only identity evidence there is.
-    history_known = has_seed
 
     def _ci_unreachable_hints(self, *, role_name=None):
         """Ask the adapter about current CI waiters without the records lock."""
