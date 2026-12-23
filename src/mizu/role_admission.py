@@ -23,6 +23,7 @@ from .fs import digest, shared_lock
 from mizu_development.progress import progress_disposition
 from .unit_finish import _writer_next_task
 from mizu_development import lifecycle
+from mizu_development.work_queue_store import QueueWorkStore
 from .wake_evidence import _operator_woke, _role_cursor
 
 if TYPE_CHECKING:
@@ -142,7 +143,7 @@ def _role_events_due(project: Project, role_name=None, *,
                     and check_jobs.wake_ready(project, name)):
                 return True
             if (not wait_probes_completed
-                    and _receipt_wait_due(project.work_items, name, limit=1)):
+                    and _receipt_wait_due(QueueWorkStore(project), name, limit=1)):
                 return True
             # A settled signals daemon must admit on the same subscribed,
             # undelivered failure fact that wakes its event dispatch. Consult
@@ -216,8 +217,9 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 name for name in project.roles
                 if project.config.roles[name].workspace == "write"]
             try:
+                receipt_waits = QueueWorkStore(project)
                 value = any(check_jobs.wake_ready(project, name)
-                            or _receipt_wait_due(project.work_items, name, limit=1)
+                            or _receipt_wait_due(receipt_waits, name, limit=1)
                             for name in names)
                 if not value:
                     # The identical role set is examined again later by
