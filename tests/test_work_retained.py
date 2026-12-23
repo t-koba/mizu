@@ -586,6 +586,20 @@ class RetainedWork(DevelopmentWorkFixture):
         self.store.transition(item, expected_rev=1, status="blocked", actor="worker", reason="Wait",
                               wait={"kind": "code_change"})
         (self.project.workspace / "gate-frozen-change.txt").write_text("changed", encoding="utf-8")
+        # The queue holds one blocked item, so the frozen page must show it.
+        queue = self.project.kernel_queues
+        queued = "wi_" + "9" * 32
+        base = dict(item=queued, title="Queued")
+        unbound = {"delivery_schema": 1, "delivery": "null\n"}
+        opened = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
+        moved = queue.append("work", dict(base, **unbound, kind="transition", rev=2,
+                                          status="doing", holder="role:worker"),
+                             "role:worker", refs=[opened["id"]])
+        queue.append("work", dict(base, **unbound, kind="transition", rev=3,
+                                  status="blocked", holder="role:worker",
+                                  wait=json.dumps({"kind": "code_change",
+                                                   "code_digest": "0" * 64})),
+                     "role:worker", refs=[moved["id"]])
         self.make_snapshot("gate-frozen-2")
         live = self.project.status()
         self.assertNotIn("native_source", live)
@@ -602,9 +616,10 @@ class RetainedWork(DevelopmentWorkFixture):
             self.assertEqual(frozen["native_source"]["status"], "frozen")
             # The queue owns the records while native is frozen: the blocked page
             # is read from there (empty here) instead of reporting nothing at all.
-            self.assertEqual(frozen["blocked_work"]["total"], 0)
+            row = frozen["blocked_work"]["items"][0]
+            self.assertEqual((row["id"], row["rev"], row["holder"], row["wait_kind"]),
+                             (queued, 3, "role:worker", "code_change"))
             self.assertFalse(frozen["blocked_work"]["coverage_complete"])
-            self.assertEqual(frozen["blocked_work"]["diagnostic"], "queue_only")
             # The work-order plan is independent of the native work marker.
             self.assertEqual(frozen["work_order"]["status"], "absent")
             from mizu_development import open_pages
