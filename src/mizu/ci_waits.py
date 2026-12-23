@@ -79,12 +79,20 @@ def normalize_publication(value, *, snapshots, branch=None, stored=False):
             or value.get("kind") != "publication_ci"):
         raise Denied("Invalid work-item publication CI wait fields")
     _check_names(value["checks"])
-    snapshot = snapshots.binding(value["snapshot_id"])
-    if not stored and snapshot["id"] not in snapshots._history_ids():
-        raise Denied("Publication CI wait requires retained published history")
     from .vcs import check_branch
     pinned_branch = value["branch"] if stored else branch
     check_branch(pinned_branch)
+    try:
+        snapshot = snapshots.binding(value["snapshot_id"])
+    except (Denied, OSError, ValueError) as exc:
+        if not stored or value["snapshot_id"] not in snapshots._history_ids():
+            raise Denied("Publication CI wait requires a readable published snapshot") from exc
+        # The record is immutable, so a reclaimed or unreadable manifest of a
+        # published pin is not a corrupt wait: its evaluation says whether the
+        # publication is still observable.
+        return dict(value)
+    if not stored and snapshot["id"] not in snapshots._history_ids():
+        raise Denied("Publication CI wait requires retained published history")
     result = {"kind": "publication_ci", "snapshot_id": snapshot["id"],
               "code_digest": snapshot["code_digest"], "branch": pinned_branch,
               "checks": sorted(value["checks"])}
