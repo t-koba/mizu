@@ -67,13 +67,9 @@ Transferred (shipped runtime, authoritative):
   validation and record construction), and the host keeps only the atomic
   write point: `WorkItems.append_successor` runs the same locked CAS,
   recorded-contract replay, live-pair and liveness checks and immutable
-  append as every other transition. A deployment may set `work_tools.writer`
-  to an installed action driver: for creation, reopen and transition
-  (retirement at the revision ceiling stays native) the driver then produces
-  the exact record (for creation the immutable seed, with the request carrying
-  the item id and creation fields; for a successor the request carries the
-  current record) and the driver appends nothing while the host revalidates
-  and appends it; without that declaration the shipped policy writes.
+  append as every other transition. The shipped policy writes the record and
+  the host appends it at that point, so no role needs driver access or a
+  rehearsal queue to produce one.
 
 - Writer plan persistence is shipped policy as well
   (`mizu_development.work_order`): it owns the bounded `work_order` queue
@@ -261,16 +257,15 @@ documents that the caller holds it and replays pending intents from the records
 under locked use, so dropping it from the transition path would weaken the
 index's crash-consistency rather than remove redundant code. The
 one-winner/no-partial-append contract is already pinned by
-`test_concurrent_same_revision_has_one_winner`. The writer ships in the release
-and its produce contract covers creation, reopening and every non-retirement
-transition - blocked, completion and wait registration included, with the host
-applying the shipped wait and completion policy to the produced record.
-Retirement at the revision ceiling stays native. The driver contract's
-disposable-deployment restriction covers its direct appends to the `work` queue
-and the smoke-ownership marker, not this produce path: the host keeps the write
-point, so the grant gives the driver no authority over the queue projection.
-The remaining runtime cutover is operator install-time work: installing the
-release, granting the installed writer driver, and deleting the native paths.
+`test_concurrent_same_revision_has_one_winner`. The shipped development
+policy produces every record - creation, reopening and every non-retirement
+transition, blocked, completion and wait registration included - and the host
+applies the shipped wait and completion policy at the single write point, so
+no role needs driver access or a rehearsal queue to produce one. Retirement at
+the revision ceiling stays native. The driver's direct appends to the `work`
+queue and the smoke-ownership marker remain rehearsal-only. The remaining
+runtime cutover is the store's: switching the write point to the queue-backed
+adapter and deleting the native work_items/completion/ready code.
 
 ## Why
 

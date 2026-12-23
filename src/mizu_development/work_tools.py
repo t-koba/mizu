@@ -5,9 +5,9 @@ from . import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
-from mizu.work_items import HISTORY_QUEUE, MAX_REVISIONS, _history_decl
+from mizu.work_items import HISTORY_QUEUE, _history_decl
 
-from . import closed_pages, creation, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
+from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 from .work_queue_store import QueueWorkStore
 
 _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
@@ -15,7 +15,7 @@ _CLOSED_FILTERS = ("status", "origin", "closed_after", "closed_before")
 
 def check_request(context, operation, args, *, require_history=True):
     config, project = context.config, context.project
-    if (config.work_tools, config.work_writer) != (project.config.work_tools, project.config.work_writer):
+    if config.work_tools != project.config.work_tools:
         raise Denied("Work tool contracts changed")
     # File-backed order reads need no history; reject partial bindings.
     sources = (config, project.config, project.work_items)
@@ -75,23 +75,8 @@ def create(context, args: dict) -> dict:
         "smoke_refs": args.get("smoke_refs"), "source_refs": args.get("source_refs"),
         **({"description": args["description"]} if "description" in args else {}),
         **({"scope": args["scope"]} if "scope" in args else {})}
-    writer = context.project.config.work_writer
-    record = None
-    if writer is not None:
-        item_id = creation.create_id(context.role.name, args["idempotency_key"])
-        try:
-            store.current(item_id)
-        except Denied:
-            # A committed seed replays from history; only a new one asks the driver.
-            request = {"item": item_id, "idempotency_key": args["idempotency_key"],
-                       "title": args["title"]}
-            for name in ("origin", "description", "scope", "smoke_refs", "source_refs"):
-                if args.get(name) is not None:
-                    request[name] = args[name]
-            record = _writer_record(context, writer, "create", request)
     return store.create(
-        idempotency_key=args["idempotency_key"], actor=context.role.name,
-        base=record, **fields)
+        idempotency_key=args["idempotency_key"], actor=context.role.name, **fields)
 
 
 def transition(context, args: dict) -> dict:
@@ -109,34 +94,12 @@ def transition(context, args: dict) -> dict:
         name = wait.get("queue")
         if not isinstance(name, str) or context.config.queues.get(name) != store.queues.get(name):
             raise Denied("Queue-reply declaration changed")
-    writer = context.project.config.work_writer
-    if writer is None or args["expected_rev"] == MAX_REVISIONS:
-        completed = store.transition(
-            args["id"], expected_rev=args["expected_rev"], status=args["status"],
-            actor=context.role.name, reason=args.get("reason"), wait=wait,
-            evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
-            scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
-            source_refs=args.get("source_refs"))
-    else:
-        fields = {"status": args["status"]}
-        if "reason" in args:
-            fields["reason"] = args["reason"]
-        record = _writer_successor(context, store, writer, "transition",
-                                   args["id"], args["expected_rev"], fields)
-
-        def base(head):
-            if record.get("id") != head["id"] or record.get("rev") != head["rev"] + 1:
-                raise Denied("Work writer returned a record for another revision")
-            return record
-
-        build, publication, _retirement = lifecycle.manual(
-            store, args["id"], status=args["status"], actor=context.role.name,
-            reason=args.get("reason"), wait=wait, snapshot_id=args.get("snapshot_id"),
-            scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
-            source_refs=args.get("source_refs"), evidence=args.get("evidence"),
-            base=base)
-        completed = store.append_successor(args["id"], expected_rev=args["expected_rev"],
-                                           build=build, publication=publication)
+    completed = store.transition(
+        args["id"], expected_rev=args["expected_rev"], status=args["status"],
+        actor=context.role.name, reason=args.get("reason"), wait=wait,
+        evidence=args.get("evidence"), snapshot_id=args.get("snapshot_id"),
+        scope=args.get("scope"), smoke_refs=args.get("smoke_refs"),
+        source_refs=args.get("source_refs"))
     return work_rows.with_request_state(completed, store, getattr(context, "config", None))
 
 
@@ -150,34 +113,7 @@ def reopen(context, args: dict) -> dict:
     def build(current):
         return lifecycle.reopen(current, context.role.name, args["reason"])
 
-    writer = context.project.config.work_writer
-    if writer is None:
-        return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
-    record = _writer_successor(context, store, writer, "reopen", args["id"],
-                               args["expected_rev"], {"reason": args["reason"]})
-    return store.append_successor(args["id"], expected_rev=args["expected_rev"],
-                                  build=lambda head: record)
-
-
-def _writer_successor(context, store, writer, action, item_id, expected_rev, fields):
-    """Ask the writer for the exact successor of the revision the caller saw."""
-    current = store.current(item_id)
-    if current["rev"] != expected_rev:
-        raise Denied("Work-item revision changed; re-read and retry")
-    return _writer_record(context, writer, action,
-                          {"item": current["id"], "expected_rev": current["rev"],
-                           "previous": current, **fields})
-
-
-def _writer_record(context, name: str, action: str, request: dict) -> dict:
-    """Ask the configured writer driver for the exact successor; trust nothing it returns."""
-    from mizu.driver_tools import op_driver_call
-
-    response = op_driver_call(context, {"driver": name, "request": {"action": action, **request}})
-    record = response.get("record") if isinstance(response, dict) else None
-    if not isinstance(record, dict):
-        raise Denied("Work writer returned no record")
-    return record
+    return store.append_successor(args["id"], expected_rev=args["expected_rev"], build=build)
 
 
 def order_read(context, args: dict) -> dict:

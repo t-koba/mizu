@@ -1595,7 +1595,6 @@ class Config:
     editor: Editor = dataclasses.field(default_factory=Editor)
     completion_evidence: CompletionEvidence = dataclasses.field(default_factory=CompletionEvidence)
     work_tools: tuple[tuple[str, str, str], ...] = ()
-    work_writer: str | None = None
     tool_effects: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Bounded authoritative config input set: the root file plus every
     #: transitive `include` actually loaded. The daemon watches all of it.
@@ -2414,7 +2413,6 @@ def load(file: Path) -> Config:
                   completion_evidence=(completion_evidence_policy(data["completion_evidence"], roles)
                                        if "completion_evidence" in data else CompletionEvidence()),
                   work_tools=work_protocol.contracts(data, queues),
-                  work_writer=work_protocol.writer_name(data),
                   tool_effects=tool_effects,
                   input_files=input_files)
     _validate_effects(config, roles)

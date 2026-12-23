@@ -2556,7 +2556,6 @@ keep its `source` and add subtables, for example:
 ```toml
 [work_tools]
 source = "work_history"
-writer = "work_action"
 
 [work_tools.work_items_create]
 help = "Create a scoped work item."
@@ -2581,21 +2580,6 @@ schema. Calls reject source or contract mismatches before accessing work;
 `work_order_read` skips the history-queue requirement
 only when no history is declared anywhere; if it is declared, the source must
 still match exactly. `work_order` writes always require the declared history.
-`writer` is optional (default unset) and names the configured action driver
-that produces work records. With it set, `work_items_create`,
-`work_items_reopen` and `work_items_transition` (below the revision ceiling,
-where retirement stays native) ask that driver for the exact record and the
-host still applies it at its own write point: locked head re-read, exact
-revision CAS, recorded-contract replay, byte bounds and immutable append.
-For creation the request carries the item id and the creation fields, and the
-driver returns the immutable seed; the host requires revision 1 with the
-requested actor, idempotency key and fields, and an exact retry replays the
-committed seed instead of the driver's new record. The driver must return the
-record and append nothing; its output is untrusted and revalidated.
-The driver must be declared under `[drivers.<name>]` and granted to the role,
-which also needs the `driver_tools` capability; an unknown or ungranted driver
-fails closed. Without `writer`, the shipped development policy writes the
-record.
 Grants, handler semantics, retries and evidence requirements do not change.
 
 ## VCS (upstream sync, M1 step 5: grant-gated `sync` refresh plus daemon periodic fetch)

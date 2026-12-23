@@ -185,7 +185,6 @@ plan = {type = "string", max = 8192, required = true}
 
 [work_tools] # Shipped contracts; see configuration.md for optional per-tool narrowing.
 source = "work_history"
-# writer = "work_action" # Optional installed action driver that produces work records.
 
 # Only assigned non-writers with work_items_transition can wake on ready changes.
 [queue_consumers.observer_ready]

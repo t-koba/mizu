@@ -584,10 +584,7 @@ nothing here specially.
   (see [worker_reminders](policies/messages.md#worker_reminders)). Stored
   Reminders are not work waits or timers.
 - [`work_action.toml`](../../src/mizu_development/work_action.toml) is an **opt-in driver**,
-  not a cutover. Native work tools remain authoritative. When the host
-  configures it as the work writer, create/transition/reopen only build the
-  successor record and the host stores it, so that path needs no write access
-  to the work queue and is not a rehearsal path. The driver's direct write
+  not a cutover. Native work tools remain authoritative, and the driver's direct write
   actions (and possible wakes) and the smoke-ownership marker are a
   **rehearsal in a disposable deployment**: never mix them with operational
   data, and they write rehearsal queues and local checkpoints, never the

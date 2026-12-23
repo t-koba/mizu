@@ -93,13 +93,11 @@ class WorkAction(DevelopmentWorkFixture):
 
         write_json(self.project.root / "smoke-ownership.json", {"version": 1, "provider": "catalog"})
         self.install()
-        with self.assertRaises(Denied):
-            self.call(**CREATE)
         self.lock_work_queue()
         item_key, wait_key = "a" * 32, "b" * 32
         item_pair = Path(self.smoke_pair(item_key))
         wait_pair = Path(self.smoke_pair(wait_key))
-        seed = self.create(via_call=True, smoke_refs=[item_key])
+        seed = self.create(smoke_refs=[item_key])
         self.assertEqual(self.messages()[0]["id"], seed["event"])
         item = seed["item"]
         self.apply(action="doing", item=item, expected_rev=1)
@@ -528,7 +526,7 @@ class WorkAction(DevelopmentWorkFixture):
         return {"item": seed["id"], "rev": seed["rev"], "status": seed["status"],
                 "record": record, "event": message["id"]}
 
-    def create(self, via_call=False, **request):
+    def create(self, **request):
         request = self.create_request(**request)
         key, item = request["idempotency_key"], request["item"]
         store = self.project.kernel_queues
@@ -536,7 +534,7 @@ class WorkAction(DevelopmentWorkFixture):
         lookup = self.project.snapshots.binding
         existing = work_action.catalog_lookup(store)(work_writer._message_id(item))
         if existing is not None:
-            # The host replays one committed seed instead of producing another.
+            # The rehearsal replays one committed seed instead of writing another.
             work_writer.seed_request(
                 schema, actor="worker", idempotency_key=key, title=request["title"],
                 origin=request.get("origin"), description=request.get("description"),
@@ -546,27 +544,24 @@ class WorkAction(DevelopmentWorkFixture):
             # an unavailable receipt fails exactly like any other read.
             work_action.apply(store, schema, "worker", {"action": "read", "item": item},
                               snapshots=self.project.snapshots, config=self.config)
-            response = self._create_response(existing, key)
             work_action.update_catalog(
                 store, schema, item, lookup,
                 active=existing["body"]["status"] not in work_replay.TERMINAL)
-            return response
-        produced = (self.call(**request) if via_call else work_action.produce_create(
-            request, "worker", schema=schema, root=self.project.root))
-        if produced.get("truncated"):
-            produced = self.read_pages(produced)
-        seed = produced["record"]["work_item"]
-        self.assertEqual(produced["record"], {
-            "kind": "direct", "actor": "worker", "idempotency_key": key, "work_item": seed})
-        write = dict(queue="work", id=work_writer._message_id(item), refs=[],
-                     body=work_records.chain_body(seed, item, seed["rev"], "item", schema,
-                                                  creator="worker"))
-        guard = project_record_lock(self.project.root) if seed.get("smoke_refs") else nullcontext()
+            return self._create_response(existing, key)
+        guard = project_record_lock(self.project.root) if request.get("smoke_refs") else nullcontext()
         with guard:
+            seed, _ = work_writer.seed_request(
+                schema, actor="worker", idempotency_key=key, title=request["title"],
+                origin=request.get("origin"), description=request.get("description"),
+                scope=request.get("scope"), smoke_refs=request.get("smoke_refs"),
+                root=self.project.root)
+            write = dict(queue="work", id=work_writer._message_id(item), refs=[],
+                         body=work_records.chain_body(seed, item, seed["rev"], "item", schema,
+                                                      creator="worker"))
             work_action._publish_activation_intent(store, schema, item, lookup, write, None)
             message = store.append(**write, actor=work_catalog.WORKER, now=seed["created_at"])
         work_action.update_catalog(store, schema, item, lookup, active=True)
-        return {**produced, "event": message["id"]}
+        return self._create_response(message, key)
 
     def apply(self, **request):
         if request.get("action") == "create":
@@ -713,7 +708,7 @@ class WorkAction(DevelopmentWorkFixture):
         self.install()
         # Separate writes assemble a row larger than 64 KiB after JSON escaping.
         text = "x" + "\x01" * 3999
-        item = self.create(via_call=True, description=text, scope=text)["item"]
+        item = self.create(description=text, scope=text)["item"]
         doing = self.call(action="doing", item=item, expected_rev=1, reason=text)
         request = dict(action="read", item=item, event=doing["event"])
         page = self.call(**request)
@@ -2165,11 +2160,10 @@ print((root / 'response').read_text())
             load(self.file)
             if old.startswith("generic_write"):
                 with self.assertRaises(Denied):
-                    self.call(**CREATE)
+                    self.call(action="discover")
             else:
-                # Creation produces a record without writing the work or
-                # catalog queues, so their ACLs no longer gate it.
-                self.call(**CREATE)
+                # A listing writes nothing, so the work queue's ACLs do not gate it.
+                self.call(action="discover")
             self.assertEqual(self.messages(), [])
             self.assertFalse(self.catalog()["incomplete"])
 
@@ -2194,15 +2188,10 @@ print((root / 'response').read_text())
             self.assertNotEqual(text, changed)
             self.file.write_text(changed)
             load(self.file)
-            requests = [dict(CREATE, idempotency_key="two"), dict(action="discover")]
+            requests = [dict(action="discover")]
             if queue == "work":
                 requests.append(dict(action="doing", item=seed["item"], expected_rev=1))
             for request in requests:
-                if queue != "work" and request.get("action") == "create":
-                    # Creation no longer writes the catalog queues; the
-                    # following discovery request still checks their policy.
-                    self.call(**request)
-                    continue
                 with self.subTest(queue=queue, request=request), self.assertRaises(Denied):
                     self.call(**request)
             self.assertEqual(messages(), before)
@@ -2277,81 +2266,6 @@ print((root / 'response').read_text())
         doing = store.transition(seed["id"], expected_rev=seed["rev"], status="doing", actor="worker")
         return store.transition(doing["id"], expected_rev=doing["rev"], status="done",
                                 actor="worker", evidence={"statement": "proved"})
-
-    def test_reopen_produce_mode_builds_the_native_record_without_appending(self):
-        from mizu.protocol import validate
-        from mizu_development import lifecycle
-        self.install()
-        self.enable_reopen()
-        done = self.done_item(self.project.work_items, "produce")
-        context = dict(project_root=str(self.project.root), config_file=str(self.file),
-                       project=self.project.name, role="worker", run_id=self.ctx.run_dir.name)
-        request = dict(action="reopen", item=done["id"], expected_rev=done["rev"],
-                       reason=" recheck ", previous=done)
-        before = self.messages()
-        response = work_action.main(dict(context=context, request=request))
-        self.assertEqual((response["item"], response["rev"], response["status"]),
-                         (done["id"], done["rev"] + 1, "open"))
-        self.assertEqual(response["record"], lifecycle.reopen(done, "worker", " recheck "))
-        self.assertEqual(self.messages(), before)
-        validate(response, self.config.drivers["work_action"].tool.response_schema)
-        for bad in (dict(request, previous={**done, "status": "doing"}),
-                    dict(request, reason=""), dict(request, expected_rev=done["rev"] - 1),
-                    dict(request, item="wi_" + "0" * 32)):
-            with self.subTest(bad=bad), self.assertRaises((Denied, ValueError)):
-                work_action.main(dict(context=context, request=bad))
-        self.assertEqual(self.messages(), before)
-
-    def test_transition_produce_mode_builds_the_native_record_without_appending(self):
-        from mizu.protocol import validate
-        from mizu_development import lifecycle
-        self.install()
-        seed = self.project.work_items.create(
-            actor="worker", idempotency_key="produce-transition",
-            title="Produce")["record"]["work_item"]
-        context = dict(project_root=str(self.project.root), config_file=str(self.file),
-                       project=self.project.name, role="worker", run_id=self.ctx.run_dir.name)
-        request = dict(action="transition", item=seed["id"], expected_rev=seed["rev"],
-                       status="doing", reason=" start ", previous=seed)
-        before = self.messages()
-        response = work_action.main(dict(context=context, request=request))
-        expected = lifecycle.manual_plan(seed, status="doing", actor="worker", reason=" start ")
-        self.assertEqual(response, {"item": seed["id"], "rev": seed["rev"] + 1,
-                                    "status": "doing", "record": expected})
-        self.assertEqual(self.messages(), before)
-        validate(response, self.config.drivers["work_action"].tool.response_schema)
-        for bad in (dict(request, previous={**seed, "rev": seed["rev"] + 1}),
-                    dict(request, item="wi_" + "0" * 32),
-                    dict(request, expected_rev=seed["rev"] - 1),
-                    dict(request, status="reopen")):
-            with self.subTest(bad=bad), self.assertRaises((Denied, ValueError)):
-                work_action.main(dict(context=context, request=bad))
-        self.assertEqual(self.messages(), before)
-
-    def test_native_reopen_uses_the_configured_writer(self):
-        self.install()
-        text = self.file.read_text().replace('source = "work_history"',
-                                             'source = "work_history"\nwriter = "work_action"', 1)
-        self.file.write_text(text)
-        self.enable_reopen()
-        store = self.project.work_items
-        done = self.done_item(store, "native-produce")
-        before = self.messages()
-        produced = []
-        original = work_action.produce_reopen
-
-        def produce(request, actor):
-            produced.append(request["item"])
-            return original(request, actor)
-
-        with patch.object(work_action, "produce_reopen", produce):
-            result = self.ctx.handle("work_items_reopen", {
-                "id": done["id"], "expected_rev": done["rev"], "reason": "recheck"})
-        self.assertEqual(produced, [done["id"]])
-        self.assertEqual((result["status"], result["rev"]), ("open", done["rev"] + 1))
-        self.assertEqual(store.current(done["id"])["status"], "open")
-        # The writer produced the record; the host appended it to work_history only.
-        self.assertEqual(self.messages(), before)
 
     def test_reopen_interrupted_retirement_converges(self):
         # Interrupted retirement after done must not strand the old candidate:

@@ -623,10 +623,6 @@ unchanged revision-256 ceiling. The host keeps only the atomic append point,
 `WorkItems.append_successor`, which runs the same locked head re-read, exact
 revision CAS, recorded-contract replay and immutable `work_history` append as
 every other transition; it never interprets the reason or the challenge policy.
-A deployment may declare an installed action driver as `work_tools.writer`: the
-driver then produces the exact successor record (the request carries the
-current record and the driver appends nothing) and the host revalidates and
-appends it at the same point.
 
 The immutable full-state open revision preserves identity/title/origin/
 description/creation time/scope and delivery schema, but clears holder, wait,

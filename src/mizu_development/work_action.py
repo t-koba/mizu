@@ -27,7 +27,6 @@ from mizu.project import ProjectSettings
 from mizu.publication import Publication
 from mizu.snapshot import open_store
 from mizu.smoke_refs import project_record_lock, require_pairs, validate_refs
-from mizu_development import creation
 from mizu_development import lifecycle
 from mizu_development import work_records
 from mizu_development import work_catalog as catalog
@@ -1198,49 +1197,6 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     return response
 
 
-def produce_reopen(request, actor):
-    """Build the native reopen successor for the host write point, never appending it."""
-    previous = request["previous"]
-    if (not isinstance(previous, dict) or previous.get("id") != request["item"]
-            or previous.get("rev") != request["expected_rev"]):
-        raise ValueError
-    record = lifecycle.reopen(previous, actor, request["reason"])
-    return {"item": previous["id"], "rev": record["rev"], "status": record["status"],
-            "record": record}
-
-
-def produce_transition(request, actor):
-    """Build the native transition successor for the host write point, never appending it."""
-    previous = request["previous"]
-    if (not isinstance(previous, dict) or previous.get("id") != request["item"]
-            or previous.get("rev") != request["expected_rev"]):
-        raise ValueError
-    record = lifecycle.manual_plan(previous, status=request["status"], actor=actor,
-                                  reason=request.get("reason"))
-    return {"item": previous["id"], "rev": record["rev"], "status": record["status"],
-            "record": record}
-
-
-def produce_create(request, actor, *, schema, root):
-    """Build the native creation record for the host write point, never appending it."""
-    key = work_records.text_field(request.get("idempotency_key"), "key", limit=128)
-    title = work_records.text_field(request.get("title"), "title", limit=work_records.MAX_TITLE)
-    if request.get("item") != work_writer._item_id(actor, key):
-        raise ValueError
-    guarded = bool(request.get("smoke_refs"))
-    with project_record_lock(root) if guarded else nullcontext():
-        seed, _ = work_writer.seed_request(
-            schema, actor=actor, idempotency_key=key, title=title,
-            origin=request.get("origin"), description=request.get("description"),
-            scope=request.get("scope"), smoke_refs=request.get("smoke_refs"), root=root)
-        if request.get("source_refs") is not None:
-            # The live work body has no source_refs field; the immutable creation
-            # record does, so validate the exact seed before the host appends it.
-            seed = creation.validate_seed({**seed, "source_refs": request["source_refs"]})
-    record = {"kind": "direct", "actor": actor, "idempotency_key": key, "work_item": seed}
-    return {"item": seed["id"], "rev": seed["rev"], "status": seed["status"], "record": record}
-
-
 def main(envelope):
     context = envelope["context"]
     if (set(envelope) != {"context", "request"}
@@ -1268,16 +1224,6 @@ def main(envelope):
     validate_request(driver, envelope["request"])
     request = envelope["request"]
     action = request["action"]
-    if action == "reopen" and "previous" in request:
-        # The native host owns the write: build its exact successor and append nothing here.
-        return produce_reopen(request, context["role"])
-    if action == "transition" and "previous" in request:
-        # Same produce contract for the ordinary transition path.
-        return produce_transition(request, context["role"])
-    if action == "create":
-        # The host's committing append owns the seed, its activation and catalog.
-        return produce_create(request, context["role"],
-                              schema=work_records.schema_of(declared), root=root)
     if action == "open_request":
         work_open_requests.check_queues(config.queues, declared)
     elif action in (*LIST_ACTIONS, "reopen", "done", "dropped", "reconcile"):
