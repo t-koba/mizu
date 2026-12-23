@@ -5,6 +5,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import DIGEST, canonical, digest
 
 from . import open_pages, waits, work_rows
+from .work_queue_store import QueueWorkStore
 
 
 def plan_eligible(store, role, item_id, snapshot) -> bool:
@@ -132,11 +133,11 @@ def capture_opening(context) -> dict:
     goal = validate_generation(getattr(context, "goal_digest", None))
     review = "work_order" in set(getattr(context.role, "capabilities", ()))
     event_signature = None
+    store = QueueWorkStore(context.project)
     if (context.role.workspace != "write"
             and "work_items_transition" in set(getattr(context.role, "capabilities", ()))):
-        event_signature = open_pages.ready_work_event_signature(
-            context.project.work_items, HISTORY_QUEUE)
-    inputs = _pages(context.project.work_items, context.config, context.role, review=review)
+        event_signature = open_pages.ready_work_event_signature(store, HISTORY_QUEUE)
+    inputs = _pages(store, context.config, context.role, review=review)
     context.ready_work_signature = inputs["ready_signature"]
     context.ready_work_event_signature = event_signature
     inputs.update(_captured=True, goal_digest=goal,
@@ -185,9 +186,10 @@ def fresh_generation(project, role) -> str:
     from mizu.ci_observation import wake_ci_facts
     config = project.config
     goal_digest = digest(goal.encode("utf-8"))
-    inputs = _pages(project.work_items, config, role, review=True)
+    store = QueueWorkStore(project)
+    inputs = _pages(store, config, role, review=True)
     inputs.update(goal_digest=goal_digest, ci_current_summary=wake_ci_facts(project, config),
-                  wait_events=list(ci_waits.pending(project.work_items, role.name,
+                  wait_events=list(ci_waits.pending(store, role.name,
                                                     limit=config.limits.wait_events_limit)),
                   queues=queue_facts.opening(project, role.name))
     return generation_from_captured(inputs)

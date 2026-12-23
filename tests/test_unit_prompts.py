@@ -1,7 +1,7 @@
 """Unit prompt projections live in mizu.unit_prompts; runtime re-exports them."""
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from mizu_development import open_pages
 from support import Fixture
@@ -77,8 +77,9 @@ class UnitPromptSeamTests(Fixture):
 
     def test_opening_records_one_ready_page_for_full_and_delta(self):
         from mizu.unit_prompts import prompt_for, prompt_delta_for
+        from mizu_development.work_queue_store import QueueWorkStore
         ctx = self.context("worker")
-        store = self.project.work_items
+        store = QueueWorkStore(self.project)
         page = open_pages.page_ready(store, limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
         self.assertFalse(hasattr(ctx, "ready_work_signature"))
         with patch.object(open_pages, "page_ready", return_value=page) as scan:
@@ -86,7 +87,8 @@ class UnitPromptSeamTests(Fixture):
             self.assertEqual(ctx.ready_work_signature, page["signature"])
             self.assertEqual(json.loads(prompt_delta_for(ctx))["ready_work"], ready)
             self.assertEqual(ctx.ready_work_signature, page["signature"])
-            scan.assert_called_once_with(store, limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
+            scan.assert_called_once_with(ANY, limit=ctx.config.limits.work_items_prompt, role_name=ctx.role.name)
+            self.assertIsInstance(scan.call_args.args[0], QueueWorkStore)
         self.assertEqual(ready["total"], page["total"])
         self.assertEqual(list(ready), ["items", "total", "overflow_count", "truncated",
                                       "coverage_complete", "unknown_blocked",
