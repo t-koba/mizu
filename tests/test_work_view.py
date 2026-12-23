@@ -364,67 +364,34 @@ class WorkView(DevelopmentWorkFixture):
                      "role:worker", refs=[blocked["id"]])
         self.assertNotIn("doing_since", self.replayed_items()[item])
 
-    def test_queue_work_store_projects_active_rows(self):
+    def test_queue_work_store_pages_history_like_the_index(self):
+        from mizu_development import open_pages
         from mizu_development.work_queue_store import QueueWorkStore
-        item = "wi_" + "2" * 32
-        queue = self.project.kernel_queues
-        base = dict(item=item, title="Example", origin=canonical("self").decode())
-        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
-        doing = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=2,
-                                         status="doing", holder="role:worker"),
-                             "role:worker", refs=[seed["id"]])
-        blocked = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=3,
-                                           status="blocked", holder="role:worker"),
-                               "role:worker", refs=[doing["id"]])
-        queue.append("work", dict(base, kind="wait", rev=3, status="blocked",
-                                  body=json.dumps({"kind": "code_change"})),
-                     "role:worker", refs=[blocked["id"]])
+        item = self.make_item("history-page", "History item", "Description")
+        self.store.transition(item, expected_rev=1, status="doing", actor="worker",
+                              reason="Claimed")
+        self.store.transition(item, expected_rev=2, status="blocked", actor="worker",
+                              reason="Waiting", wait={"kind": "code_change"})
+        closed = self.make_item("history-closed", "Closed item", "Description")
+        self.store.transition(closed, expected_rev=1, status="dropped", actor="worker",
+                              reason="Declined")
+        store = QueueWorkStore(self.project)
 
-        def queue_query(request):
-            return query_queue(self.project.kernel_queues, request["queue"], "operator",
-                               query=request["query"], cursor=request.get("cursor"))
-        store = QueueWorkStore(self.project, queue_query)
-        import os
-        from unittest import mock
-        with mock.patch.dict(os.environ, {"MIZU_CONFIG": "/nonexistent/config.toml"}):
-            # The adapter reads the project's own configuration, never the
-            # environment-selected one.
-            rows = store._active_rows(locked=False)
-        self.assertEqual([row["item"] for row in rows], [item])
-        current, since, view = store._project(rows[0])
-        self.assertEqual(current["id"], item)
-        self.assertIsNone(since)
-        self.assertEqual(view["item"], item)
-        self.assertEqual(view["blocked_since"], blocked["at"])
+        def stable(page):
+            rows = [{key: value for key, value in row.items() if not key.endswith("_age_seconds")}
+                    for row in page["items"]]
+            return dict(page, items=rows)
 
-        from mizu_development import work_records
-        snap = self.project.snapshots.get()
-        bound = "wi_" + "3" * 32
-        bound_base = dict(item=bound, title="Bound", origin=canonical("self").decode())
-        b_seed = queue.append("work", dict(bound_base, kind="item", rev=1, status="open"), "role:worker")
-        b_doing = queue.append("work", dict(bound_base, **UNBOUND_DELIVERY, kind="transition", rev=2,
-                                           status="doing", holder="role:worker"),
-                              "role:worker", refs=[b_seed["id"]])
-        delivery = {"snapshot_id": snap["id"], "code_digest": snap["code_digest"],
-                    "scope_digest": work_records.queue_scope_digest(None), "binding_rev": 3}
-        queue.append("work", dict(bound_base, delivery_schema=1,
-                                  delivery=work_records.canonical(delivery).decode(),
-                                  kind="transition", rev=3, status="doing", holder="role:worker"),
-                     "role:worker", refs=[b_doing["id"]])
-        rows = store._active_rows(locked=False)
-        self.assertEqual([row["item"] for row in rows], [item, bound])
-        current, since, view = store._project(rows[1])
-        self.assertEqual(since, b_doing["at"])
-
-        self.assertEqual(store.get(item)["blocked_since"], blocked["at"])
+        self.assertEqual(stable(store.page_open(limit=25)),
+                         stable(self.store.page_open(limit=25)))
+        self.assertEqual(stable(open_pages.blocked_liveness(store)),
+                         stable(open_pages.blocked_liveness(self.store)))
+        self.assertEqual(store.get(item), self.store.get(item))
+        self.assertEqual(store.get(closed), self.store.get(closed))
         self.assertTrue(store.has_seed(item))
         self.assertTrue(store.history_known(item))
         self.assertFalse(store.has_seed("wi_" + "f" * 32))
         self.assertFalse(store.history_known("wi_" + "f" * 32))
-        opened = store.page_open(limit=25)
-        self.assertEqual(opened["total"], 2)
-        self.assertEqual({row["id"] for row in opened["items"]}, {item, bound})
-        self.assertFalse(opened["truncated"])
         self.assertEqual(store._ci_unreachable_hints(role_name="worker"), {})
 
     def assert_store_and_replay_agree(self, item, *, same_rev=True):

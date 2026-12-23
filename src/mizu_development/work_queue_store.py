@@ -1,31 +1,30 @@
-"""Work store adapter backed by the replayed work queue.
+"""Work store adapter served from the work_history replay.
 
-The native store pages an indexed table. The queue-backed store replays the
-declared work messages and exposes the surface the paging code uses: the
-project's wait and CI settings, the snapshot reader, the active rows with the
-caller's lock semantics, and the per-row projection.
+The native store pages an indexed table derived from ``queues/work_history``.
+This adapter drops the index from the read path: it walks the same immutable
+host-written history and serves the surface the paging code uses, so a page
+can be compared with the indexed one before the index leaves the product.
 
-Paging is a deliberate full replay for now: the ledger is append-only and
-``read_global_messages`` refuses (never truncates) once the history exceeds
-its row budget, so a page is either complete or an error. An index over
-active rows can replace the replay when a real queue approaches that bound.
+The scan is a full history replay per page call: the queue is append-only and
+``history_inventory`` validates every link, so a page is either complete or an
+error. A cheaper active-row read can return if a real history approaches the
+read bound.
 """
 
 from mizu.config import wait_ci_request_roles, wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.work_items import MAX_PROJECTION_BYTES
-from mizu_development import lifecycle, open_pages, waits, work_records, work_replay, work_rows
+from mizu_development import lifecycle, open_pages, waits, work_rows
 
 
 class QueueWorkStore:
-    """The page-facing store surface over one replayed work ledger.
+    """The page-facing store surface over the replayed work-history queue.
 
-    Reads are lock-free: every row is immutable and the ledger append-only,
-    so one replay already sees a consistent state and the records lock buys
-    nothing. The host write point stays responsible for writes.
+    Reads are lock-free: the history is append-only and every record
+    immutable, so one stable replay already sees a consistent state.
     """
 
-    def __init__(self, project, queue_query, message_lookup=None):
+    def __init__(self, project):
         self.root = project.root
         self.snapshots = project.snapshots
         self.queues = project.config.queues
@@ -36,47 +35,39 @@ class QueueWorkStore:
         self.ci_request_roles = lambda: wait_ci_request_roles(project.config, project.roles)
         self.wait_settings = lambda: project.settings
         self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)
-        self._queue_query = queue_query
-        self._message_lookup = message_lookup
-        self._schema = work_records.declaration(project.config.queues)
-
-    def _entries(self):
-        messages = work_replay.read_global_messages(self._queue_query)
-        return work_replay.project(messages, schema=self._schema,
-                                   queue_query=self._queue_query,
-                                   snapshot_lookup=self.snapshots.binding,
-                                   message_lookup=self._message_lookup)
+        self._work = project.work_items
 
     def _active_rows(self, *, locked):
-        # The ledger is append-only and every row immutable, so a read-only
-        # replay already sees one consistent state: the lock buys nothing.
-        return [entry for entry in self._entries()
-                if entry["status"] in lifecycle.OPEN_STATUSES]
+        # The history is append-only and every record immutable, so a
+        # read-only replay already sees one consistent state: the lock buys
+        # nothing. Rows keep the index row shape the paging code decodes.
+        for kind, entry in self._work.ledger_entries():
+            if entry[2] in lifecycle.OPEN_STATUSES:
+                yield entry
 
     def _project(self, entry):
-        since = entry.get("doing_since")
-        view = work_rows.projection(entry["item"], since, entry.get("blocked_since"),
+        item, since = self._work._decode(entry[11], entry[9], entry[10])
+        view = work_rows.projection(item, since, item.get("blocked_since"),
                                     MAX_PROJECTION_BYTES)
-        return dict(entry, id=entry["item"]), since, view
+        return item, since, view
 
     def get(self, item_id):
-        """Current record of one item, from the replay that is its authority."""
-        for entry in self._entries():
-            if entry["item"] == item_id:
-                return self._project(entry)[0]
-        raise Denied(f"Work item {item_id} has no immutable seed")
+        """Current record of one item, from its replayed history chain."""
+        rows = self._work.ledger_item(item_id, None)
+        if not rows:
+            raise Denied(f"Work item {item_id} has no immutable seed")
+        entry = rows[0][1]
+        return self._work._decode(entry[11], entry[9], entry[10])[0]
 
-    #: The host's strict head read is the same replay read here.
+    #: The host's strict head read is the same history replay here.
     _get = get
 
     def has_seed(self, item_id):
-        """Whether the replay holds this item's immutable seed."""
-        return any(entry["item"] == item_id for entry in self._entries())
+        """Whether any immutable history exists for this identity."""
+        return self._work._history_revisions(item_id) is not None
 
-    def history_known(self, item_id):
-        """Any retained work message for this identity proves its history."""
-        return any(isinstance(row.get("body"), dict) and row["body"].get("item") == item_id
-                   for row in work_replay.read_global_messages(self._queue_query))
+    #: Presence in the history is the only identity evidence there is.
+    history_known = has_seed
 
     def _ci_unreachable_hints(self, *, role_name=None):
         """Ask the adapter about current CI waiters without the records lock."""
