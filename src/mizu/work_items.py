@@ -836,20 +836,26 @@ class WorkItems:
         return key.hex(), high
 
     def terminal_keys(self, *, locked: bool = False):
-        """Stream (id, status, updated_key) for terminal items.
+        """Stream (id, status, updated_key, handle) for terminal items.
 
         The closed-page policy filters and orders these itself and asks only
         for the records it returns, so no terminal inventory is materialized.
+        The handle is None here: this store reads one record by its ID.
         """
         terminals = lifecycle.TERMINALS
         placeholders = ",".join("?" * len(terminals))
         with self._ledger.read("items", locked=locked) as db:
-            yield from db.execute(
-                "SELECT id, status, updated_key FROM items"
-                f" WHERE status IN ({placeholders})", terminals)
+            for item_id, status, updated_key in db.execute(
+                    "SELECT id, status, updated_key FROM items"
+                    f" WHERE status IN ({placeholders})", terminals):
+                yield item_id, status, updated_key, None
 
-    def terminal_record(self, item_id: str) -> str:
-        """The stored record text of one terminal item."""
+    def terminal_record(self, item_id: str, handle=None) -> str:
+        """The stored record text of one terminal item.
+
+        ``handle`` is whatever ``terminal_keys`` returned for the row; this
+        store reads by ID and does not need it.
+        """
         terminals = lifecycle.TERMINALS
         placeholders = ",".join("?" * len(terminals))
         with self._ledger.read("items", locked=False) as db:

@@ -86,15 +86,21 @@ def _terminal_rows(work):
 
 
 def terminal_keys(work):
-    """(item ID, status, update order, sequence) per terminal item, from names.
+    """(item ID, status, update order, stored name) per terminal item.
 
     The stored name set is proved by its digest, and each name carries the
-    fields a page filters and orders by, so no record is opened. A view that
-    cannot serve falls back to the validating replay.
+    fields a page filters and orders by, so no record is opened. The name is
+    also the handle a record read passes back, so opening one record never
+    lists the set again. A view that cannot serve falls back to the
+    validating replay.
     """
     try:
         view = _current(work)
-        return [_terminal_key(name) for name in _terminal_names(work, view)]
+        keys = []
+        for name in _terminal_names(work, view):
+            item_id, status, updated, _ = _terminal_key(name)
+            keys.append((item_id, status, updated, name))
+        return keys
     except (KeyError, TypeError, ValueError, Unfoldable):
         entries = _entries(work, {entry[0]: entry for _, entry in work.ledger_entries()})
         keys = []
@@ -102,14 +108,25 @@ def terminal_keys(work):
             item = json.loads(entry[_RECORD])
             if item["status"] in lifecycle.TERMINALS:
                 keys.append((item_id, item["status"],
-                             work_rows.timestamp_order(item["updated_at"]), entry[_SEQ]))
+                             work_rows.timestamp_order(item["updated_at"]),
+                             _terminal_name(entry)))
         return keys
 
 
-def terminal_record(work, item_id):
-    """One terminal item's stored record text, opened only when asked for."""
+def terminal_record(work, item_id, name=None):
+    """One terminal item's stored record text, opened only when asked for.
+
+    ``name`` is the handle ``terminal_keys`` returned for the item; without
+    one the stored set is listed once.
+    """
     view = _current(work)
-    entry = _stored_terminal(work, view, item_id)
+    names = None
+    if name is not None:
+        try:
+            names = [name] if _terminal_key(name)[0] == item_id else []
+        except Unfoldable:
+            names = None
+    entry = _stored_terminal(work, view, item_id, names)
     if entry is None:
         entry = _stored_terminal(work, _rebuild(work, work.change_head()), item_id)
     if entry is None:
@@ -124,18 +141,18 @@ def known(work, item_id):
         return True
     if creation.ITEM_ID.fullmatch(item_id) is None:
         return False
-    entry = _stored_terminal(work, view, item_id)
-    if entry is not None:
+    names = _names(work)
+    if _stored_terminal(work, view, item_id, names) is not None:
         return True
     # Absence is only provable against the whole stored set.
     try:
-        _terminal_names(work, view)
+        _proved(names, view)
     except Unfoldable:
         repaired = _rebuild(work, work.change_head())
         if item_id in repaired["items"] or _stored_terminal(work, repaired, item_id) is not None:
             return True
         try:
-            _terminal_names(work, repaired)
+            _proved(_names(work), repaired)
         except Unfoldable:
             return any(entry[0] == item_id for _, entry in work.ledger_entries())
     return False
@@ -154,29 +171,32 @@ def rows(work):
         return {entry[0]: entry for _, entry in work.ledger_entries()}
 
 
-def positions(work):
+def positions(work, after=None):
     """Latest history sequence per item and the fence, from the exact view.
 
     Both sides of the view carry their sequence in cheap metadata - the open
     entries in the view itself, the terminal ones in their stored names - so
-    no terminal record is opened to answer a change cursor.
+    no terminal record is opened to answer a change cursor. A cursor already
+    past the terminal fence reads no terminal name at all: a terminal entry
+    is immutable and can no longer be delivered.
     """
     view = _current(work)
     try:
-        latest, terminal_seq = _latest_sequences(work, view)
+        latest, terminal_seq = _latest_sequences(work, view, after)
     except Unfoldable:
         try:
             view = _rebuild(work, work.change_head())
-            latest, terminal_seq = _latest_sequences(work, view)
+            latest, terminal_seq = _latest_sequences(work, view, after)
         except Unfoldable:
             entries = _entries(work, {entry[0]: entry for _, entry in work.ledger_entries()})
             return {item_id: entry[_SEQ] for item_id, entry in entries.items()}, 0
     return latest, max(terminal_seq, max(latest.values(), default=0))
 
 
-def _latest_sequences(work, view):
+def _latest_sequences(work, view, after=None):
     latest = {item_id: entry[_SEQ] for item_id, entry in view["items"].items()}
-    latest.update({key[0]: key[3] for key in map(_terminal_key, _terminal_names(work, view))})
+    if after is None or after < view["terminal_seq"]:
+        latest.update({key[0]: key[3] for key in map(_terminal_key, _terminal_names(work, view))})
     return latest, view["terminal_seq"]
 
 
@@ -274,12 +294,17 @@ def _terminal_key(name):
     return parts[3], parts[0], int(parts[1]), int(parts[2])
 
 
-def _terminal_paths(work, item_id):
-    """Stored files of one item; at most one, found by name only."""
+def _terminal_paths(work, item_id, names=None):
+    """Stored files of one item; at most one, found by name only.
+
+    ``names`` is a stored-set listing a caller already holds, so a page or a
+    fold lists the directory once instead of once per item.
+    """
     if creation.ITEM_ID.fullmatch(item_id) is None:
         return []
     suffix = f".{item_id}.json"
-    return [work.root / TERMINAL / name for name in _names(work) if name.endswith(suffix)]
+    return [work.root / TERMINAL / name
+            for name in (_names(work) if names is None else names) if name.endswith(suffix)]
 
 
 def _read_terminal(work, name):
@@ -300,9 +325,9 @@ def _read_terminal(work, name):
     return entry
 
 
-def _stored_terminal(work, view, item_id):
+def _stored_terminal(work, view, item_id, names=None):
     """A terminal entry the stored position already covers."""
-    for path in _terminal_paths(work, item_id):
+    for path in _terminal_paths(work, item_id, names):
         entry = _read_terminal(work, path.name)
         if entry is not None and entry[_SEQ] <= view["position"]:
             return entry
@@ -339,11 +364,15 @@ def _names_digest(names):
 def _terminal_names(work, view):
     """The stored item set, proved by its digest rather than by a count."""
     names = _names(work)
+    _proved(names, view)
+    return names
+
+
+def _proved(names, view):
     if _names_digest(names) != view["terminal_digest"]:
         raise Unfoldable("terminal view set moved")
     for name in names:
         _terminal_key(name)
-    return names
 
 
 def _terminal_entries(work, view):
@@ -454,7 +483,7 @@ def _advance(work, view):
         head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         if prefix or view["position"] > head:
             raise Unfoldable("work history boundary moved")
-        state = {"terminal": {}, "reopened": set()}
+        state = {"terminal": {}, "reopened": set(), "names": None}
         last = None
         for seq in range(view["position"] + 1, head + 1):
             last = store._message(HISTORY_QUEUE, seq)
@@ -487,13 +516,20 @@ def _place(work, view, state, item_id, entry):
     """Route one folded entry to the side the head will serve it from."""
     if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
         if item_id not in view["items"]:
-            if _terminal_paths(work, item_id):
+            if _terminal_paths(work, item_id, _listed(work, state)):
                 state["reopened"].add(item_id)
         view["items"][item_id] = entry
         state["terminal"].pop(item_id, None)
     else:
         view["items"].pop(item_id, None)
         state["terminal"][item_id] = entry
+
+
+def _listed(work, state):
+    """The stored name set, listed at most once per fold and only if needed."""
+    if state["names"] is None:
+        state["names"] = _names(work)
+    return state["names"]
 
 
 def _fold(work, store, view, row, state):
@@ -507,7 +543,8 @@ def _fold(work, store, view, row, state):
     record = _decode_history(_link(store, row, hid, row["seq"]))
     entry = view["items"].get(item_id)
     if entry is None:
-        entry = state["terminal"].get(item_id) or _stored_terminal(work, view, item_id)
+        entry = (state["terminal"].get(item_id)
+                 or _stored_terminal(work, view, item_id, _listed(work, state)))
     if ordinal == 1:
         if entry is not None:
             raise Unfoldable("work history seed repeated")

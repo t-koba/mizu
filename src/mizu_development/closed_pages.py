@@ -51,13 +51,14 @@ def page_readonly(store, *, limit=10, include_items=False):
         raise Denied("Closed work-item page limit must be an integer in [0, 100]")
     newest = []
     total = 0
-    for item_id, _, updated_key in store.terminal_keys(locked=False):
+    for item_id, _, updated_key, handle in store.terminal_keys(locked=False):
         total += 1
         if limit == 0:
             continue
-        bisect.insort(newest, ((-updated_key, int(item_id[3:], 16)), item_id))
+        bisect.insort(newest, ((-updated_key, int(item_id[3:], 16)), item_id, handle))
         del newest[limit:]
-    records = [json.loads(store.terminal_record(item_id)) for _, item_id in newest]
+    records = [json.loads(store.terminal_record(item_id, handle))
+               for _, item_id, handle in newest]
     selected = [(work_rows.closed_row(record), record) for record in records]
     rows = [entry[0][1] for entry in selected]
     overflow_count = max(0, total - len(rows))
@@ -99,10 +100,11 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
 
     total = eligible = 0
     kept: list = []
-    for item_id, item_status, updated_key in store.terminal_keys(locked=False):
+    for item_id, item_status, updated_key, handle in store.terminal_keys(locked=False):
         if status is not None and item_status != status:
             continue
-        if origin is not None and json.loads(store.terminal_record(item_id)).get("origin") != origin:
+        if origin is not None and json.loads(
+                store.terminal_record(item_id, handle)).get("origin") != origin:
             continue
         if after_key is not None and updated_key < after_key:
             continue
@@ -115,12 +117,12 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
                     or (updated_key == key[1] and item_id > key[2])))):
             continue
         eligible += 1
-        kept.append((item_status, -updated_key, item_id))
+        kept.append((item_status, -updated_key, item_id, handle))
         kept.sort()
         del kept[limit:]
     more = eligible > limit
-    selected = [work_rows.closed_row(json.loads(store.terminal_record(item_id)))[1]
-                for _, _, item_id in kept]
+    selected = [work_rows.closed_row(json.loads(store.terminal_record(item_id, handle)))[1]
+                for _, _, item_id, handle in kept]
     result = {"items": selected, "total": total, "cursor": cursor,
               "next_cursor": cursor_token(selected[-1]) if more and selected else None,
               "overflow_count": max(0, eligible - len(selected)),
