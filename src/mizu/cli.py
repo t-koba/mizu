@@ -651,8 +651,12 @@ def _cmd_work_items(config, project, args):
     if args.changes or args.change_cursor is not None:
         from mizu_development import work_changes
         return work_changes.page(store, cursor=args.change_cursor, **page_size)
-    from mizu_development import closed_pages, open_pages
-    open_page = open_pages.page(store, cursor=args.cursor,
+    from mizu_development import closed_pages, open_pages, work_action, work_view
+    from mizu_development.work_queue_store import QueueWorkStore
+    open_store = QueueWorkStore(
+        project, lambda request: work_view._operator_query(project.kernel_queues, request),
+        work_action.catalog_lookup(project.kernel_queues))
+    open_page = open_pages.page(open_store, cursor=args.cursor,
                                 limit=args.limit if args.limit is not None else 25,
                                 readonly=True)
     limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS
