@@ -45,7 +45,7 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     if scope == current.get("scope"):
         raise ConversionError("scope revision does not change the accepted value")
 
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
 
     tail_row = work_view.appendable_tail(thread)
     tail_body = events[-1][1]
@@ -70,8 +70,8 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
     body = transition_body(current, status="open", reason=reason, scope=scope)
     row = {"id": event_id, "seq": tail_row["seq"] + 1, "queue": "work",
            "author": WORKER, "refs": [tail_id], "body": body}
-    checked = work_view.checked_body(row, schema)
-    work_view.check_immutable_fields(current, checked, has_description=True)
-    work_view.check_transition_scope(current, checked, WORKER)
-    work_view.check_live_transition(current, row, checked)
+    checked = work_replay.checked_body(row, schema)
+    work_replay.check_immutable_fields(current, checked, has_description=True)
+    work_replay.check_transition_scope(current, checked, WORKER)
+    work_replay.check_live_transition(current, row, checked)
     return {"id": event_id, "refs": [tail_id], "body": checked}

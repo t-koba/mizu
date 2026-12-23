@@ -944,7 +944,7 @@ Both inventories and the event-delivery summary remain read-only.
 ### Work queue record shapes
 
 `mizu_development/work_writer.py` appends directly to the example `work`
-queue; `work_view.py` replays it. They share record identities, bounds and
+queue; `work_replay.py` replays it (the `work_view.py` CLI renders the result). They share record identities, bounds and
 schema validation in `mizu_development.work_records`. There is no native-to-queue import.
 The dedicated `work_history` ledger remains authoritative.
 

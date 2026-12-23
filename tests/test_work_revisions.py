@@ -18,7 +18,7 @@ with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     from mizu_development import work_records
     import work_revisions
     from mizu_development import work_transitions
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -164,7 +164,7 @@ class ScopeRevisionTest(unittest.TestCase):
                 work_revisions.ConversionError, "reserved for protocol use"):
             work_revisions.plan_scope_revision(
                 thread, expected_rev=1, event_id=EVENT_ID,
-                scope="Refined scope", reason=work_view.WAIT_RESOLUTION_REASON, schema=SCHEMA)
+                scope="Refined scope", reason=work_replay.WAIT_RESOLUTION_REASON, schema=SCHEMA)
 
     def test_event_id_cannot_reuse_a_thread_event(self):
         thread = self.thread()

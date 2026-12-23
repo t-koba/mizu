@@ -6,13 +6,13 @@ import hashlib
 from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionError, canonical
 from mizu_development.work_object_waits import exact_work_reader, object_wait_target
 from mizu_development import work_transitions
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 
-def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: str,
+def build_object_wait_resolution(queue_query: work_replay.QueueQuery, waiter_id: str,
                                  schema: dict, *,
-                                 snapshot_lookup: work_view.FactLookup | None = None,
-                                 message_lookup: work_view.FactLookup | None = None) -> dict:
+                                 snapshot_lookup: work_replay.FactLookup | None = None,
+                                 message_lookup: work_replay.FactLookup | None = None) -> dict:
     """Return append arguments for one validated blocked waiter's resolution.
 
     Use the declared work schema and a trusted, authorized, non-consuming reader.
@@ -42,7 +42,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     wait_row = work_transitions.resolution_wait_row(waiter)
     if target_view is None:
         raise ConversionError("object wait target thread absent")
-    if target_view["status"] not in work_view.TERMINAL:
+    if target_view["status"] not in work_replay.TERMINAL:
         raise ConversionError("object wait target is not terminal")
 
     bundle = {
@@ -50,7 +50,7 @@ def build_object_wait_resolution(queue_query: work_view.QueueQuery, waiter_id: s
         "wait_digest": hashlib.sha256(canonical(item["wait"])).hexdigest(),
         "evidence": {
             "event": target_view["item"],
-            "digest": work_view.terminal_digest_of(target_view),
+            "digest": work_replay.terminal_digest_of(target_view),
             "rev": target_view["rev"],
             "state": target_view["status"],
         },

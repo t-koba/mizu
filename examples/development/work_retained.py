@@ -27,9 +27,10 @@ from mizu.kernel.queues import QueueStore
 from mizu.smoke_refs import project_record_lock, shared_lock
 from mizu.snapshot import open_store
 from mizu_development.work_catalog import project_catalog
-from mizu_development.work_view import (
+from mizu_development.work_view import Parser
+from mizu_development.work_replay import (
     CLOSED, MAX_PAGES, MAX_QUERY_PAGES_PER_BUDGET, PAGE_LIMIT, FactLookup,
-    Parser, is_digest, project, read_global_messages,
+    is_digest, project, read_global_messages,
 )
 
 INVENTORY_PAGE_ROWS = 100

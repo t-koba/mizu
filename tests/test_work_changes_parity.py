@@ -22,7 +22,7 @@ SCHEMA = tomllib.loads(
     (ROOT / "examples" / "development" / "queues.toml").read_text(encoding="utf-8")
 )["queues"]["work"]["schema"]
 with patch.object(sys, "path", [str(ROOT / "examples" / "development"), *sys.path]):
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
     from mizu_development import work_writer
 
 
@@ -43,8 +43,8 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
         # Advance one queue item to doing so the advisory page covers both
         # open and doing currents without any store replay.
         queue_alpha = next(
-            view for view in work_view.project(
-                work_view.read_global_messages(
+            view for view in work_replay.project(
+                work_replay.read_global_messages(
                     lambda query: query_queue(
                         self.project.kernel_queues, query["queue"], "operator",
                         query=query["query"], cursor=query.get("cursor")),

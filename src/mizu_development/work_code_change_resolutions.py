@@ -7,13 +7,13 @@ from mizu_development.work_records import WAIT_RESOLUTION_REASON, ConversionErro
 from mizu_development.work_object_waits import exact_work_reader
 from mizu_development.work_wait_shapes import validate_code_change_wait as _validated_code_change_wait
 from mizu_development import work_transitions
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 
-def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: str,
+def build_code_change_resolution(queue_query: work_replay.QueueQuery, waiter_id: str,
                                  schema: dict, current_snapshot_id: str, *,
-                                 snapshot_lookup: work_view.FactLookup | None = None,
-                                 message_lookup: work_view.FactLookup | None = None) -> dict:
+                                 snapshot_lookup: work_replay.FactLookup | None = None,
+                                 message_lookup: work_replay.FactLookup | None = None) -> dict:
     """Return append arguments for one validated blocked code-change waiter.
 
     Use the declared work schema, an explicitly selected current snapshot id,
@@ -32,7 +32,7 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     the bound digest, and the changed-code evidence. An unavailable lookup
     fails closed. An equal digest is pending, not due, and refuses.
     """
-    if not work_view.is_digest(current_snapshot_id):
+    if not work_replay.is_digest(current_snapshot_id):
         raise ConversionError("code-change resolution requires an exact current snapshot")
     read_item = exact_work_reader(queue_query)
     waiter = work_view.project_thread(read_item, waiter_id, schema,
@@ -47,11 +47,11 @@ def build_code_change_resolution(queue_query: work_view.QueueQuery, waiter_id: s
     wait = _validated_code_change_wait(item.get("wait"))
 
     baseline = wait["digest"]
-    binding = work_view.lookup_fact(snapshot_lookup, current_snapshot_id, "code-change")
+    binding = work_replay.lookup_fact(snapshot_lookup, current_snapshot_id, "code-change")
     if binding.get("id") != current_snapshot_id:
         raise ConversionError("code-change resolution snapshot binding mismatch")
     code_digest = binding.get("code_digest")
-    if not work_view.is_digest(code_digest):
+    if not work_replay.is_digest(code_digest):
         raise ConversionError("code-change resolution snapshot binding mismatch")
     if code_digest == baseline:
         raise ConversionError("code-change has no new code")

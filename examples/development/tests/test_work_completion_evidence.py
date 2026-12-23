@@ -10,7 +10,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT.parents[1] / "tests"), str(DEVEL
     from support import select_work_config
     from mizu_development.work_records import ConversionError, canonical, chain_body, declaration
     from mizu_development import work_action
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
 
 
 def proof_body(bundle, *, status="done"):
@@ -66,7 +66,7 @@ class CompletionBundleTests(unittest.TestCase):
             cases.append(({"completion_policy": policy}, "Invalid completion_policy|Done requires"))
         for bundle, error in cases:
             with self.subTest(bundle=bundle), self.assertRaisesRegex(ConversionError, error):
-                work_view.checked_completion_bundle(proof_body(bundle))
+                work_replay.checked_completion_bundle(proof_body(bundle))
             for kind in ("transition", "completion"):
                 record = {"title": "Work", "status": "done", **bundle}
                 with self.subTest(bundle=bundle, kind=kind), self.assertRaisesRegex(ConversionError, error):
@@ -75,9 +75,9 @@ class CompletionBundleTests(unittest.TestCase):
     def test_non_done_with_completion_fields_refused_and_done_without_bundle_refused(self):
         bundle = {"completion_policy": "custom_label"}
         with self.assertRaisesRegex(ConversionError, "Only done"):
-            work_view.checked_completion_bundle(proof_body(bundle, status="open"))
+            work_replay.checked_completion_bundle(proof_body(bundle, status="open"))
         with self.assertRaisesRegex(ConversionError, "no digest-bound proof bundle"):
-            work_view.checked_completion_bundle({"status": "done"})
+            work_replay.checked_completion_bundle({"status": "done"})
 
 
 if __name__ == "__main__":

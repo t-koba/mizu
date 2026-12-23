@@ -27,7 +27,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     import migrate_work_open_results as migration
     from work_publication_pulse import publication_pulse
     from mizu_development import work_ready
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
     from mizu_development import work_writer
 
 from mizu import acceptance, host_records, proposal_waits, vcs
@@ -161,7 +161,7 @@ class WorkAction(DevelopmentWorkFixture):
         item = self.apply(**CREATE)["item"]
         seed, = self.messages()
         pages = {}
-        limit = work_view.MAX_REVISIONS
+        limit = work_replay.MAX_REVISIONS
         for seq in range(1, limit + 2):
             rev = min(seq, limit)
             if seq == 1:
@@ -549,7 +549,7 @@ class WorkAction(DevelopmentWorkFixture):
             response = self._create_response(existing, key)
             work_action.update_catalog(
                 store, schema, item, lookup,
-                active=existing["body"]["status"] not in work_view.TERMINAL)
+                active=existing["body"]["status"] not in work_replay.TERMINAL)
             return response
         produced = (self.call(**request) if via_call else work_action.produce_create(
             request, "worker", schema=schema, root=self.project.root))
@@ -939,7 +939,7 @@ class WorkAction(DevelopmentWorkFixture):
         rule = dict(case="ordinary", require_holder=True, require_reason=False,
                     require_delivery=False, require_snapshot=False, require_retained=False,
                     required_keys=["statement"], maximum_evidence_bytes=len(canonical(evidence)))
-        self.assertEqual(work_view.checked_completion_bundle(body), dict(
+        self.assertEqual(work_replay.checked_completion_bundle(body), dict(
             completion_rule=rule, completion_policy="holder_attestation_v1", completion_evidence=evidence,
             delivery_schema=1, delivery=json.loads(body["delivery"])))
         self.file.write_text(config.replace('maximum_evidence_bytes = 8192', 'maximum_evidence_bytes = 1'))
@@ -1048,7 +1048,7 @@ require_retained = false
         receipt = self.call(**done)
         body = self.messages()[-1]["body"]
         self.assertEqual((receipt["status"], receipt["rev"], body["scope"]), ("done", 4, "original"))
-        self.assertEqual(work_view.checked_completion_bundle(body)["verification"], proof)
+        self.assertEqual(work_replay.checked_completion_bundle(body)["verification"], proof)
         self.assertEqual(self.apply(**done), receipt)
         self.assertEqual(self.apply(**create), seed)
         changed = dict(verified, verification=dict(proof, extra=True))
@@ -1123,7 +1123,7 @@ require_retained = false
             drop = self.apply(action="dropped", item=item, expected_rev=3, reason="obsolete")
             done.update(expected_rev=4)
             schema = work_records.declaration()
-            previous, = work_view.project(self.messages(), schema, snapshot_lookup=snapshots.binding)
+            previous, = work_replay.project(self.messages(), schema, snapshot_lookup=snapshots.binding)
             tail = dict(previous=previous, previous_event_id=drop["event"], expected_rev=4, reason="delivered")
             embedded = {key: snapshot[key] for key in ("id", "code_digest", "verification")}
             with self.assertRaisesRegex(work_records.ConversionError, "retained acceptance"):
@@ -1140,7 +1140,7 @@ require_retained = false
         rid = acceptance.retain(self.project, record, bound, producer=dict(kind="verify", run=run, id=run))
         receipt = self.call(**done)
         rows = self.messages()
-        bundle = work_view.checked_completion_bundle(rows[-1]["body"])
+        bundle = work_replay.checked_completion_bundle(rows[-1]["body"])
         self.assertEqual(bundle["verification"]["receipt_id"], rid)
         self.assertEqual(bundle["verification_scope"], hashlib.sha256(work_writer.canonical(bound)).hexdigest())
         (self.project.root / acceptance._index(snapshot["code_digest"], bound)).unlink()
@@ -1189,7 +1189,7 @@ require_retained = false
         receipt = self.call(**bind, reason="selected")
         self.assertEqual((receipt["rev"], receipt["status"]), (3, "doing"))
         before = self.messages()
-        self.assertEqual(work_view.delivery_value(before[-1]["body"]), dict(
+        self.assertEqual(work_replay.delivery_value(before[-1]["body"]), dict(
             snapshot_id=first["id"], code_digest=first["code_digest"],
             scope_digest=None, binding_rev=3))
         for rev in (2, 3):  # stale retry and no-op refresh
@@ -1197,7 +1197,7 @@ require_retained = false
                 self.apply(**dict(bind, expected_rev=rev))
         self.assertEqual(self.messages(), before)
         self.apply(**dict(bind, expected_rev=3, snapshot_id=second["id"]))
-        refreshed = work_view.delivery_value(self.messages()[-1]["body"])
+        refreshed = work_replay.delivery_value(self.messages()[-1]["body"])
         self.assertEqual(refreshed["snapshot_id"], second["id"])
         self.apply(action="blocked", item=item, expected_rev=4, code_change=True)
         other = self.apply(**dict(CREATE, idempotency_key="other"))["item"]
@@ -1209,7 +1209,7 @@ require_retained = false
         for row in self.messages():
             body = row["body"]
             if body["item"] == item and body["rev"] >= 5:
-                self.assertEqual(work_view.delivery_value(body), refreshed)
+                self.assertEqual(work_replay.delivery_value(body), refreshed)
         self.assertEqual(self.create(), seed)
 
     def test_delivery_replay_survives_history_rotation_but_requires_manifests(self):
@@ -1233,7 +1233,7 @@ require_retained = false
         self.assertGreater(_automatic_snapshot_gc(self.project, 2_000_000_000)["histories"], 0)
         self.call(action="bind", item=item, expected_rev=3, snapshot_id=latest["id"])
         before = self.messages()
-        self.assertEqual(work_view.delivery_value(before[-1]["body"])["snapshot_id"], latest["id"])
+        self.assertEqual(work_replay.delivery_value(before[-1]["body"])["snapshot_id"], latest["id"])
         with self.assertRaises(Denied):
             self.call(action="bind", item=item, expected_rev=4, snapshot_id=first["id"])
         self.assertEqual(self.messages(), before)
@@ -1512,7 +1512,7 @@ require_retained = false
         self.assertEqual(row["refs"], [blocked["event"]])
         self.assertEqual(json.loads(row["body"]["proof_bundle"])["evidence"],
                          dict(event=target, rev=3, state="dropped",
-                              digest=work_view.terminal_digest_of(self.thread(target)["item"])))
+                              digest=work_replay.terminal_digest_of(self.thread(target)["item"])))
         self.assertEqual(self.call(action="reconcile", target_item=target)["outcome"], "missing")
 
     def test_publication_pulse(self):
@@ -1693,7 +1693,7 @@ print((root / 'response').read_text())
         row = self.messages()[-1]
         self.assertEqual(row["refs"], [blocked["event"]])
         body = row["body"]
-        self.assertEqual(work_view.checked_proof_bundle(body)["evidence"], dict(
+        self.assertEqual(work_replay.checked_proof_bundle(body)["evidence"], dict(
             replacement, publication_id=receipt["publication_id"], receipt_digest=digest(canonical(receipt)),
             source_digest=outcome["record_digest"]))
         policy = self.config.queues["work"]
@@ -2248,7 +2248,7 @@ print((root / 'response').read_text())
         self.assertNotIn("proof_bundle", body)
         self.assertEqual((body.get("scope"), body.get("title")), ("original", "Test"))
         self.assertEqual(body.get("delivery_schema"), 1)
-        self.assertEqual(work_view.delivery_value(body), None)
+        self.assertEqual(work_replay.delivery_value(body), None)
         current = self.thread(item)["item"]
         self.assertEqual((current["status"], current["rev"], current.get("holder")), ("open", 5, None))
         self.assertNotIn("snapshot", current)
@@ -2485,7 +2485,7 @@ print((root / 'response').read_text())
                 self.apply(action="reopen", item=item, expected_rev=3, reason=marker)
         self.assertEqual(self.messages(), rows)
         # Revision headroom mirrors native MAX_REOPEN_REV.
-        previous = dict(item=item, title="Test", kind="completion", status="done", rev=work_view.MAX_REOPEN_REV + 1,
+        previous = dict(item=item, title="Test", kind="completion", status="done", rev=work_replay.MAX_REOPEN_REV + 1,
                         proof="a" * 64, proof_bundle="{}", scope="s")
         with self.assertRaises(work_records.ConversionError):
             work_writer.append_reopen(self.project.kernel_queues, work_records.declaration(), previous=previous,

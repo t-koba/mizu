@@ -36,17 +36,17 @@ from mizu_development.work_object_waits import object_wait_target
 from mizu_development.work_wait_resolutions import build_object_wait_resolution
 from mizu_development import work_open_requests
 from mizu_development import work_ready
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 from mizu_development import work_writer
 
 
 def check_done(body, lookup, receipt):
     """Reconstruct exact queue proof bytes from immutable facts, never live policy."""
     try:
-        bundle = work_view.checked_completion_bundle(body)
+        bundle = work_replay.checked_completion_bundle(body)
         if "delivery_schema" not in body:
             raise ValueError
-        delivery = work_view.delivery_value(body)
+        delivery = work_replay.delivery_value(body)
         expected = dict(delivery_schema=1, delivery=delivery,
                         completion_policy=bundle["completion_policy"])
         if bundle.get("completion_evidence") is not None:
@@ -55,14 +55,14 @@ def check_done(body, lookup, receipt):
         if "snapshot" in body:
             sid, code = body.get("snapshot"), bundle.get("delivered_tree")
             proof = bundle.get("verification")
-            if (not work_view.is_digest(sid) or not work_view.is_digest(code)
+            if (not work_replay.is_digest(sid) or not work_replay.is_digest(code)
                     or not isinstance(proof, dict) or type(proof.get("passed")) is not bool
                     or proof.get("code_digest") != code):
                 raise ValueError
             fact = work_writer._trusted_snapshot(lookup, sid, code, "completion")
             if proof.get("source") == "retained_acceptance":
                 rid = proof.get("receipt_id")
-                if not work_view.is_digest(rid):
+                if not work_replay.is_digest(rid):
                     raise ValueError
                 _, expected["verification_scope"] = work_writer._trusted_acceptance(receipt, rid, code, sid)
                 verified = dict(source="retained_acceptance", passed=True, code_digest=code, receipt_id=rid)
@@ -87,7 +87,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
     def query(args):
         nonlocal newer
         scope = args["query"]["scope"]
-        if args["queue"] != work_view.QUEUE or scope["field"] != "body.item":
+        if args["queue"] != work_replay.QUEUE or scope["field"] != "body.item":
             raise ValueError
         item = scope["value"]
         page = query_queue(store, actor="role:" + actor, **args)
@@ -100,11 +100,11 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             kind = "wait" if overlay else ("item" if rev == 1 else "transition")
             status = body["status"]
             if body["kind"] == "completion":
-                if newer or rev != work_view.MAX_REVISIONS or status != "dropped":
+                if newer or rev != work_replay.MAX_REVISIONS or status != "dropped":
                     raise ValueError
                 kind = "completion"
             if newer and newer["kind"] == "completion":
-                if rev != newer["rev"] or status in work_view.TERMINAL:
+                if rev != newer["rev"] or status in work_replay.TERMINAL:
                     raise ValueError
             elif newer and newer["kind"] == "wait":
                 if (kind != "transition" or status != "doing" or newer["rev"] != rev
@@ -120,21 +120,21 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             if (row["author"] != "role:" + actor or body["kind"] != kind
                     or (newer and newer["status"] == "blocked" and status != "doing")
                     or row["id"] != expected
-                    or (rev == 1 and work_view.delivery_value(body) is not None)):
+                    or (rev == 1 and work_replay.delivery_value(body) is not None)):
                 raise ValueError
             if newer and newer["status"] == "done":
                 if status not in ("doing", "blocked", "dropped"):
                     raise ValueError
                 check_done(newer, lookup, receipt)
             if not open_link and body.get("reason") == work_records.WAIT_RESOLUTION_REASON:
-                evidence = work_view.checked_proof_bundle(body)["evidence"]
+                evidence = work_replay.checked_proof_bundle(body)["evidence"]
                 if body.get("snapshot") != evidence.get("snapshot_id"):
                     raise ValueError
             if overlay and (status != "doing" or "wait" in body or body.get("holder") != row["author"]):
                 raise ValueError
             if overlay or status == "blocked":
                 payload = body.get("body" if overlay else "wait")
-                wait = work_view.parsed_wait(payload, schema)
+                wait = work_replay.parsed_wait(payload, schema)
                 if (rev == 1 or wait.get("kind") not in ("code_change", "object_resolved",
                                                                *VCS_WAITS)
                         or work_writer.canonical(work_writer._normalized_wait(wait)) != payload.encode() + b"\n"):
@@ -145,7 +145,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
             elif "wait" in body:
                 raise ValueError
             elif status not in ("open", "doing"):
-                if rev == 1 or status not in work_view.TERMINAL:
+                if rev == 1 or status not in work_replay.TERMINAL:
                     raise ValueError
                 if newer and (status, newer["status"]) not in (("dropped", "done"), ("done", "open")):
                     raise ValueError
@@ -159,7 +159,7 @@ def live_reader(store, schema, actor, *, request, selected, vcs_wait, lookup, re
                         raise ValueError
                     if not work_writer._checked_reason(reopen.get("reason")):
                         raise ValueError
-                    if rev > work_view.MAX_REOPEN_REV:
+                    if rev > work_replay.MAX_REOPEN_REV:
                         raise ValueError
                 if not newer and item == selected and action not in ("read", "create", "done", "reopen", "open_request", status):
                     raise ValueError
@@ -188,7 +188,7 @@ def read_event(thread, request, schema, lookups):
             raise ValueError
         if index + 1 < len(events):
             # The full thread already proved every resolution, including cross-item claims.
-            current = work_view.replay_item(events[:index + 1], schema, **lookups,
+            current = work_replay.replay_item(events[:index + 1], schema, **lookups,
                                             verify_resolution=lambda *_: None)
     row, tail = events[index]
     facts = {key: current[key] for key in ("item", "rev", "status", "title", "scope", "holder", "smoke_refs")
@@ -209,7 +209,7 @@ def read_event(thread, request, schema, lookups):
         facts["completion_policy"] = bundle["completion_policy"]
         facts["completion_rule"] = bundle["completion_rule"]
         facts["proof"] = tail["proof"]
-    if work_view.delivery_value(current) is not None:
+    if work_replay.delivery_value(current) is not None:
         facts["delivery"] = current["delivery"]
     return facts
 
@@ -220,7 +220,7 @@ CATALOG_QUEUES = (catalog.QUEUE, catalog.ACTIVATIONS_QUEUE, catalog.ABORTS_QUEUE
 def catalog_access(store, principal, *, creating):
     if principal != catalog.WORKER:
         raise ValueError
-    store._grant(work_view.QUEUE, principal, write=True)
+    store._grant(work_replay.QUEUE, principal, write=True)
     writes = (catalog.QUEUE, catalog.ACTIVATIONS_QUEUE) if creating else (catalog.RETIREMENTS_QUEUE,)
     remove = catalog.ACTIVATIONS_QUEUE if creating else catalog.QUEUE
     for name in CATALOG_QUEUES:
@@ -393,7 +393,7 @@ class SnapshotFacts:
         if reader is None:
             raise Denied("Publication reader unavailable")
         row = dict(id=blocked["item"], rev=blocked["rev"], holder=blocked["holder"])
-        return reader(row, wait, event, delivery=work_view.delivery_value(blocked))
+        return reader(row, wait, event, delivery=work_replay.delivery_value(blocked))
 
 
 def recorded_ci_reader(store, snapshots, config):
@@ -601,7 +601,7 @@ def ready_rows(store, schema, view, lookup, config, result, slots):
     return rows, reusable
 
 
-LIST_QUEUES = (work_view.QUEUE, *CATALOG_QUEUES)
+LIST_QUEUES = (work_replay.QUEUE, *CATALOG_QUEUES)
 
 
 def projection_key(store, schema, slots, action):
@@ -691,7 +691,7 @@ def reconcile_request(view, snapshots, hint):
         raise ValueError
     if hint is None:
         current = snapshots.get()
-        if not current or not work_view.is_digest(current["id"]) or not work_view.is_digest(current["code_digest"]):
+        if not current or not work_replay.is_digest(current["id"]) or not work_replay.is_digest(current["code_digest"]):
             raise ValueError
     for entry in view["active"]:
         item = entry["view"]
@@ -796,7 +796,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
     if retry:
         # Retry the proved transition, not today's (possibly different) observation.
         payload = body["wait"]
-        if (work_view.parsed_wait(payload, schema)["kind"] in VCS_WAITS
+        if (work_replay.parsed_wait(payload, schema)["kind"] in VCS_WAITS
                 and "source_digest" not in current["wait_resolution"]["evidence"]):
             raise ValueError
         return {"message": thread["events"][-1][0]}
@@ -815,7 +815,7 @@ def resolve(store, schema, request, thread, query, snapshots, facts):
         raise ValueError
     if plan["refs"][0] != event:
         raise ValueError
-    evidence = work_view.checked_proof_bundle(plan["body"])["evidence"]
+    evidence = work_replay.checked_proof_bundle(plan["body"])["evidence"]
     return work_writer.append_resolution(queue, schema, previous=current, previous_event_id=event,
                                          expected_rev=rev, actor="worker", evidence=evidence,
                                          **facts)
@@ -844,7 +844,7 @@ def open_result(store, operator, thread):
         store._grant(work_open_requests.RESULTS, worker, write=True)
         if work:
             queue = event_queue(store, thread["item"], {})
-            if queue.append(work_view.QUEUE, actor=worker, **work)["id"] != work["id"]:
+            if queue.append(work_replay.QUEUE, actor=worker, **work)["id"] != work["id"]:
                 raise ValueError
         result = store.append(work_open_requests.RESULTS, actor=worker, **receipt)
         if result["id"] != key:
@@ -878,7 +878,7 @@ def admitted_target(action, request):
         fields = {"action", "item", "expected_rev", "expected_event"}
     elif action in ("doing", "open"):
         fields.update(("scope", "expected_event"))
-    elif action in work_view.TERMINAL:
+    elif action in work_replay.TERMINAL:
         fields.add("expected_event")
         if action == "done":
             fields.update(("evidence", "snapshot_id"))
@@ -897,7 +897,7 @@ def admitted_target(action, request):
     if set(request) - fields or not work_records.ITEM_ID.fullmatch(request["item"]):
         raise ValueError
     # Evidence pins do not append to the work thread.
-    if request.get("expected_rev") == work_view.MAX_REVISIONS:
+    if request.get("expected_rev") == work_replay.MAX_REVISIONS:
         if action == "dropped" and "smoke_refs" not in request:
             reason = work_records.text_field(request.get("reason"), "retirement reason").strip()
             request = dict(request, reason=reason)
@@ -927,7 +927,7 @@ def normalize_vcs_wait(store, config, actor, action, value, *, snapshots=None, s
     if config is None or "vcs_read" not in config.roles[actor].capabilities:
         raise ValueError
     if action not in ("read", "ci_result"):
-        store._grant(work_view.QUEUE, "role:" + actor, write=True)
+        store._grant(work_replay.QUEUE, "role:" + actor, write=True)
     if value["kind"] == proposal_waits.KIND:
         source = proposal_source(store, config, actor, inspect=not stored or action in ("read", "ci_result"))
         return proposal_waits.normalize(source, value, stored=stored)
@@ -974,7 +974,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if actor != "worker":
         raise ValueError
     if action == "resolve":
-        store._grant(work_view.QUEUE, catalog.WORKER, write=True)
+        store._grant(work_replay.QUEUE, catalog.WORKER, write=True)
         project = ProjectSettings(config, store.root.name)
         if project.root != store.root or actor not in project.roles:
             raise ValueError
@@ -1003,7 +1003,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
     if action == "open_request":
         return open_result(store, operator, thread)
 
-    if thread and thread["item"]["status"] in work_view.TERMINAL:
+    if thread and thread["item"]["status"] in work_replay.TERMINAL:
         row, body = thread["events"][-1]
         if action == body["status"]:
             previous = thread["events"][-2]
@@ -1078,11 +1078,11 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
         overlay = body["kind"] == "wait"
         if action == "bind" and overlay:
             raise ValueError
-        if action in ("doing", "open", "bind") or action in work_view.TERMINAL:
+        if action in ("doing", "open", "bind") or action in work_replay.TERMINAL:
             check_predecessor(request, thread["events"][-1])
         elif overlay and action != "wait":
             raise ValueError
-        retirement = action == "dropped" and current["rev"] == work_view.MAX_REVISIONS
+        retirement = action == "dropped" and current["rev"] == work_replay.MAX_REVISIONS
 
         def activate(write):
             _publish_activation_intent(store, schema, item, lookup, write, thread["events"][0][0]["id"])
@@ -1099,7 +1099,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
             _, rule = work_writer.completion_rule(declared, actor, current)
             snapshot = None
             if "snapshot_id" in request:
-                if not rule.require_snapshot or snapshots is None or not work_view.is_digest(request["snapshot_id"]):
+                if not rule.require_snapshot or snapshots is None or not work_replay.is_digest(request["snapshot_id"]):
                     raise ValueError
                 record = snapshots.get(request["snapshot_id"])
                 if record["id"] != request["snapshot_id"]:
@@ -1119,7 +1119,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 completion_evidence=declared, history_ids=snapshots._history_ids if snapshots else None)
         elif action == "bind":
             snapshot_id = request["snapshot_id"]
-            if (snapshots is None or not work_view.is_digest(snapshot_id)
+            if (snapshots is None or not work_replay.is_digest(snapshot_id)
                     or snapshot_id not in snapshots._history_ids()):
                 raise ValueError
             record = snapshots.get(snapshot_id)
@@ -1189,7 +1189,7 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                 require_capacity(store, schema, actor, config, lookup, current)
             result = work_writer.append_transition(queue, schema, **tail, status=action,
                                                    scope=request.get("scope"))
-    if action in work_view.TERMINAL:
+    if action in work_replay.TERMINAL:
         update_catalog(store, schema, item, lookup)
     message = result["message"]
     response = dict(item=item, rev=message["body"]["rev"], status=message["body"]["status"], event=message["id"])

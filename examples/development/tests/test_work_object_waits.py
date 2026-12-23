@@ -20,7 +20,7 @@ with patch.object(sys, "path", [str(DEVELOPMENT),
     from mizu_development.work_object_waits import ConversionError, check_object_wait_registration, exact_work_reader
     from mizu_development.work_wait_resolutions import build_object_wait_resolution
     from mizu_development import work_lineage
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
 
 QUEUES = tomllib.loads((DEVELOPMENT / "queues.toml").read_text(encoding="utf-8"))["queues"]
 SCHEMA = QUEUES["work"]["schema"]
@@ -147,7 +147,7 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
                          "limit": work_lineage.MAX_PAGE}
         work_query = {"scope": {"field": "body.item", "value": A},
                       "select": ["seq", "queue", "id", "author", "at", "removed", "message"],
-                      "limit": work_view.MAX_ROWS}
+                      "limit": work_replay.MAX_ROWS}
         requests = (
             {"queue": "work_lineage", "query": {**lineage_query,
              "scope": {"field": "body.source_item", "value": A}}},
@@ -158,7 +158,7 @@ class ObjectWaitRegistrationTests(_WorkQueueCase):
              "limit": work_lineage.MAX_PAGE + 1}},
             {"queue": "work_lineage", "query": {**lineage_query, "select": ["message"]}},
             {"queue": "other", "query": lineage_query},
-            {"queue": "work", "query": {**work_query, "limit": work_view.MAX_ROWS + 1}},
+            {"queue": "work", "query": {**work_query, "limit": work_replay.MAX_ROWS + 1}},
         )
         for request in requests:
             with self.subTest(request=request), self.assertRaisesRegex(
@@ -360,7 +360,7 @@ class ObjectWaitResolutionTests(_WorkQueueCase):
         self.assertEqual(hashlib.sha256(canonical(bundle)).hexdigest(), body["proof"])
         self.assertEqual(bundle["wait_rev"], 2)
         self.assertEqual(bundle["evidence"], {
-            "event": target, "digest": work_view.terminal_digest_of(target_view),
+            "event": target, "digest": work_replay.terminal_digest_of(target_view),
             "rev": 2, "state": state})
         self.store.append("work", body, WORKER, refs=planned["refs"])
         view = work_view.project_thread(self.query, waiter, SCHEMA)["item"]

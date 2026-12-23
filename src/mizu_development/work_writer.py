@@ -57,7 +57,7 @@ from mizu_development.work_records import (
 from mizu_development.completion import CompletionEvidence, effective_provenance, validate_inline
 from mizu_development import work_object_waits
 from mizu_development import work_open_requests
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
@@ -261,7 +261,7 @@ def _previous_delivery(previous: dict):
         return None
     if previous.get("kind") not in ("transition", "completion"):
         raise ConversionError("previous work item has no current delivery projection")
-    return work_view.delivery_value(previous)
+    return work_replay.delivery_value(previous)
 
 
 def seed_request(schema: dict, *, actor: str, idempotency_key: str,
@@ -334,7 +334,7 @@ def _check_tail(previous, previous_event_id, expected_rev, replayed_open=None):
     expected = _message_id(previous["item"], expected_rev, tail_kind)
     if replayed_open is not None:
         # Only a fully replayed operator link can change the predecessor id.
-        row = work_view.check_row(replayed_open, 0, require_author=True)
+        row = work_replay.check_row(replayed_open, 0, require_author=True)
         body = row["body"]
         if (tail_kind != "transition" or previous["status"] != "open"
                 or body["item"] != previous["item"] or body["rev"] != expected_rev
@@ -399,11 +399,11 @@ def append_transition(queue, schema: dict, *, previous: dict,
     # compares store-shaped decoded values, so decode only that field here.
     body_previous = dict(previous)
     if previous.get("kind") != "item":
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = work_replay.delivery_value(body_previous)
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status=status, reason=reason)
     _check_tail(previous, previous_event_id, expected_rev, replayed_open)
-    work_view.check_transition_effect(previous, body)
+    work_replay.check_transition_effect(previous, body)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body,
@@ -463,19 +463,19 @@ def append_reopen(queue, schema: dict, *, previous: dict,
     _item_refs(record, previous, smoke_refs)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = work_replay.delivery_value(body_previous)
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="open", reason=reason)
     if body.get("holder") is not None or body.get("snapshot") is not None:
         raise ConversionError("completion reopen retains holder or snapshot state")
     if "wait" in body or "proof" in body or "proof_bundle" in body:
         raise ConversionError("completion reopen carries wait or proof state")
-    work_view.checked_body({"body": body}, schema)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_transition_effect(previous, body)
-    work_view.check_live_transition(previous, {"author": "role:" + actor}, body)
-    work_view.checked_delivery_binding(previous, body, snapshot_lookup=None,
+    work_replay.checked_body({"body": body}, schema)
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_transition_effect(previous, body)
+    work_replay.check_live_transition(previous, {"author": "role:" + actor}, body)
+    work_replay.checked_delivery_binding(previous, body, snapshot_lookup=None,
                                        is_reopening=True)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
@@ -517,7 +517,7 @@ def append_binding(queue, schema: dict, *, previous: dict,
             "delivery snapshot projection must carry exactly id and code_digest")
     snapshot_id = snapshot.get("id")
     code_digest = snapshot.get("code_digest")
-    if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
+    if not work_replay.is_digest(snapshot_id) or not work_replay.is_digest(code_digest):
         raise ConversionError("delivery snapshot projection is invalid")
     if (previous_delivery is not None
             and snapshot_id == previous_delivery["snapshot_id"]):
@@ -549,15 +549,15 @@ def append_binding(queue, schema: dict, *, previous: dict,
         body_previous["delivery"] = previous_delivery
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="doing", reason=reason)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_live_transition(
         previous, {"author": "role:" + actor}, body)
-    work_view.check_transition_effect(previous, body)
+    work_replay.check_transition_effect(previous, body)
     if _existing_live_event(queue, item, record["rev"], "transition", actor) is None:
         fact = _trusted_snapshot(
             snapshot_lookup, snapshot_id, code_digest, "delivery binding")
-        work_view.checked_delivery_binding(
+        work_replay.checked_delivery_binding(
             previous, body,
             snapshot_lookup=lambda key: fact if key == snapshot_id else None)
     message = _append_after_tail(
@@ -625,7 +625,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
     _check_tail(previous, previous_event_id, expected_rev)
 
     body_previous = dict(previous)
-    delivery = work_view.delivery_value(previous)
+    delivery = work_replay.delivery_value(previous)
     if previous.get("kind") != "item":
         body_previous["delivery"] = delivery
     snapshot_id = None
@@ -640,7 +640,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
         snapshot_id = snapshot["id"]
         code_digest = snapshot["code_digest"]
         verification = snapshot["verification"]
-        if not work_view.is_digest(snapshot_id) or not work_view.is_digest(code_digest):
+        if not work_replay.is_digest(snapshot_id) or not work_replay.is_digest(code_digest):
             raise ConversionError("completion snapshot identity is invalid")
         if (not isinstance(verification, dict)
                 or verification.get("passed") is not True
@@ -651,8 +651,8 @@ def append_completion(queue, schema: dict, *, previous: dict,
     if existing is not None:
         # Recover only host-selected facts. Rebuild the entire request below;
         # the queue compares canonical bytes, author and exact predecessor.
-        work_view.checked_body(existing, schema)
-        committed = work_view.checked_completion_bundle(
+        work_replay.checked_body(existing, schema)
+        committed = work_replay.checked_completion_bundle(
             existing["body"], previous_status=previous["status"])
         if existing["body"]["status"] != "done":
             raise ConversionError("conflicting completion retry")
@@ -660,7 +660,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
         provenance = committed["completion_rule"]
         if verification and verification.get("source") == "retained_acceptance":
             verification_scope = committed.get("verification_scope")
-            if not work_view.is_digest(verification_scope):
+            if not work_replay.is_digest(verification_scope):
                 raise ConversionError("existing retained completion scope is invalid")
     else:
         completion_policy, rule = completion_rule(completion_evidence, actor, previous)
@@ -687,7 +687,7 @@ def append_completion(queue, schema: dict, *, previous: dict,
             if rule.require_retained and not retained:
                 raise ConversionError(f"{completion_policy}: completion requires independently retained acceptance")
             if retained and (set(verification) != {"source", "receipt_id", "passed", "code_digest"}
-                             or not work_view.is_digest(verification.get("receipt_id"))):
+                             or not work_replay.is_digest(verification.get("receipt_id"))):
                 raise ConversionError("verified completion retained verification is invalid")
             if not rule.require_delivery and (not callable(history_ids) or snapshot_id not in history_ids()):
                 raise ConversionError("completion snapshot must be retained published history")
@@ -733,14 +733,14 @@ def append_completion(queue, schema: dict, *, previous: dict,
                             previous=body_previous, status="done", reason=reason)
     body["proof"] = completion["proof"]
     body["proof_bundle"] = completion["proof_bundle"]
-    work_view.checked_body({"body": body}, schema)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(
+    work_replay.checked_body({"body": body}, schema)
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_live_transition(
         previous, {"author": "role:" + actor}, body)
-    work_view.check_transition_effect(previous, body)
-    checked_bundle = work_view.checked_completion_bundle(body)
-    work_view.checked_completion_delivery(body, checked_bundle)
+    work_replay.check_transition_effect(previous, body)
+    checked_bundle = work_replay.checked_completion_bundle(body)
+    work_replay.checked_completion_delivery(body, checked_bundle)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body,
@@ -770,14 +770,14 @@ def append_drop(queue, schema: dict, *, previous: dict,
     if previous.get("status") == "open" and previous.get("holder") not in (None, "role:" + actor):
         raise ConversionError("held-open work belongs to its holder")
     _revision(previous, expected_rev)
-    if expected_rev >= work_view.MAX_REVISIONS:
+    if expected_rev >= work_replay.MAX_REVISIONS:
         raise ConversionError("retirement at the revision ceiling requires append_retirement")
     reason = _checked_reason(reason)
     if reason is None:
         raise ConversionError("dropping a work item requires a reason")
     body_previous = dict(previous)
     if previous.get("kind") != "item":
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = work_replay.delivery_value(body_previous)
     record = {
         "title": previous["title"],
         "status": "dropped",
@@ -795,15 +795,15 @@ def append_drop(queue, schema: dict, *, previous: dict,
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="dropped", reason=reason)
     _check_tail(previous, previous_event_id, expected_rev, replayed_open)
-    work_view.checked_body({"body": body}, schema)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(
+    work_replay.checked_body({"body": body}, schema)
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_live_transition(
         previous, {"author": "role:" + actor}, body)
-    work_view.check_transition_effect(previous, body)
-    if work_view.checked_completion_bundle(body) is not None:
+    work_replay.check_transition_effect(previous, body)
+    if work_replay.checked_completion_bundle(body) is not None:
         raise ConversionError("dropped completion cannot carry proof")
-    work_view.checked_completion_delivery(previous, None)
+    work_replay.checked_completion_delivery(previous, None)
     message = _append_after_tail(
         queue, item=item, rev=record["rev"], kind="transition", actor=actor,
         previous_event_id=previous_event_id, body=body,
@@ -826,7 +826,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     item = _predecessor(previous)
     if previous.get("kind") not in ("item", "transition"):
         raise ConversionError("previous work item is not an item or transition view")
-    if previous.get("rev") != work_view.MAX_REVISIONS:
+    if previous.get("rev") != work_replay.MAX_REVISIONS:
         raise ConversionError("retirement requires an exhausted item")
     if previous.get("status") not in ("open", "doing", "blocked"):
         raise ConversionError("retirement requires a nonterminal item")
@@ -834,7 +834,7 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     if (previous.get("status") == "open"
             and previous.get("holder") not in (None, "role:" + actor)):
         raise ConversionError("held-open work belongs to its holder")
-    if (type(expected_rev) is not int or expected_rev != work_view.MAX_REVISIONS
+    if (type(expected_rev) is not int or expected_rev != work_replay.MAX_REVISIONS
             or previous.get("rev") != expected_rev):
         raise ConversionError("retirement requires the revision ceiling")
     reason = _checked_reason(reason)
@@ -854,12 +854,12 @@ def append_retirement(queue, schema: dict, *, previous: dict,
     body = chain_body(record, item, expected_rev, "completion", schema,
                       terminal=True, reason=reason)
     _check_tail(previous, previous_event_id, expected_rev, replayed_open)
-    work_view.checked_body({"body": body}, schema)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "completion")
-    if work_view.checked_completion_bundle(body) is not None:
+    work_replay.checked_body({"body": body}, schema)
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "completion")
+    if work_replay.checked_completion_bundle(body) is not None:
         raise ConversionError("retirement completion cannot carry proof")
-    work_view.checked_completion_delivery(previous, None)
+    work_replay.checked_completion_delivery(previous, None)
     message = _append_after_tail(
         queue, item=item, rev=expected_rev, kind="completion", actor=actor,
         previous_event_id=previous_event_id, body=body,
@@ -1089,9 +1089,9 @@ def append_wait(queue, schema: dict, *, previous: dict,
                          separators=(",", ":"), allow_nan=False)
     body = chain_body(record, item, expected_rev, "wait", schema,
                       payload=payload)
-    work_view.check_immutable_fields(previous, body, has_description=False)
-    work_view.check_event_scope(previous, body, "wait")
-    work_view.check_live_wait_holder(
+    work_replay.check_immutable_fields(previous, body, has_description=False)
+    work_replay.check_event_scope(previous, body, "wait")
+    work_replay.check_live_wait_holder(
         previous, {"author": "role:" + actor}, body)
     if normalized.get("kind") == "object_resolved":
         if _existing_live_event(queue, item, expected_rev, "wait", actor) is None:
@@ -1214,7 +1214,7 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     _refuse_self_object_wait(item, wait)
     superseded = evidence is None and wait["kind"] == "publication_ci"
     if superseded:
-        evidence = work_view.supersession_evidence(snapshot_lookup, previous, wait, previous_event_id)
+        evidence = work_replay.supersession_evidence(snapshot_lookup, previous, wait, previous_event_id)
     else:
         evidence = _checked_resolution_evidence(wait, evidence)
     stamp = _stamp(now)
@@ -1239,15 +1239,15 @@ def append_resolution(queue, schema: dict, *, previous: dict,
     _item_refs(record, previous)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = work_replay.delivery_value(body_previous)
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="open",
                       reason=WAIT_RESOLUTION_REASON)
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_live_transition(
         previous, {"author": "role:" + actor}, body, resolution)
-    work_view.check_transition_effect(previous, body)
+    work_replay.check_transition_effect(previous, body)
     refs = [previous_event_id]
     if superseded:
         body.update(snapshot=evidence["snapshot_id"], publication_id=evidence["publication_id"])
@@ -1279,16 +1279,16 @@ def append_resolution(queue, schema: dict, *, previous: dict,
             work_view.check_resolution_wait_event(
                 wait_event, wait, item=item, rev=expected_rev, holder=holder,
                 expected_id=previous_event_id, expected_ref=_message_id(item, expected_rev - 1, previous_kind))
-            if superseded and work_view.delivery_value(wait_event["body"]) != record["delivery"]:
+            if superseded and work_replay.delivery_value(wait_event["body"]) != record["delivery"]:
                 raise ConversionError("publication delivery mismatch")
 
     def verify_resolution(current, bundle, row, event):
         if event is None or superseded:
             return  # Already committed or verified above against trusted facts.
-        check = work_view.check_wait_result_resolution
+        check = work_replay.check_wait_result_resolution
         check(current["wait"], bundle, event, row, message_lookup=message_lookup)
 
-    bundle = work_view.checked_wait_resolution(
+    bundle = work_replay.checked_wait_resolution(
         previous, {"author": holder, "refs": refs, "at": stamp},
         body, verify_resolution, wait_event=wait_event)
     if bundle is None or bundle["evidence"] != evidence:
@@ -1353,18 +1353,18 @@ def append_blocked(queue, schema: dict, *, previous: dict,
                          separators=(",", ":"), allow_nan=False)
     body_previous = dict(previous)
     if previous.get("kind") != "item":
-        body_previous["delivery"] = work_view.delivery_value(body_previous)
+        body_previous["delivery"] = work_replay.delivery_value(body_previous)
     body = chain_body(record, item, record["rev"], "transition", schema,
                       previous=body_previous, status="blocked", reason=reason)
     body["wait"] = payload
-    work_view.check_immutable_fields(previous, body, has_description=True)
-    work_view.check_event_scope(previous, body, "transition")
-    work_view.check_live_transition(
+    work_replay.check_immutable_fields(previous, body, has_description=True)
+    work_replay.check_event_scope(previous, body, "transition")
+    work_replay.check_live_transition(
         previous, {"author": "role:" + actor}, body)
-    work_view.check_live_wait_holder(
+    work_replay.check_live_wait_holder(
         previous, {"author": "role:" + actor}, body)
-    work_view.check_transition_effect(previous, body, replacement_wait=True)
-    work_view.parsed_wait(payload, schema)
+    work_replay.check_transition_effect(previous, body, replacement_wait=True)
+    work_replay.parsed_wait(payload, schema)
     if normalized.get("kind") == "object_resolved":
         if _existing_live_event(queue, item, record["rev"], "transition", actor) is None:
             _check_object_wait_history(

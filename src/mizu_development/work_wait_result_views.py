@@ -1,8 +1,8 @@
 """Read-only diagnosis of current receipt-backed wait results without delivery."""
 from __future__ import annotations
 
-from mizu_development.work_records import ConversionError
-from mizu_development import work_view
+from mizu_development.work_records import ConversionError, ITEM_ID
+from mizu_development import work_replay, work_view
 
 from .work_wait_results import query_ack_receipt, query_current_candidates
 
@@ -14,7 +14,7 @@ class _QueueQueryFailure(Exception):
     """Mark a failure at the untrusted queue-query boundary without its detail."""
 
 
-def _safe_queue_query(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
+def _safe_queue_query(queue_query: work_replay.QueueQuery) -> work_replay.QueueQuery:
     def query(request: dict) -> dict:
         try:
             return queue_query(request)
@@ -37,16 +37,16 @@ def _wait_event_row(thread: dict, waiter_id: str, item: dict) -> dict:
             or body.get("item") != waiter_id or body.get("rev") != item.get("rev")
             or body.get("status") != item.get("status")
             or not isinstance(row.get("id"), str)
-            or work_view.MESSAGE_ID.fullmatch(row["id"]) is None
+            or work_replay.MESSAGE_ID.fullmatch(row["id"]) is None
             or type(row.get("seq")) is not int or row["seq"] < 1
             or row.get("removed", False) is not False):
         raise ConversionError("wait-results waiter has no current wait event")
     return row
 
 
-def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict, *,
-                         snapshot_lookup: work_view.FactLookup | None = None,
-                         message_lookup: work_view.FactLookup | None = None) -> dict:
+def observe_wait_results(queue_query: work_replay.QueueQuery, waiter_id: str, schema: dict, *,
+                         snapshot_lookup: work_replay.FactLookup | None = None,
+                         message_lookup: work_replay.FactLookup | None = None) -> dict:
     """Report current live result candidates and any exact live ack receipts.
 
     Replays the waiter through the exact ``work`` item index, requires a
@@ -82,7 +82,7 @@ def observe_wait_results(queue_query: work_view.QueueQuery, waiter_id: str, sche
     ``no_live_receipt_observed`` and a false aggregate
     ``acknowledgement_proved`` never prove non-acknowledgement.
     """
-    if not isinstance(waiter_id, str) or work_view.ITEM_ID.fullmatch(waiter_id) is None:
+    if not isinstance(waiter_id, str) or ITEM_ID.fullmatch(waiter_id) is None:
         raise ConversionError("malformed work item id")
     safe_query = _safe_queue_query(queue_query)
     try:

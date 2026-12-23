@@ -10,7 +10,7 @@ from unittest.mock import patch
 DEVELOPMENT = Path(__file__).resolve().parents[1]
 SOURCE = DEVELOPMENT.parents[1] / "src"
 with patch.object(sys, "path", [str(SOURCE), str(DEVELOPMENT), *sys.path]):
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
     from mizu_development import work_writer
     from mizu_development.work_records import ConversionError, canonical, chain_body
     from mizu.kernel.queues import ExpectedReferenceUnavailable
@@ -246,7 +246,7 @@ class ReplayBindingTests(unittest.TestCase):
                             delivery=delivery_object(3)),
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["rev"], 3)
         self.assertEqual(json.loads(view["delivery"]), delivery_object(3))
 
@@ -259,7 +259,7 @@ class ReplayBindingTests(unittest.TestCase):
             transition_body(3, "doing", delivery=delivery),
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(json.loads(view["delivery"]), delivery)
 
     def test_rejects_schema_only_noop_doing_transition(self):
@@ -270,7 +270,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ConversionError,
                                     "same-status work transition has no effective state change"):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=None)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=None)
 
 
 
@@ -284,7 +284,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         bodies[-1].update(reason="Change scope")
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["scope"], "team-b")
         self.assertEqual(json.loads(view["delivery"]), carried)
 
@@ -299,7 +299,7 @@ class ReplayBindingTests(unittest.TestCase):
             transition_body(4, "open", scope=SCOPE, delivery=carried),
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["rev"], 4)
 
     def test_rejects_identical_represented_binding_with_no_other_change(self):
@@ -314,7 +314,7 @@ class ReplayBindingTests(unittest.TestCase):
         # is a no-op and must be refused.
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_binding_change_counts_as_effective(self):
         first = delivery_object(3)
@@ -328,7 +328,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A},
                        "c" * 64: {"id": "c" * 64, "code_digest": "d" * 64}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["rev"], 4)
 
 
@@ -342,7 +342,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_rejects_stale_binding_rev(self):
         stale = dict(delivery_object(2))
@@ -354,7 +354,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaisesRegex(ConversionError, "binding revision mismatch"):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_rejects_missing_scope_digest_shape(self):
         bad = {"snapshot_id": SNAP_A, "code_digest": CODE_A, "binding_rev": 3}
@@ -365,7 +365,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_rejects_binding_outside_doing_to_doing(self):
         bodies = [
@@ -375,7 +375,7 @@ class ReplayBindingTests(unittest.TestCase):
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_rejects_malformed_noncanonical_object(self):
         good = delivery_string(delivery_object(3))
@@ -390,7 +390,7 @@ class ReplayBindingTests(unittest.TestCase):
         bodies.append(tampered)
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_rejects_missing_or_mismatched_snapshot_lookup(self):
         bodies = [
@@ -399,13 +399,13 @@ class ReplayBindingTests(unittest.TestCase):
             transition_body(3, "doing", scope=SCOPE, delivery=delivery_object(3)),
         ]
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=None)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=None)
         mismatched = lookup({SNAP_A: {"id": SNAP_A, "code_digest": "f" * 64}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=mismatched)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=mismatched)
         missing = lookup({})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=missing)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=missing)
 
     def test_wait_overlay_can_be_cleared_by_an_effective_transition(self):
         carried = delivery_object(3)
@@ -419,7 +419,7 @@ class ReplayBindingTests(unittest.TestCase):
             transition_body(4, "doing", scope=SCOPE, delivery=carried),
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["rev"], 4)
         self.assertNotIn("wait", view)
 
@@ -435,7 +435,7 @@ class ReplayBindingTests(unittest.TestCase):
              "status": "doing", "scope": SCOPE, "body": wait_payload},
         ]
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["rev"], 3)
         self.assertIn("wait", view)
 
@@ -450,13 +450,13 @@ class ReplayBindingTests(unittest.TestCase):
         removed = transition_body(4, "doing", scope=SCOPE)
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies + [removed]), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies + [removed]), SCHEMA, snapshot_lookup=snap)
         # Delivery on a wait is refused by checked_body.
         wait_body = {"kind": "wait", "item": ITEM, "rev": 3, "title": "Example",
                      "status": "doing", "body": "{}",
                      "delivery_schema": 1, "delivery": delivery_string(carried)}
         with self.assertRaises(ConversionError):
-            work_view.checked_body({"body": wait_body}, SCHEMA)
+            work_replay.checked_body({"body": wait_body}, SCHEMA)
 
 
 class DeliveryBindingWriterTests(unittest.TestCase):
@@ -483,7 +483,7 @@ class DeliveryBindingWriterTests(unittest.TestCase):
     def view(self, snapshot_lookup=None):
         if snapshot_lookup is None:
             snapshot_lookup = self.snapshot_lookup
-        return work_view.replay_item(
+        return work_replay.replay_item(
             self.queue.events(), SCHEMA, snapshot_lookup=snapshot_lookup)
 
     def begin_doing(self):
@@ -639,7 +639,7 @@ class CompletionAgreementTests(unittest.TestCase):
         bodies.append(self.done(trans, {"delivery_schema": 1, "delivery": delivery_object(3),
                                        "completion_rule": None, "completion_policy": "verified_snapshot_v1"}))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["status"], "done")
 
     def test_new_representation_requires_delivery_schema_in_completion_bundle(self):
@@ -654,7 +654,7 @@ class CompletionAgreementTests(unittest.TestCase):
         bodies.append(self.done(trans, bundle))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaisesRegex(ConversionError, "completion delivery schema"):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_new_representation_requires_delivery_in_completion_bundle(self):
         bodies = [
@@ -667,7 +667,7 @@ class CompletionAgreementTests(unittest.TestCase):
         bodies.append(self.done(trans, bundle))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
         with self.assertRaisesRegex(ConversionError, "completion delivery schema"):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_bundle_mismatch_refused(self):
         bodies = [
@@ -683,7 +683,7 @@ class CompletionAgreementTests(unittest.TestCase):
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A},
                        "c" * 64: {"id": "c" * 64, "code_digest": "d" * 64}})
         with self.assertRaises(ConversionError):
-            work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+            work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
 
     def test_verified_done_accepts_carried_binding_across_scope_edit(self):
         carried = delivery_object(3)
@@ -702,7 +702,7 @@ class CompletionAgreementTests(unittest.TestCase):
                   "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         bodies.append(self.done(trans, bundle))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["status"], "done")
         self.assertEqual(json.loads(view["delivery"]), carried)
 
@@ -724,7 +724,7 @@ class CompletionAgreementTests(unittest.TestCase):
                   "completion_evidence": {"statement": "Finished"}}
         bodies.append(self.done(trans, bundle))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["status"], "done")
         self.assertEqual(json.loads(view["delivery"]), carried)
 
@@ -748,7 +748,7 @@ class CompletionAgreementTests(unittest.TestCase):
                   "completion_rule": None, "completion_policy": "verified_snapshot_v1"}
         bodies.append(self.done(trans, bundle))
         snap = lookup({SNAP_A: {"id": SNAP_A, "code_digest": CODE_A}})
-        view, = work_view.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
+        view, = work_replay.project(events_for(bodies), SCHEMA, snapshot_lookup=snap)
         self.assertEqual(view["status"], "done")
         self.assertEqual(json.loads(view["delivery"]), rebound)
 

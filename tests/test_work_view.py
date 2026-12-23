@@ -56,6 +56,7 @@ def load_view():
 
 
 VIEW = load_view()
+from mizu_development import work_replay as REPLAY  # noqa: E402 (loaded with work_view)
 with patch("sys.path", [str(VIEW_SCRIPT.parent), *sys.path]):
     from mizu_development import work_catalog as WORK_CATALOG  # noqa: E402 (loaded with work_view)
 from mizu_development.completion import (  # noqa: E402
@@ -375,7 +376,7 @@ class WorkView(DevelopmentWorkFixture):
             self.assertEqual(view.get("body"), stored.get("description"))
             # The store's item projection names no creator at the seed.
             self.assertEqual(view.get("creator"), "worker")
-        delivered = VIEW.delivery_value(view)
+        delivered = REPLAY.delivery_value(view)
         if delivered is not None and delivered.get("scope_digest") is None:
             # The queue projects an explicit null where the store omits the key.
             delivered = {key: value for key, value in delivered.items()
@@ -890,7 +891,7 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual(len(canonical(detail)), 131072)
         events, result = result_resolution_thread("ci", "ci", detail)
         bundle = events[-1]["body"]["proof_bundle"]
-        self.assertLessEqual(len(bundle.encode("utf-8")), VIEW.MAX_EVENT_BYTES)
+        self.assertLessEqual(len(bundle.encode("utf-8")), REPLAY.MAX_EVENT_BYTES)
         for event in events[:-1] + [result, events[-1]]:
             queue.append(event["queue"], event["body"], event["author"], id=event["id"], refs=event["refs"])
         result_row = queue.message(result["id"], "host")
@@ -2901,8 +2902,8 @@ class WorkView(DevelopmentWorkFixture):
             VIEW.project([seed, done, completion, nul_reason], SCHEMA)
 
         high_chain = [row("item", ITEM_A, 1, 1, author="role:worker", status="open")]
-        for rev in range(2, VIEW.MAX_REOPEN_REV + 2):
-            status = "done" if rev == VIEW.MAX_REOPEN_REV + 1 else "doing"
+        for rev in range(2, REPLAY.MAX_REOPEN_REV + 2):
+            status = "done" if rev == REPLAY.MAX_REOPEN_REV + 1 else "doing"
             fields = {"holder": "role:worker"} if status == "doing" else {}
             if status == "done":
                 fields["smoke_refs"] = high_chain[-1]["body"]["smoke_refs"]
@@ -2910,11 +2911,11 @@ class WorkView(DevelopmentWorkFixture):
                 fields["smoke_refs"] = [("a" if rev % 2 else "b") * 32]
             high_chain.append(row("transition", ITEM_A, rev, rev,
                                   author="role:worker", status=status, **fields))
-        high_chain.append(row("completion", ITEM_A, VIEW.MAX_REOPEN_REV + 1,
-                              VIEW.MAX_REOPEN_REV + 2, author="role:worker", status="done",
+        high_chain.append(row("completion", ITEM_A, REPLAY.MAX_REOPEN_REV + 1,
+                              REPLAY.MAX_REOPEN_REV + 2, author="role:worker", status="done",
                               **VERIFIED_PROOF))
-        high_chain.append(row("transition", ITEM_A, VIEW.MAX_REOPEN_REV + 2,
-                              VIEW.MAX_REOPEN_REV + 3, author="role:worker", status="open",
+        high_chain.append(row("transition", ITEM_A, REPLAY.MAX_REOPEN_REV + 2,
+                              REPLAY.MAX_REOPEN_REV + 3, author="role:worker", status="open",
                               reason=reason, smoke_refs=fields["smoke_refs"]))
         with self.assertRaisesRegex(VIEW.ConversionError, "revision headroom"):
             VIEW.project(high_chain, SCHEMA)
@@ -3384,7 +3385,7 @@ class ReplayRules(unittest.TestCase):
                         "holder": "role:reviewer", "scope": None,
                         **proof_fields(foreign_bundle)}
         with self.assertRaisesRegex(VIEW.ConversionError, "not authored by its holder"):
-            VIEW.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
+            REPLAY.checked_wait_resolution(foreign_holder, {"author": "role:worker"},
                                          foreign_body)
 
     def test_terminal_receipt_results_resolve_only_their_bound_wait(self):
@@ -3620,7 +3621,7 @@ class ReplayRules(unittest.TestCase):
         interim_views = VIEW.project(interim, SCHEMA)
         a_projection = [view for view in interim_views if view["item"] == ITEM_A][0]
         self.assertEqual((a_projection["status"], a_projection["rev"]), ("done", 4))
-        a_digest = VIEW.terminal_digest_of(a_projection)
+        a_digest = REPLAY.terminal_digest_of(a_projection)
         wait_ba = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_A}}
         proof_ba = {"event": ITEM_A, "rev": 4, "state": "done", "digest": a_digest}
         bundle_ba = {"wait_rev": 4,
@@ -3690,7 +3691,7 @@ class ReplayRules(unittest.TestCase):
 
     def test_live_worker_cannot_take_another_roles_held_open_item(self):
         with self.assertRaisesRegex(VIEW.ConversionError, "does not own held-open work"):
-            VIEW.check_live_transition({"status": "open", "holder": "role:reviewer"},
+            REPLAY.check_live_transition({"status": "open", "holder": "role:reviewer"},
                                        {"author": "role:worker"}, {"status": "doing", "holder": "role:worker"}, None)
 
     def test_native_thread_requires_linked_predecessors(self):
@@ -4266,7 +4267,7 @@ class ContinuationRules(unittest.TestCase):
         target = row("item", ITEM_B, 1, 4, author="role:worker")
         edge = self.edge(source[1], target)
         wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_A}}
-        digest = VIEW.terminal_digest_of(source[-1]["body"])
+        digest = REPLAY.terminal_digest_of(source[-1]["body"])
         for state, error in (("continued", "matching terminal reference"),
                              ("done", "matching earlier terminal work evidence"),
                              ("dropped", "matching earlier terminal work evidence")):
@@ -4340,7 +4341,7 @@ class ContinuationRules(unittest.TestCase):
                            if view["item"] == ITEM_B)
         source_wait = {"kind": "object_resolved", "subject": {"type": "work_item", "id": ITEM_B}}
         source_evidence = {"event": ITEM_B, "rev": 4, "state": "dropped",
-                           "digest": VIEW.terminal_digest_of(target_view)}
+                           "digest": REPLAY.terminal_digest_of(target_view)}
         source = resolution_thread(source_wait, source_evidence, seq=10)
         source[0]["body"]["origin"] = canonical(inherited_message).decode()
         continued = row("transition", ITEM_A, 4, 14, author="role:worker", status="continued")
@@ -4988,9 +4989,9 @@ class PageRules(unittest.TestCase):
             self.assertFalse(store.delivered("work", 2, "operator"))
             self.assertFalse(store.delivered("work", 3, "operator"))
             self.assertEqual(store._stored_head("work"), work_head)
-            self.assertEqual(VIEW.MAX_QUERY_PAGES_PER_BUDGET, VIEW.PAGE_LIMIT)
-            self.assertEqual(VIEW.PAGE_LIMIT, 512)
-            self.assertEqual(VIEW.PAGE_LIMIT // VIEW.MAX_ROWS, 8)
+            self.assertEqual(VIEW.MAX_QUERY_PAGES_PER_BUDGET, REPLAY.PAGE_LIMIT)
+            self.assertEqual(REPLAY.PAGE_LIMIT, 512)
+            self.assertEqual(REPLAY.PAGE_LIMIT // VIEW.MAX_ROWS, 8)
 
     def test_global_query_pages_bound_rows_and_fail_closed(self):
         stamp = "2026-01-01T00:00:00+00:00"
@@ -5086,13 +5087,13 @@ class PageRules(unittest.TestCase):
 
             return query, calls
 
-        query, calls = paged(VIEW.PAGE_LIMIT)
-        self.assertEqual(len(VIEW.read_global_messages(query, 1)), VIEW.PAGE_LIMIT)
-        self.assertEqual(len(calls), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
-        query, calls = paged(VIEW.PAGE_LIMIT + 1)
+        query, calls = paged(REPLAY.PAGE_LIMIT)
+        self.assertEqual(len(VIEW.read_global_messages(query, 1)), REPLAY.PAGE_LIMIT)
+        self.assertEqual(len(calls), REPLAY.PAGE_LIMIT // VIEW.MAX_ROWS)
+        query, calls = paged(REPLAY.PAGE_LIMIT + 1)
         with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
             VIEW.read_global_messages(query, 1)
-        self.assertEqual(len(calls), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS + 1)
+        self.assertEqual(len(calls), REPLAY.PAGE_LIMIT // VIEW.MAX_ROWS + 1)
 
     def test_global_query_row_budget_survives_byte_limited_pages(self):
         with tempfile.TemporaryDirectory() as root:
@@ -5132,21 +5133,21 @@ class PageRules(unittest.TestCase):
             self.assertEqual(len(rows), 300)
             self.assertEqual((rows[0]["seq"], rows[-1]["seq"]), (1, 300))
             self.assertEqual(len(VIEW.project(rows, SCHEMA)), 300)
-            self.assertGreater(len(query_sizes), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
+            self.assertGreater(len(query_sizes), REPLAY.PAGE_LIMIT // VIEW.MAX_ROWS)
             self.assertLess(max(query_sizes), VIEW.MAX_ROWS)
             self.assertEqual(store._stored_head("work"), initial_head)
             self.assertFalse(store.delivered("work", 1, "operator"))
             self.assertFalse(store.delivered("work", 300, "operator"))
 
-            seed_items(301, VIEW.PAGE_LIMIT + 1 - 300)
+            seed_items(301, REPLAY.PAGE_LIMIT + 1 - 300)
             overflow_head = store._stored_head("work")
             query_sizes.clear()
             with self.assertRaisesRegex(VIEW.ConversionError, "work queue exceeds 1 pages"):
                 read_global(1)
-            self.assertGreater(len(query_sizes), VIEW.PAGE_LIMIT // VIEW.MAX_ROWS)
+            self.assertGreater(len(query_sizes), REPLAY.PAGE_LIMIT // VIEW.MAX_ROWS)
             self.assertEqual(store._stored_head("work"), overflow_head)
             self.assertFalse(store.delivered("work", 1, "operator"))
-            self.assertFalse(store.delivered("work", VIEW.PAGE_LIMIT + 1, "operator"))
+            self.assertFalse(store.delivered("work", REPLAY.PAGE_LIMIT + 1, "operator"))
 
     def test_catalog_mode_uses_indexed_evidence_without_global_scan_or_delivery(self):
         with tempfile.TemporaryDirectory() as root:

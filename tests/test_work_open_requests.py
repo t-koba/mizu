@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "development"
 with patch.object(sys, "path", [str(EXAMPLE), *sys.path]):
     from mizu_development import work_open_requests as requests
-    from mizu_development import work_view
+    from mizu_development import work_replay, work_view
     import migrate_work_open_results as migration
 
 QUEUES = tomllib.loads((EXAMPLE / "queues.toml").read_text(encoding="utf-8"))["queues"]
@@ -158,13 +158,13 @@ class OpenRequestsTest(unittest.TestCase):
                         {"item": "wi_" + "e" * 32}, {"expected_rev": 1}, {"reason": "Changed"},
                         {"reason": " \n\t"}, {"reason": "a" * (requests.MAX_TEXT + 1)}))):
             with self.subTest(evidence=bad), self.assertRaises(requests.ConversionError):
-                work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: bad)
+                work_replay.project([*self.rows, row], SCHEMA, message_lookup=lambda _: bad)
         for bad in ({**row, "refs": list(reversed(row["refs"]))},
                     {**row, "refs": [self.rows[1]["id"], request["id"]]},
                     {**row, "body": {**row["body"], "scope": "Changed"}},
                     {**row, "body": {**row["body"], "holder": WORKER}}):
             with self.subTest(event=bad), self.assertRaises(requests.ConversionError):
-                work_view.project([*self.rows, bad], SCHEMA, message_lookup=self.lookup)
+                work_replay.project([*self.rows, bad], SCHEMA, message_lookup=self.lookup)
 
     def test_only_trusted_worker_path_writes_results(self):
         request = self.request()
@@ -192,7 +192,7 @@ class OpenRequestsTest(unittest.TestCase):
         for outcome, rev, thread in (
                 ("missing", None, None), ("stale", 2, blocked),
                 ("nonblocked", 1, {"item": seed["body"], "events": [(seed, seed["body"])]}),
-                ("exhausted", 256, {"item": work_view.project(exhausted, SCHEMA)[0],
+                ("exhausted", 256, {"item": work_replay.project(exhausted, SCHEMA)[0],
                                      "events": [(row, row["body"]) for row in exhausted]})):
             with self.subTest(outcome=outcome):
                 transition, result = requests.plan_open_request(request, thread, result=None)
@@ -402,9 +402,9 @@ class OpenRequestsTest(unittest.TestCase):
 
     def test_reserved_reason_remains_verbatim(self):
         request = self.request()
-        reason = work_view.WAIT_RESOLUTION_REASON
+        reason = work_replay.WAIT_RESOLUTION_REASON
         evidence = {**request, "body": {**request["body"], "reason": reason}}
         transition, _ = requests.plan_open_request(evidence, self.thread(), result=None)
         row = {**transition, "seq": 4, "author": WORKER}
-        view, = work_view.project([*self.rows, row], SCHEMA, message_lookup=lambda _: evidence)
+        view, = work_replay.project([*self.rows, row], SCHEMA, message_lookup=lambda _: evidence)
         self.assertEqual((view["status"], view["reason"]), ("open", reason))

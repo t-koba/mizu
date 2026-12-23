@@ -21,11 +21,11 @@ from mizu_development.work_records import (
 )
 from mizu_development.work_wait_shapes import validate_code_change_wait
 from mizu_development.work_object_waits import current_object_target, exact_work_reader, object_wait_target
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 132
-MAX_ACTIVE = 2 * work_view.MAX_PAGES * work_view.MAX_ROWS  # candidates and activations
+MAX_ACTIVE = 2 * work_replay.MAX_PAGES * work_replay.MAX_ROWS  # candidates and activations
 STATUS_ORDER = {"doing": 0, "blocked": 1, "open": 2}
 _CURSOR_TIME = re.compile(r"-?(?:0|[1-9][0-9]{0,17})\Z")
 _HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
@@ -1023,7 +1023,7 @@ class _ReadyScan:
                     break
                 target_hops += 1
                 target_status = target_view.get("status")
-                if target_hops == 1 and target_status in work_view.TERMINAL:
+                if target_hops == 1 and target_status in work_replay.TERMINAL:
                     self.settle("due", row, key, status, wait)
                     break
                 follow = current_object_target(target_view)

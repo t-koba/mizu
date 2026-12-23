@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu_development.work_records import ConversionError, is_item_id
 from mizu_development import work_lineage
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 
 def object_wait_target(wait: object) -> str | None:
@@ -22,7 +22,7 @@ def object_wait_target(wait: object) -> str | None:
             or not is_item_id(subject.get("id"))):
         raise ConversionError("malformed active object_resolved work-item wait")
     if "smoke_refs" in wait:
-        work_view.smoke_refs_field(wait["smoke_refs"], "work wait smoke_refs")
+        work_replay.smoke_refs_field(wait["smoke_refs"], "work wait smoke_refs")
     return subject["id"]
 
 
@@ -33,7 +33,7 @@ def current_object_target(item: dict) -> str | None:
     return object_wait_target(item.get("wait"))
 
 
-def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery:
+def exact_work_reader(queue_query: work_replay.QueueQuery) -> work_replay.QueueQuery:
     """Allow only exact work-item and continuation-proof indexed queries."""
     work_select = ["seq", "queue", "id", "author", "at", "removed", "message"]
     lineage_select = ["seq", "queue", "id", "author", "removed", "message"]
@@ -48,11 +48,11 @@ def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery
         if not isinstance(scope, dict) or set(scope) != {"field", "value"}:
             raise ConversionError("object wait requires an exact indexed replay query")
         queue = request.get("queue")
-        if queue == work_view.QUEUE:
+        if queue == work_replay.QUEUE:
             valid = (scope["field"] == "body.item" and is_item_id(scope["value"])
                      and query["select"] == work_select
                      and type(query["limit"]) is int
-                     and 1 <= query["limit"] <= work_view.MAX_ROWS)
+                     and 1 <= query["limit"] <= work_replay.MAX_ROWS)
         elif queue == work_lineage.QUEUE:
             valid = (scope["field"] == "body.source_event"
                      and isinstance(scope["value"], str)
@@ -72,10 +72,10 @@ def exact_work_reader(queue_query: work_view.QueueQuery) -> work_view.QueueQuery
     return read_exact
 
 
-def check_object_wait_registration(queue_query: work_view.QueueQuery, waiter_id: str, wait: object,
+def check_object_wait_registration(queue_query: work_replay.QueueQuery, waiter_id: str, wait: object,
                                    schema: dict, *, max_hops: int,
-                                   snapshot_lookup: work_view.FactLookup | None = None,
-                                   message_lookup: work_view.FactLookup | None = None) -> list[str]:
+                                   snapshot_lookup: work_replay.FactLookup | None = None,
+                                   message_lookup: work_replay.FactLookup | None = None) -> list[str]:
     """Return the exact path checked for a proposed edge, or refuse the whole check.
 
     Use an authorized, non-consuming queue reader and the declared work schema.

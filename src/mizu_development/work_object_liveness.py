@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from mizu_development.work_records import ConversionError
 from mizu_development.work_object_waits import exact_work_reader, object_wait_target
-from mizu_development import work_view
+from mizu_development import work_replay, work_view
 
 
-def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schema: dict, *,
-                       snapshot_lookup: work_view.FactLookup | None = None,
-                       message_lookup: work_view.FactLookup | None = None) -> dict[str, str]:
+def observe_object_wait(queue_query: work_replay.QueueQuery, waiter_id: str, schema: dict, *,
+                       snapshot_lookup: work_replay.FactLookup | None = None,
+                       message_lookup: work_replay.FactLookup | None = None) -> dict[str, str]:
     """Observe the target of a validated blocked waiter through exact work reads.
 
     Use the declared work schema and a trusted, authorized, non-consuming reader.
@@ -40,6 +40,6 @@ def observe_object_wait(queue_query: work_view.QueueQuery, waiter_id: str, schem
 
 def target_verdict(view: dict) -> dict[str, str]:
     """Diagnose a present, replayed work-item target."""
-    if view["status"] in work_view.TERMINAL:
+    if view["status"] in work_replay.TERMINAL:
         return {"status": "due", "reason": "target_terminal"}
     return {"status": "pending", "reason": "target_active"}

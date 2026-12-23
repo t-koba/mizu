@@ -12,9 +12,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
     from support import Fixture
     from test_ci_waits import CiWaitFixture, SHA
     from mizu_development.work_catalog import QUEUE as CATALOG_QUEUE, catalog_id
-    from mizu_development.work_view import (
-        ConversionError, WAIT_RESOLUTION_REASON, project as replay_rows, project_thread,
-    )
+    from mizu_development.work_view import ConversionError, project_thread
+    from mizu_development.work_replay import WAIT_RESOLUTION_REASON, project as replay_rows
     from mizu_development.work_wait_results import (
         ACK_QUEUE, QUEUE, admit_receipt_wait, append_current_observation, build_result,
         mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits, validate_result,

@@ -11,9 +11,10 @@ from mizu_development.work_records import (
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
-from mizu_development.work_view import (
+from mizu_development.work_view import project_thread
+from mizu_development.work_replay import (
     CLOSED, MAX_PAGES, FactLookup, QueueQuery, check_immutable_fields, check_transition_scope,
-    checked_body, checked_instant, project_thread,
+    checked_body, checked_instant,
 )
 
 QUEUE = "work_catalog"

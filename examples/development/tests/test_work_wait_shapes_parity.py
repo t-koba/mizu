@@ -108,7 +108,7 @@ class WaitImportTests(unittest.TestCase):
         text = (LIBRARY / "work_code_change_resolutions.py").read_text(
             encoding="utf-8")
         self.assertIn("from mizu_development.work_wait_shapes import", text)
-        self.assertNotIn("work_view.is_digest(wait.get", text)
+        self.assertNotIn("work_replay.is_digest(wait.get", text)
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
             from mizu_development import work_code_change_resolutions as resolutions
             self.assertIs(resolutions._validated_code_change_wait,
