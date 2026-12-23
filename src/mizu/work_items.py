@@ -605,27 +605,22 @@ class WorkItems:
         return self._plain(item_id)
 
     def _plain(self, item_id: str) -> dict:
-        """Current record of one item, read from its immutable history.
+        """Current record of one item, replayed and validated from its history.
 
-        The chain is followed, never validated against live snapshots or
-        other current state: the record is returned as it was committed, so a
-        caller that needs more asks for it explicitly.
+        The chain is replayed with the same transition validation the index
+        rebuild applied, so a forged, malformed or snapshot-inconsistent
+        record is refused instead of returned. Cost follows the item's own
+        chain, never the number of other items.
         """
+        return self._head_record(item_id, verify_snapshots=True)
+
+    def _head_record(self, item_id: str, *, verify_snapshots: bool) -> dict:
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         with _queue_read_stable(self.root):
-            current = self._seed(item_id)
-            for index in range(2, MAX_REVISIONS + 2):
-                ordinal = index if index <= MAX_REVISIONS else HISTORY_RETIREMENT_ORDINAL
-                record = self._history_record(
-                    item_id, ordinal,
-                    prior=current if ordinal != HISTORY_RETIREMENT_ORDINAL else None)
-                if record is None:
-                    break
-                if ordinal == HISTORY_RETIREMENT_ORDINAL:
-                    return self._get(item_id, verify_snapshots=False)
-                current = record
-        return current
+            revisions = self._history_revisions_locked(item_id, witness=False)
+            return self._current_hold(item_id, history_revisions=revisions,
+                                      verify_snapshots=verify_snapshots)[0]
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False) -> list[dict]:
@@ -905,7 +900,7 @@ class WorkItems:
         from . import ci_waits
         bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
-            item = self._plain(item_id)
+            item = self._head_record(item_id, verify_snapshots=False)
         except bounded:
             return None
         wait = item.get("wait")
