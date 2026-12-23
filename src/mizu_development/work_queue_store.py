@@ -67,6 +67,10 @@ class QueueWorkStore:
             if entry[2] in lifecycle.TERMINALS:
                 yield entry[0], entry[2], entry[5], entry[6], entry[11]
 
+    def change_head(self):
+        """Highest history sequence, for cheap unchanged polls."""
+        return self._work.change_head()
+
     def change_positions(self):
         """Latest history sequence of every item, for the change feed."""
         return self._work.change_positions()

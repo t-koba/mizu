@@ -849,6 +849,17 @@ class WorkItems:
         return item, since, work_rows.projection(item, since, item.get("blocked_since"),
                                                  MAX_PROJECTION_BYTES)
 
+    def change_head(self) -> int:
+        """Highest history sequence, for cheap unchanged polls."""
+        _check_source(self.root, self.queues)
+        if HISTORY_QUEUE not in self.queues:
+            return 0
+        with _queue_read_stable(self.root):
+            head, prefix = QueueStore(self.root, self.queues)._history(HISTORY_QUEUE) or (0, 0)
+        if prefix:
+            raise Denied("Work history cannot be pruned")
+        return head
+
     def change_positions(self) -> dict:
         """Latest change position of every item, for the change feed."""
         with _queue_read_stable(self.root):

@@ -218,6 +218,17 @@ else:
         with patch("mizu_development.work_changes.MAX_PROJECTION_BYTES", 1), self.assertRaises(LimitExceeded):
             self.page()
 
+    def test_unchanged_poll_reads_no_history(self):
+        self.item()
+        cursor = self.page()["next_cursor"]
+        # An unchanged poll is answered by the head alone: no inventory
+        # scan and no record replay.
+        with patch.object(WorkItems, "change_positions", side_effect=AssertionError("scan")), \
+                patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("replay")):
+            page = self.page(cursor=cursor)
+        self.assertEqual(page, {"items": [], "cursor": cursor, "next_cursor": cursor,
+                                "has_more": False})
+
     def test_cli_readonly_contract_and_mode_exclusions(self):
         self.item()
         args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,

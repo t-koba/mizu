@@ -10,17 +10,14 @@ from . import work_bounds
 _PREFIX = "wc2|"
 
 
-def _position(cursor, fence: int) -> int:
+def _position(cursor):
     """Decode the exclusive change position, refusing cursors from another line."""
     if cursor is None:
-        return 0
+        return None
     if (not isinstance(cursor, str) or not cursor.startswith(_PREFIX)
             or not cursor[len(_PREFIX):].isdigit()):
         raise Denied("Invalid work-item change cursor; full resync required")
-    after = int(cursor[len(_PREFIX):])
-    if after > fence:
-        raise Denied("Invalid work-item change cursor; full resync required")
-    return after
+    return int(cursor[len(_PREFIX):])
 
 
 def _token(after: int) -> str:
@@ -37,9 +34,16 @@ def page(store, *, cursor=None, limit=25) -> dict:
     (including empty/completed pages) and upsert by ID/rev.
     """
     work_bounds.validate_page_limit(limit)
+    after = _position(cursor)
+    if after is not None and after == store.change_head():
+        # Nothing was appended since the cursor: no item can have changed,
+        # so an unchanged poll costs one head read, not a history replay.
+        return {"items": [], "cursor": cursor, "next_cursor": cursor, "has_more": False}
     positions = store.change_positions()
     fence = max(positions.values(), default=0)
-    after = _position(cursor, fence)
+    if after is not None and after > fence:
+        raise Denied("Invalid work-item change cursor; full resync required")
+    after = after or 0
     changed = sorted((seq, item_id) for item_id, seq in positions.items()
                      if after < seq <= fence)
     selected = []
