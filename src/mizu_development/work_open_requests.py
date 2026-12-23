@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_REVISIONS, MAX_TEXT,
+from mizu_development import work_records
+from mizu_development.work_records import (ConversionError, DIGEST, ITEM_ID, MAX_TEXT,
                           MESSAGE_ID, canonical, timestamp)
 from mizu_development.work_transitions import WORKER, transition_body
 
@@ -27,7 +28,7 @@ def check_request_id(value: object) -> str:
 
 def check_binding(item: object, expected_rev: object) -> None:
     if (not isinstance(item, str) or not ITEM_ID.fullmatch(item)
-            or type(expected_rev) is not int or not 1 <= expected_rev < MAX_REVISIONS):
+            or type(expected_rev) is not int or not 1 <= expected_rev < work_records.MAX_REVISIONS):
         raise ConversionError("invalid open request item or expected revision")
 
 
@@ -128,9 +129,9 @@ def _check_exact(result: dict, expected: dict) -> None:
 def check_refusal(body: dict, expected_rev: int | None) -> None:
     outcome, rev = body.get("outcome"), body.get("observed_rev")
     if not (outcome == "missing" and "observed_rev" not in body or type(rev) is int and (
-            outcome == "stale" and 1 <= rev < MAX_REVISIONS and rev != expected_rev
-            or outcome == "nonblocked" and 1 <= rev < MAX_REVISIONS and expected_rev in (None, rev)
-            or outcome == "exhausted" and rev == MAX_REVISIONS)):
+            outcome == "stale" and 1 <= rev < work_records.MAX_REVISIONS and rev != expected_rev
+            or outcome == "nonblocked" and 1 <= rev < work_records.MAX_REVISIONS and expected_rev in (None, rev)
+            or outcome == "exhausted" and rev == work_records.MAX_REVISIONS)):
         raise ConversionError("invalid open refusal result")
 
 
@@ -161,15 +162,15 @@ def _check_result(result: dict, request_id: str, item: str, expected_rev: int,
             view, events = thread.get("item"), thread.get("events")
             if (not isinstance(view, dict) or view.get("item") != item
                     or type(view.get("rev")) is not int
-                    or not 1 <= view["rev"] <= MAX_REVISIONS
-                    or not isinstance(events, list) or not 1 <= len(events) <= 2 * MAX_REVISIONS):
+                    or not 1 <= view["rev"] <= work_records.MAX_REVISIONS
+                    or not isinstance(events, list) or not 1 <= len(events) <= 2 * work_records.MAX_REVISIONS):
                 raise ConversionError("open refusal needs its complete replayed work thread")
             revisions, statuses = set(), {}
             for entry in events:
                 if (not isinstance(entry, tuple) or len(entry) != 2
                         or not isinstance(entry[1], dict)
                         or type(entry[1].get("rev")) is not int
-                        or not 1 <= entry[1]["rev"] <= MAX_REVISIONS):
+                        or not 1 <= entry[1]["rev"] <= work_records.MAX_REVISIONS):
                     raise ConversionError("open refusal thread has malformed revision history")
                 event_rev, status = entry[1]["rev"], entry[1].get("status")
                 revisions.add(event_rev)
@@ -266,8 +267,8 @@ def plan_request_retirement(request: dict, result: dict, thread: dict | None,
             view, events = thread.get("item"), thread.get("events")
             if (not isinstance(view, dict) or view.get("item") != item
                     or type(view.get("rev")) is not int
-                    or not 1 <= view["rev"] <= MAX_REVISIONS
-                    or not isinstance(events, list) or not 1 <= len(events) <= 2 * MAX_REVISIONS
+                    or not 1 <= view["rev"] <= work_records.MAX_REVISIONS
+                    or not isinstance(events, list) or not 1 <= len(events) <= 2 * work_records.MAX_REVISIONS
                     or result_body["outcome"] == "missing"):
                 raise ConversionError("refusal item thread is inconsistent or incomplete")
             for event in events:
@@ -301,7 +302,7 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
     if view is not None:
         events = thread["events"]
         expected_id = transition_id(request_id)
-        if (view["item"] != body["item"] or not 1 <= len(events) <= 2 * MAX_REVISIONS):
+        if (view["item"] != body["item"] or not 1 <= len(events) <= 2 * work_records.MAX_REVISIONS):
             raise ConversionError("open request requires its bounded replayed work thread")
         for index, (row, event) in enumerate(events):
             if row["id"] != expected_id:
@@ -323,8 +324,8 @@ def plan_open_request(request: dict, thread: dict | None, *, result: dict | None
     if view is None:
         return None, _result(request_id, body["item"], expected_rev, "missing", None)
     rev = view["rev"]
-    if rev == MAX_REVISIONS or rev != expected_rev or view["status"] != "blocked":
-        outcome = "exhausted" if rev == MAX_REVISIONS else "stale" if rev != expected_rev else "nonblocked"
+    if rev == work_records.MAX_REVISIONS or rev != expected_rev or view["status"] != "blocked":
+        outcome = "exhausted" if rev == work_records.MAX_REVISIONS else "stale" if rev != expected_rev else "nonblocked"
         return None, _result(request_id, body["item"], expected_rev, outcome, rev)
     from mizu_development import work_view
 

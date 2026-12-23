@@ -110,12 +110,10 @@ class WaitResultShape(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 validate_result(altered, wait_event(), holder=WORKER)
 
-    def test_revision_ceiling_matches_work_records(self):
+    def test_revision_ceiling_boundaries(self):
         with patch.object(sys, "path", [str(DEVELOPMENT), *sys.path]):
             from mizu_development import work_records
-            from mizu_development.work_wait_results import MAX_REVISIONS as RESULT_MAX
         self.assertEqual(work_records.MAX_REVISIONS, 256)
-        self.assertEqual(RESULT_MAX, work_records.MAX_REVISIONS)
         event = wait_event(rev=work_records.MAX_REVISIONS)
         result = build(event=event)
         self.assertEqual(result["body"]["wait_rev"], work_records.MAX_REVISIONS)

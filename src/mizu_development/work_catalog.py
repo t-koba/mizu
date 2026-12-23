@@ -5,9 +5,10 @@ import base64
 import hashlib
 import json
 
+from mizu_development import work_records
 from mizu_development.work_records import (
     WAIT_RESOLUTION_REASON, ConversionError, DIGEST, ITEM_ID, MAX_REOPEN_REV,
-    MAX_REVISIONS, MAX_TEXT, MESSAGE_ID, canonical,
+    MAX_TEXT, MESSAGE_ID, canonical,
 )
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 from mizu.kernel.queues import MAX_MESSAGE_BYTES
@@ -62,7 +63,7 @@ def catalog_id(item: str, seed_event: str, activation_rev: int = 1) -> str:
     """Use a distinct stable id for creation and each reopen (removed ids are reserved)."""
     _check_id(item, ITEM_ID, "item")
     _check_id(seed_event, MESSAGE_ID, "seed event")
-    if type(activation_rev) is not int or not 1 <= activation_rev <= MAX_REVISIONS:
+    if type(activation_rev) is not int or not 1 <= activation_rev <= work_records.MAX_REVISIONS:
         raise ConversionError("invalid catalog activation revision")
     key = ["work-catalog-active-v1", item, seed_event, activation_rev]
     return hashlib.sha256(canonical(key)).hexdigest()[:32]
@@ -1070,7 +1071,7 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
                 reason = "abort_cleanup" if group.get("aborted") else "missing_candidate"
             if group is None and not any(
                     candidate["id"] == catalog_id(candidate["item"], candidate["seed_event"], rev)
-                    for rev in range(1, MAX_REVISIONS + 1)):
+                    for rev in range(1, work_records.MAX_REVISIONS + 1)):
                 raise ConversionError("catalog id does not match any activation of the missing work seed")
             recoverable = group is not None and (group.get("aborted") or group["complete"] or verified)
             result["incomplete"].append({**candidate, "reason": reason, "recoverable": recoverable})
@@ -1082,7 +1083,7 @@ def project_catalog(queue_query: QueueQuery, schema: dict, *, item: str | None =
             raise ConversionError("catalog seed does not match the selected work thread")
         status = view["status"]
         if candidate["id"] != catalog_id(item_id, seed, generations[-1]):
-            if (status == "done" and view["rev"] < MAX_REVISIONS
+            if (status == "done" and view["rev"] < work_records.MAX_REVISIONS
                     and candidate["id"] == catalog_id(item_id, seed, view["rev"] + 1)):
                 raise ConversionError("incomplete catalog reopen: retry the exact activation writes")
             raise ConversionError("catalog id does not match the work activation")

@@ -9,7 +9,6 @@ import re
 from mizu.fs import is_digest
 from mizu_development.work_records import (
     DIGEST,
-    MAX_REVISIONS,
     MAX_TITLE,
     ROLE,
     ConversionError,
@@ -21,7 +20,7 @@ from mizu_development.work_records import (
 )
 from mizu_development.work_wait_shapes import validate_code_change_wait
 from mizu_development.work_object_waits import current_object_target, exact_work_reader, object_wait_target
-from mizu_development import work_replay, work_view
+from mizu_development import work_records, work_replay, work_view
 
 MAX_PAGE_ROWS = 100
 MAX_CURSOR_CHARS = 132
@@ -571,7 +570,7 @@ def _row(entry):
     view = entry["view"]
     if (view.get("item") != entry["item"]
             or not isinstance(view.get("status"), str) or view["status"] not in STATUS_ORDER
-            or type(view.get("rev")) is not int or not 1 <= view["rev"] <= MAX_REVISIONS
+            or type(view.get("rev")) is not int or not 1 <= view["rev"] <= work_records.MAX_REVISIONS
             or not isinstance(view.get("title"), str) or not 1 <= len(view["title"]) <= MAX_TITLE
             or not view["title"].strip() or "\x00" in view["title"]
             or not _principal(view.get("holder")) or not _origin(view.get("origin"))):

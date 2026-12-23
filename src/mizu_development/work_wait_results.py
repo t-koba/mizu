@@ -6,7 +6,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from functools import partial
 
-from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MAX_REVISIONS, MESSAGE_ID as _ID
+from mizu_development import work_records
+from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu import ci_waits, vcs
 from mizu.errors import Denied, MizuError
 
@@ -52,7 +53,7 @@ def _wait_binding(event: object, holder: str) -> tuple[dict, dict]:
     item, event_id, rev = body.get("item"), event.get("id"), body.get("rev")
     if (not isinstance(item, str) or not _ITEM.fullmatch(item)
             or not isinstance(event_id, str) or not _ID.fullmatch(event_id)
-            or type(rev) is not int or not 1 <= rev <= MAX_REVISIONS
+            or type(rev) is not int or not 1 <= rev <= work_records.MAX_REVISIONS
             or body.get("status") not in ("blocked", "doing")
             or holder != _HOLDER or body.get("holder", holder) != holder):
         raise ValueError("invalid work wait binding")

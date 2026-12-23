@@ -1,8 +1,9 @@
 """Plan one exact worker-authored scope revision without queue I/O."""
 from __future__ import annotations
 
+from mizu_development import work_records
 from mizu_development.work_records import (RESERVED_TRANSITION_REASONS, ConversionError,
-                          ITEM_ID, MAX_REVISIONS, MESSAGE_ID, scope_field, text_field)
+                          ITEM_ID, MESSAGE_ID, scope_field, text_field)
 from mizu_development.work_transitions import WORKER, transition_body
 
 
@@ -20,14 +21,14 @@ def plan_scope_revision(thread: object, *, expected_rev: int, event_id: str,
         raise ConversionError("work revision requires a complete projected thread")
     current, events = thread.get("item"), thread.get("events")
     if (not isinstance(current, dict) or not isinstance(events, list) or not events
-            or len(events) > 2 * MAX_REVISIONS + 1):
+            or len(events) > 2 * work_records.MAX_REVISIONS + 1):
         raise ConversionError("work revision requires a complete projected thread")
     item, revision = current.get("item"), current.get("rev")
     if not isinstance(item, str) or not ITEM_ID.fullmatch(item):
         raise ConversionError("work revision has an invalid item id")
     if current.get("status") != "open" or current.get("holder") is not None:
         raise ConversionError("scope revision requires unheld open work")
-    if type(revision) is not int or not 1 <= revision < MAX_REVISIONS:
+    if type(revision) is not int or not 1 <= revision < work_records.MAX_REVISIONS:
         raise ConversionError("scope revision has no revision headroom")
     if type(expected_rev) is not int or expected_rev != revision:
         raise ConversionError("work revision is stale; replay the current thread")

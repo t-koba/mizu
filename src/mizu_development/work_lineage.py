@@ -12,7 +12,8 @@ import hashlib
 import json
 import re
 
-from mizu_development.work_records import ITEM_ID, MAX_REVISIONS, MESSAGE_ID
+from mizu_development import work_records
+from mizu_development.work_records import ITEM_ID, MESSAGE_ID
 from mizu.kernel.queue_query import MAX_CURSOR_CHARS, MAX_ROWS
 
 QUEUE = "work_lineage"
@@ -58,7 +59,7 @@ def validate_edge(row: object) -> dict:
     if message["refs"] != [body["source_event"], body["target_event"]]:
         raise ValueError("lineage refs must name the exact source and target events")
     for field in ("source_rev", "target_rev"):
-        if type(body[field]) is not int or not 1 <= body[field] <= MAX_REVISIONS:
+        if type(body[field]) is not int or not 1 <= body[field] <= work_records.MAX_REVISIONS:
             raise ValueError(f"invalid lineage {field}")
     identifier = edge_id(body["source_item"], body["source_event"], body["target_item"])
     if row.get("id") != identifier:

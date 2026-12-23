@@ -34,10 +34,9 @@ def page(rows=(), **changes):
 
 
 class RevisionCeilingTests(unittest.TestCase):
-    def test_revision_ceiling_matches_work_records(self):
+    def test_revision_ceiling_boundaries(self):
         from mizu_development import work_records
         self.assertEqual(work_records.MAX_REVISIONS, 256)
-        self.assertEqual(LINEAGE.MAX_REVISIONS, work_records.MAX_REVISIONS)
         for field in ("source_rev", "target_rev"):
             with self.subTest(field=field):
                 accepted = row(**{field: work_records.MAX_REVISIONS})
