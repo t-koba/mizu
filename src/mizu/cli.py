@@ -135,8 +135,8 @@ def _project_commands(sub) -> None:
                                        "drain": "Stop new runs; persistent units wrap up at safe boundaries when enabled"}[name])
         p.add_argument("project", help="Managed project name")
     for name in ("run", "daemon", "cleanup"):
-        p = sub.add_parser(name, help={"run": "Run one work unit (single JSON to stdout)",
-                                       "daemon": "Poll and run; streams JSON Lines per unit (result objects and run_deferred events)",
+        p = sub.add_parser(name, help={"run": "Run one work unit (single JSON to stdout; --event logs one line per run)",
+                                       "daemon": "Poll and run; JSON Lines for events, one line per unit",
                                        "cleanup": "Remove leftover labelled containers; a running role's are left alone"}[name])
         p.add_argument("project", help="Managed project name")
         # No role-name assumption: omitted --role resolves to the single
@@ -450,7 +450,7 @@ def _cmd_wake(config, project, args):
 def _cmd_run(config, project, args):
     if _platform.is_root():
         raise Denied("Never run agents as root")
-    from .runtime import Engine
+    from .runtime import Engine, run_log_line
     role = _resolve_role(config, args.role)
     stop = threading.Event()
     watched = [sig for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)) if sig is not None]
@@ -460,11 +460,19 @@ def _cmd_run(config, project, args):
         # interval/calendar roles) follows the configured admission wait,
         # independently of provider recovery; the daemon keeps its
         # own defer-and-repoll loop and never waits here.
-        return Engine(config, stop=stop).run(project, role, attributes=_attribute_input(getattr(args, "attributes", None)),
-                                             retry_busy=True, event_trigger=getattr(args, "event", False))
+        result = Engine(config, stop=stop).run(project, role, attributes=_attribute_input(getattr(args, "attributes", None)),
+                                               retry_busy=True, event_trigger=getattr(args, "event", False))
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    if not getattr(args, "event", False):
+        return result
+    # A scheduler dispatch has no caller reading the document, and the run
+    # record already holds it: log one line per unit, and nothing when no
+    # event admitted one (the daemon is silent on idle iterations too).
+    if not result.get("skipped"):
+        print(run_log_line(role, result), flush=True)
+    return None
 
 
 def _cmd_daemon(config, project, args):

@@ -211,7 +211,7 @@ class LockDiagnosticsTests(Fixture):
             enabled = self.invoke()
             self.enable(False)
             disabled = self.invoke()
-        self.assertEqual(disabled, (0, '{\n  "skipped": "fixture"\n}\n', ""))
+        self.assertEqual(disabled, (0, "", ""))
         self.assertEqual(enabled[:2], disabled[:2])
         rows = self.summary(enabled[2])["observations"]
         startup_writes = [r for r in rows if r["phase"] == "pre-admission-startup"
@@ -220,6 +220,17 @@ class LockDiagnosticsTests(Fixture):
         self.assertTrue(any(r["lock"] == "shared-smoke" for r in startup_writes))
         self.assertEqual((rows[-1]["phase"], rows[-1]["outcome"]),
                          ("pre-admission-dispatch", "success"))
+
+    def test_event_run_logs_one_line_and_stays_silent_when_skipped(self):
+        result = {"run": "r1", "role": "worker", "status": "completed",
+                  "finished_at": "2026-01-01T00:00:00+00:00"}
+        with patch.object(Engine, "run", return_value=result):
+            code, out, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "run r1 role worker status completed finished 2026-01-01T00:00:00+00:00\n")
+        with patch.object(Engine, "run", return_value={"skipped": "no-event"}):
+            code, out, _ = self.invoke()
+        self.assertEqual((code, out), (0, ""))
 
     def test_post_admission_failure_keeps_exception_identity(self):
         self.enable()

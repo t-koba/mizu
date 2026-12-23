@@ -654,7 +654,7 @@ class Context(ContextFinishMixin, ContextDriverMixin, ContextLifecycleMixin,
 
 #: Poll coordination and daemon orchestration live in daemon_runtime;
 #: re-exported here to preserve the established runtime seams.
-from .daemon_runtime import POLL_LOCK_NAME, daemon, now_iso, poll_project_vcs
+from .daemon_runtime import POLL_LOCK_NAME, daemon, now_iso, poll_project_vcs, run_log_line
 
 
 class Engine(EngineAdmissionMixin, EngineDelegationMixin, EngineCollaborationMixin,

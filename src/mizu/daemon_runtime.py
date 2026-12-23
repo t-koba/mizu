@@ -298,7 +298,7 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     return min(candidates) if candidates else None
 
 
-def _run_log_line(role_name: str, result: dict) -> str:
+def run_log_line(role_name: str, result: dict) -> str:
     """One line for an unattended log: identity and outcome, never the document.
 
     The full result is already stored durably as the run's result.json, and an
@@ -409,7 +409,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     if ready and time.monotonic() >= ordinary_after:
                         result = Engine(config, stop=stop).run(project, role_name, probes_serviced=True,
                                         enqueue_busy=True)
-                        print(_run_log_line(role_name, result), flush=True)
+                        print(run_log_line(role_name, result), flush=True)
                         admission_wait = False
                         delay = role_daemon_spacing_seconds(config, role)
                         # Cooldown gates dispatch, never just a state read.
