@@ -78,6 +78,28 @@ class WorkWriterTests(DevelopmentWorkFixture):
         self.assertIsNotNone(view.get("wait"))
         return seed, doing, overlay, view, stale_view
 
+    def test_a_direct_write_does_not_reach_the_native_authority(self):
+        # The direct writer appends to the stage-3 work queue, while native
+        # reads serve work_history and its index: neither log can answer for
+        # the other, so both authorities cannot stay coherent by reading.
+        native = self.project.work_items.create(
+            actor="worker", idempotency_key="native", title="Native")["record"]["work_item"]
+        self.project.work_items.transition(native["id"], expected_rev=1,
+                                           status="doing", actor="worker")
+        seed = work_writer.append_seed(
+            self.project.kernel_queues, SCHEMA, actor="worker",
+            idempotency_key="direct", title="Direct")
+        item = seed["message"]["body"]["item"]
+        view = work_replay.project(self.messages(), SCHEMA)[0]
+        work_writer.append_transition(
+            self.project.kernel_queues, SCHEMA, previous=view,
+            previous_event_id=seed["message"]["id"], expected_rev=1,
+            status="doing", actor="worker", reason="Start")
+        stage3 = work_replay.project(self.messages(), SCHEMA)
+        self.assertEqual([(row["item"], row["status"]) for row in stage3], [(item, "doing")])
+        with self.assertRaises(Denied):
+            self.project.work_items.current(item)
+
     def test_work_generic_write_refused_but_writer_path_allowed(self):
         store = self.project.kernel_queues
         self.assertFalse(store.queues["work"].generic_write)
