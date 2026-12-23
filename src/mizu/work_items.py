@@ -650,8 +650,9 @@ class WorkItems:
             found = _rows(db, query + " ORDER BY id", tuple(params))
         return [self._decode(*entry)[0] for entry in found]
 
-    def history(self, item_id: str, *, retirement=None):
-        return self._iter_chain(item_id, retirement=retirement)
+    def history(self, item_id: str, *, retirement=None, verify_snapshots: bool = True):
+        return self._iter_chain(item_id, retirement=retirement,
+                                verify_snapshots=verify_snapshots)
 
     def validated_live_heads(self):
         """Yield validated nonterminal heads under queue lock.
@@ -763,61 +764,11 @@ class WorkItems:
         proofs are always checked; delivery manifests are checked for the
         current item and selected history rows.
         """
-        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
-            raise Denied("Invalid work-item ID")
-        if type(after_rev) is not int or not 0 <= after_rev <= MAX_REVISIONS:
-            raise Denied(f"Work-item history cursor must be an integer in [0, {MAX_REVISIONS}]")
-        if type(limit) is not int or not 1 <= limit <= work_bounds.MAX_PAGE_ROWS:
-            raise Denied("Work-item history limit must be an integer in [1, 100]")
+        from mizu_development.work_history_page import explain
 
         with lock(self.root / "locks" / "records.lock"):
             self._recover_history()
-            history = []
-            history_bytes = 0
-            stopped_for_bytes = False
-            # Reserve the maximum independently bounded current projection and
-            # ample fixed envelope space before admitting immutable history rows.
-            row_budget = work_bounds.MAX_PAGE_BYTES - MAX_PROJECTION_BYTES - PREVIEW_BYTES - 1024
-            current = None
-            since = None
-            retirement = {}
-            for record in self._iter_chain(item_id,
-                                          retirement=retirement, verify_snapshots=False):
-                current = record
-                since = lifecycle.doing_start(since, record)
-                revision = record["rev"]
-                if revision <= after_rev or len(history) >= limit or stopped_for_bytes:
-                    continue
-                row_size = len(canonical(record))
-                added = row_size + (1 if history else 0)
-                if history_bytes + added > row_budget:
-                    # Keep replaying to validate the entire chain and find the
-                    # live current item; later rows cannot form a contiguous page.
-                    stopped_for_bytes = True
-                    continue
-                history.append(record)
-                history_bytes += added
-
-            if after_rev > current["rev"]:
-                raise Denied("Work-item history cursor is ahead of current revision")
-            terminal = retirement["record"]
-            completion.validate_page(self, current, history)
-            current = retirement["head"]
-            if terminal:
-                since = None
-            projection = work_rows.projection(current, since, waits.blocked_since(current), MAX_PROJECTION_BYTES)
-            history_total = current["rev"]
-            last_returned = history[-1]["rev"] if history else after_rev
-            more = last_returned < history_total
-            result = {**projection, "history": history, "history_total": history_total,
-                      "cursor": after_rev, "next_cursor": last_returned if more else None,
-                      "truncated": more}
-            if terminal:
-                result["retirement"] = terminal
-            if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
-                raise LimitExceeded("Work-item history response exceeds byte bound")
-            return result
-
+            return explain(self, item_id, after_rev=after_rev, limit=limit)
 
     def projection(self, item_id: str) -> dict:
         """Return one bounded item with its hold and blocked ages.

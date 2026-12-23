@@ -35,10 +35,15 @@ class QueueWorkStore:
         self.ci_wait_settings = project.vcs_settings
         self.publication_evidence = project.config.publication_evidence
         self.record_kinds = project.config.record_kinds
+        self.completion_evidence = project.config.completion_evidence
         self.ci_request_roles = lambda: wait_ci_request_roles(project.config, project.roles)
         self.wait_settings = lambda: project.settings
         self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)
         self._work = project.work_items
+        # Host acceptance facts stay with the native store until completion
+        # moves; the work records themselves come from the history queue.
+        self.effective_verification_projection = self._work.effective_verification_projection
+        self.acceptance_receipt = self._work.acceptance_receipt
         self._rows = None
 
     def _latest(self):
@@ -85,7 +90,7 @@ class QueueWorkStore:
         """
         return HISTORY_QUEUE, self._work.change_head()
 
-    def history(self, item_id, *, retirement=None):
+    def history(self, item_id, *, retirement=None, verify_snapshots=True):
         """Each validated revision of one item, from its own history chain.
 
         The chain walk reads the history queue alone, without the index
@@ -94,7 +99,8 @@ class QueueWorkStore:
         """
         revisions = self._work._history_revisions(item_id, witness=False)
         yield from self._work._iter_chain(item_id, history_revisions=revisions,
-                                          retirement=retirement)
+                                          retirement=retirement,
+                                          verify_snapshots=verify_snapshots)
 
     def change_row(self, item_id):
         """(item, doing start) of one item, read from that item's own history.
@@ -159,6 +165,12 @@ class QueueWorkStore:
             found.append(self._work._decode(
                 entry[11], entry[9], entry[10] if include_blocked_since else None)[0])
         return found
+
+    def explain(self, item_id, *, after_rev=0, limit=25):
+        """One item's current status and bounded history page."""
+        from .work_history_page import explain
+
+        return explain(self, item_id, after_rev=after_rev, limit=limit)
 
     def has_seed(self, item_id):
         """Whether any immutable history exists for this identity."""

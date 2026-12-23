@@ -51,7 +51,7 @@ def read(context, args: dict) -> dict:
             raise Denied("Work-item by-ID history cannot be combined with open-page cursor")
         if closed or filters:
             raise Denied("Work-item by-ID history cannot select a closed page")
-        return context.project.work_items.explain(
+        return QueueWorkStore(context.project).explain(
             args["id"], after_rev=args.get("after_rev", 0), limit=args.get("limit", 25))
     if closed:
         if "after_rev" in args:
