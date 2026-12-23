@@ -368,13 +368,18 @@ with the cache decides whether a file counts as unchanged, so a wrong time can
 cost a rebuild but never makes different content look unchanged. Cache storage requires ordinary
 operator disk maintenance and remains subject to the free-space admission reserve.
 While that exclusion is held, cache-sensitive effective-proof lookup does not
-wait: full and delta prompt `published_snapshot` headers expose null
-`effective_verification` and a separate `effective_verification_diagnostic` of
-`{status: "uncomputable", reason: "cache_owned", owner_job: null}`. Null owner
-means unknown, not an assertion about which job owns the lock; this diagnostic
-is not proof or authority. A code with no indexed receipt at all is judged instead
-of deferred: no scope could select a receipt that does not exist, so the busy cache
-does not hide that answer and the lookup reports ordinary missing verification. Other bounded cache-input/policy diagnostics are described under retained acceptance below.
+wait. Cache content is provenance, not lookup identity: a slot is the non-cache
+scope plus the execution-start classification, so a receipt that matches can be
+selected without reading the cache, and only the receipt's own scope is
+revalidated against the slot name. What remains undecided is answered with a
+separate `effective_verification_diagnostic` of
+`{status: "uncomputable", reason: "cache_owned", owner_job: null}` and null
+`effective_verification` in full and delta prompt `published_snapshot` headers.
+Null owner means unknown, not an assertion about which job owns the lock; this
+diagnostic is not proof or authority. A code with no indexed receipt at all is
+judged instead of deferred: no scope could select a receipt that does not exist,
+so the busy cache does not hide that answer and the lookup reports ordinary
+missing verification. Other bounded cache-input/policy diagnostics are described under retained acceptance below.
 Historical snapshot `verification` remains unchanged and distinct. Selection
 and completion cannot use unvalidated inputs. After the lock is released,
 a retry validates the current cache; unsafe paths, malformed

@@ -1080,7 +1080,7 @@ class AcceptanceTests(Fixture):
         self.project.snapshots.excludes = self.config.exclude
         return self.project.root / 'check-cache' / check_jobs.execution_key(self.config) / 'target'
 
-    def test_running_cache_check_keeps_projections_responsive_and_unusable(self):
+    def test_running_cache_check_keeps_projections_responsive_and_judges_receipts(self):
         from mizu.selection import work_inputs
         self.configure_cache()
         ctx, _, proof = self.produce()
@@ -1121,23 +1121,21 @@ class AcceptanceTests(Fixture):
                         {'status': 'unassessed', 'reason': 'read_only_status'})
                     for text in (prompt_for(ctx), prompt_delta_for(ctx)):
                         header = json.loads(text)['published_snapshot']
-                        self.assertIsNone(header['effective_verification'])
-                        self.assertEqual(header['effective_verification_diagnostic'],
-                            {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None})
+                        self.assertEqual(header['effective_verification'], proof)
+                        self.assertIsNone(header['effective_verification_diagnostic'])
                     value = work_inputs(self.project, ctx.role, ctx.snapshot,
                         {'max_messages': 1, 'max_text_bytes': 512})
-                    self.assertIsNone(value['evidence']['snapshot']['retained_verification'])
-                    self.assertIsNone(acceptance.effective(self.project, ctx.snapshot))
+                    self.assertEqual(value['evidence']['snapshot']['retained_verification'], proof)
+                    self.assertEqual(acceptance.effective(self.project, ctx.snapshot), proof)
                     with self.assertRaises(check_jobs.CacheOwned):
                         acceptance.scope(self.project)
                     queued = check_jobs.submit(ctx)
                     self.assertTrue(acceptance.read_job(self.project, queued['id'])['cache_binding_pending'])
                     with self.assertRaises(check_jobs.CacheOwned):
                         check_jobs.join(ctx, job['id'])
-                    with self.assertRaisesRegex(Denied, 'Completion not decided: configured check cache is busy; '
-                                               'retry after its owner releases it'):
-                        self.project.work_items.transition(item['id'], expected_rev=binding['rev'],
-                            status='done', actor='worker', snapshot_id=ctx.snapshot['id'])
+                    completed = self.project.work_items.transition(item['id'], expected_rev=binding['rev'],
+                        status='done', actor='worker', snapshot_id=ctx.snapshot['id'])
+                    self.assertEqual(completed['status'], 'done')
                     custom = check_jobs.submit(ctx, script='true')
                     self.assertEqual(self.run_job()['id'], custom['id'])
                 except Exception as exc:
@@ -1174,19 +1172,26 @@ class AcceptanceTests(Fixture):
             with self.assertRaisesRegex(OSError, 'cache I/O'):
                 acceptance.effective(self.project, ctx.snapshot)
 
-    def test_cache_busy_still_judges_a_code_with_nothing_retained(self):
+    def test_cache_busy_still_judges_what_the_slots_decide(self):
         self.configure_cache()
-        ctx, _, _ = self.produce()
+        ctx, _, proof = self.produce()
+        (self.project.root / 'evidence/acceptance/index' / ('d' * 64)).mkdir()
         with check_jobs.cache_guard(self.project):
-            # No receipt can exist for this code, so the answer does not depend
-            # on the live scope the busy cache hides: it is a judgement.
+            busy = {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}
+            # No receipt can exist for this code, so the busy cache hides
+            # nothing: it is a judgement, not an unjudged projection.
             self.assertEqual(
                 acceptance.effective_projection(self.project, {'code_digest': 'c' * 64}),
                 (None, None))
-            # A receipt does exist here, so applicability stays undecided.
+            # Selection never reads cache content, so the retained receipt is
+            # judged from its slot while another check owns the cache.
             self.assertEqual(
-                acceptance.effective_projection(self.project, ctx.snapshot),
-                (None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}))
+                acceptance.effective_projection(self.project, ctx.snapshot), (proof, None))
+            # An index exists but no receipt matches this scope: only the
+            # hidden cache classification could tell, so nothing is decided.
+            self.assertEqual(
+                acceptance.effective_projection(
+                    self.project, {'code_digest': 'd' * 64, 'rev': 1}), (None, busy))
 
     def test_scope_has_no_caller_controlled_cache_lock_bypass(self):
         self.configure_cache()

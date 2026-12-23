@@ -291,16 +291,28 @@ def scope(project):
         return _current_scope(project)
 
 
-def _current_scope(project, *, diagnostic=None):
-    """Build a scope with cache_guard already held; never reacquire it."""
-    from .check_jobs import environment, execution_key, cache_input
+def _base_scope(project):
+    """The scope fields that do not depend on the check cache.
+
+    They need no cache lock: the environment fingerprint has its own validated
+    inputs lock, and the rest is configuration.
+    """
+    from .check_jobs import environment, execution_key
     if not project.verify:
         return None
     env = environment(project)
     if env is None:
         return None
-    value = {'commands': list(project.verify), 'execution': execution_key(project.config),
-             'environment': env, 'image': project.config.sandbox.image}
+    return {'commands': list(project.verify), 'execution': execution_key(project.config),
+            'environment': env, 'image': project.config.sandbox.image}
+
+
+def _current_scope(project, *, diagnostic=None):
+    """Build a scope with cache_guard already held; never reacquire it."""
+    from .check_jobs import cache_input
+    value = _base_scope(project)
+    if value is None:
+        return None
     if project.config.sandbox.check_cache_paths:
         state = {}
         current = cache_input(project, state=state)
@@ -454,6 +466,16 @@ def _proof_scope(bound):
     return digest(canonical(bound))
 
 
+def _slot(code, base, empty):
+    """Index name for one execution-start classification.
+
+    Cache content is provenance, not lookup identity (_proof_scope drops it),
+    so a slot is the non-cache scope plus the classification flag and can be
+    named without reading the cache.
+    """
+    return f'{_BASE}/index/{code}/{digest(canonical({**base, "cache_input_empty": empty}))}.json'
+
+
 def _index(code, bound):
     if not is_digest(code):
         raise Denied('Invalid acceptance source digest')
@@ -597,6 +619,19 @@ def effective_projection(project, snapshot):
         code = snapshot.get('code_digest')
         if is_digest(code) and not _present(project.root, f'{_BASE}/index/{code}'):
             return None, None
+        # Selection never reads cache content, so a receipt that matches the
+        # non-cache scope can be judged even while its owner holds the lock.
+        # A torn environment read can only miss, never match: _selected
+        # revalidates the receipt's own scope against the slot name.
+        base = _base_scope(project) if is_digest(code) else None
+        if base is not None:
+            allow = project.settings.get('acceptance', {}).get('allow_nonempty_cache', False)
+            for empty in ((True, False) if allow else (True,)):
+                name = _slot(code, base, empty)
+                if _present(project.root, name):
+                    return ({'passed': True, 'code_digest': code,
+                             'source': 'retained_acceptance',
+                             'receipt_id': _selected(project.root, name, code)}, None)
         return None, {'status': 'uncomputable', 'reason': 'cache_owned', 'owner_job': None}
 
 
