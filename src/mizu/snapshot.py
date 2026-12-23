@@ -18,7 +18,7 @@ from mizu_development.progress import validate_next_step, validate_progress
 from . import platform as _platform
 from .config import outcome_effects, recorded_finish_effects
 from .errors import CaptureLimitExceeded, Denied, LimitExceeded, SnapshotConflict
-from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write, canonical, digest, lock, mkdir, now, publish_pointer, read_json, safe_read, safe_read_info, safe_read_stream, write_json, relative_parts
+from .fs import DIGEST, ID, PREVIEW_BYTES, PRIVATE_EVIDENCE_TREES, atomic_write, canonical, digest, lock, mkdir, now, publish_pointer, read_json, safe_read, safe_read_info, safe_read_stream, sync_dir, write_json, relative_parts
 from .distribution import is_private_name
 from .startup import HOST_STATE_FILES
 from .snapshot_manifest import decoded_path_limit, file_member_limit, read_manifest
@@ -202,10 +202,18 @@ class Snapshots:
         reserved: list[str] = []
         total = 0
         if _platform.HAS_OPENAT and _platform.HAS_DIR_FD:
-            return self._capture_openat(workspace, files, skipped, reserved, total, persist=persist,
-                                    exclude_dirs=exclude_dirs)
-        return self._capture_portable(workspace, files, skipped, reserved, total, persist=persist,
-                                      exclude_dirs=exclude_dirs)
+            result = self._capture_openat(workspace, files, skipped, reserved, total, persist=persist,
+                                          exclude_dirs=exclude_dirs)
+        else:
+            result = self._capture_portable(workspace, files, skipped, reserved, total, persist=persist,
+                                           exclude_dirs=exclude_dirs)
+        if persist and (self.root / "objects").is_dir():
+            # Every object kept its data durable on write; one sync of the
+            # objects directory makes all their entries durable before any
+            # record refers to them, and commits the metadata updates of the
+            # reads that found them already stored.
+            sync_dir(self.root / "objects")
+        return result
 
     def _capture_openat(self, workspace: Path, files: dict, skipped: list, reserved: list,
                         total: int, *, bounds_only: bool = False, persist: bool = True,
@@ -321,7 +329,10 @@ class Snapshots:
                 f"Snapshot byte limit exceeded: {total} > {self.max_bytes} bytes at {name}")
         sha = digest(data)
         if persist:
-            atomic_write(self.root / "objects" / sha, data, exclusive=True)
+            # One directory sync after the whole capture makes every stored
+            # entry durable; see capture_files.
+            atomic_write(self.root / "objects" / sha, data, exclusive=True,
+                         sync_directory=False)
         files[name] = {"sha256": sha, "bytes": len(data), "executable": bool(info.st_mode & 0o111)}
         return total
 

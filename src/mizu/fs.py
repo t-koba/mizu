@@ -198,7 +198,8 @@ def sync_dir(path: Path) -> None:
 
 
 def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
-                 mode: int = 0o600, durable: bool = True) -> None:
+                 mode: int = 0o600, durable: bool = True,
+                 sync_directory: bool = True) -> None:
     """Publish only complete files.
 
     Staged data is fsynced on every host and replacement is atomic. On POSIX
@@ -217,6 +218,9 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
     durable=False keeps only atomic visibility: readers see a complete file,
     but nothing is synced, so a crash may lose it. Use it only for a
     disposable copy whose source is already durable.
+    sync_directory=False keeps the staged data durable but leaves the
+    directory entry unsynced: a caller publishing many entries in one
+    directory syncs it once afterwards, before anything refers to them.
     """
     mkdir(path.parent)
     if exclusive:
@@ -226,7 +230,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
         # before any record refers to it.
         try:
             if not path.is_symlink() and _read_bytes(path) == data:
-                if durable:
+                if durable and sync_directory:
                     sync_dir(path.parent)
                 return
         except OSError:
@@ -250,7 +254,7 @@ def atomic_write(path: Path, data: bytes, *, exclusive: bool = False,
             _replace_windows(temporary, path)
         else:
             os.replace(temporary, path)
-        if durable:
+        if durable and sync_directory:
             sync_dir(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError, OSError):

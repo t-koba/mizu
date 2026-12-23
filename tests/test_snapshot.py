@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from mizu.errors import Denied
 from mizu.fs import read_json
@@ -50,6 +51,30 @@ class SnapshotAuthorTests(unittest.TestCase):
             with self.subTest(author=author), self.assertRaisesRegex(Denied, "author"):
                 self.create(author=author)
         self.assertEqual(self.records(), [])
+
+
+class CaptureDurabilityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (self.workspace / name).write_text(name * 3)
+        self.store = Snapshots(self.root / "store", excludes=(), max_file=64,
+                               max_bytes=4096, max_files=8)
+
+    def test_a_capture_syncs_the_objects_directory_once(self):
+        synced = []
+        with patch("mizu.fs.sync_dir", side_effect=synced.append), \
+             patch("mizu.snapshot.sync_dir", side_effect=synced.append):
+            first = self.store.capture_files(self.workspace)
+            second = self.store.capture_files(self.workspace)
+        objects = self.store.root / "objects"
+        self.assertEqual(synced, [objects, objects])
+        self.assertEqual(first["code_digest"], second["code_digest"])
+        self.assertEqual(len(list(objects.iterdir())), 3)
 
 
 if __name__ == "__main__":

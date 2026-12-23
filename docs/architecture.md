@@ -150,7 +150,9 @@ rather than treating a prepared record as completed. The last published state
 remains readable while a writer is active. No rollback of uncommitted files happens automatically.
 
 Atomic replace, staged-data fsync and locks provide local filesystem durability
-on POSIX, where the containing directory is also fsynced. Windows gets atomic
+on POSIX, where the containing directory is also fsynced. A snapshot capture
+stages every object durably and syncs their directory once at the end, so its
+cost follows the capture and not the file count. Windows gets atomic
 replacement and staged-data fsync but no containing-directory fsync or
 power-loss guarantee. Use a local filesystem, not NFS/object-store/FUSE mounts
 with weaker locking/rename guarantees. Disk/host failure recovery is not a
