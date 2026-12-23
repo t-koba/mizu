@@ -482,6 +482,17 @@ records read from the same replay. This is coalesced current state, not an
 immutable snapshot across requests or a promise to deliver every intermediate
 revision. See the CLI response/retry contract in [operations](operations.md).
 
+The produce surface is the host's own tool dispatch:
+`mizu_development.work_tools` handlers are registered in the Context operation
+table and receive the loaded configuration with each call, so a deployment
+never needs to give a role a driver capability to let it create or change a
+work record. The isolated `work_action` driver is a rehearsal over the same
+queue policy: its `work` queue is kept rehearsal-shaped by its own policy
+check, it is never granted for operational data, and it is not part of the
+operational produce path. The record policy that decides what a record says is
+`mizu_development.work_writer`; the host's writes still go through the native
+writer until the produce path is cut over to it.
+
 Full-chain validation runs when a record is written and when a chain is
 replayed. `WorkItems.audit` (`mizu work-items PROJECT --audit`) replays every
 chain in the strictest mode (every delivery manifest, retained receipt and
