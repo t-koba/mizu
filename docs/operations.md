@@ -1317,8 +1317,10 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
   sequence and reads one current record per selected item from that item's
   own history, so a page costs one history pass plus at most `limit` item
   reads.
-- Each request reads one validated replay of the work history. A page fixes
-  its fence (the highest history sequence it sees) at request start but does
+- A poll whose cursor is already at the history head reads only that head and
+  returns an empty page; any other request reads one validated replay of the
+  work history. A page fixes its fence (the highest history sequence it sees)
+  at request start but does
   not freeze membership across requests. An item updated before it is visited
   moves beyond that fence; a completed page advances only to the fence, so the
   newer record is delivered on the next poll. Already visited items changed

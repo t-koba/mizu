@@ -474,23 +474,24 @@ interrupted build resumes; readers meanwhile build a private in-memory index
 and never write the file. The index is derived: backups exclude it and a
 restored project rebuilds it on first locked use.
 
-The CLI's separate incremental current-projection mode adds one indexed
-`change_seq` to each current item row and one singleton `item_changes` row
-(counter and cursor authentication key). Replacing a changed row advances the
-counter in the same transaction as the row replacement and intent removal;
-no-op replay preserves its position. There is no extra event journal or
-per-reader state. Each build creates a new authentication key, invalidating
-prior cursors; an unexpected removal of an indexed item also invalidates them
-rather than hiding a deletion. Current source items remain retained.
+The index also keeps one `change_seq` on each current item row and one
+singleton `item_changes` row (counter and authentication key). Replacing a
+changed row advances the counter in the same transaction as the row
+replacement and intent removal; no-op replay preserves its position. There is
+no event journal, per-reader state or issued cursor: the CLI's change feed
+reads the work history, not the index. Each build creates a new
+authentication key, and an unexpected removal of an indexed item also
+invalidates the generation rather than hiding a deletion. Current source
+items remain retained.
 
-Change pages require a complete persistent items domain with no pending item
-intents, checked in the same read transaction as the cursor and range query.
-They refuse private repairs/builds: their positions could otherwise disagree
-with the next durable replay. A crash before/after source-file commit leaves
-an intent and refuses a change read until locked repair; a crash during index
-replacement rolls back the position and row together. Committed positions and
-keys survive process restart; CI-wait invalidation reads that position as a
-cheap head fingerprint. The CLI's change feed does not read the index: it takes
+Reads of that generation require a complete persistent items domain with no
+pending item intents, checked in the same read transaction as the range
+query. They refuse private repairs/builds: their positions could otherwise
+disagree with the next durable replay. A crash before/after source-file commit
+leaves an intent and refuses the read until locked repair; a crash during
+index replacement rolls back the position and row together. The counter and
+key survive process restart; CI-wait invalidation reads them as a cheap head
+fingerprint. The CLI's change feed does not read the index: it takes
 each item's latest sequence from the validated history inventory, orders by
 increasing position under a per-request fence, and returns coalesced current
 records read from the same replay. This is coalesced current state, not an

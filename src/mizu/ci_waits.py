@@ -1511,7 +1511,7 @@ def _items_head(store) -> tuple[str, int]:
     refused rather than replaced by a private in-memory generation.
     """
     with store._ledger.read("items", locked=False, durable=True) as db:
-        key, _, high = ITEMS.change_position(db, None)
+        key, high = ITEMS.change_position(db)
     return key.hex(), high
 
 

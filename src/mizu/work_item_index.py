@@ -1,9 +1,6 @@
 """Index domain of work items."""
 from __future__ import annotations
 
-import base64
-import hmac
-import struct
 
 from mizu_development import ready_index
 
@@ -81,40 +78,19 @@ class _Items(Domain):
             self.put(db, entry)
 
     @staticmethod
-    def change_position(db, cursor):
-        """Authenticate a position against this persistent index generation.
+    def change_position(db):
+        """The durable change generation of this persistent index.
 
-        A zero fence is a completed checkpoint. Otherwise the fence stays
-        fixed for the page sequence; rows moved past it belong to the next
-        sequence. The key is replaced on rebuild, not on process restart.
+        Returns the authentication key and the change counter. A rebuild
+        replaces the key and any item change advances the counter, so both
+        together fingerprint the indexed state; the key survives a process
+        restart.
         """
         state = rows(db, "SELECT token_key, seq FROM item_changes WHERE singleton=1")
         if (len(state) != 1 or not isinstance(state[0][0], bytes) or len(state[0][0]) != 32
                 or type(state[0][1]) is not int or state[0][1] < 0):
             raise Denied("Work-item change index incomplete; rebuild and full resync required")
-        key, high = state[0]
-        after, fence = 0, 0
-        if cursor is not None:
-            try:
-                if not isinstance(cursor, str) or len(cursor) != 68 or not cursor.startswith("wc1."):
-                    raise ValueError
-                raw = base64.b64decode(cursor[4:], altchars=b"-_", validate=True)
-                if (len(raw) != 48 or base64.urlsafe_b64encode(raw).decode("ascii") != cursor[4:]
-                        or not hmac.compare_digest(
-                            raw[16:], hmac.digest(key, b"work-items-v1" + raw[:16], "sha256"))):
-                    raise ValueError
-                after, fence = struct.unpack(">QQ", raw[:16])
-                if after > high or (fence and not after < fence <= high):
-                    raise ValueError
-            except (ValueError, TypeError, struct.error) as exc:
-                raise Denied("Invalid work-item change cursor; full resync required") from exc
-        return key, after, fence or high
-
-    @staticmethod
-    def change_cursor(key, after, fence=0):
-        payload = struct.pack(">QQ", after, fence)
-        return "wc1." + base64.urlsafe_b64encode(
-            payload + hmac.digest(key, b"work-items-v1" + payload, "sha256")).decode("ascii")
+        return state[0]
 
     def snapshot(self, db):
         """Raw contents for an audit: item rows and ready buckets."""
