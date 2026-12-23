@@ -129,9 +129,15 @@ def terminal_record(work, item_id, name=None):
     entry = _stored_terminal(work, view, item_id, names)
     if entry is None:
         entry = _stored_terminal(work, _rebuild(work, work.change_head()), item_id)
-    if entry is None:
-        raise Denied(f"Work item {item_id} has no terminal record")
-    return entry[_RECORD]
+    if entry is not None:
+        return entry[_RECORD]
+    # The stored side is a cache: a record it cannot serve is answered from
+    # the replay, never raised out of a read. The replay row is the index
+    # shape, whose 11th field is the record text and 3rd the status.
+    replayed = {row[0]: row for _, row in work.ledger_entries()}.get(item_id)
+    if replayed is None or replayed[2] not in lifecycle.TERMINALS:
+        raise Denied(f"Work item {item_id} is not terminal")
+    return replayed[11]
 
 
 def known(work, item_id):

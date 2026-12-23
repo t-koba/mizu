@@ -221,6 +221,16 @@ class WorkCurrentViewTests(Fixture):
         self.assertTrue(calls)
         self.assertIn(gamma, served)
 
+    def test_a_record_the_stored_side_cannot_serve_comes_from_the_replay(self):
+        _, _, gamma = self.populate()
+        store = QueueWorkStore(self.project)
+        closed_pages.page_readonly(store, limit=10)  # Build the view.
+        self.terminal_file(gamma).unlink()
+        # A read-only or full store cannot repair the view; the read still answers.
+        with patch.object(work_current_view, "write_json", side_effect=OSError("read-only")):
+            page = closed_pages.page_readonly(store, limit=10)
+        self.assertIn(gamma, [row["id"] for row in page["items"]])
+
     def test_a_swapped_terminal_file_is_detected_by_the_set_digest(self):
         _, _, gamma = self.populate()
         self.assertIn(gamma, work_current_view.terminal(self.work()))
