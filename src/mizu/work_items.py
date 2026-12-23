@@ -667,45 +667,27 @@ class WorkItems:
     def validated_live_heads(self):
         """Yield validated nonterminal heads under queue lock.
 
-        Completeness is accounted per indexed item from the index itself:
-        each item contributes its indexed revision count plus one seed and
-        one retirement pointer existence check, and the sum must equal the
-        retained history head, so an index omission still fails closed in
-        O(indexed items) without walking every retained revision. Only
-        live candidates replay their full validated chains.
+        Physical coverage and links are validated once over the whole
+        history, so an omission still fails closed. Only items whose stored
+        head is still live replay their full validated chains.
         """
         path = self.root / "locks" / "queues.lock"
         if not can_reuse_lock(path):
             raise Denied("Work-item history scan requires the owned queue lock")
-        statuses = tuple(status for status in lifecycle.STATUSES
-                         if status not in lifecycle.TERMINALS)
-        candidates = self.current_items(statuses=statuses)
-        store = QueueStore(self.root, self.queues)
-        head_rows, prefix = store._history(HISTORY_QUEUE) or (0, 0)
-        if prefix:
-            raise Denied("Work history cannot be pruned")
-        with self._ledger.read("items", locked=False) as db:
-            indexed = _rows(db, "SELECT id, rev FROM items")
-        live = {item["id"] for item in candidates}
-        accounted = 0
-        revisions_by_id = {}
-        for item_id, rev in indexed:
-            if (type(rev) is not int or rev < 1
-                    or _pointer(store, history_id(item_id, 1)) is None):
-                raise Denied("Work-item history inventory does not match its index")
-            accounted += rev
-            if _pointer(store, history_id(item_id, HISTORY_RETIREMENT_ORDINAL)) is not None:
-                accounted += 1
-            if item_id in live:
-                revisions = self._history_revisions_locked(item_id)
-                if revisions is None or len(revisions) + 1 != rev:
-                    raise Denied("Work-item history inventory does not match its index")
-                revisions_by_id[item_id] = revisions
-        if accounted != head_rows:
-            raise Denied("Work-item history inventory does not match its index")
-        for item in candidates:
-            item_id = item["id"]
-            head = self._current_hold(item_id, history_revisions=revisions_by_id[item_id],
+        inventory = history_inventory(self.root, self.queues)
+        for item_id, slots in inventory.items():
+            last = max(slots)
+            if last == 1:
+                if self._seed(item_id)["status"] not in lifecycle.OPEN_STATUS_ORDER:
+                    continue
+            else:
+                if last == HISTORY_RETIREMENT_ORDINAL:
+                    continue
+                record = self._history_record(item_id, last)
+                if record is None or record.get("status") not in lifecycle.OPEN_STATUS_ORDER:
+                    continue
+            revisions = set(slots) - {1, HISTORY_RETIREMENT_ORDINAL}
+            head = self._current_hold(item_id, history_revisions=revisions,
                                       verify_snapshots=False)[0]
             if head["status"] in lifecycle.OPEN_STATUS_ORDER:
                 yield head
@@ -755,8 +737,14 @@ class WorkItems:
                     "divergent": divergent[:work_bounds.MAX_PAGE_ROWS], "divergent_count": len(divergent)}
 
     def get(self, item_id: str) -> dict:
-        """Read one item's current record under records.lock."""
+        """Read one item's current record under records.lock.
+
+        A crashed append left pending is recovered here, as the locked read
+        always did, so the answer is the committed record rather than a
+        refusal that no reader could ever end.
+        """
         with lock(self.root / "locks" / "records.lock"):
+            self._recover_history()
             return self._plain(item_id)
 
 
