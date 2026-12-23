@@ -12,7 +12,7 @@ from mizu.fs import canonical
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_CLOSED_PAGE_BYTES
 from mizu_development.work_rows import MAX_ROW_BYTES
 from mizu_development.work_bounds import MAX_PAGE_BYTES as MAX_OPEN_PAGE_BYTES
-from mizu_development import closed_pages, open_pages
+from mizu_development import closed_pages, open_pages, work_current_view
 
 
 class WorkItemsCliViewTests(Fixture):
@@ -226,7 +226,13 @@ class WorkItemsCliViewTests(Fixture):
         row = next(row for row in output["closed"]["items"] if row["id"] == seed["id"])
         self.assertEqual(row["id"], seed["id"])
         self.assertNotIn("event_acknowledgements", row)
-        self.assertEqual(contents(), before)
+        # A read may advance the derived current-item view; it holds no fact and
+        # every record and the index stay untouched.
+        after = contents()
+        self.assertNotIn(work_current_view.NAME, before)
+        self.assertIn(work_current_view.NAME, after)
+        after.pop(work_current_view.NAME)
+        self.assertEqual(after, before)
 
     def test_closed_limit_zero_counts_without_cursor(self):
         self.make_open("Solo")

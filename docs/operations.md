@@ -1209,7 +1209,9 @@ mizu work-items demo --audit [--repair]
 `mizu work-items PROJECT [--limit N] [--cursor TOKEN] [--closed N]` prints one JSON
 document with `open` and `closed` bounded pages. It never takes
 the record lock and never changes, recovers or deletes records or the index
-(SQLite may create its WAL shared-memory files to read).
+(SQLite may create its WAL shared-memory files to read; the derived
+current-item view described in [OS migration](os-migration.md#userland) may be
+advanced - it holds no fact of its own and is rebuilt from `work_history`).
 
 - Options and defaults: `--limit` is the open page size (default 25, exact int
   1–100); `--cursor` is the opaque open-page continuation (default none);
