@@ -112,10 +112,11 @@ class OpenRequestsTest(unittest.TestCase):
         self.assertEqual(result["refs"], [request["id"], transition["id"]])
         self.assertEqual(result["id"], requests.result_id(request["id"]))
         self.assertEqual(len({transition["id"], result["id"], request["id"]}), 3)
-        self.store.append("work", actor=WORKER, **transition)
+        stored = self.store.append("work", actor=WORKER, **transition)
         after = self.thread()
         self.assertEqual(after["item"], {**transition["body"], "origin": ORIGIN,
-                                         "created_at": before["item"]["created_at"]})
+                                         "created_at": before["item"]["created_at"],
+                                         "updated_at": stored["at"]})
         self.assertEqual(len(after["events"]), 4)
 
         # Interrupted after the transition; recover that result, even after later work.

@@ -368,7 +368,7 @@ class WorkView(DevelopmentWorkFixture):
         from mizu_development.work_queue_store import QueueWorkStore
         item = "wi_" + "2" * 32
         queue = self.project.kernel_queues
-        base = dict(item=item, title="Example")
+        base = dict(item=item, title="Example", origin=canonical("self").decode())
         seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
         doing = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=2,
                                          status="doing", holder="role:worker"),
@@ -400,7 +400,7 @@ class WorkView(DevelopmentWorkFixture):
         from mizu_development import work_records
         snap = self.project.snapshots.get()
         bound = "wi_" + "3" * 32
-        bound_base = dict(item=bound, title="Bound")
+        bound_base = dict(item=bound, title="Bound", origin=canonical("self").decode())
         b_seed = queue.append("work", dict(bound_base, kind="item", rev=1, status="open"), "role:worker")
         b_doing = queue.append("work", dict(bound_base, **UNBOUND_DELIVERY, kind="transition", rev=2,
                                            status="doing", holder="role:worker"),
@@ -415,6 +415,13 @@ class WorkView(DevelopmentWorkFixture):
         self.assertEqual([row["item"] for row in rows], [item, bound])
         current, since, view = store._project(rows[1])
         self.assertEqual(since, b_doing["at"])
+
+        self.assertEqual(store.get(item)["blocked_since"], blocked["at"])
+        opened = store.page_open(limit=25)
+        self.assertEqual(opened["total"], 2)
+        self.assertEqual({row["id"] for row in opened["items"]}, {item, bound})
+        self.assertFalse(opened["truncated"])
+        self.assertEqual(store._ci_unreachable_hints(role_name="worker"), {})
 
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
@@ -3343,6 +3350,8 @@ class ReplayRules(unittest.TestCase):
         timed = {**seed, "at": stamp}
         view, = VIEW.project([timed, transition], SCHEMA)
         self.assertEqual(view, {**untimed, "created_at": stamp})
+        # The latest applied row, not the seed, is the update timestamp.
+        self.assertEqual(view["updated_at"], transition["at"])
 
         with self.assertRaisesRegex(VIEW.ConversionError, "created_at.*timestamp"):
             VIEW.project([{**seed, "at": "2035-01-01T00:00:00"}], SCHEMA)
@@ -4352,10 +4361,11 @@ class ContinuationRules(unittest.TestCase):
         ab, ac, bc = self.edge(a[1], b[0]), self.edge(a[1], c), self.edge(b[1], c)
         with tempfile.TemporaryDirectory() as root:
             store = QueueStore(Path(root), parse_queues(QUEUES))
-            created = {}
+            created, stamped = {}, {}
             for event in [*a, *b, c]:
                 stored = store.append("work", event["body"], event["author"],
                                       id=event["id"], refs=event["refs"])
+                stamped[event["id"]] = stored["at"]
                 if event["body"]["kind"] == "item":
                     created[event["body"]["item"]] = stored["at"]
             for edge in (ab, ac, bc):
@@ -4379,7 +4389,9 @@ class ContinuationRules(unittest.TestCase):
                     expected_item = (dict(a[-1]["body"], **{
                         name: a[1]["body"][name] for name in ("delivery_schema", "delivery")})
                                      if item == ITEM_A else c["body"])
-                    self.assertEqual(first["item"], {**expected_item, "created_at": created[item]})
+                    last = (a[-1] if item == ITEM_A else c)["id"]
+                    self.assertEqual(first["item"], {**expected_item, "created_at": created[item],
+                                                     "updated_at": stamped[last]})
                     cursor = first["lineage"]["next"]
                     self.assertIsInstance(cursor, str)
                     second = VIEW.project_by_id(query, item, SCHEMA, direction=direction, limit=1, cursor=cursor)
@@ -4463,7 +4475,8 @@ class ContinuationRules(unittest.TestCase):
             with self.assertRaisesRegex(VIEW.ConversionError, "removed, null|terminal work evidence"):
                 VIEW.project_by_id(query, ITEM_A, SCHEMA, direction="outgoing", limit=1)
             self.assertEqual(VIEW.project_by_id(query, item_e, SCHEMA)["item"],
-                             {**unrelated["body"], "created_at": event_time(unrelated["seq"])})
+                             {**unrelated["body"], "created_at": event_time(unrelated["seq"]),
+                              "updated_at": event_time(unrelated["seq"])})
 
     def test_continuation_proofs_query_by_source_event_not_sibling_page(self):
         source_old = row("transition", ITEM_A, 2, 1, status="continued", author="role:worker")

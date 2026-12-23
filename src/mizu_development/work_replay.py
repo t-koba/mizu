@@ -453,10 +453,10 @@ def checked_instant(value, source: str) -> dt.datetime:
         raise ConversionError(f"{source} timestamp is unavailable") from None
 
 def terminal_digest_of(view: dict) -> str:
-    """Hash terminal state without creation metadata to preserve existing proof digests."""
-    if "created_at" in view:
-        view = {name: value for name, value in view.items() if name != "created_at"}
-    return hashlib.sha256(canonical(view)).hexdigest()
+    """Hash terminal state without queue timestamps, keeping proof digests stable."""
+    metadata = {"created_at", "updated_at"}
+    return hashlib.sha256(canonical({name: value for name, value in view.items()
+                                    if name not in metadata})).hexdigest()
 
 def supersession_evidence(snapshot_lookup, blocked, wait, event):
     """Read the publisher decision and exact receipt, never a caller projection."""
@@ -777,6 +777,10 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
         # The doing episode starts at the first doing event and survives
         # doing-to-doing (a delivery binding); any other status ends it.
         doing_since = (doing_since or row.get("at")) if current["status"] == "doing" else None
+        if row.get("at") is not None:
+            # The queue row is the only timestamp authority; bodies cannot
+            # carry it, so the view takes the latest applied event's time.
+            current = {**current, "updated_at": row["at"]}
         if state_timeline is not None:
             # A provisional transition cannot prove closure before its receipt.
             status = current["status"]

@@ -97,7 +97,7 @@ class ChangesFieldParityTests(DevelopmentWorkFixture):
             self.assertIsInstance(entry["latest_seq"], int)
             self.assertIn(current["kind"], {"item", "transition"})
             self.assertNotIn("transition", current)
-            self.assertNotIn("updated_at", current)
+            self.assertIn("updated_at", current)
 
         doing_current = by_title["Alpha"]["current"]
         self.assertEqual(doing_current["status"], "doing")
