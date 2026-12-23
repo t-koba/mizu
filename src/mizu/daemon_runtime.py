@@ -298,6 +298,17 @@ def _wake_deadline(config, project, name, role_name, ordinary_after,
     return min(candidates) if candidates else None
 
 
+def _run_log_line(role_name: str, result: dict) -> str:
+    """One line for an unattended log: identity and outcome, never the document.
+
+    The full result is already stored durably as the run's result.json, and an
+    interactive or scripted caller still receives it from ``mizu run``.
+    """
+    return (f"run {result.get('run', '-')} role {result.get('role', role_name)} "
+            f"status {result.get('status', 'unknown')} "
+            f"finished {result.get('finished_at', '-')}")
+
+
 def daemon(config: Config, name: str, role_name: str) -> None:
     from .runtime import Engine  # runtime seam: patched Engine still takes effect
     stop = threading.Event()
@@ -398,7 +409,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     if ready and time.monotonic() >= ordinary_after:
                         result = Engine(config, stop=stop).run(project, role_name, probes_serviced=True,
                                         enqueue_busy=True)
-                        print(json.dumps(result, ensure_ascii=False), flush=True)
+                        print(_run_log_line(role_name, result), flush=True)
                         admission_wait = False
                         delay = role_daemon_spacing_seconds(config, role)
                         # Cooldown gates dispatch, never just a state read.
