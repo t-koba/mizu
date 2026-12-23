@@ -847,6 +847,19 @@ class WorkItems:
         return item, since, work_rows.projection(item, since, item.get("blocked_since"),
                                                  MAX_PROJECTION_BYTES)
 
+    def terminal_rows(self, *, locked: bool = False):
+        """Stream (id, status, updated_key, origin, item) for terminal items.
+
+        The closed-page policy filters and orders these itself and decodes
+        only the rows it returns, so no terminal inventory is materialized.
+        """
+        terminals = lifecycle.TERMINALS
+        placeholders = ",".join("?" * len(terminals))
+        with self._ledger.read("items", locked=locked) as db:
+            yield from db.execute(
+                "SELECT id, status, updated_key, origin, item FROM items"
+                f" WHERE status IN ({placeholders})", terminals)
+
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""
         with self._ledger.read("items", locked=locked, durable=durable) as db:

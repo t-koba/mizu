@@ -45,6 +45,12 @@ class QueueWorkStore:
             if entry[2] in lifecycle.OPEN_STATUSES:
                 yield entry
 
+    def terminal_rows(self, *, locked=False):
+        """Stream terminal history rows in the shape the closed pages read."""
+        for kind, entry in self._work.ledger_entries():
+            if entry[2] in lifecycle.TERMINALS:
+                yield entry[0], entry[2], entry[5], entry[6], entry[11]
+
     def _project(self, entry):
         item, since = self._work._decode(entry[11], entry[9], entry[10])
         view = work_rows.projection(item, since, item.get("blocked_since"),

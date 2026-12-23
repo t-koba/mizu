@@ -375,6 +375,9 @@ class WorkView(DevelopmentWorkFixture):
         closed = self.make_item("history-closed", "Closed item", "Description")
         self.store.transition(closed, expected_rev=1, status="dropped", actor="worker",
                               reason="Declined")
+        retired = self.make_item("history-retired", "Retired item", "Description")
+        self.store.transition(retired, expected_rev=1, status="dropped", actor="worker",
+                              reason="Also declined")
         store = QueueWorkStore(self.project)
 
         def stable(page):
@@ -393,6 +396,19 @@ class WorkView(DevelopmentWorkFixture):
         self.assertFalse(store.has_seed("wi_" + "f" * 32))
         self.assertFalse(store.history_known("wi_" + "f" * 32))
         self.assertEqual(store._ci_unreachable_hints(role_name="worker"), {})
+        from mizu_development import closed_pages
+        for options in ({}, {"limit": 1}, {"status": "dropped"}, {"origin": "self"},
+                        {"closed_after": "2000-01-01T00:00:00+00:00"}):
+            with self.subTest(options=options):
+                self.assertEqual(closed_pages.page(store, **options),
+                                 closed_pages.page(self.store, **options))
+        first = closed_pages.page(store, limit=1)
+        if first["next_cursor"]:
+            self.assertEqual(closed_pages.page(store, limit=1, cursor=first["next_cursor"]),
+                             closed_pages.page(self.store, limit=1,
+                                               cursor=first["next_cursor"]))
+        self.assertEqual(closed_pages.page_readonly(store, limit=10, include_items=True),
+                         closed_pages.page_readonly(self.store, limit=10, include_items=True))
 
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.

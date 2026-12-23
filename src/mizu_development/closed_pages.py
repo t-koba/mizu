@@ -1,16 +1,14 @@
-"""Closed work-item page policy: bounded cursor reads over the item index."""
+"""Closed work-item page policy: bounded reads over terminal work-history rows."""
 from __future__ import annotations
 
+import heapq
 import json
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
-from mizu.ledger import rows as _rows
 
 from . import lifecycle, work_bounds, work_rows
 from .creation import ITEM_ID
-
-_TERMINAL_PLACEHOLDERS = ",".join("?" * len(lifecycle.TERMINALS))
 
 
 def cursor_key(cursor: str | None):
@@ -51,26 +49,26 @@ def page_readonly(store, *, limit=10, include_items=False):
     """
     if type(limit) is not int or not 0 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Closed work-item page limit must be an integer in [0, 100]")
-    with store._ledger.read("items", locked=False) as db:
-        total = _rows(db, "SELECT COUNT(*) FROM items WHERE status IN "
-                      f"({_TERMINAL_PLACEHOLDERS})", lifecycle.TERMINALS)[0][0]
-        newest = _rows(db, "SELECT item FROM items WHERE status IN "
-                       f"({_TERMINAL_PLACEHOLDERS}) "
-                       "ORDER BY updated_key DESC, id LIMIT ?", (*lifecycle.TERMINALS, limit))
-    selected = []
-    for (raw,) in newest:
-        item = json.loads(raw)
-        sort_key, row = work_rows.closed_row(item)
-        selected.append((sort_key, row, item if include_items else None))
-    ordered = sorted(selected, key=lambda value: value[0])
-    rows = [entry[1] for entry in ordered]
+    total = 0
+
+    def counted(rows):
+        nonlocal total
+        for row in rows:
+            total += 1
+            yield row
+
+    newest = heapq.nsmallest(limit, counted(store.terminal_rows(locked=False)),
+                             key=lambda row: (-row[2], int(row[0][3:], 16)))
+    selected = [(work_rows.closed_row(json.loads(row[4])), json.loads(row[4]))
+                for row in newest]
+    rows = [entry[0][1] for entry in selected]
     overflow_count = max(0, total - len(rows))
     result = {"items": rows, "total": total,
               "overflow_count": overflow_count, "truncated": overflow_count > 0}
     if len(canonical(result)) > work_bounds.MAX_PAGE_BYTES:
         raise LimitExceeded("Closed work-item page exceeds byte bound")
     if include_items:
-        return result, [entry[2] for entry in ordered]
+        return result, [entry[1] for entry in selected]
     return result
 
 
@@ -101,46 +99,29 @@ def page(store, *, cursor=None, limit=25, status=None, origin=None,
     if after_key is not None and before_key is not None and after_key > before_key:
         raise Denied("Closed work-item time range is inverted")
 
-    clauses = [f"status IN ({_TERMINAL_PLACEHOLDERS})"]
-    filters: list = list(lifecycle.TERMINALS)
-    if status is not None:
-        clauses.append("status = ?")
-        filters.append(status)
-    if origin is not None:
-        clauses.append("origin = ?")
-        filters.append(origin)
-    if after_key is not None:
-        clauses.append("updated_key >= ?")
-        filters.append(after_key)
-    if before_key is not None:
-        clauses.append("updated_key <= ?")
-        filters.append(before_key)
-    where = " AND ".join(clauses)
-
-    after_cursor = ""
-    cursor_params: list = []
-    if key is not None:
-        after_cursor = (" AND (status > ? OR (status = ? AND "
-                        "(updated_key < ? OR (updated_key = ? AND id > ?))))")
-        cursor_params = [key[0], key[0], key[1], key[1], key[2]]
-
-    with store._ledger.read("items", locked=False) as db:
-        total = _rows(db, "SELECT COUNT(*) FROM items WHERE " + where,
-                      tuple(filters))[0][0]
-        eligible = total
-        if key is not None:
-            eligible = _rows(db, "SELECT COUNT(*) FROM items WHERE "
-                             + where + after_cursor,
-                             tuple(filters + cursor_params))[0][0]
-        query = "SELECT item FROM items WHERE " + where + after_cursor
-        params = filters + cursor_params
-        query += " ORDER BY status ASC, updated_key DESC, id ASC LIMIT ?"
-        params.append(limit + 1)
-        found = _rows(db, query, tuple(params))
-
-    items = [json.loads(raw) for (raw,) in found[:limit]]
-    selected = [work_rows.closed_row(item)[1] for item in items]
-    more = len(found) > limit
+    total = eligible = 0
+    kept: list = []
+    for item_id, item_status, updated_key, item_origin, _ in store.terminal_rows(locked=False):
+        if status is not None and item_status != status:
+            continue
+        if origin is not None and item_origin != origin:
+            continue
+        if after_key is not None and updated_key < after_key:
+            continue
+        if before_key is not None and updated_key > before_key:
+            continue
+        total += 1
+        if key is not None and not (
+                item_status > key[0]
+                or (item_status == key[0] and (updated_key < key[1]
+                    or (updated_key == key[1] and item_id > key[2])))):
+            continue
+        eligible += 1
+        kept.append((item_status, -updated_key, item_id, _))
+        kept.sort(key=lambda entry: entry[:3])
+        del kept[limit:]
+    more = eligible > limit
+    selected = [work_rows.closed_row(json.loads(entry[3]))[1] for entry in kept]
     result = {"items": selected, "total": total, "cursor": cursor,
               "next_cursor": cursor_token(selected[-1]) if more and selected else None,
               "overflow_count": max(0, eligible - len(selected)),
