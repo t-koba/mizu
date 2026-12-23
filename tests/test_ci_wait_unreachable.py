@@ -1,6 +1,4 @@
 """Adapter-owned CI reachability is holder-actionable liveness, never auto-resolution."""
-import contextlib
-import sqlite3
 import threading
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,12 +8,11 @@ from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
 from mizu.errors import Busy, Denied
 from mizu.fs import lock, write_json
-from mizu.ledger import NAME as LEDGER_NAME
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS
 from mizu_development.waits import ci_wait_identity
 from mizu_development import open_pages
-from support import ci_binding, index_items
+from support import ci_binding
 from test_ci_waits import CiWaitFixture, SHA
 
 OTHER = "c" * 40
@@ -172,157 +169,6 @@ class UnreachableCiWaitTests(CiWaitFixture):
             self.assertEqual(ci_waits.unreachable(self.store, self.item), REASON)
         query.assert_called_once_with(self.store.vcs, SHA)
 
-    def test_transition_reads_only_its_target_from_a_large_index(self):
-        seed = self.store.create(actor="worker", idempotency_key="scale", title="Scale")["record"]["work_item"]
-        extras = [{**seed, "id": f"wi_{i:032x}"} for i in range(1, 202)]
-        index_items(self.project.root, [seed, *extras], replace=True)
-        self.assertEqual(len(self.store.current_items(statuses=("open",))), 202)
-        scanned = []
-        plains = []
-        active_rows = self.store._active_rows
-        plain = self.store._plain
-
-        def counted_rows(*args, **kwargs):
-            for row in active_rows(*args, **kwargs):
-                scanned.append(row)
-                yield row
-
-        def counted_plain(item_id, **kwargs):
-            plains.append((item_id, kwargs))
-            return plain(item_id, **kwargs)
-
-        with (patch.object(self.store, "_active_rows", counted_rows),
-              patch.object(self.store, "_plain", counted_plain)):
-            changed = self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-        self.assertEqual(changed["status"], "doing")
-        self.assertEqual(scanned, [], "transition scanned the active index")
-        self.assertEqual(plains, [(seed["id"], {"locked": False, "durable": True})])
-
-    def test_page_ready_hint_prescan_reads_only_held_ci_rows(self):
-        seed = self.store.create(actor="worker", idempotency_key="scale-hints",
-                                 title="Scale hints")["record"]["work_item"]
-        doing = self.store.create(actor="worker", idempotency_key="held-ci-hints",
-                                  title="Held CI hints")["record"]["work_item"]
-        holding = self.store.transition(doing["id"], expected_rev=1,
-                                        status="doing", actor="worker")
-        held = self.store.transition(holding["id"], expected_rev=2, status="doing",
-                                     actor="worker", wait=self.wait)
-        extras = [{**seed, "id": f"wi_{i:032x}"} for i in range(1, 202)]
-        index_items(self.project.root, [self.item, held, seed, *extras], replace=True)
-        self.assertEqual(len(self.store.current_items(statuses=("open",))), 202)
-
-        in_hint = False
-        hint_rows = []
-        hint_scans = []
-        active_rows = self.store._active_rows
-        decode = self.store._decode
-        hints = self.store._ci_unreachable_hints
-
-        def counted_rows(*args, **kwargs):
-            if in_hint:
-                hint_scans.append((args, kwargs))
-            yield from active_rows(*args, **kwargs)
-
-        def counted_decode(*args, **kwargs):
-            item, since = decode(*args, **kwargs)
-            if in_hint:
-                hint_rows.append(item["id"])
-            return item, since
-
-        def counted_hints(**kwargs):
-            nonlocal in_hint
-            in_hint = True
-            try:
-                return hints(**kwargs)
-            finally:
-                in_hint = False
-
-        with (patch.object(self.store, "_active_rows", counted_rows),
-              patch.object(self.store, "_decode", counted_decode),
-              patch.object(self.store, "_ci_unreachable_hints", counted_hints),
-              self.answered("no", REASON) as query):
-            page = open_pages.page_ready(self.store, role_name="worker")
-            other_role = open_pages.page_ready(self.store, role_name="reviewer")
-
-        self.assertEqual(hint_scans, [], "the hint pre-scan streamed the active index")
-        self.assertEqual(sorted(hint_rows), sorted((self.item["id"], held["id"])),
-                         "hints decoded unrelated rows")
-        self.assertEqual(query.call_count, 2, "one adapter answer per held CI waiter")
-        query.assert_any_call(self.store.ci_wait_settings(), SHA)
-        by_id = {row["id"]: row for row in page["items"]}
-        for source, expected_status in ((self.item, "blocked"), (held, "doing")):
-            row = by_id[source["id"]]
-            self.assertEqual((row["status"], row["wait_liveness"]["state"],
-                              row["wait_liveness"]["reason"]),
-                             (expected_status, "impossible", REASON))
-        open_ids = {row["id"] for row in other_role["items"] if row["status"] == "open"}
-        self.assertTrue(open_ids, "unrelated open work disappeared from the index")
-
-    def test_ci_requests_distinguish_visibility_from_ownership(self):
-        unheld = dict(self.item, id="wi_" + "1" * 32, holder=None)
-        other = dict(self.item, id="wi_" + "2" * 32, holder="reviewer")
-        unrelated = dict(self.item, id="wi_" + "3" * 32, status="doing", wait=None)
-        index_items(self.project.root, [unheld, other, unrelated])
-        with patch.object(self.store, "_decode", wraps=self.store._decode) as decode:
-            self.assertEqual(list(ci_waits._items(self.store)),
-                             sorted([self.item, unheld, other], key=lambda item: item["id"]))
-            self.assertEqual(decode.call_count, 3)
-        self.assertCountEqual(list(ci_waits._items(self.store, visible_to="worker")),
-                              [self.item, unheld])
-        self.assertEqual(self.store.current_items(statuses=("blocked",), wait_kinds=ci_waits.KINDS,
-                                                  holder="worker"), [self.item])
-
-    def test_hint_prescan_seeks_the_blocked_ci_wait_kind(self):
-        steps = {}
-        for count in (256, 4096):
-            with self.subTest(count=count):
-                blocker = {**self.item, "wait": {"kind": "code_change", "digest": "a" * 64}}
-                extras = [{**blocker, "id": f"wi_{index:032x}"} for index in range(1, count + 1)]
-                index_items(self.project.root, [self.item, *extras], replace=True)
-                counted = [0]
-                statements = []
-                reading = False
-
-                def tick():
-                    counted[0] += 1
-                    return 0
-
-                original_read = self.store._ledger.read
-
-                @contextlib.contextmanager
-                def counting(*args, **kwargs):
-                    nonlocal reading
-                    with original_read(*args, **kwargs) as db:
-                        reading = True
-                        db.set_trace_callback(statements.append)
-                        db.set_progress_handler(tick, 1)
-                        try:
-                            yield db
-                        finally:
-                            db.set_progress_handler(None, 1)
-                            reading = False
-                            db.set_trace_callback(None)
-
-                def answer(settings, sha):
-                    self.assertFalse(reading, "adapter called inside ledger read")
-                    return {"answer": "no", "reason": REASON}
-
-                with (patch.object(self.store._ledger, "read", counting),
-                      patch("mizu.vcs.ci_reachable", side_effect=answer)):
-                    hints = self.store._ci_unreachable_hints(role_name="worker")
-                self.assertEqual(len(hints), 1)
-                self.assertEqual(next(iter(hints.values())), REASON)
-                steps[count] = counted[0]
-                with self.store._ledger.read("items", locked=False) as db:
-                    query, = [sql for sql in statements if "wait_kind IN" in sql]
-                    plan = db.execute("EXPLAIN QUERY PLAN " + query).fetchall()
-                self.assertTrue(any("SEARCH items USING INDEX items_ci_wait" in row[3]
-                                    and "wait_kind=?" in row[3] for row in plan), plan)
-
-        # One CI waiter is still one waiter; unrelated blocked work must not
-        # turn its pre-scan into a decode-and-sort of the whole blocked index.
-        self.assertLessEqual(steps[4096], steps[256] * 2 + 500, steps)
-
     def test_held_doing_ci_wait_is_hinted_ready_and_not_counted_as_pending(self):
         seed = self.store.create(actor="worker", idempotency_key="held-ci-hint",
                                  title="Held CI hint")["record"]["work_item"]
@@ -346,29 +192,6 @@ class UnreachableCiWaitTests(CiWaitFixture):
         self.assertEqual(page["held_pending_waits"], 0)
         self.assertTrue(probes)
         self.assertEqual(probes, [{"acquired": True}] * len(probes))
-
-    def test_pending_intent_denies_ci_reopen_without_verification(self):
-        with contextlib.closing(sqlite3.connect(self.project.root / LEDGER_NAME)) as db, db:
-            db.execute("INSERT INTO intents(domain, key) VALUES ('items', ?)", (self.item["id"],))
-        with self.answered("no", REASON) as query:
-            with self.assertRaisesRegex(Denied, "Cannot verify.*retry"):
-                self.store.transition(self.item["id"], expected_rev=2, status="open", actor="worker")
-        self.assertEqual(query.call_count, 0, "adapter ran for an unverifiable index")
-        unchanged = self.store.get(self.item["id"])
-        self.assertEqual((unchanged["status"], unchanged["rev"]), ("blocked", 2))
-
-    def test_changed_wait_identity_cannot_inherit_a_pre_read_answer(self):
-        plain = self.store._plain
-
-        def stale_plain(item_id, **kwargs):
-            item = plain(item_id, **kwargs)
-            return {**item, "rev": item["rev"] + 1}
-
-        with (self.answered("no", REASON),
-              patch.object(self.store, "_plain", stale_plain)):
-            with self.assertRaisesRegex(Denied, "Cannot verify.*changed"):
-                self.store.transition(self.item["id"], expected_rev=2, status="open", actor="worker")
-        self.assertEqual(self.store.get(self.item["id"])["rev"], 2)
 
     def test_clean_index_keeps_the_reopen_with_reason_guard(self):
         with self.answered("no", REASON) as query:

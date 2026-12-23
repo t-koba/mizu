@@ -51,12 +51,6 @@ class WriterWaitTests(Fixture):
         # read see it; other named roles do not.
         self.assertEqual(open_pages.page_ready(store)['total'], 1)
         self.assertEqual(open_pages.page_ready(store, role_name='reviewer')['total'], 0)
-        # Bare stores deny published-content actionability without a subscription.
-        from mizu.work_items import WorkItems
-        bare = WorkItems(store.root, self.project.snapshots, self.project.ledger, queues=store.queues)
-        self.assertEqual(open_pages.page_ready(bare, role_name='worker')['total'], 0)
-        self.assertEqual(open_pages.page_ready(bare, role_name='worker', writer_roles={'worker'})['total'], 0)
-
         self.assertIs(_writer_wait_liveness(self.project, self.role()), False)
         for outcome in ('wait', 'blocked'):
             with self.subTest(outcome=outcome):

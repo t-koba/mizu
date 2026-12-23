@@ -193,7 +193,7 @@ class CompletionContractTests(Fixture):
         item = self.item()
         snapshot = self.project.snapshots.get()  # Deliberately no passing verification.
         binding = bind_delivery(self.project, item["id"], snapshot["id"])
-        with patch.object(self.project.work_items, "effective_verification_projection",
+        with patch.object(self.project.work_writer, "effective_verification_projection",
                           side_effect=AssertionError("Attestation must not select verification")):
             done = self.change(binding, "done", evidence={"statement": "Manual check"})
             with patch.object(self.project.snapshots, "binding", wraps=self.project.snapshots.binding) as manifest:
@@ -217,7 +217,7 @@ class CompletionContractTests(Fixture):
         with self.assertRaisesRegex(Denied, "verified_snapshot_v1:.*passing digest-bound verification"):
             self.change(dropped, "done", snapshot_id=snapshot["id"])
         # The action itself must reject an embedded result, not rely on replay.
-        items = self.project.work_items
+        items = self.project.work_writer
         with patch.object(items, "effective_verification_projection", return_value=(snapshot["verification"], None)), \
                 patch.object(items, "_commit_transition", side_effect=AssertionError("reached commit")), \
                 self.assertRaisesRegex(Denied, "retained"):
@@ -244,7 +244,7 @@ class CompletionContractTests(Fixture):
         self.assertEqual(done["verification"]["receipt_id"], receipt_id)
         with patch.object(store, "binding", wraps=store.binding) as manifest, \
                 patch.object(items, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
-            self.assertEqual(items.explain(done["id"])["item"], done)
+            self.assertEqual(self.project.work_items.explain(done["id"])["item"], done)
             manifest.assert_called_once_with(snapshot["id"])
             receipt.assert_called_once_with(receipt_id)
         relabeled = {**done, "completion_policy": HOLDER_ATTESTATION}

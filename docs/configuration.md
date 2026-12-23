@@ -60,8 +60,8 @@ the stored record nor the reconstructed event gains any extra byte allowance.
 
 Adding fields does not rewrite old records. Keep declarations for every field
 already stored in a body; removing one makes that history unreadable. Changing
-the field set invalidates the derived items index and its change cursors; the
-next locked use rebuilds it. Config-free retention accepts all three fields.
+the field set invalidates the derived work view and its change cursors; the
+next read rebuilds it. Config-free retention accepts all three fields.
 For old `work-items/`, follow the [current-only queue](operations.md#work-history-queue-current-only).
 
 ## Smoke ownership commands

@@ -247,7 +247,6 @@ def _may_follow(snapshots, checkers, anchor, sid):
 
 def _references(store, policy, candidates):
     """Return IDs that must be retained, or raise ``Uncertain``."""
-    from .ledger import Ledger
     from .publication import _check_snapshot_binding, _snapshot_store
     from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
     project_root = Path(store.root).parent.parent
@@ -290,8 +289,7 @@ def _references(store, policy, candidates):
     history_candidates = {candidate["id"] for candidate in candidates} - pinned
     if not history_candidates:
         return pinned
-    items = WorkItems(project_root, snapshots, Ledger(project_root),
-                      queues={HISTORY_QUEUE: _HISTORY_MAX_DECL},
+    items = WorkItems(project_root, snapshots, queues={HISTORY_QUEUE: _HISTORY_MAX_DECL},
                       publication_evidence=policy)
     historical, live_anchors = _work_item_refs(items, policy, history_candidates)
     pinned.update(historical)

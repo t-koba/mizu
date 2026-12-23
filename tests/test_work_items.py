@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from mizu_development import lifecycle, open_pages
-from support import (Fixture, corrupt_history_body, corrupt_history_record, fill_history, forget_ledger,
+from mizu_development.work_queue_store import QueueWorkStore
+from support import (Fixture, corrupt_history_body, corrupt_history_record, fill_history, forget_work_view,
                      history_fingerprint, history_message, history_message_path, history_ordinals,
                      history_record, remove_history_message)
 from support import history_write_json as write_json
@@ -76,7 +77,6 @@ class WorkItemTests(Fixture):
         corrupt_history_record(self.project, self.item_id, 2, raw="{")
         # The stored view trusts folded history; a rebuild is the validating
         # audit and never serves the corrupted chain.
-        (self.project.root / "work-view.json").unlink()
         with self.assertRaises(Denied):
             open_pages.page(self.store, limit=100, cursor=None, readonly=True)
 
@@ -117,8 +117,8 @@ class WorkItemTests(Fixture):
                         reader()
             self.assertEqual(readers[3]()["diagnostic"], "unreadable")
         # A rebuild validates the current delivery against its exact manifest.
-        forget_ledger(self.project.root)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        forget_work_view(self.project.root)
+        fresh = QueueWorkStore(self.project)
         with patch.object(fresh.snapshots, "binding", side_effect=Denied("snapshot unavailable")) as get:
             with self.assertRaisesRegex(Denied, "snapshot unavailable"):
                 open_pages.page(fresh, limit=100, cursor=None, readonly=True)
@@ -350,7 +350,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(completed["delivered_tree"], older["code_digest"])
 
     def test_standalone_store_has_no_implicit_completion_contract(self):
-        store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        store = WorkItems(self.project.root, self.project.snapshots, queues=self.project.config.queues)
         snapshot = self.snapshot("valid")
         with self.assertRaisesRegex(Denied, "Unknown completion contract"):
             store.transition(self.item_id, expected_rev=1, status="done", actor="worker",
@@ -536,7 +536,7 @@ class WorkItemTests(Fixture):
             self.store.audit(repair=True)
         self.assertEqual(history_fingerprint(self.project), corrupt_history)
         seed_path.write_bytes(seed_bytes)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         self.assertEqual(self.store.get(self.item_id), event)
 
         corrupt_history_body(self.project, self.item_id, 2, lambda body: {**body, "ordinal": 3})
@@ -555,7 +555,7 @@ class WorkItemTests(Fixture):
             self.change("open", expected_rev=MAX_REVISIONS)
         self.assertNotIn(MAX_REVISIONS + 1, self.ordinals())
         self.project.work_writer._append_history(self.item_id, MAX_REVISIONS + 1, template)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
 
@@ -580,7 +580,7 @@ class WorkItemTests(Fixture):
         target = self.project.root / "saved-intent"
         target.write_bytes(b"outside")
         self.symlink(target, self.project.root / "queues/intent.json")
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         self.assertEqual(target.read_bytes(), b"outside")
@@ -591,7 +591,7 @@ class WorkItemTests(Fixture):
         target = self.project.root / "saved-transition.json"
         path.rename(target)
         self.symlink(target, path)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         with self.assertRaises(Denied):
@@ -603,7 +603,7 @@ class WorkItemTests(Fixture):
         directory = history_message_path(self.project, self.item_id, 1).parent
         directory.rename(self.project.root / "saved-messages")
         self.symlink(target, directory, target_is_directory=True)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         with self.assertRaises(Denied):
@@ -640,7 +640,7 @@ class WorkItemTests(Fixture):
         barrier = threading.Barrier(2)
 
         def attempt(actor):
-            store = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+            store = WorkItems(self.project.root, self.project.snapshots, queues=self.project.config.queues)
             barrier.wait(timeout=5)
             try:
                 return store.transition(self.item_id, expected_rev=1, status="doing", actor=actor)
@@ -655,7 +655,7 @@ class WorkItemTests(Fixture):
         self.assertEqual(self.ordinals(), [1, 2])
 
 
-    def test_continued_doing_sidecar_is_removed_and_exact(self):
+    def test_continued_doing_keeps_the_first_doing_since(self):
         with patch("mizu_development.lifecycle.now",
                    side_effect=["2031-01-01T00:00:00+00:00",
                                 "2031-01-02T00:00:00+00:00"]):
@@ -664,22 +664,20 @@ class WorkItemTests(Fixture):
                                  reason="scope change while held")
         self.assertEqual(first["updated_at"], "2031-01-01T00:00:00+00:00")
         self.assertEqual(second["updated_at"], "2031-01-02T00:00:00+00:00")
-        sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
-        self.assertFalse(sidecar.exists())
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        fresh = QueueWorkStore(self.project)
         page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 3))
         self.assertEqual(row["doing_since"], first["updated_at"])
         self.assertNotIn("doing_stale", row)
 
-    def test_sidecar_blocked_wait_replays_exactly(self):
+    def test_blocked_wait_replays_exactly(self):
         self.change("doing")
         self.store.transition(self.item_id, expected_rev=2, status="blocked", actor="worker",
                               reason="Wait for evidence",
                               wait={"kind": "code_change"})
         expected = self.store.get(self.item_id)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        fresh = QueueWorkStore(self.project)
         page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("blocked", 3))
@@ -688,7 +686,7 @@ class WorkItemTests(Fixture):
         self.assertIsNone(row["doing_age_seconds"])
         self.assertNotIn("doing_stale", row)
 
-    def test_sidecar_invalidated_by_new_transition(self):
+    def test_view_invalidated_by_new_transition(self):
         self.change("doing")
         first = open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         self.assertEqual(next(row for row in first["items"] if row["id"] == self.item_id)["status"], "doing")
@@ -697,11 +695,10 @@ class WorkItemTests(Fixture):
         row = next(row for row in second["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("open", 3))
 
-    def test_sidecar_absent_item_reads_exactly(self):
+    def test_absent_view_reads_exactly(self):
         self.change("doing")
-        sidecar = self.project.root / "work-item-state" / f"{self.item_id}.json"
-        sidecar.unlink(missing_ok=True)
-        fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
+        (self.project.root / "work-view.json").unlink(missing_ok=True)
+        fresh = QueueWorkStore(self.project)
         page = open_pages.page(fresh, limit=100, cursor=None, readonly=True)
         row = next(row for row in page["items"] if row["id"] == self.item_id)
         self.assertEqual((row["status"], row["rev"]), ("doing", 2))

@@ -760,8 +760,8 @@ class CiRequestStateDisplayTests(Fixture):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
-        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
-                                       "command": ["configured-adapter"]}
+        self.project.work_items.vcs = self.project.work_writer.vcs = {
+            **self.project.work_writer.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
@@ -795,8 +795,8 @@ class CiRequestStateDisplayTests(Fixture):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
-        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
-                                       "command": ["configured-adapter"]}
+        self.project.work_items.vcs = self.project.work_writer.vcs = {
+            **self.project.work_writer.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         from mizu.ci_requests import CiRequests, request_id
@@ -839,8 +839,8 @@ class CiRequestStateDisplayTests(Fixture):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "poll_enabled": True,
                                                              "command": ["configured-adapter"]})
         self.project.config = self.config
-        self.project.work_items.vcs = {**self.project.work_items.vcs, "poll_enabled": True,
-                                       "command": ["configured-adapter"]}
+        self.project.work_items.vcs = self.project.work_writer.vcs = {
+            **self.project.work_writer.vcs, "poll_enabled": True, "command": ["configured-adapter"]}
         from mizu.publication import Publication
         from mizu.distribution import public_source_identity
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",

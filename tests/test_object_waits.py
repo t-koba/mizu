@@ -61,8 +61,6 @@ class ObjectWaitTests(Fixture):
                 self.assertEqual(self.state(waiter), 'due')
                 proof = resolutions.observe(self.store, waiter)
                 self.reconcile()
-                with self.project.ledger.read("items", locked=False, durable=True):
-                    pass
                 opened = self.store.get(waiter['id'])
                 self.assertEqual(opened['wait_resolution']['evidence'], proof['evidence'])
                 self.assertEqual(self.store.get(target['id']), terminal)

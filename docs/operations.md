@@ -185,8 +185,10 @@ mizu cleanup demo
 - `role-state/`: 各役割の現行研究状態の JSON レコード ★（role lock と `.new-*` 一時ファイルは除外。安全に読める不正 JSON は raw のまま保存し、復元後も `unavailable` として扱います）
 - `evidence/`: 不変な公開ID・dispatch marker、receipt-pinned CI wait の結果、および `acceptance/` の正規化済み acceptance receipt（stdout/stderr と command log 本文は含まない） ★
 - `check-jobs/`: 非同期チェックの上限付き live cache とコマンド証跡（backup対象外：job、raw log、wait 記録は eviction や restore 後に失われることがあります）
-- `ledger.sqlite3`: 作業項目の現在状態インデックス（backup対象外：履歴から導出され、
-  restore 後や欠落・旧スキーマ時はレコードロックを取る最初の処理が自動で再構築します）
+- `work-view.json`, `work-view-closed/`: 作業項目の現在状態ビュー（backup対象外：履歴から導出され、
+  欠落・破損・位置不一致時は次の読み取りが履歴の検証リプレイから再構築します）
+- `ledger.sqlite3`: check job の現在状態インデックス（backup対象外：記録から導出され、
+  restore 後や欠落・旧スキーマ時は最初の処理が自動で再構築します）
 - `health/`: ヘルスチェック記録 ★（`capture_limit` は現在も適用されている
   snapshot 上限超過の原因（パスとサイズ）です。capture が成功すると解除され
   ます。実行の `error.json` にも同じ原因が記録され、次の実行の context に
@@ -795,7 +797,7 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    If the ID or evidence cannot be established, keep the history offline.
    If lifting `completion_policy`, replace the former string declaration
    (`max=21`, `values=["verified_snapshot_v1", "holder_attestation_v1"]`)
-   with `max=64` and no `values`. The derived items index (version 14) rebuilds on next locked use.
+   with `max=64` and no `values`.
 4. **Rebind proofs.** Preserve wait baselines and receipt pins. Recompute
    affected object proofs and [compact requests and results](configuration.md#work-item-wait-resolution).
    Only blocked registrations with waits use `wait_request`; doing waits and
@@ -805,10 +807,11 @@ the queue. A leftover `work-items/` directory is ignored, not imported.
    each followed by a newline. Check affected terminal notices and receipts
    against the translated heads before installing the queue.
 
-Keep writers stopped through verification. Rebuild the derived items index
-with `mizu work-items PROJECT --audit --repair` and confirm a consistent
-`--audit`. On failure resolve the inconsistency or restore with the previous
-release. Keep the source separately until a new backup is verified.
+Keep writers stopped through verification. Run `mizu work-items PROJECT
+--audit` and confirm it reports no corrupt chain; `--repair` discards the
+derived work view so the next read rebuilds it from history. On failure resolve
+the inconsistency or restore with the previous release. Keep the source
+separately until a new backup is verified.
 
 Move retired `work_items_doing` settings into [policy](#active-work-holds-and-review-age),
 [build terminal notices](configuration.md#terminal-notice-upgrade) and

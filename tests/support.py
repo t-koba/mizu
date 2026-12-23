@@ -104,18 +104,26 @@ def fill_history(store, template, stop):
                      "transition": {"from": previous, "to": status}}
             store._append_history(template["id"], rev, event)
             previous = status
-    forget_ledger(store.root)
+    forget_work_view(store.root)
 
 
 def forget_ledger(root: Path) -> None:
-    """Drop the derived work-item index after a fixture edits history directly.
-
-    Product writes keep the index current; history written or changed outside
-    them is only seen after a rebuild, which validates every chain again.
-    """
+    """Drop the derived record index after a fixture edits records directly."""
     from mizu.ledger import NAME
     for suffix in ("", "-wal", "-shm"):
         (Path(root) / (NAME + suffix)).unlink(missing_ok=True)
+
+
+def forget_work_view(root: Path) -> None:
+    """Drop the derived work view after a fixture edits work history directly.
+
+    Product writes keep it current; history written or changed outside them
+    is only seen after a rebuild, which validates every chain again.
+    """
+    try:
+        (Path(root) / "work-view.json").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def history_fingerprint(project):
@@ -137,7 +145,7 @@ def extend_history(store, item, template):
                               "holder": "worker" if status == "doing" else None,
                               "transition": {"from": previous, "to": status}})
         previous = status
-    forget_ledger(store.root)
+    forget_work_view(store.root)
 
 
 def history_record(project, item_id, ordinal):
@@ -171,7 +179,7 @@ def corrupt_history_body(project, item_id, ordinal, mutate):
     message = json.loads(path.read_bytes())
     message["body"] = mutate(message["body"])
     path.write_bytes(canonical(message))
-    forget_ledger(project.root)
+    forget_work_view(project.root)
     return path
 
 
@@ -193,7 +201,7 @@ def corrupt_history_record(project, item_id, ordinal, mutate=None, *, raw=None, 
 def remove_history_message(project, item_id, ordinal):
     path = history_message_path(project, item_id, ordinal)
     path.unlink()
-    forget_ledger(project.root)
+    forget_work_view(project.root)
     return path
 
 
@@ -209,21 +217,7 @@ def history_write_json(path, value, **kwargs):
     for ancestor in Path(path).parents:
         if (ancestor / NAME).exists():
             forget_ledger(ancestor)
-
-
-def index_items(root, items, *, replace=False):
-    """Put synthetic current records straight into the derived index (scale tests)."""
-    import sqlite3
-    from mizu.ledger import NAME
-    from mizu.work_item_index import ITEMS
-    from mizu.work_items import WorkItems
-    with contextlib.closing(sqlite3.connect(Path(root) / NAME)) as db, db:
-        if replace:
-            db.execute("DELETE FROM items")
-            db.execute("DELETE FROM ready_static")
-            db.execute("UPDATE item_changes SET token_key=randomblob(32), seq=0 WHERE singleton=1")
-        for item in items:
-            ITEMS.put(db, ("item", WorkItems._index_row(item, None, None, item.get("blocked_since"))))
+        forget_work_view(ancestor)
 
 
 def without_blocked_age(value):
@@ -307,7 +301,7 @@ def retired_store(project):
     if not directory.exists():
         yield
         return
-    forget_ledger(project.root)
+    forget_work_view(project.root)
     directory.rename(retired)
     try:
         yield
@@ -315,7 +309,7 @@ def retired_store(project):
         if directory.exists():
             shutil.rmtree(directory)
         retired.rename(directory)
-        forget_ledger(project.root)
+        forget_work_view(project.root)
 
 
 HOLDER_ATTESTATION = "holder_attestation_v1"

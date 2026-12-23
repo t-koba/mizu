@@ -1,17 +1,14 @@
 """Persistent coalesced work-item cursors: bounded reads, repair and snapshots."""
-import contextlib
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 from unittest.mock import patch
 
-from support import Fixture, ROOT, forget_ledger
+from support import Fixture, ROOT
 from mizu.cli import execute, parser
 from mizu.errors import ConfigError, Denied, LimitExceeded
-from mizu.fs import canonical, lock
-from mizu.work_item_index import ITEMS
+from mizu.fs import canonical
 from mizu.work_items import WorkItems
 from mizu_development import open_pages, work_changes
 from mizu_development.work_queue_store import QueueWorkStore
@@ -30,11 +27,6 @@ class WorkItemChangesTests(Fixture):
 
     def page(self, **kwargs):
         return work_changes.page(QueueWorkStore(self.project), **kwargs)
-
-    @contextlib.contextmanager
-    def db(self):
-        with contextlib.closing(sqlite3.connect(self.project.root / "ledger.sqlite3")) as db, db:
-            yield db
 
     def test_bootstrap_restart_poll_coalescing_and_terminal_rows(self):
         first, second = self.item(), self.item()
@@ -91,102 +83,6 @@ class WorkItemChangesTests(Fixture):
         for value in (0, 101, True, "1"):
             with self.subTest(limit=value), self.assertRaises(Denied):
                 self.page(limit=value)
-
-    def test_feed_is_independent_of_the_native_index(self):
-        first, second = self.item(), self.item()
-        cursor = self.page(limit=1)["next_cursor"]
-        for kind in ("schema", "partial", "missing", "explicit"):
-            if kind == "missing":
-                forget_ledger(self.project.root)
-            elif kind in ("schema", "partial"):
-                with self.db() as db:
-                    db.execute("UPDATE meta SET value=0 WHERE key=?",
-                               ("items.schema" if kind == "schema" else "items.complete",))
-            else:
-                with lock(self.project.root / "locks" / "insights.lock"):
-                    self.store._ledger.rebuild("items")
-            with self.subTest(kind=kind):
-                # A damaged or rebuilt native index does not affect the feed.
-                self.assertEqual([p["item"]["id"] for p in self.page(cursor=cursor)["items"]],
-                                 [second["id"]])
-                self.assertEqual({p["item"]["id"] for p in self.page()["items"]},
-                                 {first["id"], second["id"]})
-            if kind != "explicit":
-                self.store.audit(repair=True)
-
-    def crash(self, item_id, phase):
-        script = f'''
-import os, sys
-from pathlib import Path
-sys.path[:0] = [{str(ROOT / 'src')!r}, {str(ROOT / 'tests')!r}]
-from mizu.config import load
-from mizu.project import Project
-from mizu import ledger
-from mizu.fs import lock
-from mizu.work_item_index import ITEMS
-project = Project(load(Path({str(self.file)!r})), {self.project.name!r})
-original_repair, original_replay = ledger.Ledger._repair, ledger.Ledger._replay
-phase = {phase!r}
-if phase == 'queue':
-    from mizu.kernel import QueueStore
-    # Die after the message is durable but before its predecessor link and pointer.
-    QueueStore._add_ref = lambda *args: os._exit(17)
-def repair(self, db, names, *, recover):
-    pending = db.execute("SELECT 1 FROM intents WHERE domain='items'").fetchone()
-    if pending and phase == 'source':
-        os._exit(17)
-    result = original_repair(self, db, names, recover=recover)
-    if pending and phase == 'committed':
-        os._exit(17)
-    return result
-def replay(self, db, *args, **kwargs):
-    result = original_replay(self, db, *args, **kwargs)
-    if phase == 'index':
-        os._exit(17)
-    return result
-ledger.Ledger._repair, ledger.Ledger._replay = repair, replay
-if phase == 'rebuild':
-    original_put = ITEMS.put
-    def put(db, entry):
-        original_put(db, entry)
-        os._exit(17)
-    ITEMS.put = put
-    with lock(project.root / 'locks' / 'insights.lock'):
-        project.work_items._ledger.rebuild('items')
-elif phase == 'intent':
-    with lock(project.root / 'locks' / 'insights.lock'), project.work_items.committing([{item_id!r}]):
-        os._exit(17)
-else:
-    project.work_items.transition({item_id!r}, expected_rev=1, status='dropped', actor='worker', reason='Finished')
-'''
-        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=20)
-        self.assertEqual(result.returncode, 17, result.stderr)
-
-    def test_crash_restart_at_each_commit_boundary(self):
-        for phase in ("intent", "queue", "source", "index", "committed"):
-            with self.subTest(phase=phase):
-                item = self.item()
-                cursor = self.page()["next_cursor"]
-                self.crash(item["id"], phase)
-                pending = self.project.root / "queues/intent.json"
-                self.assertEqual(pending.exists(), phase == "queue")
-                recovered = self.store.get(item["id"])
-                self.assertFalse(pending.exists())
-                page = self.page(cursor=cursor)
-                self.assertEqual(recovered["rev"], 1 if phase == "intent" else 2)
-                self.assertEqual([p["item"] for p in page["items"]],
-                                 [] if phase == "intent" else [recovered])
-                self.assertEqual(self.page(cursor=page["next_cursor"])["items"], [])
-
-    def test_crashed_native_rebuild_does_not_affect_the_feed(self):
-        first, second = self.item(), self.item()
-        cursor = self.page(limit=1)["next_cursor"]
-        self.crash(first["id"], "rebuild")
-        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25,
-                                         readonly=True)["total"], 2)
-        self.store.get(first["id"])  # Resume and persist the incomplete build.
-        self.assertEqual([p["item"]["id"] for p in self.page(cursor=cursor)["items"]],
-                         [second["id"]])
 
     def test_empty_checkpoint_later_creation_and_cas_still_authoritative(self):
         # A persisted empty index can issue a zero checkpoint; a missing one cannot.

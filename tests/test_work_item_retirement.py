@@ -6,13 +6,13 @@ import hashlib
 import os
 from unittest.mock import patch
 
-from support import (Fixture, corrupt_history_record, fill_history, forget_ledger, history_message_path,
+from support import (Fixture, corrupt_history_record, fill_history, forget_work_view, history_message_path,
                      history_record, remove_history_message)
 from mizu_development import closed_pages, lifecycle, open_pages, work_notices
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
-from mizu.work_items import MAX_REVISIONS
+from mizu.work_items import MAX_REVISIONS, WorkItems
 
 
 class RetirementTests(Fixture):
@@ -86,7 +86,7 @@ class RetirementTests(Fixture):
         before = self.tree()
         with patch.object(work_notices, "committing", wraps=work_notices.committing) as wake:
             retired = self.change(reason="  Retire exhausted tracking; not completion  ")
-        wake.assert_called_once_with(self.store, self.last, retired)
+        wake.assert_called_once_with(self.project.work_writer, self.last, retired)
         self.assertEqual(retired["status"], "dropped")
         self.assertEqual(retired["rev"], MAX_REVISIONS)
         self.assertIsNone(retired["holder"])
@@ -128,16 +128,16 @@ class RetirementTests(Fixture):
     def test_exact_retry_and_concurrent_conflicts_are_immutable(self):
         self.exhaust()
         # A response may be lost after the exclusive publication has committed.
-        original_write = self.store._append_history
+        original_write = WorkItems._append_history
         def uncertain(*args, **kwargs):
-            original_write(*args, **kwargs)
+            original_write(self.project.work_writer, *args, **kwargs)
             raise OSError("response lost")
-        with patch.object(self.store, "_append_history", side_effect=uncertain):
+        with patch.object(self.project.work_writer, "_append_history", side_effect=uncertain):
             with self.assertRaisesRegex(OSError, "response lost"):
                 self.change()
         frozen = self.tree()
         expected = self.store.get(self.item_id)
-        with patch.object(self.store, "_append_history", side_effect=AssertionError("retry wrote")), \
+        with patch.object(self.project.work_writer, "_append_history", side_effect=AssertionError("retry wrote")), \
                 patch.object(work_notices, "committing", side_effect=AssertionError("retry woke")):
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                 results = list(pool.map(lambda _: self.change(), range(3)))
@@ -187,7 +187,7 @@ class RetirementTests(Fixture):
         self.assertEqual(ctx.handle("work_items_transition", args)["actor"], "worker")
 
     def assert_invalid_readonly(self):
-        forget_ledger(self.project.root)  # Only a rebuild reads the retired history.
+        forget_work_view(self.project.root)  # Only a rebuild reads the retired history.
         frozen = self.tree()
         with patch("os.unlink", side_effect=AssertionError("read-only recovery")), \
                 patch("mizu.kernel.queues.atomic_write", side_effect=AssertionError("read-only write")):
@@ -244,14 +244,14 @@ class RetirementTests(Fixture):
         with self.assertRaises(Denied):
             open_pages.page_ready(self.store)
         changed_path.write_bytes(saved)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         open_pages.page_ready(self.store)
         changed_path.unlink()
         self.assert_invalid_readonly()
         with self.assertRaises(Denied):
             open_pages.page_ready(self.store)
         changed_path.write_bytes(saved)
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         self.assertEqual(self.store.get(self.item_id)["status"], "dropped")
         self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
         open_pages.page_ready(self.store)
@@ -272,7 +272,7 @@ class RetirementTests(Fixture):
         QueueStore(self.project.root, self.store.queues).append(
             HISTORY_QUEUE, {"item": self.item_id, "ordinal": 257, "record": canonical(early).decode()},
             actor="host", id=history_id(self.item_id, 257), refs=[history_id(self.item_id, 1)])
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         with self.assertRaises(Denied):
@@ -320,7 +320,7 @@ class RetirementTests(Fixture):
             os.link(path, outside)
         except (OSError, NotImplementedError):
             self.skipTest("Hard links unavailable")
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         outside.unlink()
@@ -329,12 +329,12 @@ class RetirementTests(Fixture):
             os.symlink(outside, path)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks unavailable")
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
         path.unlink()
         path.mkdir()
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
 

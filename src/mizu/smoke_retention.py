@@ -615,7 +615,6 @@ def _preflight(metadata, root, names, *, require_clean=False):
 
 def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
-    from .ledger import Ledger
     from .snapshot import Snapshots
     from .work_items import WorkItems
 
@@ -634,7 +633,7 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)
     from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
-    store = ReferenceItems(root, snapshots, Ledger(root),
+    store = ReferenceItems(root, snapshots,
                            queues={HISTORY_QUEUE: _HISTORY_MAX_DECL})
     for item_id, _, revisions in store._iter_items(recover=False):
         item = None

@@ -140,7 +140,7 @@ class Project(ProjectSettings):
         self.ledger = Ledger(self.root)
         # The work store reads the history queue; its writer is still the
         # native append point, so the project keeps both until that moves.
-        self.work_writer = WorkItems(self.root, self.snapshots, self.ledger, vcs=config.vcs,
+        self.work_writer = WorkItems(self.root, self.snapshots, vcs=config.vcs,
                                      queues=config.queues, roles=config.roles,
                                      completion_evidence=config.completion_evidence,
                                      writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),

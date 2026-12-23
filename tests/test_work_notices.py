@@ -14,7 +14,6 @@ from mizu.config import completion_evidence_policy
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
-from mizu.ledger import Ledger
 from mizu.message_acks import Source
 from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
 from mizu_development import lifecycle
@@ -67,9 +66,8 @@ class NoticeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "locks").mkdir(parents=True, exist_ok=True)
-        ledger = Ledger(root)
         kwargs = {} if evidence is None else {"completion_evidence": evidence}
-        return WorkItems(root, None, ledger, queues=queues, **kwargs)
+        return WorkItems(root, None, queues=queues, **kwargs)
 
     def test_publish_and_deterministic_helper(self):
         store = self.make_store(queues_for())
@@ -290,8 +288,7 @@ class ResolutionNoticeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "locks").mkdir(parents=True, exist_ok=True)
-        ledger = Ledger(root)
-        return WorkItems(root, SimpleNamespace(root=root), ledger, queues=queues)
+        return WorkItems(root, SimpleNamespace(root=root), queues=queues)
 
     def res_queues(self, holder="worker", qname="rq", aname="rack", extra=None, bad=None):
         schema = {

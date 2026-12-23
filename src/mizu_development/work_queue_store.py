@@ -1,9 +1,9 @@
 """Work store adapter served from the work_history replay.
 
-The native store pages an indexed table derived from ``queues/work_history``.
-This adapter drops the index from the read path: it serves the surface the
-paging code uses from the same immutable host-written history, so a page can
-be compared with the indexed one before the index leaves the product.
+``queues/work_history`` is the authority for work items: immutable records
+written by the host, replayed and validated on read. This adapter is the
+project's work store: it serves the surface the paging, ready and change code
+uses from that history, and delegates the write surface to the native writer.
 
 Pages share one derived current-item view (``work_current_view``): rows are
 served at one exact history position, advanced by the messages appended
@@ -15,8 +15,8 @@ cost is proportional to the item's history, not the project's.
 from mizu.config import wait_ci_request_roles, wait_writer_roles
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import identifier
-from mizu.work_items import HISTORY_QUEUE, MAX_PROJECTION_BYTES
-from mizu_development import lifecycle, open_pages, waits, work_current_view, work_rows
+from mizu.work_items import HISTORY_QUEUE, MAX_PROJECTION_BYTES, WorkItems
+from mizu_development import lifecycle, open_pages, waits, work_bounds, work_current_view, work_rows
 
 
 class QueueWorkStore:
@@ -45,8 +45,8 @@ class QueueWorkStore:
         while isinstance(source, QueueWorkStore):
             source = source._work
         self._work = source
-        #: The remaining native index, reachable only while it still exists.
-        self._ledger = source._ledger
+        #: The project ledger, which still owns the check-job index.
+        self._ledger = project.ledger
         # Host acceptance facts stay with the native store until completion
         # moves; the work records themselves come from the history queue.
         self.effective_verification_projection = self._work.effective_verification_projection
@@ -69,7 +69,7 @@ class QueueWorkStore:
     def _active_rows(self, *, locked):
         # The history is append-only and every record immutable, so a
         # read-only replay already sees one consistent state: the lock buys
-        # nothing. Rows keep the index row shape the paging code decodes.
+        # nothing. Rows keep the tuple shape the paging code decodes.
         yield from work_current_view.active(self._work).values()
 
     def terminal_keys(self, *, locked=False):
@@ -97,20 +97,18 @@ class QueueWorkStore:
 
         Every work change appends one immutable history message and the
         append-only history never reuses a sequence, so the head alone
-        changes whenever an item does. Unlike the native index there is no
-        rebuild that could reset the counter, so the token only names the
-        line the sequence belongs to.
+        changes whenever an item does, and no rebuild can reset the counter.
         """
         return HISTORY_QUEUE, self._work.change_head()
 
     def history(self, item_id, *, retirement=None, verify_snapshots=True):
         """Each validated revision of one item, from its own history chain.
 
-        The chain walk reads the history queue alone, without the index
-        witness; the replay, smoke-ref checks and retirement binding are the
-        indexed store's own routine, so both paths validate identically.
+        The chain walk reads the history queue alone; the replay, smoke-ref
+        checks and retirement binding are the writer's own routine, so reads
+        and writes validate identically.
         """
-        revisions = self._work._history_revisions(item_id, witness=False)
+        revisions = self._work._history_revisions(item_id)
         yield from self._work._iter_chain(item_id, history_revisions=revisions,
                                           retirement=retirement,
                                           verify_snapshots=verify_snapshots)
@@ -122,13 +120,17 @@ class QueueWorkStore:
         this read is current even when this store view predates the position
         that selected the row; a newer row is then delivered again.
         """
-        revisions = self._work._history_revisions(item_id, witness=False)
+        revisions = self._work._history_revisions(item_id)
         item, since, _ = self._work._current_hold(
             item_id, history_revisions=revisions, verify_snapshots=False)
         return item, since
 
+    @staticmethod
+    def _decode(raw, since=None, blocked_since=None):
+        return WorkItems._decode(raw, since, blocked_since)
+
     def _project(self, entry):
-        item, since = self._work._decode(entry[11], entry[9], entry[10])
+        item, since = self._decode(entry[11], entry[9], entry[10])
         view = work_rows.projection(item, since, item.get("blocked_since"),
                                     MAX_PROJECTION_BYTES)
         return item, since, view
@@ -141,13 +143,17 @@ class QueueWorkStore:
         """Strict head read without locks, for callers already holding them."""
         return self._work._get(item_id, **options)
 
+    def _plain(self, item_id):
+        return self._work._plain(item_id)
+
     def current(self, item_id):
         """Current record without locks, validated from the item's own history."""
         return self._work.current(item_id)
 
     def projection(self, item_id):
         """One bounded item with its hold and blocked ages."""
-        return self._work.projection(item_id)
+        item, since, blocked_since = self._work._current_hold(item_id, verify_snapshots=True)
+        return work_rows.projection(item, since, blocked_since, MAX_PROJECTION_BYTES)
 
     def acceptance_receipt(self, receipt_id):
         from mizu import acceptance
@@ -155,7 +161,7 @@ class QueueWorkStore:
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False):
-        """Snapshot records in ID order, filtered like the native index."""
+        """Snapshot records in ID order, filtered like the writer validates."""
         if statuses is not None:
             statuses = tuple(statuses)
             if not statuses or any(status not in lifecycle.STATUSES for status in statuses):
@@ -181,7 +187,7 @@ class QueueWorkStore:
             if holder is not None and entry[3] != holder and not (
                     include_unheld and entry[3] is None):
                 continue
-            found.append(self._work._decode(
+            found.append(self._decode(
                 entry[11], entry[9], entry[10] if include_blocked_since else None)[0])
         return found
 
@@ -222,6 +228,12 @@ class QueueWorkStore:
     # The remaining native write point. The writer still owns serialization,
     # the exact revision CAS and the immutable history append, so the adapter
     # delegates exactly those operations and a caller sees one store.
+    def _append_history(self, item_id, ordinal, record):
+        return self._work._append_history(item_id, ordinal, record)
+
+    def _recover_history(self):
+        return self._work._recover_history()
+
     def create(self, **options):
         """Create one item through the native writer."""
         return self._work.create(**options)
@@ -279,13 +291,34 @@ class QueueWorkStore:
         """Validating replay of every chain, the audit source of the view."""
         return self._work.ledger_entries(**options)
 
-    def ledger_item(self, item_id, hint, *, recover=False):
-        """Validating replay of one chain by ID."""
-        return self._work.ledger_item(item_id, hint, recover=recover)
-
     def audit(self, *, repair=False):
-        """Replay every chain and compare it with the remaining index."""
-        return self._work.audit(repair=repair)
+        """Replay every chain strictly and report corruption.
+
+        The history is the authority, so no index can diverge from it:
+        ``consistent`` means every chain replayed and validated. ``repair``
+        discards the derived view so the next read rebuilds it from that
+        replay, and audits the check-job index through the project ledger.
+        """
+        from mizu import check_job_index
+        from mizu.fs import lock
+
+        errors = []
+        count = sum(1 for _ in self.ledger_entries(recover=repair, strict=True, errors=errors))
+        path = self.root / work_current_view.NAME
+        repaired = bool(repair and not errors and path.exists())
+        if repaired:
+            path.unlink()
+        jobs = None
+        if "check_jobs" in self._ledger.domains:
+            with lock(self.root / "locks" / "check-jobs.lock"):
+                jobs = check_job_index.audit(self._ledger, repair=repair)
+        return {"items": count + len(errors), "index": "history",
+                "consistent": not errors and (jobs is None or jobs["consistent"]),
+                "repaired": repaired or bool(jobs and jobs["repaired"]),
+                **({"check_jobs": jobs} if jobs is not None else {}),
+                "corrupt": [{"id": item_id, "error": str(exc)}
+                            for item_id, exc in errors[:work_bounds.MAX_PAGE_ROWS]],
+                "corrupt_count": len(errors)}
 
     def validated_live_heads(self):
         """Validated nonterminal heads under the owned queue lock."""

@@ -12,7 +12,6 @@ import support  # noqa: F401  (puts src on the path)
 from mizu import smoke_retention as retention
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import write_json
-from mizu.ledger import Ledger
 from mizu.smoke_refs import shared_lock
 from mizu.work_items import WorkItems
 
@@ -45,7 +44,7 @@ class SmokeRetentionTests(unittest.TestCase):
         from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
         root = self.data / 'projects' / name
         root.mkdir(parents=True)
-        items = WorkItems(root, None, Ledger(root),
+        items = WorkItems(root, None,
                           queues={HISTORY_QUEUE: _HISTORY_DECL})
         return items, items
 

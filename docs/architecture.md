@@ -435,9 +435,10 @@ delivery, not a writer ready-set wake. Generic snapshot wakes and
 progress-only continuation remain outside the event probe. See
 [scheduling](scheduling.md) for the complete ordering.
 
-Readiness reads current work-item state from the ledger index (below), so
-a poll costs one indexed query for the blocked items plus the route-owned CI
-and proposal evidence reads; it replays no history and reopens no manifest.
+Readiness reads current work-item state from the derived work view (below),
+so a poll compares one fold position with the history head, then reads
+in-memory rows plus the route-owned CI and proposal evidence; it replays no
+item chain and reopens no manifest.
 Snapshots may omit progress. When present, the snapshot digest binds a writer
 seal (schema 8); read-only completion cursors instead carry schema 12. Neither
 can stand in for the other. Invalid progress makes a snapshot unavailable.
@@ -445,66 +446,46 @@ can stand in for the other. Invalid progress makes a snapshot unavailable.
 except `obligations_digest` and report a progress disposition,
 not a scheduler prediction.
 
-## Current-state index
+## Current state
 
-The revision files are the durable, append-only history. Current state is read
-only from the per-project ledger index `ledger.sqlite3` in the project root
-(stdlib SQLite, WAL journal, `synchronous=FULL`, connections opened per
-operation with the configured lock timeout as busy timeout). Its `items` table
-holds one row per seeded item: ID, revision, status, holder, creation and
-update order keys, opaque origin, wait kind, the derived doing
-start and blocked start, and the complete current record. `meta` holds the schema version and whether
-the build completed; `intents` holds announced writes. Page, count, readiness,
-closed, event and wait reads are indexed queries; origin staleness, hold ages
-and wait liveness are still computed from the current record on every read.
+The work history queue is the durable, append-only authority for work items:
+every record is immutable, and a chain is replayed and validated against the
+rules in force when it is read. Current state is derived from it, never
+stored as a second authority.
 
-Every commit of a work-item record (direct creation, transition, wait
-resolution, retirement) runs inside
-`WorkItems.committing(ids)` under the record lock: it commits an intent row,
-the caller writes its file, and the named items are then replayed once from
-their files, with full chain validation, into their rows while the intents are
-removed in the same transaction. Invariant: an item without an intent row has
-the row its committed files replay to. A crash between the steps leaves the
-intent; the next locked use replays exactly those items, and a reader that
-sees an intent replays them into a private in-memory copy, so no read returns
-a state no committed revision had. A missing database, an older schema or an
-interrupted build is rebuilt from the files by the next process that holds the
-record lock (installation needs no step), committing item by item so an
-interrupted build resumes; readers meanwhile build a private in-memory index
-and never write the file. The index is derived: backups exclude it and a
-restored project rebuilds it on first locked use.
+The derived work view `work-view.json` in the project root holds the folded
+current entry of every open item and the exact history position it covers.
+A read compares that position with the queue head: when they agree it serves
+the stored entries, when the head is later it folds only the appended
+messages, and anything it cannot fold exactly falls back to the validating
+replay, which replaces it. Terminal items live in `work-view-closed/`, one
+file per record, so the view never grows with completed work and a page reads
+only the statuses it asks for. Delivery validation depends on current
+snapshots rather than the log, so it runs again on every serve: an unchanged
+position never serves a snapshot-stale answer. The view is a cache that holds
+no fact of its own; a missing, malformed or mismatched view only costs a
+replay.
 
-The index also keeps one `change_seq` on each current item row and one
-singleton `item_changes` row (counter and authentication key). Replacing a
-changed row advances the counter in the same transaction as the row
-replacement and intent removal; no-op replay preserves its position. There is
-no event journal, per-reader state or issued cursor: the CLI's change feed
-reads the work history, not the index. Each build creates a new
-authentication key, and an unexpected removal of an indexed item also
-invalidates the generation rather than hiding a deletion. Current source
-items remain retained.
+The check-job index `ledger.sqlite3` in the project root (stdlib SQLite, WAL
+journal, `synchronous=FULL`, connections opened per operation with the
+configured lock timeout as busy timeout) remains the current-state index of
+check jobs, described in [check jobs](check-jobs.md). The work domain no
+longer uses it: no work-item table, intent or change counter is read or
+written.
 
-Reads of that generation require a complete persistent items domain with no
-pending item intents, checked in the same read transaction as the range
-query. They refuse private repairs/builds: their positions could otherwise
-disagree with the next durable replay. A crash before/after source-file commit
-leaves an intent and refuses the read until locked repair; a crash during
-index replacement rolls back the position and row together. The counter and
-key survive process restart; CI-wait invalidation reads them as a cheap head
-fingerprint. The CLI's change feed does not read the index: it takes
-each item's latest sequence from the validated history inventory, orders by
+The CLI's change feed reads the work history, not any index: it takes each
+item's latest sequence from the validated history inventory, orders by
 increasing position under a per-request fence, and returns coalesced current
 records read from the same replay. This is coalesced current state, not an
 immutable snapshot across requests or a promise to deliver every intermediate
 revision. See the CLI response/retry contract in [operations](operations.md).
 
-Full-chain validation runs when a record is written, when the index is built
-and in `WorkItems.audit` (`mizu work-items PROJECT --audit`), which holds the
-record lock, replays every chain in the strictest mode (every delivery
-manifest, retained receipt and stored wait evidence) and compares the result
-with the index. It reports corrupt chains and divergent rows without changing
-anything; `--repair` rebuilds the index when every chain validates. Reads
-never revalidate history.
+Full-chain validation runs when a record is written and when a chain is
+replayed. `WorkItems.audit` (`mizu work-items PROJECT --audit`) replays every
+chain in the strictest mode (every delivery manifest, retained receipt and
+stored wait evidence). It reports corrupt chains without changing anything;
+`--repair` discards the derived view so the next read rebuilds it from history,
+and audits the check-job index. Reads serve only what the fold validated.
 
 Direct creation calls a lock-held `WorkItems.create` preflight: title,
 optional description and scope, opaque origin validation, safe empty item slot
@@ -515,15 +496,15 @@ retries use a shared storage/chain validator.
 
 Mutations share `locks/records.lock` with seed creation. A positive non-bool expected revision must match against a full
 replay of the item's queue chain; each change atomically appends one message
-to `queues/work_history` at the next ordinal and updates its ledger index row.
+to `queues/work_history` at the next ordinal.
 A blocked wait is a self-contained request. Automatic results refer to it
 by logical revision digest. A standalone read needs at most the preceding
 slot; chain replay reuses the previous revision. The same policy reducer
 reconstructs the full revision for validation,
-indexing, notice recovery, conversion and revision digest pins.
-The writer takes `queues.lock` exclusively after `records.lock`, before marking
-the index dirty, and keeps it through append and index repair. This prevents
-readers replaying dirty keys under shared locks from starving the append.
+notice recovery, conversion and revision digest pins.
+The writer takes `queues.lock` exclusively after `records.lock` and keeps it
+through the append. This prevents readers replaying the history under shared
+locks from starving the append.
 Reconstruction requires consecutive revisions, with at most 256 revisions
 including the seed and 128 KiB per seed/event record (plus up to 521 bytes
 for resolution metadata in full revisions). Omitted scope inherits
@@ -531,8 +512,8 @@ its prior value. A scope edit needs no reason and may stand alone, accompany
 a delivery binding or be recorded at closure. The compact page rows
 carry the scope in force as a bounded preview. Unsafe links, unknown IDs,
 malformed/oversized records, gaps and exhausted bounds fail closed; a stale
-CAS writes nothing and must be re-read, not blindly retried. Writes and index
-builds recover interrupted queue appends through the queue intent; no temporary
+CAS writes nothing and must be re-read, not blindly retried. Writes
+recover interrupted queue appends through the queue intent; no temporary
 file is promoted and no alias is recovered. Unknown queue gaps and unsafe
 links still fail closed. Delivery is an explicit same-status `doing` revision carrying `snapshot_id` with normal revision CAS; it accepts any scope in force, and a scope change needs no separate reason. The binding event stores
 `snapshot_id` as null and persists the delivery object; `snapshot_id` is otherwise accepted only for a required done proof.
@@ -554,7 +535,7 @@ cannot turn that same-status event into a legacy no-op. Unmarked transitions are
 Under the example deployment’s `verified_snapshot_v1` contract, new completion requires a prior binding with exactly its `snapshot_id` (scope is never compared for gating),
 and revalidates its immutable manifest. It does not capture or compare the live
 workspace, nor require that an already-bound snapshot remain in the moving
-history index. `delivered_tree` is the bound snapshot code digest. Ordinary
+history. `delivered_tree` is the bound snapshot code digest. Ordinary
 completion copies valid embedded passing digest-bound verification, or uses
 `Project.effective_verification(snapshot)` to select late retained acceptance.
 The latter stores exactly `{source: "retained_acceptance", receipt_id, passed,
@@ -605,7 +586,7 @@ code digest against the immutable manifest. Embedded results must match
 exactly, including a boolean `passed` that can be false; retained acceptance
 is always positive and requires the receipt and scope described above.
 History pages check all completion proofs, even off-page, and only current
-and selected delivery manifests. Warm index reads do not replay history;
+and selected delivery manifests. Warm view reads do not replay history;
 audit checks all references. Storage retains proof snapshots even without a
 binding. Closed rows carry policy and snapshot/tree IDs when present;
 notices also summarize the actual verification result.

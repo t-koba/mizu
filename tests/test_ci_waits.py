@@ -574,7 +574,7 @@ class CiWaitTests(CiWaitFixture):
             with self.subTest(extra=extra), self.assertRaises(Denied):
                 self.block(str(extra), wait={**self.wait, **extra})
         for changes in ({"poll_enabled": False}, {"command": []}):
-            with patch.dict(self.store.vcs, changes), self.assertRaises(Denied):
+            with patch.dict(self.project.work_writer.vcs, changes), self.assertRaises(Denied):
                 self.block(str(changes))
         self.publication.path("receipt").unlink()  # dispatched, uncertain, not completed
         with self.assertRaises(Denied):
@@ -1919,7 +1919,8 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.block(str(index), wait=wait)
         for settings in ({"ci_branch": ""}, {"poll_enabled": False}, {"command": []}):
             with self.subTest(settings=settings), self.assertRaises(Denied):
-                with patch.object(self.store, "vcs", {**self.store.vcs, **settings}):
+                with patch.object(self.project.work_writer, "vcs",
+                                  {**self.project.work_writer.vcs, **settings}):
                     self.block(str(settings))
         with patch.object(self.project.snapshots, "_history_ids", return_value=[]):
             with self.assertRaisesRegex(Denied, "retained published"):
@@ -2005,7 +2006,7 @@ class PublicationCiWaitTests(CiWaitFixture):
                                        policy=policy)
         # Standalone construction retains safe, independent defaults.
         from mizu.work_items import WorkItems
-        standalone = WorkItems(store.root, store.snapshots, store._ledger)
+        standalone = WorkItems(store.root, store.snapshots)
         self.assertEqual(standalone.publication_evidence, PublicationEvidence())
         self.assertEqual(ci_waits._resolved(standalone, wait)["sha"], SHA)
 

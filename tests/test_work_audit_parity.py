@@ -1,10 +1,9 @@
-"""Stage-3 evidence: the store audit is an index/source check with no queue counterpart.
+"""The store audit validates the work history and writes nothing.
 
-The audit holds the record lock, replays every chain, compares the files with
-the derived index, reports counts and divergence, and writes nothing unless a
-requested repair rebuilds the index. The queue is history-only: it has no
-current-state index to compare or repair. This pins the clean report's
-no-write contract and the queue's missing audit surface.
+It replays every chain in the strictest mode, reports corruption counts, and
+writes nothing unless a requested repair discards the derived view. The
+history queue is the authority and exposes no separate current-state index
+surface of its own.
 """
 import unittest
 
@@ -13,7 +12,7 @@ from support import DevelopmentWorkFixture
 
 
 class WorkAuditParityTests(DevelopmentWorkFixture):
-    def test_store_audit_is_index_bound_and_writes_nothing(self):
+    def test_store_audit_is_history_bound_and_writes_nothing(self):
         store = self.project.work_items
         alpha = store.create(actor="worker", idempotency_key="audit-alpha",
                              title="Alpha")["record"]["work_item"]
@@ -30,13 +29,12 @@ class WorkAuditParityTests(DevelopmentWorkFixture):
         report = store.audit()
         self.assertEqual(contents(), before)
         self.assertEqual(report["items"], 2)
-        self.assertEqual(report["index"], "complete")
+        self.assertEqual(report["index"], "history")
         self.assertIs(report["consistent"], True)
         self.assertIs(report["repaired"], False)
         self.assertEqual((report["corrupt"], report["corrupt_count"]), ([], 0))
-        self.assertEqual((report["divergent"], report["divergent_count"]), ([], 0))
 
-        # The queue is a validated history, not a current-state index.
+        # The queue is the validated history and offers no index surface.
         self.assertFalse(hasattr(self.project.kernel_queues, "audit"))
         self.assertFalse(hasattr(self.project.kernel_queues, "current_items"))
 

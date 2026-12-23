@@ -5,7 +5,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from support import Fixture, ROOT, bind_delivery, forget_ledger
+from support import Fixture, ROOT, bind_delivery
 from mizu.cli import parser, execute
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical
@@ -90,10 +90,9 @@ class WorkItemsCliViewTests(Fixture):
             execute(parser().parse_args(
                 ["--config", str(self.file), "work-items", "sample", "--repair"]))
 
-    def test_process_audit_repair_reports_findings_then_reaudit(self):
+    def test_process_audit_reports_history_state(self):
         _, _, item_id = self.make_open("Repair audit item")
         original = self.store.current(item_id)
-        forget_ledger(self.project.root)
         env = dict(os.environ)
         env["PYTHONPATH"] = (str(ROOT / "src") + os.pathsep + str(ROOT / "tests")
                              + os.pathsep + env.get("PYTHONPATH", ""))
@@ -108,11 +107,11 @@ class WorkItemsCliViewTests(Fixture):
             return json.loads(result.stdout)
 
         repaired = audit("--repair")
-        self.assertEqual((repaired["items"], repaired["index"], repaired["consistent"],
-                          repaired["repaired"]), (1, "missing", False, True))
+        self.assertEqual((repaired["items"], repaired["index"], repaired["consistent"]),
+                         (1, "history", True))
         verified = audit()
         self.assertEqual((verified["items"], verified["index"], verified["consistent"],
-                          verified["repaired"]), (1, "complete", True, False))
+                          verified["repaired"]), (1, "history", True, False))
         self.assertEqual(self.store.current(item_id), original)
 
     def test_execute_schema_open_matches_page_open(self):

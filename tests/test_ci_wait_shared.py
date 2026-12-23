@@ -7,7 +7,7 @@ from unittest.mock import patch
 from test_ci_waits import CiWaitFixture, SHA
 from test_host_records import DECLARATION, KIND
 from mizu_development import open_pages
-from support import ScriptDriver, forget_ledger
+from support import ScriptDriver, forget_work_view
 from mizu import ci_waits, host_records, protocol, shared_records
 from mizu.shared_records import ack_handle
 from mizu.config import load
@@ -198,13 +198,13 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertEqual(len(self.receipts()), 2)
         self.assertEqual(self.pending(), [])
 
-    def test_publication_and_ledger_authority_gate_delivery_not_frozen_ack(self):
+    def test_publication_authority_gates_delivery_not_frozen_ack(self):
         item = self.block()
         self.poll()
         context = self.context()
         tokens = [e["ack_token"] for e in context.wait_events]
         self.publication.path("receipt").unlink()
-        forget_ledger(self.project.root)  # The wait's receipt is validated on rebuild.
+        forget_work_view(self.project.root)  # The wait's receipt is validated on rebuild.
         events, manifest = self.page()
         self.assertEqual(events, [])
         self.assertFalse(manifest)
@@ -213,10 +213,10 @@ class SharedCiWaitTests(CiWaitFixture):
         self.assertTrue(ci_waits.shared_store(self.store).received(
             "worker", entry.record_id, entry.record_digest))
         for error in (Denied("history corrupt"), OSError("history unavailable")):
-            with patch("mizu.ledger.Ledger.read", side_effect=error):
+            with patch("mizu_development.work_current_view.active", side_effect=error):
                 with self.assertRaises(type(error)):
                     self.page()
-                self.complete(context, tokens)  # the frozen ack reads no ledger
+                self.complete(context, tokens)  # the frozen ack reads no history
         self.assertEqual(len(self.receipts()), 1)
         self.assertEqual(list((self.project.root / "evidence" / "ci-waits").glob("*.ack.json")), [])
 
@@ -236,7 +236,7 @@ class SharedCiWaitTests(CiWaitFixture):
                          {missing["id"], valid["id"]})
 
         self.publication.path("receipt").unlink()
-        forget_ledger(self.project.root)
+        forget_work_view(self.project.root)
         events, manifest = self.page()
         self.assertEqual([event["work_item"] for event in events], [valid["id"]])
         self.assertEqual(events[0]["publication_id"], receipt["publication_id"])

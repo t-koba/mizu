@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import (Fixture, ROOT, ScriptDriver, corrupt_history_record,
-                     history_message_path, history_ordinals, history_record)
+                     history_record)
 from mizu import cli, dispatch_evidence, queue_facts, unit_finish
 from mizu.errors import Denied, ProtocolError
 from mizu.kernel import parse_queues
@@ -1041,7 +1041,6 @@ class ImportedWorkTests(Fixture):
         seed.update(status="blocked", wait={"kind": "code_change", "digest": "a" * 64})
         corrupt_history_record(self.project, item_id, 1,
                                record={"kind": "imported", "work_item": seed})
-        store._ledger.rebuild("items")
         item = store.current(item_id)
         self.assertEqual((item["status"], item["wait"]), ("blocked", seed["wait"]))
         self.assertTrue(store.audit()["consistent"])

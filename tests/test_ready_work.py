@@ -11,7 +11,7 @@ from unittest.mock import patch
 from support import external_wait, Fixture, deadline_wait, ScriptDriver
 from mizu import work_items as work_items_module
 from mizu_development import open_pages, waits
-from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, ReadySelection, _ready_work_age
+from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, _ready_work_age
 from mizu.errors import ConfigError, Denied
 from mizu.project import Project
 from mizu.config import load, role_no_progress_backoff_seconds
@@ -317,6 +317,7 @@ class ReadyWorkTests(Fixture):
         self.file.write_text(raw)
         self.config = load(self.file)
         self.project.config = self.config
+        self.project.work_writer.vcs = self.config.vcs
         self.project.work_items.vcs = self.config.vcs
         self.project.work_writer.vcs = self.config.vcs
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
@@ -441,9 +442,9 @@ class ReadyProjectionTests(Fixture):
         self.assertNotEqual(terminal["signature"], page["signature"])
         record = history_record(self.project, item["id"], 2)
         corrupt_history_record(self.project, item["id"], 2, record={**record, "rev": 9})
-        # The stored view trusts folded history; discarding it forces the
-        # validating replay, which never serves the corrupted chain.
-        (self.project.root / "work-view.json").unlink()
+        # The stored view trusts folded history; the corruption helper
+        # discards it, so the next read is the validating replay, which never
+        # serves the corrupted chain.
         with self.assertRaises(Denied):
             open_pages.page_ready(store, limit=1)
 

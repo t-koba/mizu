@@ -1,16 +1,6 @@
-"""Derived ready-set contributions, maintained in the items transaction."""
-import json
+"""Ready-set identity: one leaf per item, folded into the page signature."""
+from mizu.fs import canonical, digest
 
-from mizu.errors import Denied
-from mizu.fs import DIGEST, canonical, digest
-
-from . import published_waits, waits
-
-TABLES = """
-CREATE TABLE ready_static(
-    bucket TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL CHECK(typeof(n)='integer' AND n>0),
-    sum TEXT NOT NULL CHECK(length(sum)=64));
-"""
 MOD = 1 << 256
 
 
@@ -21,84 +11,3 @@ def leaf(item, state=None):
     if "wait_resolution" in item:
         data += b"\0wait-resolution-v1\0" + canonical(item["wait_resolution"])
     return int(digest(data), 16)
-
-
-def _buckets(row):
-    if row is None:
-        return
-    status, holder, kind, raw = row[2], row[3], row[8], row[-1]
-    if status in ("open", "doing") and kind is None:
-        yield (status if holder is None else "held:" + holder), leaf(json.loads(raw))
-    elif status in ("blocked", "doing") and kind in published_waits.TABLE:
-        item = json.loads(raw)
-        amount = leaf(item)
-        try:
-            wait = waits.stored(None, item["wait"])
-        except Denied:
-            yield f"pub:{status}:invalid:{holder or ''}", amount
-            return
-        key = f"pub:{status}:{kind}:{holder or ''}"
-        yield key, amount
-        yield f"match:{key}:{wait[published_waits.TABLE[kind].baseline]}", amount
-
-
-def _numbers(n, value):
-    if type(n) is not int or n <= 0 or not isinstance(value, str) or not DIGEST.fullmatch(value):
-        raise Denied("Malformed ready aggregate")
-    return n, int(value, 16)
-
-
-def _adjust(current, delta, amount):
-    n, total = (0, 0) if current is None else _numbers(*current)
-    n += delta
-    total = (total + amount) % MOD
-    if n < 0 or (not n and total):
-        raise Denied("Inconsistent ready aggregate")
-    return n, f"{total:064x}"
-
-
-def replace(db, previous, row):
-    old, new = set(_buckets(previous)), set(_buckets(row))
-    for bucket, amount in old ^ new:
-        sign = -1 if (bucket, amount) in old else 1
-        key = (bucket,)
-        current = db.execute("SELECT n, sum FROM ready_static WHERE bucket=?", key).fetchone()
-        n, value = _adjust(current, sign, sign * amount)
-        if n:
-            db.execute("INSERT OR REPLACE INTO ready_static VALUES (?, ?, ?)", (bucket, n, value))
-        else:
-            db.execute("DELETE FROM ready_static WHERE bucket=?", key)
-
-
-def divergence(rows, indexed):
-    buckets = {}
-    for row in rows:
-        for bucket, amount in _buckets(row):
-            buckets[bucket] = _adjust(buckets.get(bucket), 1, amount)
-    return sorted("ready-static:" + key for key in buckets.keys() | indexed.keys()
-                  if buckets.get(key) != indexed.get(key))
-
-
-def ci_candidates(db, role, decode, kinds):
-    """Keep only adapter inputs: no ledger read may span the adapter call."""
-    kinds = tuple(kinds)
-    ci = ("SELECT item, doing_since, blocked_since FROM items INDEXED BY items_ci_wait "
-          "WHERE wait_kind IN (" + ",".join("?" * len(kinds)) + ")")
-    blocked, doing = ci + " AND status='blocked'", ci + " AND status='doing'"
-    if role is None:
-        sql, params = blocked, kinds
-    else:
-        sql = (blocked + " AND holder IS NULL UNION ALL " + blocked +
-               " AND holder=? UNION ALL " + doing + " AND holder=?")
-        params = (*kinds, *kinds, role, *kinds, role)
-    candidates = []
-    for row in db.execute(sql, params):
-        item, _ = decode(*row)
-        if (waits.visible_to_role(item, role) and item["status"] in ("blocked", "doing")
-                and (item.get("wait") or {}).get("kind") in kinds):
-            candidates.append({k: item[k] for k in ("id", "rev", "wait")})
-    return candidates
-
-
-def snapshot(db):
-    return {key: (n, value) for key, n, value in db.execute("SELECT bucket, n, sum FROM ready_static")}

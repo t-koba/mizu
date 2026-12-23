@@ -1,11 +1,9 @@
 """Synthetic completed-run retention: no engines, network or installed state."""
-import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
 import shutil
-import sqlite3
 import uuid
 from unittest import mock
 
@@ -116,13 +114,8 @@ class CompletedRunRetentionTests(Fixture):
         item = self.project.work_items.create(idempotency_key="retain-source", title="Retain source",
                                                actor="worker", source_refs=[address])["record"]["work_item"]
 
-        # The scan reads history, so an index omission cannot hide the typed
-        # reference or release the receipt it still owns.
-        with contextlib.closing(sqlite3.connect(self.project.root / "ledger.sqlite3")) as db, db:
-            db.execute("DELETE FROM items WHERE id=?", (item["id"],))
         preview = prune(self.project)["run_retention"]
         self.assertTrue(preview["complete"])
-        self.project.work_items.audit(repair=True)
 
         declarations = parse_queues({"source_refs": {
             "write": ["host"], "read": ["host"], "remove": ["host"], "retain_days": 0,

@@ -5,16 +5,16 @@ import json
 import support
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
-from mizu.ledger import Ledger
 from mizu.work_items import (HISTORY_QUEUE, WorkItems, _HISTORY_DECL, _HISTORY_MAX_DECL,
                              _history_decl, history_inventory)
 from mizu_development import history_fields
+from mizu_development.work_queue_store import QueueWorkStore
 
 
 class LiftTests(support.Fixture):
     def reopen(self, declaration):
         root = self.project.root
-        return WorkItems(root, self.project.snapshots, Ledger(root), queues={HISTORY_QUEUE: declaration})
+        return WorkItems(root, self.project.snapshots, queues={HISTORY_QUEUE: declaration})
 
     def test_mixed_history_reopen_and_rebuild(self):
         bare = self.reopen(_HISTORY_DECL)
@@ -26,6 +26,7 @@ class LiftTests(support.Fixture):
         self.assertNotIn("status", json.loads(before)["body"])
 
         store = self.reopen(_HISTORY_MAX_DECL)
+        view = QueueWorkStore(self.project, store)
         self.assertEqual(store.get(item), doing)
         opened = store.transition(item, expected_rev=2, status="open", actor=actor, reason="pause")
         self.assertEqual(support.history_message_path(self.project, item, 2).read_bytes(), before)
@@ -33,7 +34,7 @@ class LiftTests(support.Fixture):
         self.assertEqual((body["status"], body["actor"]), ("open", actor))
         self.assertFalse({"status", "actor"} & json.loads(body["record"]).keys())
         self.assertEqual(store._history_record(item, 3), opened)
-        self.assertTrue(store.audit()["consistent"])
+        self.assertTrue(view.audit()["consistent"])
 
         # The shipped decoder knows status but not actor. Even a clean, warm
         # current-state read must revalidate the history before serving it.
@@ -42,9 +43,8 @@ class LiftTests(support.Fixture):
         narrow = self.reopen(self.project.work_items.queues[HISTORY_QUEUE])
         with self.assertRaisesRegex(Denied, "Undeclared fields.*actor"):
             narrow.get(item)
-        support.forget_ledger(store.root)
-        self.assertTrue(store.audit(repair=True)["repaired"])
-        self.assertTrue(store.audit()["consistent"])
+        support.forget_work_view(store.root)
+        self.assertTrue(view.audit()["consistent"])
         with self.assertRaises(LimitExceeded):
             history_inventory(store.root, store.queues, name_limit=2)
 

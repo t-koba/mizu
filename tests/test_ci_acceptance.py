@@ -6,7 +6,7 @@ import sys
 from unittest.mock import patch
 
 from mizu_development import open_pages
-from support import Fixture, bind_delivery, forget_ledger
+from support import Fixture, bind_delivery, forget_work_view
 from mizu import acceptance, check_jobs, ci_acceptance, held_fact_events, vcs
 from mizu.cli import execute, parser
 from mizu.distribution import public_source_identity
@@ -111,13 +111,13 @@ class CIAcceptanceTests(Fixture):
             else:
                 extra.write_text('{}')  # Absence is also a dependency of an external receipt.
             # The completion proof is validated when the index is rebuilt.
-            forget_ledger(self.project.root)
+            forget_work_view(self.project.root)
             with self.assertRaises(Denied):
                 open_pages.page_ready(store)
             publication.write_bytes(saved)
             if extra.exists():
                 extra.unlink()
-            forget_ledger(self.project.root)
+            forget_work_view(self.project.root)
 
     def test_idempotent_replay_does_not_requery_or_substitute_attempt(self):
         receipt_id = self.retain()

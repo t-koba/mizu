@@ -9,7 +9,6 @@ from support import Fixture, corrupt_history_record, history_record
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, text_preview
-from mizu.ledger import Ledger
 from mizu.project import Project
 from mizu.runtime import prompt_delta_for, prompt_for
 from mizu.work_items import WorkItems
@@ -23,7 +22,7 @@ CHILD_RELEASE_SECONDS = 600
 
 def claim(root, item_id, actor, ready, release, results, config_file):
     root = Path(root)
-    store = WorkItems(root, None, Ledger(root), queues=load(Path(config_file)).queues)
+    store = WorkItems(root, None, queues=load(Path(config_file)).queues)
     ready.put(actor)
     if not release.wait(CHILD_RELEASE_SECONDS):
         results.put((actor, "timeout"))
@@ -240,19 +239,21 @@ class WorkItemHoldTests(Fixture):
         self.assertLessEqual(old_bytes, MAX_ROW_BYTES)
         self.assertLess(MAX_ROW_BYTES - old_bytes, 100)
 
-    def test_malformed_earlier_timestamp_fails_closed_in_reads_and_claims(self):
-        first, second = self.item("bad-history"), self.item("new-claim")
+    def test_malformed_earlier_timestamp_fails_closed_when_read(self):
+        # Reads replay and validate the item's own chain, so a forged age
+        # source is refused there; other items keep their bounded reads.
+        first = self.item("bad-history")
         self.change(first)
         self.change(first, scope="Revised", reason="Clarify")
         original = history_record(self.project, first, 2)
         for timestamp in ("bad", "2030-01-01T00:00:00", None, 5):
             corrupt_history_record(self.project, first, 2, record={**original, "updated_at": timestamp})
-            for read in (lambda: self.store.explain(first), self.store.page_open,
-                         lambda: open_pages.page(self.store, cursor=None, limit=25, readonly=True), lambda: self.change(second)):
+            for read in (lambda: self.store.explain(first), lambda: self.store.get(first),
+                         lambda: list(self.store.history(first))):
                 with self.subTest(timestamp=timestamp), self.assertRaises(Denied):
                     read()
-            self.assertIsNone(history_record(self.project, second, 2))
         corrupt_history_record(self.project, first, 2, record=original)
+        self.assertEqual(self.store.get(first)["rev"], 3)
 
     def test_config_defaults_bounds_overrides_and_threshold(self):
         self.assertFalse(hasattr(self.config.limits, "work_items_doing"))

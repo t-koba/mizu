@@ -1,18 +1,18 @@
-"""Append-audited work-item store with bounded indexed reads; no scheduling.
+"""Append-audited work-item store with bounded history reads; no scheduling.
 
 Seeds are immutable creation records in the durable ``work_history`` queue
 (ordinal 1): a ``direct`` record created by a role (its ID is bound to the
 actor and idempotency key), or an ``imported`` record written by host
 tooling. Each successful CAS appends one message to ``work_history``
 under records.lock, after replaying and validating the
-item's whole chain. Current-state reads come only from the ledger index
-(:mod:`mizu.ledger`), which every write updates in its critical section; no
-read replays history. Full-chain validation runs at write time, when the
-index is built from the queue, and in
-:meth:`WorkItems.audit`. Hold ages and wait liveness are computed from current
-records on every read. An item's origin is an opaque reference and is never
-interpreted. Retrying a committed CAS requires a re-read. Same-status events
-require a scope/reference change, held-open release, or delivery binding; only
+item's whole chain. Reads follow an item's own chain, so their cost is
+proportional to that item's history; pages share a derived view of the
+current entries (:mod:`mizu_development.work_current_view`). Full-chain
+validation runs at write time and in :meth:`WorkItems.audit`. Hold ages and
+wait liveness are computed from current records on every read. An item's
+origin is an opaque reference and is never interpreted. Retrying a committed
+CAS requires a re-read. Same-status events require a scope/reference change,
+held-open release, or delivery binding; only
 a proven forward dropped-to-done correction or explicit audited completion
 reopening may follow a terminal event.
 """
@@ -23,25 +23,20 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
-import sqlite3
 import stat
 from pathlib import Path
 
 from mizu_development import (completion, creation, history_fields,
-                              lifecycle, notices, open_pages, ready_index, waits,
-                              work_bounds, work_notices, work_rows)
+                              lifecycle, notices, waits, work_notices, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
 from .smoke_refs import record_lock, validate_refs, require_pairs
 from . import lock_diagnostics
 from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded
-from .fs import (PREVIEW_BYTES, canonical, digest, identifier, lock,
+from .fs import (PREVIEW_BYTES, canonical, digest, lock,
                  can_reuse_lock, reuse_owned_locks, shared_lock)
 from .kernel import Queue, QueueField, QueueStore
 from .kernel.queues import MAX_MESSAGE_BYTES
-from .ledger import rows as _rows
-from . import check_job_index
-from .work_item_index import ITEMS
 
 MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
@@ -90,9 +85,8 @@ def _queue_read_stable(root: Path, *, blocking=True):
     single committed state. Read-only: never creates lock files and never
     runs queue recovery; a missing lock file means no writer ever locked.
     Crashed intents still fail closed via the queue boundary checks.
-    Lock order stays records -> queues -> ledger: locked writers already
-    serialize on records, and this shared scope never holds the ledger file
-    transaction while waiting (Ledger releases it before private replay).
+    Lock order stays records -> queues: locked writers already serialize on
+    records, so this shared scope never waits behind a writer's own append.
     """
     path = root / "locks" / "queues.lock"
     # Replaying an object proof may follow another chain inside the writer.
@@ -262,7 +256,7 @@ def _present(path) -> bool:
 
 
 class WorkItems:
-    def __init__(self, root: Path, snapshots, ledger, *, vcs=None, queues=None, record_kinds=None,
+    def __init__(self, root: Path, snapshots, *, vcs=None, queues=None, record_kinds=None,
                  effective_verification_projection=None, writer_roles_lookup=None,
                  wait_settings=dict,
                  ci_wait_settings=None, ci_request_settings=None, ci_request_roles=None, roles=None,
@@ -284,8 +278,6 @@ class WorkItems:
         self.completion_evidence = (completion_evidence if completion_evidence is not None
                                     else completion.CompletionEvidence())
         self.effective_verification_projection = effective_verification_projection
-        self._ledger = ledger
-        self._ledger.attach(ITEMS, self)
 
     def check_source(self):
         _check_source(self.root, self.queues)
@@ -399,26 +391,19 @@ class WorkItems:
             raise Denied(f"Work item {item_id} has no immutable seed")
         return record["work_item"]
 
-    def _history_revisions(self, item_id: str, *, recover: bool = False,
-                           witness: bool = True) -> set[int] | None:
-        """Follow only this chain; a missing pointer must also be a proven tail.
-
-        ``witness`` cross-checks the chain against the current-state index. A
-        reader that owns no index (the queue is its authority) passes False and
-        keeps the same chain, tail guard and ordering checks.
-        """
+    def _history_revisions(self, item_id: str, *, recover: bool = False) -> set[int] | None:
+        """Follow only this chain; a missing pointer must also be a proven tail."""
         if recover:
-            return self._history_revisions_locked(item_id, recover=True, witness=witness)
+            return self._history_revisions_locked(item_id, recover=True)
         with _queue_read_stable(self.root):
-            return self._history_revisions_locked(item_id, recover=False, witness=witness)
+            return self._history_revisions_locked(item_id, recover=False)
 
 
     def history_known(self, item_id: str) -> bool:
         """Whether any immutable history exists for this identity."""
         return self._history_revisions(item_id, recover=False) is not None
 
-    def _history_revisions_locked(self, item_id: str, *, recover: bool = False,
-                                  witness: bool = True) -> set[int] | None:
+    def _history_revisions_locked(self, item_id: str, *, recover: bool = False) -> set[int] | None:
         """Follow only this chain; a missing pointer must also be a proven tail."""
         if recover:
             self._recover_history()
@@ -428,9 +413,8 @@ class WorkItems:
         hid = history_id(item_id, 1)
         head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         seq = _pointer(store, hid)
-        lower = ITEMS.witness(self._ledger, item_id) if witness else 0
         if seq is None:
-            if lower or store._refs_to(hid):
+            if store._refs_to(hid):
                 raise Denied("Missing work-item history seed")
             return None
         revisions = set()
@@ -448,8 +432,6 @@ class WorkItems:
                 revisions.add(ordinal)
             seq, hid = following, successor
         store._check_expected_tail(HISTORY_QUEUE, hid)
-        if lower > len(revisions) + 1:
-            raise Denied("Work-item history lost an indexed revision")
         return revisions
 
     def acceptance_receipt(self, receipt_id):
@@ -555,14 +537,6 @@ class WorkItems:
                     raise
                 errors.append((item_id, exc))
 
-    def ledger_item(self, item_id: str, hint, *, recover: bool = False) -> list:
-        if recover:
-            revisions = self._history_revisions(item_id, recover=True)
-            return [] if revisions is None else [("item", self._ledger_row(item_id, revisions))]
-        with _queue_read_stable(self.root):
-            revisions = self._history_revisions_locked(item_id, recover=False)
-            return [] if revisions is None else [("item", self._ledger_row(item_id, revisions))]
-
     def require_native_writer(self):
         # Selection belongs to retention. Even a broken marker excludes native writes.
         if _present(self.root / "smoke-ownership.json"):
@@ -579,7 +553,7 @@ class WorkItems:
         # Take queues before publishing the intent: otherwise private replays
         # can keep renewing shared locks while the append waits for exclusive.
         path = self.root / "locks" / "queues.lock"
-        with lock(path), reuse_owned_locks((path,)), self._ledger.write("items", item_ids):
+        with lock(path), reuse_owned_locks((path,)):
             yield
 
     @staticmethod
@@ -588,17 +562,6 @@ class WorkItems:
         if blocked_since is not None:
             item["blocked_since"] = blocked_since
         return item, since
-
-    def _indexed(self, item_id: str, *, locked: bool):
-        """Return (item, doing start) with any derived blocked start, or raise."""
-        if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
-            raise Denied("Invalid work-item ID")
-        with self._ledger.read("items", locked=locked) as db:
-            found = _rows(db, "SELECT item, doing_since, blocked_since FROM items WHERE id=?",
-                          (item_id,))
-        if not found:
-            raise Denied(f"Work item {item_id} has no immutable seed")
-        return self._decode(*found[0])
 
     def current(self, item_id: str) -> dict:
         """Current record of one item, without locks or writes."""
@@ -618,42 +581,9 @@ class WorkItems:
         if not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None:
             raise Denied("Invalid work-item ID")
         with _queue_read_stable(self.root):
-            revisions = self._history_revisions_locked(item_id, witness=False)
+            revisions = self._history_revisions_locked(item_id)
             return self._current_hold(item_id, history_revisions=revisions,
                                       verify_snapshots=verify_snapshots)[0]
-
-    def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
-                      include_unheld=False, include_blocked_since=False) -> list[dict]:
-        """Snapshot records in ID order; derived blocked starts are opt-in.
-
-        Wait selections seek the status/kind prefix, optionally for one holder
-        (plus unheld rows for visibility, never for ownership).
-        """
-        columns = "item, doing_since, blocked_since" if include_blocked_since else "item"
-        query = f"SELECT {columns} FROM items"
-        filters, params = [], []
-        if statuses is not None:
-            statuses = tuple(statuses)
-            if not statuses or any(status not in lifecycle.STATUSES for status in statuses):
-                raise Denied("Invalid work-item status filter")
-            filters.append(f"status IN ({','.join('?' * len(statuses))})")
-            params.extend(statuses)
-        if wait_kinds is not None:
-            kinds = tuple(wait_kinds)
-            if not statuses or not kinds or any(not isinstance(kind, str) for kind in kinds):
-                raise Denied("Invalid work-item wait selection")
-            query += " INDEXED BY items_ci_wait"
-            filters.append(f"wait_kind IN ({','.join('?' * len(kinds))})")
-            params.extend(kinds)
-        if holder is not None:
-            identifier(holder)
-            filters.append("(holder IS NULL OR holder=?)" if include_unheld else "holder=?")
-            params.append(holder)
-        if filters:
-            query += " WHERE " + " AND ".join(filters)
-        with self._ledger.read("items", locked=False) as db:
-            found = _rows(db, query + " ORDER BY id", tuple(params))
-        return [self._decode(*entry)[0] for entry in found]
 
     def history(self, item_id: str, *, retirement=None, verify_snapshots: bool = True):
         return self._iter_chain(item_id, retirement=retirement,
@@ -687,50 +617,6 @@ class WorkItems:
             if head["status"] in lifecycle.OPEN_STATUS_ORDER:
                 yield head
 
-    def audit(self, *, repair: bool = False) -> dict:
-        """Replay every chain strictly and compare it with the index.
-
-        Holds the record lock for the whole run. Reports corrupt chains and
-        index divergence (at most work_bounds.MAX_PAGE_ROWS IDs or bucket keys each, with counts),
-        for work items and check jobs; ``repair`` then rebuilds a diverged
-        index from the files (work items require every chain to validate).
-        The audit itself never changes files.
-        """
-        with lock_diagnostics.operation("write"), record_lock(self.root):
-            errors = []
-            files = {}
-            for kind, value in self.ledger_entries(recover=repair, strict=True, errors=errors):
-                if kind != "item":
-                    raise Denied("Invalid work-item index entry")
-                files[value[0]] = value
-            index = self._ledger.snapshot("items")
-            if index is None:
-                state, indexed, buckets = "missing", {}, {}
-            else:
-                state, (indexed, buckets) = index
-            divergent = sorted(item_id for item_id in set(files) | set(indexed)
-                               if files.get(item_id) != indexed.get(item_id)
-                               and item_id not in dict(errors))
-            if not errors:
-                divergent.extend(ready_index.divergence(files.values(), buckets))
-            consistent = not errors and not divergent and state == "complete"
-            repaired = False
-            if repair and not errors and not consistent:
-                self._ledger.rebuild("items")
-                repaired = True
-            jobs = None
-            if "check_jobs" in self._ledger.domains:
-                with lock(self.root / "locks" / "check-jobs.lock"):
-                    jobs = check_job_index.audit(self._ledger, repair=repair)
-            return {"items": len(files) + len(errors),
-                    "index": state, "consistent": consistent and (jobs is None or jobs["consistent"]),
-                    "repaired": repaired or bool(jobs and jobs["repaired"]),
-                    **({"check_jobs": jobs} if jobs is not None else {}),
-                    "corrupt": [{"id": item_id, "error": str(exc)}
-                                for item_id, exc in errors[:work_bounds.MAX_PAGE_ROWS]],
-                    "corrupt_count": len(errors),
-                    "divergent": divergent[:work_bounds.MAX_PAGE_ROWS], "divergent_count": len(divergent)}
-
     def get(self, item_id: str) -> dict:
         """Read one item's current record under records.lock.
 
@@ -742,63 +628,6 @@ class WorkItems:
             self._recover_history()
             return self._plain(item_id)
 
-
-    def _projection_unlocked(self, item_id: str) -> dict:
-        """Build a bounded projection while the caller holds records.lock."""
-        item, since = self._indexed(item_id, locked=True)
-        return work_rows.projection(item, since, item.get("blocked_since"), MAX_PROJECTION_BYTES)
-
-    def explain(self, item_id: str, *, after_rev=0, limit=25) -> dict:
-        """Return current status plus a byte-bounded ascending history page.
-
-        ``after_rev`` is an exclusive revision cursor (0..MAX_REVISIONS); the
-        immutable seed is revision 1. The full chain is replayed and validated
-        even after the page fills or its response byte budget is reached. Completion
-        proofs are always checked; delivery manifests are checked for the
-        current item and selected history rows.
-        """
-        from mizu_development.work_history_page import explain
-
-        with lock(self.root / "locks" / "records.lock"):
-            self._recover_history()
-            return explain(self, item_id, after_rev=after_rev, limit=limit)
-
-    def projection(self, item_id: str) -> dict:
-        """Return one bounded item with its hold and blocked ages.
-
-        The immutable item remains the CAS authority. This is an internal
-        read projection, not prompt/tool/CLI/status exposure.
-        """
-        with lock(self.root / "locks" / "records.lock"):
-            return self._projection_unlocked(item_id)
-
-
-    def page_open(self, *, cursor=None, limit=25) -> dict:
-        """Return a bounded live page of seeded, currently open work items.
-
-        Schema: items ordered by status (doing, blocked, open), then oldest
-        ``created_at`` and ID; includes total seeded-open count, the exclusive
-        input ``cursor``, ``next_cursor`` iff another matching item follows,
-        ``overflow_count`` (matching rows after the cursor beyond this page),
-        and ``truncated`` (exactly ``overflow_count > 0``).
-        Limits are 1..100 (exact int); the opaque cursor carries the last row's
-        status, UTC creation-order key and ID. Rows are at most 8192 canonical
-        bytes and the complete response at most 1 MiB. Selection streams the
-        indexed active rows keeping O(limit) of them.
-        The page serves the runtime prompt projection and the explicitly granted
-        ``work_items_read`` operation. It does not transition items. Cursors
-        page a live view: changes between calls can move rows; a last-key
-        cursor avoids offset shifts on earlier closes but does not freeze
-        membership.
-        """
-        with lock(self.root / "locks" / "records.lock"):
-            return open_pages.page(self, cursor=cursor, limit=limit, readonly=False)
-
-    def _project(self, entry):
-        """Decode and project one active row within the protocol byte bound."""
-        item, since = self._decode(*entry)
-        return item, since, work_rows.projection(item, since, item.get("blocked_since"),
-                                                 MAX_PROJECTION_BYTES)
 
     def change_head(self) -> int:
         """Highest history sequence, for cheap unchanged polls."""
@@ -816,78 +645,6 @@ class WorkItems:
         with _queue_read_stable(self.root):
             inventory = history_inventory(self.root, self.queues)
         return {item_id: max(slots.values()) for item_id, slots in inventory.items()}
-
-    def items_head(self) -> tuple[str, int]:
-        """Durable item head for CI-wait invalidation, without enumerating items.
-
-        Both an index rebuild (new token key) and any item change (new
-        sequence) invalidate a caught-up waiter scan. A non-durable index is
-        refused rather than replaced by a private in-memory generation.
-        """
-        with self._ledger.read("items", locked=False, durable=True) as db:
-            key, high = ITEMS.change_position(db)
-        return key.hex(), high
-
-    def terminal_keys(self, *, locked: bool = False):
-        """Stream (id, status, updated_key, handle) for terminal items.
-
-        The closed-page policy filters and orders these itself and asks only
-        for the records it returns, so no terminal inventory is materialized.
-        The handle is None here: this store reads one record by its ID.
-        """
-        terminals = lifecycle.TERMINALS
-        placeholders = ",".join("?" * len(terminals))
-        with self._ledger.read("items", locked=locked) as db:
-            for item_id, status, updated_key in db.execute(
-                    "SELECT id, status, updated_key FROM items"
-                    f" WHERE status IN ({placeholders})", terminals):
-                yield item_id, status, updated_key, None
-
-    def terminal_record(self, item_id: str, handle=None) -> str:
-        """The stored record text of one terminal item.
-
-        ``handle`` is whatever ``terminal_keys`` returned for the row; this
-        store reads by ID and does not need it.
-        """
-        terminals = lifecycle.TERMINALS
-        placeholders = ",".join("?" * len(terminals))
-        with self._ledger.read("items", locked=False) as db:
-            row = db.execute(
-                f"SELECT item FROM items WHERE id=? AND status IN ({placeholders})",
-                (item_id, *terminals)).fetchone()
-        if row is None:
-            raise Denied(f"Work item {item_id} is not terminal")
-        return row[0]
-
-    def _active_rows(self, *, locked: bool, durable: bool = False):
-        """Stream every active row."""
-        with self._ledger.read("items", locked=locked, durable=durable) as db:
-            yield from db.execute(
-                "SELECT item, doing_since, blocked_since FROM items"
-                f" WHERE status IN ({open_placeholders})"
-                " ORDER BY id", lifecycle.OPEN_STATUSES)
-
-    def _ci_unreachable_hints(self, *, role_name=None) -> dict:
-        """Ask the adapter about current CI waiters without records.lock.
-
-        The index query selects only blocked and held doing CI waiters visible
-        to the role, so no unrelated row is decoded. Each answer is keyed by the
-        exact wait identity, so a changed record inside the lock cannot inherit a
-        stale answer. An unreadable or unavailable index gives no hints, and
-        locked liveness then stays pending without querying the adapter.
-        """
-        from . import ci_waits
-        hints = {}
-        try:
-            with self._ledger.read("items", locked=False) as db:
-                items = ready_index.ci_candidates(db, role_name, self._decode, ci_waits.KINDS)
-            for item in items:
-                reason = ci_waits.unreachable(self, item)
-                if reason is not None:
-                    hints[waits.ci_wait_identity(item)] = reason
-        except (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError, sqlite3.DatabaseError):
-            return {}
-        return hints
 
     def _transition_ci_unreachable(self, item_id: str):
         """Gather one transition's CI hint from the target alone, outside any lock.
