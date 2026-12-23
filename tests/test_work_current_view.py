@@ -6,7 +6,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import Fixture
 from mizu.fs import canonical, digest
 from mizu.kernel.queues import QueueStore
-from mizu.work_items import WorkItems
+from mizu.work_items import WorkItems, history_inventory
 from mizu_development import closed_pages, work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
@@ -124,7 +124,9 @@ class WorkCurrentViewTests(Fixture):
 
         def check():
             positions, fence = work_current_view.positions(self.work())
-            self.assertEqual(positions, self.work().change_positions())
+            inventory = history_inventory(self.project.root, self.project.config.queues)
+            self.assertEqual(positions,
+                             {item_id: max(slots.values()) for item_id, slots in inventory.items()})
             self.assertEqual(fence, max(positions.values()))
 
         check()

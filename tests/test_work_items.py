@@ -74,6 +74,9 @@ class WorkItemTests(Fixture):
         self.change("doing")
         open_pages.page(self.store, limit=100, cursor=None, readonly=True)
         corrupt_history_record(self.project, self.item_id, 2, raw="{")
+        # The stored view trusts folded history; a rebuild is the validating
+        # audit and never serves the corrupted chain.
+        (self.project.root / "work-view.json").unlink()
         with self.assertRaises(Denied):
             open_pages.page(self.store, limit=100, cursor=None, readonly=True)
 
@@ -104,12 +107,15 @@ class WorkItemTests(Fixture):
             self.assertTrue({"delivery", "snapshot_id", "verification"}.isdisjoint(row))
         self.assertEqual(expected[2]["items"][0]["wait_liveness"]["state"], "due")
         self.assertEqual(expected[3]["items"][0]["state"], "due")
-        # Status readers come from the index and read no snapshot manifest.
+        # Every replayed status row validates the current delivery against its
+        # exact manifest: none serves a delivery it could not verify.
         with patch("mizu_development.waits.now", return_value="2030-01-01T00:00:00+00:00"), \
-                patch.object(self.store.snapshots, "binding", side_effect=AssertionError("manifest read")):
-            for reader, result in zip(readers, expected):
-                with self.subTest(reader=reader.__name__):
-                    self.assertEqual(reader(), result)
+                patch.object(self.store.snapshots, "binding", side_effect=Denied("snapshot unavailable")):
+            for reader in readers[:3] + readers[4:]:
+                with self.subTest(reader=getattr(reader, "__name__", "page")):
+                    with self.assertRaisesRegex(Denied, "snapshot unavailable"):
+                        reader()
+            self.assertEqual(readers[3]()["diagnostic"], "unreadable")
         # A rebuild validates the current delivery against its exact manifest.
         forget_ledger(self.project.root)
         fresh = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
@@ -542,13 +548,13 @@ class WorkItemTests(Fixture):
 
     def test_revision_bound_includes_seed(self):
         template = self.change()
-        fill_history(self.store, template, MAX_REVISIONS)
+        fill_history(self.project.work_writer, template, MAX_REVISIONS)
         self.change(expected_rev=MAX_REVISIONS - 1)
         self.assertEqual(self.store.get(self.item_id)["rev"], MAX_REVISIONS)
         with self.assertRaises(Denied):
             self.change("open", expected_rev=MAX_REVISIONS)
         self.assertNotIn(MAX_REVISIONS + 1, self.ordinals())
-        self.store._append_history(self.item_id, MAX_REVISIONS + 1, template)
+        self.project.work_writer._append_history(self.item_id, MAX_REVISIONS + 1, template)
         forget_ledger(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)

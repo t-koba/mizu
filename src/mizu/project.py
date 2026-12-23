@@ -26,6 +26,7 @@ from mizu_development.progress import (no_progress_recovery_due,
                                          progress_disposition, progress_projection)
 from .ledger import Ledger
 from .work_items import WorkItems
+from mizu_development.work_queue_store import QueueWorkStore
 
 
 def session_persistence_scope(config: Config, role_name: str | None) -> str:
@@ -137,21 +138,24 @@ class Project(ProjectSettings):
         self.snapshots = open_store(self.root, config, create_dirs=not read_only)
         #: Current-state index shared by the project's record stores.
         self.ledger = Ledger(self.root)
-        self.work_items = WorkItems(self.root, self.snapshots, self.ledger, vcs=config.vcs,
-                                    queues=config.queues, roles=config.roles,
-                                    completion_evidence=config.completion_evidence,
-                                    writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
-                                    wait_settings=lambda: self.settings,
-                                    ci_wait_settings=self.vcs_settings,
-                                    ci_request_settings=config.ci_requests,
-                                    ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
-                                    record_kinds=config.record_kinds,
-                                    publication_evidence=config.publication_evidence,
-                                    effective_verification_projection=self.effective_verification_projection)
+        # The work store reads the history queue; its writer is still the
+        # native append point, so the project keeps both until that moves.
+        self.work_writer = WorkItems(self.root, self.snapshots, self.ledger, vcs=config.vcs,
+                                     queues=config.queues, roles=config.roles,
+                                     completion_evidence=config.completion_evidence,
+                                     writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
+                                     wait_settings=lambda: self.settings,
+                                     ci_wait_settings=self.vcs_settings,
+                                     ci_request_settings=config.ci_requests,
+                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
+                                     record_kinds=config.record_kinds,
+                                     publication_evidence=config.publication_evidence,
+                                     effective_verification_projection=self.effective_verification_projection)
+        self.work_items = QueueWorkStore(self, self.work_writer)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
         if not read_only:
             from mizu_development import work_notices
-            work_notices.recover(self.work_items)
+            work_notices.recover(self.work_writer)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)

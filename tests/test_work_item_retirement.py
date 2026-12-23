@@ -48,7 +48,7 @@ class RetirementTests(Fixture):
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
         if smoke_refs:
             self.assertEqual(template["smoke_refs"], smoke_refs)
-        fill_history(self.store, template, revisions)
+        fill_history(self.project.work_writer, template, revisions)
         if blocked:
             self.last = self.change("blocked", expected_rev=revisions - 1,
                                     wait={"kind": "code_change"})

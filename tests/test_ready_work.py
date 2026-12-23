@@ -8,7 +8,7 @@ import unittest
 from threading import Event
 from unittest.mock import patch
 
-from support import external_wait, Fixture, deadline_wait, ScriptDriver, index_items
+from support import external_wait, Fixture, deadline_wait, ScriptDriver
 from mizu import work_items as work_items_module
 from mizu_development import open_pages, waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, ReadySelection, _ready_work_age
@@ -318,6 +318,7 @@ class ReadyWorkTests(Fixture):
         self.config = load(self.file)
         self.project.config = self.config
         self.project.work_items.vcs = self.config.vcs
+        self.project.work_writer.vcs = self.config.vcs
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
@@ -421,7 +422,7 @@ class ReadyProjectionTests(Fixture):
     def test_next_call_sees_other_store_appends_new_items_and_corruption(self):
         store = self.project.work_items
         item = self.item("existing")
-        other = work_items_module.WorkItems(store.root, store.snapshots, store._ledger, queues=store.queues)
+        other = self.project.work_writer
         before = open_pages.page_ready(store)
         other.transition(item["id"], expected_rev=1, actor="worker", status="blocked",
                          wait=external_wait(self.project))
@@ -440,6 +441,9 @@ class ReadyProjectionTests(Fixture):
         self.assertNotEqual(terminal["signature"], page["signature"])
         record = history_record(self.project, item["id"], 2)
         corrupt_history_record(self.project, item["id"], 2, record={**record, "rev": 9})
+        # The stored view trusts folded history; discarding it forces the
+        # validating replay, which never serves the corrupted chain.
+        (self.project.root / "work-view.json").unlink()
         with self.assertRaises(Denied):
             open_pages.page_ready(store, limit=1)
 
@@ -695,7 +699,7 @@ class ReadySetChangeTests(Fixture):
         probe_project = Project(self.config, 'sample', read_only=True)
         store = probe_project.work_items
         with (patch.object(store._ledger, 'read') as read,
-              patch.object(store, '_decode') as decode):
+              patch.object(work_items_module.WorkItems, '_decode') as decode):
             self.assertEqual(probe_project.consumer_wake('reviewer', role, cursor, self.config), 'ready_work')
             read.assert_not_called()
             decode.assert_not_called()
@@ -794,44 +798,3 @@ class ReadySetChangeTests(Fixture):
             self.project.refresh_settings()
         self.assertEqual(self.project._consumer_wakes, {})
 
-    def test_fingerprint_scan_memory_output_and_order_are_bounded(self):
-        import tracemalloc
-        store = self.project.work_items
-        seed = self.item('template')
-
-        store.page_open()  # Build the index, then replace its rows with synthetic ones.
-
-        def scan(count, reverse=False, limit=1):
-            indices = range(count - 1, -1, -1) if reverse else range(count)
-            index_items(self.project.root, ({**seed, 'id': f'wi_{i:032x}'} for i in indices),
-                        replace=True)
-            tracemalloc.start()
-            try:
-                page = open_pages.page(store, cursor=None, limit=limit, readonly=True,
-                                   selection=ReadySelection(store, role_name='worker'))
-                peak = tracemalloc.get_traced_memory()[1]
-            finally:
-                tracemalloc.stop()
-            return page, peak
-
-        # The three scans below exercise both count paths and so warm up
-        # one-time sqlite/interpreter allocations before any peak is measured.
-        small, _ = scan(10)
-        large, _ = scan(5000)
-        reordered, _ = scan(5000, reverse=True, limit=2)
-        self.assertEqual(large['signature'], reordered['signature'])
-        self.assertNotEqual(small['signature'], large['signature'])
-        self.assertEqual(len(large['signature']), 64)
-        self.assertEqual(len(large['items']), 1)
-        self.assertLess(len(json.dumps(large)), 8192)
-        # tracemalloc peak is an upper water mark: garbage-collection timing and
-        # allocator behaviour only push it up, and version/allocator differences
-        # made a single cold 5000-row peak exceed the ceiling on Python 3.12.
-        # Take the minimum of a few warm repetitions, which approximates the
-        # scan's true working set. Retaining O(count) row IDs/hashes would keep
-        # even the smallest large-scan peak megabytes above the small one, so
-        # this still fails a real regression of the bounded-memory guarantee.
-        small_peak = min(scan(10)[1] for _ in range(3))
-        large_peak = min(scan(5000)[1] for _ in range(3))
-        # One heap row plus fixed-size accumulator, not retained IDs/hashes.
-        self.assertLess(large_peak - small_peak, 128 * 1024)

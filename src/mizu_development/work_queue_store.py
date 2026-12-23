@@ -26,7 +26,7 @@ class QueueWorkStore:
     immutable, so one stable replay already sees a consistent state.
     """
 
-    def __init__(self, project):
+    def __init__(self, project, writer=None):
         self.root = project.root
         self.snapshots = project.snapshots
         self.queues = project.config.queues
@@ -39,7 +39,14 @@ class QueueWorkStore:
         self.ci_request_roles = lambda: wait_ci_request_roles(project.config, project.roles)
         self.wait_settings = lambda: project.settings
         self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)
-        self._work = project.work_items
+        # The native writer remains the one write point until its queue
+        # equivalent lands. Nested adapters share it instead of chaining.
+        source = project.work_items if writer is None else writer
+        while isinstance(source, QueueWorkStore):
+            source = source._work
+        self._work = source
+        #: The remaining native index, reachable only while it still exists.
+        self._ledger = source._ledger
         # Host acceptance facts stay with the native store until completion
         # moves; the work records themselves come from the history queue.
         self.effective_verification_projection = self._work.effective_verification_projection
@@ -54,9 +61,10 @@ class QueueWorkStore:
         advanced from the history itself and falls back to the validating
         replay; see ``work_current_view``.
         """
-        if self._rows is None:
-            self._rows = work_current_view.rows(self._work)
-        return self._rows
+        head = self._work.change_head()
+        if self._rows is None or self._rows[0] != head:
+            self._rows = (head, work_current_view.rows(self._work))
+        return self._rows[1]
 
     def _active_rows(self, *, locked):
         # The history is append-only and every record immutable, so a
@@ -126,12 +134,20 @@ class QueueWorkStore:
         return item, since, view
 
     def get(self, item_id):
-        """Current record of one item, read from that item's own history."""
+        """Current record under the records lock, recovering a pending append."""
         return self._work.get(item_id)
 
-    #: The host's strict head and current reads are the same history replay here.
-    _get = get
-    current = get
+    def _get(self, item_id, **options):
+        """Strict head read without locks, for callers already holding them."""
+        return self._work._get(item_id, **options)
+
+    def current(self, item_id):
+        """Current record without locks, validated from the item's own history."""
+        return self._work.current(item_id)
+
+    def projection(self, item_id):
+        """One bounded item with its hold and blocked ages."""
+        return self._work.projection(item_id)
 
     def acceptance_receipt(self, receipt_id):
         from mizu import acceptance
@@ -202,3 +218,75 @@ class QueueWorkStore:
     def page_open(self, *, cursor=None, limit=25):
         """Bounded live page of open items; the replay is already consistent."""
         return open_pages.page(self, cursor=cursor, limit=limit, readonly=True)
+
+    # The remaining native write point. The writer still owns serialization,
+    # the exact revision CAS and the immutable history append, so the adapter
+    # delegates exactly those operations and a caller sees one store.
+    def create(self, **options):
+        """Create one item through the native writer."""
+        return self._work.create(**options)
+
+    def transition(self, item_id, **options):
+        """Append one lifecycle transition through the native writer."""
+        return self._work.transition(item_id, **options)
+
+    def append_successor(self, item_id, *, expected_rev, build, publication=False):
+        """Append one policy-built successor through the native writer."""
+        return self._work.append_successor(
+            item_id, expected_rev=expected_rev, build=build, publication=publication)
+
+    def _transition_cas(self, item_id, expected_rev, build, *, publication,
+                        retirement=None):
+        """Append one validated successor through the native writer."""
+        return self._work._transition_cas(
+            item_id, expected_rev, build, publication=publication, retirement=retirement)
+
+    def check_source(self):
+        """Verify the work queues are present and readable."""
+        return self._work.check_source()
+
+    def committing(self, item_ids):
+        """The writer's append transaction for the given items."""
+        return self._work.committing(item_ids)
+
+    def require_native_writer(self):
+        """Refuse writes when the smoke-ownership marker froze native work."""
+        return self._work.require_native_writer()
+
+    def _iter_chain(self, item_id, **options):
+        """Validated revision chain of one item, shared with the writer."""
+        return self._work._iter_chain(item_id, **options)
+
+    def _iter_items(self, **options):
+        return self._work._iter_items(**options)
+
+    def _history_revisions_locked(self, item_id, **options):
+        return self._work._history_revisions_locked(item_id, **options)
+
+    def _creation_record(self, item_id):
+        """The immutable seed record of one item, from its history."""
+        return self._work._creation_record(item_id)
+
+    def _history_record(self, item_id, ordinal, prior=None):
+        """One immutable history record of the item's chain."""
+        return self._work._history_record(item_id, ordinal, prior)
+
+    def _index_row(self, *args):
+        """The page row shape shared by the view and the writer."""
+        return self._work._index_row(*args)
+
+    def ledger_entries(self, **options):
+        """Validating replay of every chain, the audit source of the view."""
+        return self._work.ledger_entries(**options)
+
+    def ledger_item(self, item_id, hint, *, recover=False):
+        """Validating replay of one chain by ID."""
+        return self._work.ledger_item(item_id, hint, recover=recover)
+
+    def audit(self, *, repair=False):
+        """Replay every chain and compare it with the remaining index."""
+        return self._work.audit(repair=repair)
+
+    def validated_live_heads(self):
+        """Validated nonterminal heads under the owned queue lock."""
+        return self._work.validated_live_heads()
