@@ -62,13 +62,11 @@ class QueueWorkStore:
         # The history is append-only and every record immutable, so a
         # read-only replay already sees one consistent state: the lock buys
         # nothing. Rows keep the index row shape the paging code decodes.
-        for entry in self._latest().values():
-            if entry[2] in lifecycle.OPEN_STATUSES:
-                yield entry
+        yield from work_current_view.active(self._work).values()
 
     def terminal_rows(self, *, locked=False):
         """Stream terminal history rows in the shape the closed pages read."""
-        for entry in self._latest().values():
+        for entry in work_current_view.terminal(self._work).values():
             if entry[2] in lifecycle.TERMINALS:
                 yield entry[0], entry[2], entry[5], entry[6], entry[11]
 
@@ -210,7 +208,7 @@ class QueueWorkStore:
 
     def has_seed(self, item_id):
         """Whether any immutable history exists for this identity."""
-        return item_id in self._latest()
+        return work_current_view.known(self._work, item_id)
 
     #: Presence in the history is the only identity evidence there is.
     history_known = has_seed

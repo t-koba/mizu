@@ -1,13 +1,18 @@
 """A derived view of current work items, bound to one exact history position.
 
 The work history is append-only and every record immutable, so the current
-state of every item is a function of the history position alone. This view
-stores that function's result at one exact position and serves it only while
-the queue head equals that position; a later read advances it by folding the
-messages appended since, and anything it cannot fold exactly falls back to the
-validating replay, which replaces the view. Delivery validation depends on
-current snapshots rather than the log, so it runs again on every serve: an
-unchanged position never serves a snapshot-stale answer.
+state of every item is a function of the history position alone. Nonterminal
+items are kept in one small file bound to that position; terminal items are
+kept one file per item, so a page reads only the statuses it asks for and one
+change writes only the entries its messages touch. The archive's size never
+enters the cost of an open page.
+
+The view serves only while the queue head equals its stored position; a later
+read advances it by folding the messages appended since, and anything it
+cannot fold exactly falls back to the validating replay, which replaces it.
+Delivery validation depends on current snapshots rather than the log, so it
+runs again on every serve: an unchanged position never serves a
+snapshot-stale answer.
 
 The view is derived state and holds no fact of its own: a missing, malformed
 or mismatched view only costs a replay, and the full replay remains the audit
@@ -29,11 +34,12 @@ from . import completion, creation, lifecycle, waits
 from .wait_resolutions import reduce_message
 
 NAME = "work-view.json"
-SCHEMA = 1
+TERMINAL = "work-view-closed"
+SCHEMA = 2
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
-_KEYS = ("schema", "position", "head_id", "items")
+_KEYS = ("schema", "position", "head_id", "terminal", "items")
 #: One item entry: current record, creator, doing start, blocked start,
 #: latest revision and the history sequence that wrote it.
 _RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
@@ -43,12 +49,56 @@ class Unfoldable(Exception):
     """The messages since the stored position do not continue it exactly."""
 
 
+def active(work):
+    """Index rows of nonterminal items: the whole cost of an open page."""
+    try:
+        return {item_id: _row(work, entry)
+                for item_id, entry in _current(work)["items"].items()}
+    except (KeyError, TypeError, ValueError):
+        return {entry[0]: entry for _, entry in work.ledger_entries()
+                if entry[2] in lifecycle.OPEN_STATUSES}
+
+
+def terminal(work):
+    """Index rows of terminal items, one stored file each."""
+    view = _current(work)
+    try:
+        entries = _terminal_entries(work, view)
+        return {item_id: _row(work, entry) for item_id, entry in entries.items()}
+    except Unfoldable:
+        entries = _terminal_entries(work, _rebuild(work, work.change_head()))
+        return {item_id: _row(work, entry) for item_id, entry in entries.items()}
+    except (KeyError, TypeError, ValueError):
+        return {entry[0]: entry for _, entry in work.ledger_entries()
+                if entry[2] in lifecycle.TERMINALS}
+
+
+def known(work, item_id):
+    """Whether the exact view holds this identity."""
+    view = _current(work)
+    if item_id in view["items"]:
+        return True
+    if creation.ITEM_ID.fullmatch(item_id) is None:
+        return False
+    entry = _stored_terminal(work, view, item_id)
+    if entry is not None:
+        return True
+    # Absence is only provable against the whole stored set.
+    try:
+        _terminal_names(work, view)
+    except Unfoldable:
+        _terminal_names(work, _rebuild(work, work.change_head()))
+    return False
+
+
 def rows(work):
     """Current index rows per item, served from the view when it is exact."""
     view = _current(work)
     try:
-        return {item_id: _row(work, entry) for item_id, entry in view["items"].items()}
-    except (KeyError, TypeError, ValueError):
+        entries = dict(view["items"])
+        entries.update(_terminal_entries(work, view))
+        return {item_id: _row(work, entry) for item_id, entry in entries.items()}
+    except (KeyError, TypeError, ValueError, Unfoldable):
         # A checksum-valid view can still hold a record the row builder
         # refuses; the replay is the authority and replaces it.
         return {entry[0]: entry for _, entry in work.ledger_entries()}
@@ -56,7 +106,15 @@ def rows(work):
 
 def positions(work):
     """Latest history sequence of every item, from the same exact view."""
-    return {item_id: entry[_SEQ] for item_id, entry in _current(work)["items"].items()}
+    view = _current(work)
+    try:
+        entries = dict(view["items"])
+        entries.update(_terminal_entries(work, view))
+    except Unfoldable:
+        view = _rebuild(work, work.change_head())
+        entries = dict(view["items"])
+        entries.update(_terminal_entries(work, view))
+    return {item_id: entry[_SEQ] for item_id, entry in entries.items()}
 
 
 def _current(work):
@@ -104,20 +162,94 @@ def _checked(raw):
         raise ValueError("work view header")
     if raw["head_id"] is not None and not isinstance(raw["head_id"], str):
         raise ValueError("work view head")
+    if type(raw["terminal"]) is not int or raw["terminal"] < 0:
+        raise ValueError("work view terminal count")
     items = raw["items"]
     if not isinstance(items, dict):
         raise ValueError("work view items")
     for item_id, entry in items.items():
-        if (not isinstance(item_id, str) or not isinstance(entry, list) or len(entry) != 6
-                or not isinstance(entry[_RECORD], str)
-                or any(value is not None and not isinstance(value, str)
-                       for value in entry[_CREATOR:_REV])
-                or type(entry[_REV]) is not int or not 1 <= entry[_REV] <= HISTORY_RETIREMENT_ORDINAL
-                or type(entry[_SEQ]) is not int or entry[_SEQ] < 1):
-            raise ValueError("work view entry")
+        _checked_entry(item_id, entry)
     if raw["digest"] != digest(canonical({key: raw[key] for key in _KEYS})):
         raise ValueError("work view checksum")
     return raw
+
+
+def _checked_entry(item_id, entry):
+    if (not isinstance(item_id, str) or creation.ITEM_ID.fullmatch(item_id) is None
+            or not isinstance(entry, list) or len(entry) != 6
+            or not isinstance(entry[_RECORD], str)
+            or any(value is not None and not isinstance(value, str)
+                   for value in entry[_CREATOR:_REV])
+            or type(entry[_REV]) is not int or not 1 <= entry[_REV] <= HISTORY_RETIREMENT_ORDINAL
+            or type(entry[_SEQ]) is not int or entry[_SEQ] < 1):
+        raise ValueError("work view entry")
+
+
+def _terminal_path(work, item_id):
+    if creation.ITEM_ID.fullmatch(item_id) is None:
+        raise ValueError("work view terminal name")
+    return work.root / TERMINAL / f"{item_id}.json"
+
+
+def _read_terminal(work, item_id):
+    try:
+        raw = read_json(_terminal_path(work, item_id), None, max_bytes=MAX_BYTES)
+    except (OSError, Denied, LimitExceeded):
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"entry", "digest"}:
+        return None
+    entry = raw["entry"]
+    try:
+        _checked_entry(item_id, entry)
+        if raw["digest"] != digest(canonical(entry)):
+            return None
+    except ValueError:
+        return None
+    return entry
+
+
+def _stored_terminal(work, view, item_id):
+    """A terminal entry the stored position already covers."""
+    entry = _read_terminal(work, item_id)
+    return entry if entry is not None and entry[_SEQ] <= view["position"] else None
+
+
+def _write_terminal(work, item_id, entry):
+    payload = {"entry": entry, "digest": digest(canonical(entry))}
+    try:
+        write_json(_terminal_path(work, item_id), payload)
+    except OSError:
+        pass  # Derived state: a failed view write never fails the read.
+
+
+def _terminal_names(work, view):
+    try:
+        names = [path.name for path in (work.root / TERMINAL).iterdir()]
+    except FileNotFoundError:
+        names = []
+    if len(names) != view["terminal"]:
+        raise Unfoldable("terminal view count moved")
+    for name in names:
+        if not name.endswith(".json") or creation.ITEM_ID.fullmatch(name[:-5]) is None:
+            raise Unfoldable("terminal view name")
+    return names
+
+
+def _terminal_entries(work, view):
+    """Every terminal entry, served only when the stored set proves exact."""
+    entries = {}
+    for name in _terminal_names(work, view):
+        item_id = name[:-5]
+        entry = _read_terminal(work, item_id)
+        if entry is None:
+            raise Unfoldable("terminal view entry missing")
+        if entry[_SEQ] > view["position"] or item_id in view["items"]:
+            # A crash may leave an entry the head has not reached, and a
+            # reopened item keeps its file until the next advance: the head
+            # decides what is current.
+            continue
+        entries[item_id] = entry
+    return entries
 
 
 def _head_id(work, position):
@@ -161,11 +293,37 @@ def _write(work, view):
         pass  # Derived state: a failed view write never fails the read.
 
 
+def _replace_terminal(work, entries):
+    directory = work.root / TERMINAL
+    try:
+        names = [path.name for path in directory.iterdir()]
+    except FileNotFoundError:
+        names = []
+    wanted = {f"{item_id}.json" for item_id in entries}
+    for name in names:
+        if name not in wanted:
+            try:
+                (directory / name).unlink()
+            except OSError:
+                pass
+    for item_id, entry in entries.items():
+        _write_terminal(work, item_id, entry)
+
+
 def _rebuild(work, position):
     """The validating replay, stored only when its exact position is known."""
     rows = {entry[0]: entry for _, entry in work.ledger_entries()}
+    entries = _entries(work, rows)
     view = {"schema": SCHEMA, "position": position, "head_id": None,
-            "items": _entries(work, rows)}
+            "terminal": 0, "items": {}}
+    closed = {}
+    for item_id, entry in entries.items():
+        if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
+            view["items"][item_id] = entry
+        else:
+            closed[item_id] = entry
+    _replace_terminal(work, closed)
+    view["terminal"] = len(closed)
     # The replay may have seen appends after the position was read, so its
     # exact position is unknown unless none landed; only then is it stored.
     if work.change_head() == position:
@@ -182,23 +340,52 @@ def _advance(work, view):
         head, prefix = store._history(HISTORY_QUEUE) or (0, 0)
         if prefix or view["position"] > head:
             raise Unfoldable("work history boundary moved")
+        state = {"terminal": {}, "reopened": set(), "delta": 0}
         last = None
         for seq in range(view["position"] + 1, head + 1):
             last = store._message(HISTORY_QUEUE, seq)
             if last is None:
                 raise Unfoldable("work history sequence has no message")
             try:
-                _fold(work, store, view, last)
+                _fold(work, store, view, last, state)
             except (Denied, KeyError, TypeError, ValueError, LimitExceeded):
                 # Derived state: an entry that no longer folds costs a rebuild,
                 # never a failed read. The validating replay is the authority.
                 raise Unfoldable("work history message does not fold") from None
-        if last is not None:
-            view["head_id"] = last["id"]
-            view["position"] = head
+    for item_id in state["reopened"]:
+        try:
+            _terminal_path(work, item_id).unlink()
+        except OSError:
+            pass
+    for item_id, entry in state["terminal"].items():
+        _write_terminal(work, item_id, entry)
+    if last is not None:
+        view["head_id"] = last["id"]
+        view["position"] = head
+    view["terminal"] += state["delta"]
 
 
-def _fold(work, store, view, row):
+def _place(work, view, state, item_id, entry):
+    """Route one folded entry to the side the head will serve it from."""
+    if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
+        if item_id not in view["items"]:
+            try:
+                existed = _terminal_path(work, item_id).exists()
+            except ValueError:
+                existed = False
+            if existed:
+                state["delta"] -= 1
+                state["reopened"].add(item_id)
+        view["items"][item_id] = entry
+        state["terminal"].pop(item_id, None)
+    else:
+        if item_id in view["items"]:
+            state["delta"] += 1
+        view["items"].pop(item_id, None)
+        state["terminal"][item_id] = entry
+
+
+def _fold(work, store, view, row, state):
     if "removed" in row or row.get("replaced_by") is not None:
         raise Unfoldable("work history row is no longer live")
     body = store._body(_history_decl(work.queues), row["body"])
@@ -208,19 +395,22 @@ def _fold(work, store, view, row):
         raise Unfoldable("work history pointer does not match its sequence")
     record = _decode_history(_link(store, row, hid, row["seq"]))
     entry = view["items"].get(item_id)
+    if entry is None:
+        entry = state["terminal"].get(item_id) or _stored_terminal(work, view, item_id)
     if ordinal == 1:
         if entry is not None:
             raise Unfoldable("work history seed repeated")
         created = creation.validate_record(item_id, record)
         item = created["work_item"]
-        view["items"][item_id] = [canonical(item).decode(), created.get("actor"),
-                                  lifecycle.doing_start(None, item),
-                                  waits.blocked_since(item), item["rev"], row["seq"]]
+        _place(work, view, state, item_id,
+               [canonical(item).decode(), created.get("actor"),
+                lifecycle.doing_start(None, item), waits.blocked_since(item),
+                item["rev"], row["seq"]])
         return
     if entry is None or ordinal != entry[_REV] + 1:
         raise Unfoldable("work history does not continue the view")
     if ordinal == HISTORY_RETIREMENT_ORDINAL:
-        _retire(work, view, item_id, row["seq"])
+        _place(work, view, state, item_id, _retire(work, item_id, row["seq"]))
         return
     current = json.loads(entry[_RECORD])
     expanded = reduce_message(record, lambda: current, item_id, ordinal)
@@ -228,14 +418,15 @@ def _fold(work, store, view, row):
         raise Denied("Expanded work-item event exceeds byte bound")
     lifecycle.validate_transition(work, current, expanded, verify_snapshots=False,
                                   allow_missing_proof=True)
-    view["items"][item_id] = [canonical(expanded).decode(), entry[_CREATOR],
-                              lifecycle.doing_start(entry[_DOING], expanded),
-                              waits.blocked_since(expanded), ordinal, row["seq"]]
+    _place(work, view, state, item_id,
+           [canonical(expanded).decode(), entry[_CREATOR],
+            lifecycle.doing_start(entry[_DOING], expanded),
+            waits.blocked_since(expanded), ordinal, row["seq"]])
 
 
-def _retire(work, view, item_id, seq):
+def _retire(work, item_id, seq):
     # One item's own chain, not the whole ledger: retirement is rare and the
     # exact row must come from the validating replay. The caller holds the
     # shared queue lock, so the locked chain walk runs directly.
     row = work._ledger_row(item_id, work._history_revisions_locked(item_id))
-    view["items"][item_id] = [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"], seq]
+    return [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"], seq]

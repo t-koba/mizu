@@ -10,7 +10,7 @@ from mizu.work_items import WorkItems
 from mizu_development import work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
-KEYS = ("schema", "position", "head_id", "items")
+KEYS = ("schema", "position", "head_id", "terminal", "items")
 
 
 class WorkCurrentViewTests(Fixture):
@@ -135,8 +135,82 @@ class WorkCurrentViewTests(Fixture):
             page = work_changes.page(QueueWorkStore(self.project), cursor=cursor, limit=64)
         self.assertEqual([row["item"]["id"] for row in page["items"]], [alpha])
 
+    def test_pages_read_only_the_side_they_ask_for(self):
+        alpha, beta, gamma = self.populate()
+        expected = self.replay()
+        self.assertEqual(work_current_view.active(self.work()),
+                         {alpha: expected[alpha], beta: expected[beta]})
+        self.assertEqual(work_current_view.terminal(self.work()), {gamma: expected[gamma]})
+        self.assertTrue(work_current_view.known(self.work(), alpha))
+        self.assertTrue(work_current_view.known(self.work(), gamma))
+        self.assertFalse(work_current_view.known(self.work(), "wi_" + "f" * 32))
+
+    def test_a_missing_terminal_file_is_replaced_by_the_replay(self):
+        _, _, gamma = self.populate()
+        self.assertIn(gamma, work_current_view.terminal(self.work()))
+        (self.work().root / work_current_view.TERMINAL / f"{gamma}.json").unlink()
+        original, calls = WorkItems.ledger_entries, []
+
+        def replay(work):
+            calls.append(work)
+            return original(work)
+
+        with patch.object(WorkItems, "ledger_entries", replay):
+            served = work_current_view.terminal(self.work())
+        self.assertTrue(calls)
+        self.assertIn(gamma, served)
+
+    def test_page_cost_does_not_follow_terminal_items(self):
+        alpha = self.seed("alpha")
+        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+
+        def closed(start, count):
+            for index in range(start, start + count):
+                item = self.seed(f"closed-{index}")
+                self.work().transition(item["id"], expected_rev=1, status="dropped",
+                                       actor="worker", reason="Unneeded")
+
+        def built():
+            count = []
+            original = work_current_view._row
+            with patch.object(work_current_view, "_row",
+                              side_effect=lambda work, entry: (count.append(entry[0]),
+                                                              original(work, entry))[1]):
+                served = work_current_view.active(self.work())
+            self.assertEqual(list(served), [alpha["id"]])
+            return len(count)
+
+        closed(0, 3)
+        few = built()
+        closed(3, 9)
+        self.assertEqual(built(), few)
+        self.assertEqual(few, 1)
+
+    def test_one_change_writes_one_small_entry_file(self):
+        alpha = self.seed("alpha")
+        self.work().transition(alpha["id"], expected_rev=1, status="doing", actor="worker")
+        for index in range(6):
+            item = self.seed(f"closed-{index}")
+            self.work().transition(item["id"], expected_rev=1, status="dropped",
+                                   actor="worker", reason="Unneeded")
+        work_current_view.active(self.work())
+        writes = []
+        original = work_current_view.write_json
+
+        def record(path, value, **kwargs):
+            writes.append((path.name, len(canonical(value))))
+            return original(path, value, **kwargs)
+
+        with patch.object(work_current_view, "write_json", record):
+            self.work().transition(alpha["id"], expected_rev=2, status="blocked",
+                                   actor="worker", wait={"kind": "code_change"})
+            work_current_view.active(self.work())
+        self.assertEqual([name for name, _ in writes], [work_current_view.NAME])
+        self.assertLess(writes[0][1], 4096)
+
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})
-        self.assertEqual(self.stored(), {"schema": 1, "position": 0, "head_id": None, "items": {},
+        self.assertEqual(self.stored(), {"schema": 2, "position": 0, "head_id": None,
+                                         "terminal": 0, "items": {},
                                          "digest": self.stored()["digest"]})
         self.assertEqual(work_current_view.rows(self.work()), {})
