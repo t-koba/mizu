@@ -396,6 +396,14 @@ class WorkView(DevelopmentWorkFixture):
         self.assertFalse(store.has_seed("wi_" + "f" * 32))
         self.assertFalse(store.history_known("wi_" + "f" * 32))
         self.assertEqual(store.current(item), self.store.current(item))
+        for item_id in (item, closed):
+            with self.subTest(history=item_id):
+                expected_retirement = {}
+                expected = list(self.store.history(item_id, retirement=expected_retirement))
+                actual_retirement = {}
+                self.assertEqual(list(store.history(item_id, retirement=actual_retirement)),
+                                 expected)
+                self.assertEqual(actual_retirement, expected_retirement)
         for options in ({}, {"statuses": ("blocked",)},
                         {"statuses": ("blocked",), "wait_kinds": ("code_change",)},
                         {"statuses": ("blocked",), "holder": "worker"},
