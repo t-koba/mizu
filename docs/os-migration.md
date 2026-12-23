@@ -265,9 +265,12 @@ one-winner/no-partial-append contract is already pinned by
 and its produce contract covers creation, reopening and every non-retirement
 transition - blocked, completion and wait registration included, with the host
 applying the shipped wait and completion policy to the produced record.
-Retirement at the revision ceiling stays native. The remaining runtime cutover
-is operator install-time work: installing the release, granting the installed
-writer driver, and deleting the native paths.
+Retirement at the revision ceiling stays native. The driver contract's
+disposable-deployment restriction covers its direct appends to the `work` queue
+and the smoke-ownership marker, not this produce path: the host keeps the write
+point, so the grant gives the driver no authority over the queue projection.
+The remaining runtime cutover is operator install-time work: installing the
+release, granting the installed writer driver, and deleting the native paths.
 
 ## Why
 
