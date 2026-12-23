@@ -320,12 +320,17 @@ class Project(ProjectSettings):
         try:
             self.work_items.require_native_writer()
         except Denied:
-            # Even an unsafe marker freezes native work. Do not present it as current.
+            # Even an unsafe marker freezes native work. Do not present it as current:
+            # the queue owns the records, so read the blocked work from there.
+            from mizu_development import work_action, work_view
+            from mizu_development.work_queue_store import QueueWorkStore
+            queue_store = QueueWorkStore(
+                self, lambda request: work_view._operator_query(self.kernel_queues, request),
+                work_action.catalog_lookup(self.kernel_queues))
             work_status = {
                 "native_source": {"status": "frozen"},
-                "blocked_work": {"items": [], "total": None, "counts": None,
-                                 "overflow_count": None, "truncated": None,
-                                 "coverage_complete": False, "diagnostic": "native_frozen"},
+                "blocked_work": open_pages.blocked_liveness(
+                    queue_store, writer_roles=wait_writer_roles(self.config, self.roles)),
                 # The work-order plan is separate stored state, not native
                 # work: its freshness stays readable and fails closed on its own.
                 "work_order": self.work_order_status()}

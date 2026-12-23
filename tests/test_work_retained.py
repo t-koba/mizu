@@ -600,8 +600,10 @@ class RetainedWork(DevelopmentWorkFixture):
                 marker.mkdir()
             frozen = self.project.status()
             self.assertEqual(frozen["native_source"]["status"], "frozen")
-            self.assertIsNone(frozen["blocked_work"]["total"])
-            self.assertFalse(frozen["blocked_work"]["coverage_complete"])
+            # The queue owns the records while native is frozen: the blocked page
+            # is read from there (empty here) instead of reporting nothing at all.
+            self.assertEqual(frozen["blocked_work"]["total"], 0)
+            self.assertTrue(frozen["blocked_work"]["coverage_complete"])
             # The work-order plan is independent of the native work marker.
             self.assertEqual(frozen["work_order"]["status"], "absent")
 
