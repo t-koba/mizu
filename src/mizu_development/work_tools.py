@@ -31,7 +31,7 @@ def ready(context, args: dict) -> dict:
         raise Denied("Ready-work read requires a work capability")
     check_request(context, "ready_work_read", args)
     page = open_pages.page_ready(
-        context.project.work_items, limit=args.get("limit", 25), role_name=context.role.name)
+        QueueWorkStore(context.project), limit=args.get("limit", 25), role_name=context.role.name)
     # Only the opening page records the delivered ready-set signature.
     return open_pages.ready_work_projection(page)
 
@@ -57,7 +57,7 @@ def read(context, args: dict) -> dict:
         if "after_rev" in args:
             raise Denied("Work-item closed page cannot use by-ID after_rev")
         return closed_pages.page(
-            context.project.work_items, cursor=args.get("cursor"),
+            QueueWorkStore(context.project), cursor=args.get("cursor"),
             limit=args.get("limit", 25), **filters)
     if filters:
         raise Denied("Work-item closed filters require closed=true")

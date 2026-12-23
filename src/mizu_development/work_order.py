@@ -29,6 +29,7 @@ import re
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, identifier, now
 from . import work_review
+from .work_queue_store import QueueWorkStore
 from .creation import ITEM_ID
 
 #: Ordered plan IDs are bounded by the fixed maximum work-item page size.
@@ -265,7 +266,7 @@ def write_plan(project, *, actor: str, run: str, items, rationale: str,
             raise Denied("Work-order snapshot is unavailable") from exc
         for item_id in items:
             try:
-                if not work_review.plan_eligible(project.work_items, actor, item_id, published):
+                if not work_review.plan_eligible(QueueWorkStore(project), actor, item_id, published):
                     raise Denied(f"Work-order item is not actionable: {item_id}")
             except Denied:
                 raise

@@ -2,9 +2,10 @@
 import copy
 import dataclasses
 import json
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from mizu_development import open_pages, work_order
+from mizu_development.work_queue_store import QueueWorkStore
 from support import Fixture, corrupt_history_record, forget_ledger
 from mizu import report
 from mizu.errors import Denied
@@ -58,13 +59,13 @@ class StateReadTests(Fixture):
         self.assertNotIn("mizu_queues", [tool["name"] for tool in tool_definitions(caps)])
 
     def test_ready_dispatch_checks_grant_and_uses_authenticated_role(self):
-        store = self.project.work_items
         with patch.object(open_pages, "page_ready", wraps=open_pages.page_ready) as page:
             with self.assertRaisesRegex(Denied, "requires a work capability"):
                 self.reader(capabilities=()).dispatch("ready_work_read", {})
             page.assert_not_called()
             self.reader(capabilities=("work_items_read",)).dispatch("ready_work_read", {})
-            page.assert_called_once_with(store, limit=25, role_name="worker")
+            page.assert_called_once_with(ANY, limit=25, role_name="worker")
+            self.assertIsInstance(page.call_args.args[0], QueueWorkStore)
 
     def test_excluded_full_and_delta_still_allow_bounded_ready_read(self):
         ctx = self.reader()
@@ -126,7 +127,8 @@ class StateReadTests(Fixture):
         with patch.object(open_pages, "page_ready",
                           wraps=open_pages.page_ready) as read:
             page = ctx.handle("ready_work_read", {})
-        read.assert_called_once_with(self.project.work_items, limit=25, role_name="worker")
+        read.assert_called_once_with(ANY, limit=25, role_name="worker")
+        self.assertIsInstance(read.call_args.args[0], QueueWorkStore)
         row = next(row for row in page["items"] if row["id"] == reopened)
         self.assertEqual((row["status"], row["rev"], row["holder"], row["wait_resolution"]),
                          ("open", stored["rev"], "worker", stored["wait_resolution"]))
