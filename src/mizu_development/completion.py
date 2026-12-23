@@ -284,7 +284,11 @@ def _retained_scope(store, verification, code_digest, snapshot_id):
 def validate_completion(store, record):
     """Always check attached proof, even when skipping old delivery manifests."""
     if not any(record[key] is not None for key in PROOF_FIELDS):
-        return
+        if record["status"] != "done" or record.get("delivery") is None:
+            return
+        # A done record that names a delivery but no proof has lost the tree
+        # claim; only pre-delivery history may omit it entirely.
+        raise Denied("A delivered completion needs its snapshot proof")
     if record["status"] != "done":
         raise Denied("Only completed work items carry snapshot evidence")
     sid, verification = record["snapshot_id"], record["verification"]

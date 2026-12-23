@@ -15,7 +15,7 @@ from mizu.fs import canonical, digest
 from support import history_write_json as write_json
 from mizu.project import Project, check_project_settings
 from mizu.publication import Publication
-from mizu_development.completion import validate_completion
+from mizu_development.completion import PROOF_FIELDS, validate_completion
 
 
 class CIAcceptanceTests(Fixture):
@@ -221,6 +221,14 @@ class CIAcceptanceTests(Fixture):
         with patch.object(self.project.snapshots, 'binding', return_value=other), self.assertRaises(Denied):
             validate_completion(self.project.work_items, {**record, 'snapshot_id': other['id']})
         self.assertIsNone(acceptance.effective(self.project, other))
+
+    def test_a_delivered_completion_without_proof_is_refused(self):
+        absent = {key: None for key in PROOF_FIELDS}
+        delivery = {'snapshot_id': self.snapshot['id'], 'code_digest': self.snapshot['code_digest']}
+        with self.assertRaises(Denied):
+            validate_completion(self.project.work_items, {'status': 'done', 'delivery': delivery, **absent})
+        validate_completion(self.project.work_items, {'status': 'doing', 'delivery': delivery, **absent})
+        validate_completion(self.project.work_items, {'status': 'done', **absent})
 
     def test_provenance_and_partial_scope_fail_closed(self):
         scope = ci_acceptance.bound(self.project, self.snapshot, self.local)
