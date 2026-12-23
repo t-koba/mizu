@@ -347,6 +347,23 @@ class WorkView(DevelopmentWorkFixture):
                 for view in VIEW.project(VIEW.read_global_messages(queue_query, 8), SCHEMA,
                                          snapshot_lookup=self.project.snapshots.binding)}
 
+    def test_replay_tracks_the_doing_episode(self):
+        item = "wi_" + "1" * 32
+        queue = self.project.kernel_queues
+        base = dict(item=item, title="Example")
+        seed = queue.append("work", dict(base, kind="item", rev=1, status="open"), "role:worker")
+        doing = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=2,
+                                          status="doing", holder="role:worker"),
+                             "role:worker", refs=[seed["id"]])
+        self.assertEqual(self.replayed_items()[item]["doing_since"], doing["at"])
+        blocked = queue.append("work", dict(base, **UNBOUND_DELIVERY, kind="transition", rev=3,
+                                           status="blocked", holder="role:worker"),
+                               "role:worker", refs=[doing["id"]])
+        queue.append("work", dict(base, kind="wait", rev=3, status="blocked",
+                                  body=json.dumps({"kind": "code_change"})),
+                     "role:worker", refs=[blocked["id"]])
+        self.assertNotIn("doing_since", self.replayed_items()[item])
+
     def assert_store_and_replay_agree(self, item, *, same_rev=True):
         """The queue writer and the store describe the same item state.
 

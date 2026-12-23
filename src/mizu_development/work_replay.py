@@ -624,6 +624,7 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
     previous_status = None
     wait_event = None
     blocked_since = None
+    doing_since = None
     for index, (row, body) in enumerate(events):
         kind, rev = body["kind"], body["rev"]
         if closing_receipt_pending and kind != "completion":
@@ -773,6 +774,9 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
             blocked_since = None
         elif current["status"] == "blocked":
             blocked_since = blocked_since or row.get("at")
+        # The doing episode starts at the first doing event and survives
+        # doing-to-doing (a delivery binding); any other status ends it.
+        doing_since = (doing_since or row.get("at")) if current["status"] == "doing" else None
         if state_timeline is not None:
             # A provisional transition cannot prove closure before its receipt.
             status = current["status"]
@@ -787,6 +791,8 @@ def replay_item(events: list[tuple[dict, dict]], schema: dict, *,
         raise ConversionError("work candidate has no state")
     if blocked_since is not None:
         current = {**current, "blocked_since": blocked_since}
+    if doing_since is not None:
+        current = {**current, "doing_since": doing_since}
     return current
 
 def project(messages, schema=None, *, snapshot_lookup: FactLookup | None = None,
