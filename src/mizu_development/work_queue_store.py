@@ -1,15 +1,15 @@
 """Work store adapter served from the work_history replay.
 
 The native store pages an indexed table derived from ``queues/work_history``.
-This adapter drops the index from the read path: it walks the same immutable
-host-written history and serves the surface the paging code uses, so a page
-can be compared with the indexed one before the index leaves the product.
+This adapter drops the index from the read path: it serves the surface the
+paging code uses from the same immutable host-written history, so a page can
+be compared with the indexed one before the index leaves the product.
 
-One store view replays the history once: the queue is append-only and
-``history_inventory`` validates every link, so a page is either complete or an
-error, and every lookup in one operation shares that validated view. Construct
-a new store to see later appends. A cheaper active-row read can return if a
-real history approaches the read bound.
+Pages share one derived current-item view (``work_current_view``): rows are
+served at one exact history position, advanced by the messages appended
+since, and rebuilt by the validating replay when anything does not match.
+Single-item reads follow that item's own chain instead of the view, so their
+cost is proportional to the item's history, not the project's.
 """
 
 from mizu.config import wait_ci_request_roles, wait_writer_roles
@@ -95,10 +95,11 @@ class QueueWorkStore:
         return item, since, view
 
     def get(self, item_id):
-        """Current record of one item, from the shared history replay."""
-        entry = self._latest().get(item_id)
-        if entry is None:
+        """Current record of one item, read from that item's own history."""
+        rows = self._work.ledger_item(item_id, hint=None)
+        if not rows:
             raise Denied(f"Work item {item_id} has no immutable seed")
+        entry = rows[0][1]
         return self._work._decode(entry[11], entry[9], entry[10])[0]
 
     #: The host's strict head read is the same history replay here.
