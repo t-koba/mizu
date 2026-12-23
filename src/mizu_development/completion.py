@@ -175,11 +175,6 @@ def requires_snapshot(record):
 
 
 #: Why an uncomputable projection decided nothing, and what ends it.
-_UNDECIDED = {
-    "cache_owned": "configured check cache is busy; retry after its owner releases it",
-    "cache_input_unbound": "check cache input is unbound; retry once the cache is readable and within its bounds",
-}
-
 
 def _verification_refusal(policy, diagnostic):
     """Keep an unjudged snapshot distinct from one judged to lack verification.
@@ -188,9 +183,12 @@ def _verification_refusal(policy, diagnostic):
     diagnostic text from a callback.
     """
     if isinstance(diagnostic, dict):
+        from mizu import acceptance
+
+        reason = acceptance.undecided(diagnostic)
+        if reason is not None:
+            return f"{policy}: Completion not decided: {reason}"
         cause = diagnostic.get("reason")
-        if cause in _UNDECIDED:
-            return f"{policy}: Completion not decided: {_UNDECIDED[cause]}"
         if cause == "nonempty_cache_input":
             message = f"{policy}: Completion snapshot must have passing digest-bound verification: {cause}"
             if diagnostic.get("allow_nonempty_cache") is False:

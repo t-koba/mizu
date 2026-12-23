@@ -1158,6 +1158,26 @@ require_retained = false
                 self.apply(**request)
         self.assertEqual(self.messages(), rows)
 
+    def test_unjudged_acceptance_is_retryable_not_missing(self):
+        self.install()
+        snapshot = self.project.snapshots.get()
+        seed = self.apply(**CREATE)
+        item = seed["item"]
+        self.apply(action="doing", item=item, expected_rev=1)
+        self.apply(action="bind", item=item, expected_rev=2, snapshot_id=snapshot["id"])
+        done = dict(action="done", item=item, expected_rev=3, snapshot_id=snapshot["id"])
+        # A busy check cache is a momentary condition, not a judgement that the
+        # snapshot lacks verification: the answer must say so and be retryable.
+        with patch.object(work_action.acceptance, "effective_projection",
+                          return_value=(None, {"status": "uncomputable", "reason": "cache_owned",
+                                               "owner_job": None})):
+            with self.assertRaisesRegex(work_action.AdmissionPending, "check cache is busy"):
+                self.apply(**done)
+        with patch.object(work_action.acceptance, "effective_projection",
+                          return_value=(None, None)):
+            with self.assertRaises(ValueError):
+                self.apply(**done)
+
     def test_bind_delivery(self):
         self.install()
         snapshots = self.project.snapshots

@@ -1108,8 +1108,13 @@ def apply(store, schema, actor, request, *, snapshots=None, config=None, observa
                     project = ProjectSettings(config, store.root.name)
                     if project.root != store.root:
                         raise ValueError
-                    proof = acceptance.effective(project, record)
+                    proof, diagnostic = acceptance.effective_projection(project, record)
+                else:
+                    diagnostic = None
                 if proof is None:
+                    reason = acceptance.undecided(diagnostic)
+                    if reason is not None:
+                        raise AdmissionPending("Completion not decided: " + reason)
                     raise ValueError
                 snapshot = dict(id=record["id"], code_digest=record["code_digest"], verification=proof)
             result = work_writer.append_completion(

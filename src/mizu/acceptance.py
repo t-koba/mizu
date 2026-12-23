@@ -536,6 +536,21 @@ def retained_projection(project, snapshot):
     return None
 
 
+# A projection that could not be judged is not a judgement: these causes are
+# momentary and retryable, never a statement that verification is missing.
+UNDECIDED = {
+    "cache_owned": "configured check cache is busy; retry after its owner releases it",
+    "cache_input_unbound": "check cache input is unbound; retry once the cache is readable and within its bounds",
+}
+
+
+def undecided(diagnostic) -> str | None:
+    """The retryable reason a projection was not judged, or None if it was."""
+    if isinstance(diagnostic, dict):
+        return UNDECIDED.get(diagnostic.get("reason"))
+    return None
+
+
 def effective_projection(project, snapshot):
     """Return proof and a separate diagnostic; neither mutates the snapshot."""
     if snapshot.get("skipped"):
