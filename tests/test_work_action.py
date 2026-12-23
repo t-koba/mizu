@@ -73,8 +73,9 @@ class WorkActionDriver(DevelopmentWorkFixture):
         self.assertEqual(self.work_messages(), before)
         self.assertEqual((response["item"], response["rev"], response["status"]),
                          (doing["id"], doing["rev"] + 1, "blocked"))
-        self.assertEqual(response["record"],
-                         lifecycle.manual_plan(doing, status="blocked", actor="worker", reason=None))
+        self.assert_plan(response["record"],
+                         lifecycle.manual_plan(doing, status="blocked", actor="worker",
+                                               reason=None))
         accepted = self.project.work_items.append_successor(
             doing["id"], expected_rev=doing["rev"], build=lambda head: response["record"])
         self.assertEqual(accepted["status"], "blocked")
@@ -82,12 +83,23 @@ class WorkActionDriver(DevelopmentWorkFixture):
         released = self.call(action="transition", item=accepted["id"],
                              expected_rev=accepted["rev"], previous=accepted,
                              status="open", reason="Release")
-        self.assertEqual(released["record"],
+        self.assert_plan(released["record"],
                          lifecycle.manual_plan(accepted, status="open", actor="worker",
                                                reason="Release"))
         reopened = self.project.work_items.append_successor(
             accepted["id"], expected_rev=accepted["rev"], build=lambda head: released["record"])
         self.assertEqual((reopened["status"], reopened["holder"]), ("open", None))
+
+    def assert_plan(self, record, expected):
+        # The driver runs in its own process, so a clock stamp may fall on the
+        # other side of a second boundary; every other field must match exactly.
+        stamped = ("updated_at", "blocked_since")
+
+        def normal(entry):
+            return {key: "<stamped>" if key in stamped and value else value
+                    for key, value in entry.items()}
+
+        self.assertEqual(normal(record), normal(expected))
 
     def test_reopen_produces_the_successor_of_a_completed_item(self):
         from support import HOLDER_ATTESTATION
