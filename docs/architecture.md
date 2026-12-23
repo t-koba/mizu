@@ -489,13 +489,13 @@ They refuse private repairs/builds: their positions could otherwise disagree
 with the next durable replay. A crash before/after source-file commit leaves
 an intent and refuses a change read until locked repair; a crash during index
 replacement rolls back the position and row together. Committed positions and
-keys survive process restart. A fixed sequence high-water mark plus a last
-position pages the current-row change index in bounded queries. Updates moving
-unvisited rows past that mark are not lost: a completed sequence checkpoints
-only its original mark, and the next sequence selects those newer positions.
-This is coalesced current state, not an immutable snapshot across requests or
-a promise to deliver every intermediate revision. See the CLI response/retry
-contract in [operations](operations.md).
+keys survive process restart; CI-wait invalidation reads that position as a
+cheap head fingerprint. The CLI's change feed does not read the index: it takes
+each item's latest sequence from the validated history inventory, orders by
+increasing position under a per-request fence, and returns coalesced current
+records read from the same replay. This is coalesced current state, not an
+immutable snapshot across requests or a promise to deliver every intermediate
+revision. See the CLI response/retry contract in [operations](operations.md).
 
 Full-chain validation runs when a record is written, when the index is built
 and in `WorkItems.audit` (`mizu work-items PROJECT --audit`), which holds the

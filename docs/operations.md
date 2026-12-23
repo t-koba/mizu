@@ -1313,28 +1313,30 @@ The change response is exactly `{items, cursor, next_cursor, has_more}`:
 - `--limit` is an exact integer 1–100 (default 25). Each projection is at most
   131849 canonical UTF-8 bytes; the entire response is at most 1 MiB. The
   byte budget can shorten a page before its row limit. No inventory totals or
-  subscriptions are scanned: selection uses an indexed change-position range
-  and reads at most `limit + 1` current rows.
-- Each request reads one SQLite snapshot. A page sequence fixes its high-water
-  mark but does not retain historical versions or freeze membership across
-  requests. A row updated before it is visited moves beyond that mark; the
-  completed sequence advances only to the fixed mark, so the newer row is
-  delivered on the next polling sequence. Already visited rows changed again
-  are likewise delivered again. Continue polling after a completed bootstrap
-  to catch concurrent changes. Ordering is by increasing index change position,
-  independent of timestamps; absent intervening writes, pagination is deterministic.
-- Tokens are bounded (68 ASCII characters), authenticated and bound to one
-  project's index generation. They are positions, not authority or permission
-  grants. Malformed, truncated, foreign, ahead-of-index or invalidated tokens
-  fail closed with no partial page: discard the local incremental baseline
-  and start a full resync with `--changes`. A rebuild, schema change, restore
-  or missing/recreated index invalidates old tokens; an ordinary restart does not.
-- Unlike ordinary inventory reads, change reads never issue cursors from a
-  private in-memory rebuild/repair. A missing, outdated, incomplete or
-  intent-pending index refuses the request. Retry after the next normal locked
-  recovery, or explicitly run `mizu work-items PROJECT --audit --repair` before
-  resyncing. A pending-intent repair without rebuild preserves valid tokens.
-  The read itself still acquires no record lock and repairs/writes nothing.
+  subscriptions are scanned: selection orders items by their latest history
+  sequence and reads one current record per selected item from the same
+  validated replay.
+- Each request reads one validated replay of the work history. A page fixes
+  its fence (the highest history sequence it sees) at request start but does
+  not freeze membership across requests. An item updated before it is visited
+  moves beyond that fence; a completed page advances only to the fence, so the
+  newer record is delivered on the next poll. Already visited items changed
+  again are likewise delivered again. Continue polling after a completed
+  bootstrap to catch concurrent changes. Ordering is by increasing history
+  sequence, independent of timestamps; absent intervening writes, pagination
+  is deterministic.
+- Tokens are `wc2|<history position>`: a plain bounded position in the work
+  queue's sequence, not authority or permission grants. The append-only
+  sequence is never reused for different records, so a position needs no
+  authentication of its own. Malformed tokens and tokens ahead of the current
+  history fail closed with no partial page: discard the local incremental
+  baseline and start a full resync with `--changes`. Older token formats fail
+  the same way. A rebuilt, restored or missing index does not invalidate them;
+  an ordinary restart does not either.
+- Unlike ordinary inventory reads, change reads do not depend on the
+  current-state index: a damaged, missing or mid-rebuild index neither refuses
+  a change read nor moves its positions. The read acquires no record lock and
+  repairs/writes nothing.
 
 ### Waiting on one publication's CI
 
