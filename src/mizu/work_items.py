@@ -192,7 +192,10 @@ def _history_get(root, queues, item_id, ordinal, prior):
 
 
 def history_inventory(root, queues, *, name_limit=None) -> dict:
-    """Validate physical coverage and links, leaving record replay to the caller."""
+    """Validate physical coverage and links, leaving record replay to the caller.
+
+    Each item maps its validated ordinals to the message sequence holding them.
+    """
     _check_source(root, queues)
     if HISTORY_QUEUE not in queues:
         return {}
@@ -223,7 +226,6 @@ def _queue_inventory(store, *, name_limit=None):
             if index > MAX_REVISIONS + 1 or ordinal != expected or slots[ordinal] <= previous:
                 raise Denied("Gapped or unordered work-item history")
             previous = slots[ordinal]
-        found[item] = ordinals
     return found
 
 
@@ -846,6 +848,12 @@ class WorkItems:
         item, since = self._decode(*entry)
         return item, since, work_rows.projection(item, since, item.get("blocked_since"),
                                                  MAX_PROJECTION_BYTES)
+
+    def change_positions(self) -> dict:
+        """Latest change position of every item, for the change feed."""
+        with _queue_read_stable(self.root):
+            inventory = history_inventory(self.root, self.queues)
+        return {item_id: max(slots.values()) for item_id, slots in inventory.items()}
 
     def terminal_rows(self, *, locked: bool = False):
         """Stream (id, status, updated_key, origin, item) for terminal items.

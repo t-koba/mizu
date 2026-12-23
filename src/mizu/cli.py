@@ -636,7 +636,7 @@ def _cmd_publication_complete_lines(config, project, args):
 def _cmd_work_items(config, project, args):
     """Inventory or incremental current records, read-only.
 
-    Change mode returns only the persistent-index change page; it never
+    Change mode returns only the history-sequence change page; it never
     computes inventory totals or live waits.
 
     Schema: ``open`` and ``closed`` bounded pages. The open page keeps the
@@ -648,11 +648,11 @@ def _cmd_work_items(config, project, args):
     """
     store = project.work_items
     page_size = {"limit": args.limit} if args.limit is not None else {}
+    from mizu_development.work_queue_store import QueueWorkStore
     if args.changes or args.change_cursor is not None:
         from mizu_development import work_changes
-        return work_changes.page(store, cursor=args.change_cursor, **page_size)
+        return work_changes.page(QueueWorkStore(project), cursor=args.change_cursor, **page_size)
     from mizu_development import closed_pages
-    from mizu_development.work_queue_store import QueueWorkStore
     open_page = QueueWorkStore(project).page_open(
         cursor=args.cursor, limit=args.limit if args.limit is not None else 25)
     limit = args.closed if args.closed is not None else DEFAULT_CLOSED_ROWS

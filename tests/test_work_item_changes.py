@@ -14,6 +14,7 @@ from mizu.fs import canonical, lock
 from mizu.work_item_index import ITEMS
 from mizu.work_items import WorkItems
 from mizu_development import open_pages, work_changes
+from mizu_development.work_queue_store import QueueWorkStore
 
 
 class WorkItemChangesTests(Fixture):
@@ -28,7 +29,7 @@ class WorkItemChangesTests(Fixture):
                                  actor="worker", **kwargs)["record"]["work_item"]
 
     def page(self, **kwargs):
-        return work_changes.page(self.store, **kwargs)
+        return work_changes.page(QueueWorkStore(self.project), **kwargs)
 
     @contextlib.contextmanager
     def db(self):
@@ -41,8 +42,7 @@ class WorkItemChangesTests(Fixture):
         self.assertTrue(page["has_more"])
         self.assertEqual(page["items"][0]["item"], first)
         self.assertEqual(page, self.page(limit=1))  # Deterministic with no intervening write.
-        restarted = WorkItems(self.project.root, self.project.snapshots, self.project.ledger, queues=self.project.config.queues)
-        page = work_changes.page(restarted, cursor=page["next_cursor"], limit=1)
+        page = self.page(cursor=page["next_cursor"], limit=1)
         self.assertFalse(page["has_more"])
         self.assertEqual(page["items"][0]["item"], second)
         cursor = page["next_cursor"]
@@ -53,82 +53,49 @@ class WorkItemChangesTests(Fixture):
         self.assertEqual([(p["item"]["id"], p["item"]["rev"], p["item"]["status"])
                           for p in page["items"]], [(first["id"], 3, "dropped")])
         self.assertFalse(page["has_more"])
-        with self.db() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM items").fetchone()[0], 2)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM item_changes").fetchone()[0], 1)
-            plan = db.execute("EXPLAIN QUERY PLAN SELECT item FROM items WHERE change_seq>? "
-                              "AND change_seq<=? ORDER BY change_seq LIMIT ?", (2, 4, 2)).fetchall()
-        self.assertIn("SEARCH items USING INDEX items_changes", str(plan))
 
     def test_updates_to_visited_and_unvisited_rows_are_never_lost(self):
         first, second, third = self.item(), self.item(), self.item()
-        page = self.page(limit=1)
-        cursor = page["next_cursor"]
+        cursor = self.page(limit=1)["next_cursor"]
         for item, actor in ((first, "worker"), (second, "reviewer")):
             self.store.transition(item["id"], expected_rev=1, status="doing", actor=actor)
         new = self.item()
-        page = self.page(cursor=cursor, limit=1)
-        # second moved past the fixed fence; only third remains in this sequence.
-        self.assertEqual([p["item"]["id"] for p in page["items"]], [third["id"]])
-        self.assertFalse(page["has_more"])
         seen = {}
         while True:
-            page = self.page(cursor=page["next_cursor"], limit=1)
+            page = self.page(cursor=cursor, limit=1)
             seen.update({p["item"]["id"]: p["item"]["rev"] for p in page["items"]})
+            cursor = page["next_cursor"]
             if not page["has_more"]:
                 break
-        self.assertEqual(seen, {first["id"]: 2, second["id"]: 2, new["id"]: 1})
-        # Moving every remaining row out of an active sequence yields an empty
-        # completed page, but its checkpoint must not skip those moved rows.
-        page = self.page(limit=1)
-        for item_id in (first["id"], second["id"], new["id"]):
-            item = self.store.get(item_id)
-            self.store.transition(item_id, expected_rev=item["rev"], status="dropped",
+        # Rows moved after the cursor was issued are still delivered, once,
+        # at their latest revision.
+        self.assertEqual(seen, {third["id"]: 1, first["id"]: 2,
+                                second["id"]: 2, new["id"]: 1})
+        # An exhausted cursor is a checkpoint: later changes are not skipped.
+        self.assertEqual(self.page(cursor=cursor)["items"], [])
+        for item in (first, second, new):
+            current = self.store.get(item["id"])
+            self.store.transition(item["id"], expected_rev=current["rev"], status="dropped",
                                   actor="worker", reason="Finished")
-        empty = self.page(cursor=page["next_cursor"])
-        self.assertEqual(empty["items"], [])
-        self.assertFalse(empty["has_more"])
-        self.assertEqual(len(self.page(cursor=empty["next_cursor"])["items"]), 3)
+        self.assertEqual({p["item"]["id"] for p in self.page(cursor=cursor)["items"]},
+                         {first["id"], second["id"], new["id"]})
 
-    def test_one_page_uses_one_snapshot_even_when_writer_commits_mid_read(self):
-        item = self.item()
-        original = ITEMS.change_position
-
-        def update_after_snapshot(db, cursor):
-            position = original(db, cursor)
-            self.store.transition(item["id"], expected_rev=1, status="doing", actor="worker")
-            return position
-
-        with patch.object(ITEMS, "change_position", side_effect=update_after_snapshot):
-            page = self.page()
-        self.assertEqual(page["items"][0]["item"]["rev"], 1)
-        follow = self.page(cursor=page["next_cursor"])
-        self.assertEqual(follow["items"][0]["item"]["rev"], 2)
-
-    def test_invalid_incomplete_foreign_and_ahead_cursors_fail_closed(self):
+    def test_invalid_cursors_and_limits_fail_closed(self):
         self.item()
         cursor = self.page()["next_cursor"]
-        with self.db() as db:
-            key, high = db.execute("SELECT token_key, seq FROM item_changes").fetchone()
-        for value in ("", cursor[:-1], cursor + "x", "wc1." + "!" * 64,
-                      cursor[:10] + ("A" if cursor[10] != "A" else "B") + cursor[11:],
-                      ITEMS.change_cursor(os.urandom(32), 0), ITEMS.change_cursor(key, high + 1),
-                      ITEMS.change_cursor(key, 0, high + 1), ITEMS.change_cursor(key, high, high)):
+        fence = int(cursor[len("wc2|"):])
+        for value in ("", "wc1." + "a" * 16, "wc2|", "wc2|-1", "wc2| 1", "wc2|1x",
+                      f"wc2|{fence + 1}"):
             with self.subTest(cursor=value), self.assertRaisesRegex(Denied, "full resync"):
                 self.page(cursor=value)
         for value in (0, 101, True, "1"):
             with self.subTest(limit=value), self.assertRaises(Denied):
                 self.page(limit=value)
 
-    def test_rebuild_schema_change_missing_partial_and_noop_repair(self):
-        item = self.item()
-        cursor = self.page()["next_cursor"]
-        with lock(self.project.root / "locks" / "insights.lock"):
-            with self.store.committing([item["id"]]):
-                pass  # An intent without a source change is not an update.
-        self.assertEqual(self.page(cursor=cursor)["items"], [])
+    def test_feed_is_independent_of_the_native_index(self):
+        first, second = self.item(), self.item()
+        cursor = self.page(limit=1)["next_cursor"]
         for kind in ("schema", "partial", "missing", "explicit"):
-            cursor = self.page()["next_cursor"]
             if kind == "missing":
                 forget_ledger(self.project.root)
             elif kind in ("schema", "partial"):
@@ -138,15 +105,14 @@ class WorkItemChangesTests(Fixture):
             else:
                 with lock(self.project.root / "locks" / "insights.lock"):
                     self.store._ledger.rebuild("items")
+            with self.subTest(kind=kind):
+                # A damaged or rebuilt native index does not affect the feed.
+                self.assertEqual([p["item"]["id"] for p in self.page(cursor=cursor)["items"]],
+                                 [second["id"]])
+                self.assertEqual({p["item"]["id"] for p in self.page()["items"]},
+                                 {first["id"], second["id"]})
             if kind != "explicit":
-                with self.assertRaisesRegex(Denied, "index unavailable"):
-                    self.page(cursor=cursor)
-                # The recovery/bootstrap view remains available without persisting an index.
-                self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 1)
                 self.store.audit(repair=True)
-            with self.assertRaisesRegex(Denied, "full resync"):
-                self.page(cursor=cursor)
-            self.assertEqual(self.page()["items"][0]["item"], item)
 
     def crash(self, item_id, phase):
         script = f'''
@@ -201,19 +167,7 @@ else:
             with self.subTest(phase=phase):
                 item = self.item()
                 cursor = self.page()["next_cursor"]
-                with self.db() as db:
-                    before = db.execute("SELECT seq FROM item_changes").fetchone()[0]
                 self.crash(item["id"], phase)
-                with self.db() as db:
-                    high = db.execute("SELECT seq FROM item_changes").fetchone()[0]
-                    rev = db.execute("SELECT rev FROM items WHERE id=?", (item["id"],)).fetchone()[0]
-                self.assertEqual(high, before + (phase == "committed"))
-                self.assertEqual(rev, 2 if phase == "committed" else 1)
-                if phase != "committed":
-                    # No ephemeral repair may issue a position that a later
-                    # persistent replay could assign to a different update.
-                    with self.assertRaisesRegex(Denied, "awaiting repair"):
-                        self.page(cursor=cursor)
                 pending = self.project.root / "queues/intent.json"
                 self.assertEqual(pending.exists(), phase == "queue")
                 recovered = self.store.get(item["id"])
@@ -224,26 +178,15 @@ else:
                                  [] if phase == "intent" else [recovered])
                 self.assertEqual(self.page(cursor=page["next_cursor"])["items"], [])
 
-    def test_index_rejects_lost_seed_without_advancing_cursor(self):
-        item = self.item()
-        cursor = self.page()["next_cursor"]
-        with self.db() as db, self.assertRaisesRegex(Denied, "lost an indexed seed"):
-            ITEMS.replace(db, item["id"], [])
-        self.assertEqual(self.store.get(item["id"]), item)
-        self.assertEqual(self.page(cursor=cursor)["next_cursor"], cursor)
-
-    def test_crashed_rebuild_never_issues_temporary_cursors(self):
+    def test_crashed_native_rebuild_does_not_affect_the_feed(self):
         first, second = self.item(), self.item()
         cursor = self.page(limit=1)["next_cursor"]
         self.crash(first["id"], "rebuild")
-        with self.assertRaisesRegex(Denied, "index unavailable"):
-            self.page(cursor=cursor)
-        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25, readonly=True)["total"], 2)
+        self.assertEqual(open_pages.page(self.store, cursor=None, limit=25,
+                                         readonly=True)["total"], 2)
         self.store.get(first["id"])  # Resume and persist the incomplete build.
-        with self.assertRaisesRegex(Denied, "full resync"):
-            self.page(cursor=cursor)
-        self.assertEqual({p["item"]["id"] for p in self.page()["items"]},
-                         {first["id"], second["id"]})
+        self.assertEqual([p["item"]["id"] for p in self.page(cursor=cursor)["items"]],
+                         [second["id"]])
 
     def test_empty_checkpoint_later_creation_and_cas_still_authoritative(self):
         # A persisted empty index can issue a zero checkpoint; a missing one cannot.
@@ -279,9 +222,10 @@ else:
         self.item()
         args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,
                                    "--changes", "--limit", "1"])
-        # No inventory, history replay or live-wait reads.
-        with patch.object(WorkItems, "ledger_entries", side_effect=AssertionError("history")), \
-                patch("mizu.work_items.lock", side_effect=AssertionError("lock")):
+        # Change mode computes no inventory totals and reads no live waits.
+        with patch("mizu_development.open_pages.page", side_effect=AssertionError("inventory")), \
+                patch("mizu_development.closed_pages.page_readonly", side_effect=AssertionError("inventory")), \
+                patch("mizu_development.waits.visible_to_role", side_effect=AssertionError("waits")):
             page = execute(args)
             self.assertEqual(len(page["items"]), 1)
             args = parser().parse_args(["--config", str(self.file), "work-items", self.project.name,

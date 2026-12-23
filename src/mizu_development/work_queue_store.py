@@ -67,6 +67,18 @@ class QueueWorkStore:
             if entry[2] in lifecycle.TERMINALS:
                 yield entry[0], entry[2], entry[5], entry[6], entry[11]
 
+    def change_positions(self):
+        """Latest history sequence of every item, for the change feed."""
+        return self._work.change_positions()
+
+    def change_row(self, item_id):
+        """(item, doing start) of one item from the shared history replay."""
+        entry = self._latest().get(item_id)
+        if entry is None:
+            raise Denied(f"Work item {item_id} has no immutable seed")
+        item, since = self._work._decode(entry[11], entry[9], entry[10])
+        return item, since
+
     def _project(self, entry):
         item, since = self._work._decode(entry[11], entry[9], entry[10])
         view = work_rows.projection(item, since, item.get("blocked_since"),
