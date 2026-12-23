@@ -187,7 +187,12 @@ def _advance(work, view):
             last = store._message(HISTORY_QUEUE, seq)
             if last is None:
                 raise Unfoldable("work history sequence has no message")
-            _fold(work, store, view, last)
+            try:
+                _fold(work, store, view, last)
+            except (Denied, KeyError, TypeError, ValueError, LimitExceeded):
+                # Derived state: an entry that no longer folds costs a rebuild,
+                # never a failed read. The validating replay is the authority.
+                raise Unfoldable("work history message does not fold") from None
         if last is not None:
             view["head_id"] = last["id"]
             view["position"] = head

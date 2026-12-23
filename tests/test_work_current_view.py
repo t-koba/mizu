@@ -75,6 +75,19 @@ class WorkCurrentViewTests(Fixture):
         self.assertTrue(opened)
         self.assertTrue(all(seq > position for seq in opened), opened)
 
+    def test_an_entry_that_cannot_fold_is_rebuilt_instead_of_failing(self):
+        alpha, _, _ = self.populate()
+        work_current_view.rows(self.work())
+        payload = self.stored()
+        payload["items"][alpha][0] = "not a work record"
+        payload["digest"] = digest(canonical({key: payload[key] for key in KEYS}))
+        self.path().write_text(canonical(payload).decode())
+        # An append folds over the corrupted entry; the replay must replace it.
+        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        self.assertEqual(work_current_view.rows(self.work()), self.replay())
+        self.assertEqual(json.loads(self.stored()["items"][alpha][0])["status"], "blocked")
+
     def test_a_malformed_view_is_ignored_and_rebuilt(self):
         self.populate()
         work_current_view.rows(self.work())
