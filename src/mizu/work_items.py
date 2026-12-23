@@ -835,18 +835,30 @@ class WorkItems:
             key, high = ITEMS.change_position(db)
         return key.hex(), high
 
-    def terminal_rows(self, *, locked: bool = False):
-        """Stream (id, status, updated_key, origin, item) for terminal items.
+    def terminal_keys(self, *, locked: bool = False):
+        """Stream (id, status, updated_key) for terminal items.
 
-        The closed-page policy filters and orders these itself and decodes
-        only the rows it returns, so no terminal inventory is materialized.
+        The closed-page policy filters and orders these itself and asks only
+        for the records it returns, so no terminal inventory is materialized.
         """
         terminals = lifecycle.TERMINALS
         placeholders = ",".join("?" * len(terminals))
         with self._ledger.read("items", locked=locked) as db:
             yield from db.execute(
-                "SELECT id, status, updated_key, origin, item FROM items"
+                "SELECT id, status, updated_key FROM items"
                 f" WHERE status IN ({placeholders})", terminals)
+
+    def terminal_record(self, item_id: str) -> str:
+        """The stored record text of one terminal item."""
+        terminals = lifecycle.TERMINALS
+        placeholders = ",".join("?" * len(terminals))
+        with self._ledger.read("items", locked=False) as db:
+            row = db.execute(
+                f"SELECT item FROM items WHERE id=? AND status IN ({placeholders})",
+                (item_id, *terminals)).fetchone()
+        if row is None:
+            raise Denied(f"Work item {item_id} is not terminal")
+        return row[0]
 
     def _active_rows(self, *, locked: bool, durable: bool = False):
         """Stream every active row."""

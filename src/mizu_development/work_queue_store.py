@@ -65,11 +65,14 @@ class QueueWorkStore:
         # nothing. Rows keep the index row shape the paging code decodes.
         yield from work_current_view.active(self._work).values()
 
-    def terminal_rows(self, *, locked=False):
-        """Stream terminal history rows in the shape the closed pages read."""
-        for entry in work_current_view.terminal(self._work).values():
-            if entry[2] in lifecycle.TERMINALS:
-                yield entry[0], entry[2], entry[5], entry[6], entry[11]
+    def terminal_keys(self, *, locked=False):
+        """Stream (id, status, update order) of terminal items from their names."""
+        for item_id, status, updated, _ in work_current_view.terminal_keys(self._work):
+            yield item_id, status, updated
+
+    def terminal_record(self, item_id):
+        """One terminal item's record text, opened from its own stored file."""
+        return work_current_view.terminal_record(self._work, item_id)
 
     def change_head(self):
         """Highest history sequence, for cheap unchanged polls."""
@@ -77,7 +80,7 @@ class QueueWorkStore:
 
     def change_positions(self, after=None):
         """Latest history sequence per item and the fence, from the derived view."""
-        return work_current_view.positions(self._work, after)
+        return work_current_view.positions(self._work)
 
     def items_head(self):
         """Item-store identity and head sequence, for waiter-scan invalidation.

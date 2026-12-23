@@ -30,12 +30,12 @@ from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _decode_
                              _event_bound, _history_decl, _link, _pointer, _queue_read_stable,
                              history_id)
 
-from . import completion, creation, lifecycle, waits
+from . import completion, creation, lifecycle, waits, work_rows
 from .wait_resolutions import reduce_message
 
 NAME = "work-view.json"
 TERMINAL = "work-view-closed"
-SCHEMA = 4
+SCHEMA = 5
 # A declared read bound, not a capacity target: a larger view is ignored and
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
@@ -85,6 +85,38 @@ def _terminal_rows(work):
                 if entry[2] in lifecycle.TERMINALS}
 
 
+def terminal_keys(work):
+    """(item ID, status, update order, sequence) per terminal item, from names.
+
+    The stored name set is proved by its digest, and each name carries the
+    fields a page filters and orders by, so no record is opened. A view that
+    cannot serve falls back to the validating replay.
+    """
+    try:
+        view = _current(work)
+        return [_terminal_key(name) for name in _terminal_names(work, view)]
+    except (KeyError, TypeError, ValueError, Unfoldable):
+        entries = _entries(work, {entry[0]: entry for _, entry in work.ledger_entries()})
+        keys = []
+        for item_id, entry in entries.items():
+            item = json.loads(entry[_RECORD])
+            if item["status"] in lifecycle.TERMINALS:
+                keys.append((item_id, item["status"],
+                             work_rows.timestamp_order(item["updated_at"]), entry[_SEQ]))
+        return keys
+
+
+def terminal_record(work, item_id):
+    """One terminal item's stored record text, opened only when asked for."""
+    view = _current(work)
+    entry = _stored_terminal(work, view, item_id)
+    if entry is None:
+        entry = _stored_terminal(work, _rebuild(work, work.change_head()), item_id)
+    if entry is None:
+        raise Denied(f"Work item {item_id} has no terminal record")
+    return entry[_RECORD]
+
+
 def known(work, item_id):
     """Whether the exact view holds this identity."""
     view = _current(work)
@@ -122,39 +154,30 @@ def rows(work):
         return {entry[0]: entry for _, entry in work.ledger_entries()}
 
 
-def positions(work, after=None):
+def positions(work):
     """Latest history sequence per item and the fence, from the exact view.
 
-    ``after`` is a change cursor: a terminal entry is immutable, so it can
-    only matter while the cursor is behind the newest one, and the terminal
-    files are opened only then.
+    Both sides of the view carry their sequence in cheap metadata - the open
+    entries in the view itself, the terminal ones in their stored names - so
+    no terminal record is opened to answer a change cursor.
     """
     view = _current(work)
     try:
-        entries, terminal_seq = _positioned(work, view, after), view["terminal_seq"]
+        latest, terminal_seq = _latest_sequences(work, view)
     except Unfoldable:
         try:
             view = _rebuild(work, work.change_head())
-            entries, terminal_seq = _positioned(work, view, after), view["terminal_seq"]
+            latest, terminal_seq = _latest_sequences(work, view)
         except Unfoldable:
-            entries = {entry[0]: entry for _, entry in work.ledger_entries()}
-            terminal_seq = 0
-    latest = {item_id: entry[_SEQ] for item_id, entry in entries.items()}
+            entries = _entries(work, {entry[0]: entry for _, entry in work.ledger_entries()})
+            return {item_id: entry[_SEQ] for item_id, entry in entries.items()}, 0
     return latest, max(terminal_seq, max(latest.values(), default=0))
 
 
-def _positioned(work, view, after):
-    """Current entries the cursor can still reach, terminal files only if needed.
-
-    A terminal entry is immutable and sits at or below the fence, so once the
-    cursor is past it no terminal entry can still be delivered and the stored
-    set is not read: a damaged file only costs the next full read.
-    """
-    if after is not None and after >= view["terminal_seq"]:
-        return dict(view["items"])
-    entries = dict(view["items"])
-    entries.update(_terminal_entries(work, view))
-    return entries
+def _latest_sequences(work, view):
+    latest = {item_id: entry[_SEQ] for item_id, entry in view["items"].items()}
+    latest.update({key[0]: key[3] for key in map(_terminal_key, _terminal_names(work, view))})
+    return latest, view["terminal_seq"]
 
 
 def _current(work):
@@ -228,41 +251,78 @@ def _checked_entry(item_id, entry):
         raise ValueError("work view entry")
 
 
-def _terminal_path(work, item_id):
+def _terminal_name(entry):
+    """Stored name of one terminal entry: status, update order, sequence, ID.
+
+    A terminal entry is immutable, so this name is a function of the entry
+    alone: every process derives the same name, and the proved name set can
+    answer a page's filters and order without opening any record.
+    """
+    item = json.loads(entry[_RECORD])
+    return (f"{item['status']}.{work_rows.timestamp_order(item['updated_at'])}"
+            f".{entry[_SEQ]}.{item['id']}.json")
+
+
+def _terminal_key(name):
+    """(item_id, status, updated order, sequence) of one stored name."""
+    parts = name[:-5].split(".") if name.endswith(".json") else []
+    if (len(parts) != 4 or parts[0] not in lifecycle.TERMINALS
+            or not parts[1].isdigit() or str(int(parts[1])) != parts[1]
+            or not parts[2].isdigit() or str(int(parts[2])) != parts[2]
+            or creation.ITEM_ID.fullmatch(parts[3]) is None):
+        raise Unfoldable("terminal view name")
+    return parts[3], parts[0], int(parts[1]), int(parts[2])
+
+
+def _terminal_paths(work, item_id):
+    """Stored files of one item; at most one, found by name only."""
     if creation.ITEM_ID.fullmatch(item_id) is None:
-        raise ValueError("work view terminal name")
-    return work.root / TERMINAL / f"{item_id}.json"
+        return []
+    suffix = f".{item_id}.json"
+    return [work.root / TERMINAL / name for name in _names(work) if name.endswith(suffix)]
 
 
-def _read_terminal(work, item_id):
+def _read_terminal(work, name):
     try:
-        raw = read_json(_terminal_path(work, item_id), None, max_bytes=MAX_BYTES)
-    except (OSError, Denied, LimitExceeded):
+        item_id, _, _, _ = _terminal_key(name)
+        raw = read_json(work.root / TERMINAL / name, None, max_bytes=MAX_BYTES)
+    except (Unfoldable, OSError, Denied, LimitExceeded):
         return None
     if not isinstance(raw, dict) or set(raw) != {"entry", "digest"}:
         return None
     entry = raw["entry"]
     try:
         _checked_entry(item_id, entry)
-        if raw["digest"] != digest(canonical(entry)):
+        if raw["digest"] != digest(canonical(entry)) or _terminal_name(entry) != name:
             return None
-    except ValueError:
+    except (ValueError, KeyError, TypeError):
         return None
     return entry
 
 
 def _stored_terminal(work, view, item_id):
     """A terminal entry the stored position already covers."""
-    entry = _read_terminal(work, item_id)
-    return entry if entry is not None and entry[_SEQ] <= view["position"] else None
+    for path in _terminal_paths(work, item_id):
+        entry = _read_terminal(work, path.name)
+        if entry is not None and entry[_SEQ] <= view["position"]:
+            return entry
+    return None
 
 
-def _write_terminal(work, item_id, entry):
+def _write_terminal(work, entry):
     payload = {"entry": entry, "digest": digest(canonical(entry))}
     try:
-        write_json(_terminal_path(work, item_id), payload)
+        write_json(work.root / TERMINAL / _terminal_name(entry), payload)
     except OSError:
-        pass  # Derived state: a failed view write never fails the read.
+        pass  # Derived state: a failed view write never fails the read
+
+def _drop_terminal(work, item_id):
+    """Remove one item's stored files, if any; a reopen is rare."""
+    for path in _terminal_paths(work, item_id):
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _names(work):
@@ -282,8 +342,7 @@ def _terminal_names(work, view):
     if _names_digest(names) != view["terminal_digest"]:
         raise Unfoldable("terminal view set moved")
     for name in names:
-        if not name.endswith(".json") or creation.ITEM_ID.fullmatch(name[:-5]) is None:
-            raise Unfoldable("terminal view name")
+        _terminal_key(name)
     return names
 
 
@@ -291,8 +350,8 @@ def _terminal_entries(work, view):
     """Every terminal entry, served only when the stored set proves exact."""
     entries = {}
     for name in _terminal_names(work, view):
-        item_id = name[:-5]
-        entry = _read_terminal(work, item_id)
+        item_id = _terminal_key(name)[0]
+        entry = _read_terminal(work, name)
         if entry is None:
             raise Unfoldable("terminal view entry missing")
         if entry[_SEQ] > view["position"] or item_id in view["items"]:
@@ -351,15 +410,15 @@ def _replace_terminal(work, entries):
         names = [path.name for path in directory.iterdir()]
     except FileNotFoundError:
         names = []
-    wanted = {f"{item_id}.json" for item_id in entries}
+    wanted = {_terminal_name(entry) for entry in entries.values()}
     for name in names:
         if name not in wanted:
             try:
                 (directory / name).unlink()
             except OSError:
                 pass
-    for item_id, entry in entries.items():
-        _write_terminal(work, item_id, entry)
+    for entry in entries.values():
+        _write_terminal(work, entry)
 
 
 def _rebuild(work, position):
@@ -377,7 +436,7 @@ def _rebuild(work, position):
     _replace_terminal(work, closed)
     # The intended set, not the directory: a failed write leaves a mismatch
     # that the next read detects and answers from the replay.
-    view["terminal_digest"] = _names_digest(sorted(f"{item_id}.json" for item_id in closed))
+    view["terminal_digest"] = _names_digest(sorted(_terminal_name(entry) for entry in closed.values()))
     view["terminal_seq"] = max((entry[_SEQ] for entry in closed.values()), default=0)
     # The replay may have seen appends after the position was read, so its
     # exact position is unknown unless none landed; only then is it stored.
@@ -408,12 +467,9 @@ def _advance(work, view):
                 # never a failed read. The validating replay is the authority.
                 raise Unfoldable("work history message does not fold") from None
     for item_id in state["reopened"]:
-        try:
-            _terminal_path(work, item_id).unlink()
-        except OSError:
-            pass
-    for item_id, entry in state["terminal"].items():
-        _write_terminal(work, item_id, entry)
+        _drop_terminal(work, item_id)
+    for entry in state["terminal"].values():
+        _write_terminal(work, entry)
         view["terminal_seq"] = max(view["terminal_seq"], entry[_SEQ])
     if last is not None:
         view["head_id"] = last["id"]
@@ -421,9 +477,9 @@ def _advance(work, view):
     if state["terminal"] or state["reopened"]:
         # Only a change that moves an item across the terminal boundary can
         # change the stored set; anything else keeps its proved digest.
-        names = set(_names(work))
-        names.difference_update(f"{item_id}.json" for item_id in state["reopened"])
-        names.update(f"{item_id}.json" for item_id in state["terminal"])
+        names = {name for name in _names(work)
+                 if not any(name.endswith(f".{item_id}.json") for item_id in state["reopened"])}
+        names.update(_terminal_name(entry) for entry in state["terminal"].values())
         view["terminal_digest"] = _names_digest(sorted(names))
 
 
@@ -431,11 +487,7 @@ def _place(work, view, state, item_id, entry):
     """Route one folded entry to the side the head will serve it from."""
     if json.loads(entry[_RECORD])["status"] in lifecycle.OPEN_STATUS_ORDER:
         if item_id not in view["items"]:
-            try:
-                existed = _terminal_path(work, item_id).exists()
-            except ValueError:
-                existed = False
-            if existed:
+            if _terminal_paths(work, item_id):
                 state["reopened"].add(item_id)
         view["items"][item_id] = entry
         state["terminal"].pop(item_id, None)
