@@ -1,7 +1,7 @@
 """Closed work-item page policy: bounded reads over terminal work-history rows."""
 from __future__ import annotations
 
-import heapq
+import bisect
 import json
 
 from mizu.errors import Denied, LimitExceeded
@@ -49,18 +49,16 @@ def page_readonly(store, *, limit=10, include_items=False):
     """
     if type(limit) is not int or not 0 <= limit <= work_bounds.MAX_PAGE_ROWS:
         raise Denied("Closed work-item page limit must be an integer in [0, 100]")
+    newest = []
     total = 0
-
-    def counted(rows):
-        nonlocal total
-        for row in rows:
-            total += 1
-            yield row
-
-    newest = heapq.nsmallest(limit, counted(store.terminal_rows(locked=False)),
-                             key=lambda row: (-row[2], int(row[0][3:], 16)))
+    for row in store.terminal_rows(locked=False):
+        total += 1
+        if limit == 0:
+            continue
+        bisect.insort(newest, ((-row[2], int(row[0][3:], 16)), row))
+        del newest[limit:]
     selected = [(work_rows.closed_row(json.loads(row[4])), json.loads(row[4]))
-                for row in newest]
+                for _, row in newest]
     rows = [entry[0][1] for entry in selected]
     overflow_count = max(0, total - len(rows))
     result = {"items": rows, "total": total,
