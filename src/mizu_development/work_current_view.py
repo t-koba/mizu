@@ -34,8 +34,9 @@ SCHEMA = 1
 # rebuilt from the replay, never an error.
 MAX_BYTES = 64 * 1024 * 1024
 _KEYS = ("schema", "position", "head_id", "items")
-#: One item entry: current record, creator, doing start, blocked start, revision.
-_RECORD, _CREATOR, _DOING, _BLOCKED, _REV = range(5)
+#: One item entry: current record, creator, doing start, blocked start,
+#: latest revision and the history sequence that wrote it.
+_RECORD, _CREATOR, _DOING, _BLOCKED, _REV, _SEQ = range(6)
 
 
 class Unfoldable(Exception):
@@ -44,6 +45,22 @@ class Unfoldable(Exception):
 
 def rows(work):
     """Current index rows per item, served from the view when it is exact."""
+    view = _current(work)
+    try:
+        return {item_id: _row(work, entry) for item_id, entry in view["items"].items()}
+    except (KeyError, TypeError, ValueError):
+        # A checksum-valid view can still hold a record the row builder
+        # refuses; the replay is the authority and replaces it.
+        return {entry[0]: entry for _, entry in work.ledger_entries()}
+
+
+def positions(work):
+    """Latest history sequence of every item, from the same exact view."""
+    return {item_id: entry[_SEQ] for item_id, entry in _current(work)["items"].items()}
+
+
+def _current(work):
+    """The view made exact at the history head, or rebuilt from the replay."""
     position = work.change_head()
     view = _load(work)
     if view is not None and view["position"] <= position:
@@ -53,26 +70,31 @@ def rows(work):
                 _advance(work, view)
             except Unfoldable:
                 view = None
-        if view is not None:
-            served = _serve(work, view)
-            if served is not None:
+            else:
                 if view["position"] != stored:
                     _write(work, view)
-                return served
-    rows = {entry[0]: entry for _, entry in work.ledger_entries()}
-    # The replay may have seen appends after the position was read, so its
-    # exact position is unknown unless none landed; only then is it stored.
-    if work.change_head() == position:
-        _write(work, {"schema": SCHEMA, "position": position,
-                      "head_id": _head_id(work, position), "items": _entries(rows)})
-    return rows
+        if view is not None:
+            return view
+    return _rebuild(work, position)
 
 
 def _load(work):
     try:
-        return _checked(read_json(work.root / NAME, None, max_bytes=MAX_BYTES))
+        view = _checked(read_json(work.root / NAME, None, max_bytes=MAX_BYTES))
+        return view if _bound(work, view) else None
     except (KeyError, TypeError, ValueError, RecursionError, LimitExceeded):
         return None
+
+
+def _bound(work, view):
+    """The stored position still names the same message: not another line's view."""
+    if not view["position"]:
+        return view["head_id"] is None
+    try:
+        head = QueueStore(work.root, work.queues)._retained_row(HISTORY_QUEUE, view["position"])
+    except (Denied, KeyError, TypeError, ValueError):
+        return False
+    return head is not None and head.get("id") == view["head_id"]
 
 
 def _checked(raw):
@@ -86,11 +108,12 @@ def _checked(raw):
     if not isinstance(items, dict):
         raise ValueError("work view items")
     for item_id, entry in items.items():
-        if (not isinstance(item_id, str) or not isinstance(entry, list) or len(entry) != 5
+        if (not isinstance(item_id, str) or not isinstance(entry, list) or len(entry) != 6
                 or not isinstance(entry[_RECORD], str)
                 or any(value is not None and not isinstance(value, str)
                        for value in entry[_CREATOR:_REV])
-                or type(entry[_REV]) is not int or not 1 <= entry[_REV] <= HISTORY_RETIREMENT_ORDINAL):
+                or type(entry[_REV]) is not int or not 1 <= entry[_REV] <= HISTORY_RETIREMENT_ORDINAL
+                or type(entry[_SEQ]) is not int or entry[_SEQ] < 1):
             raise ValueError("work view entry")
     if raw["digest"] != digest(canonical({key: raw[key] for key in _KEYS})):
         raise ValueError("work view checksum")
@@ -103,20 +126,6 @@ def _head_id(work, position):
     return QueueStore(work.root, work.queues)._retained_row(HISTORY_QUEUE, position)["id"]
 
 
-def _serve(work, view):
-    position = view["position"]
-    if position:
-        try:
-            if _head_id(work, position) != view["head_id"]:
-                return None
-        except (Denied, KeyError, TypeError, ValueError):
-            return None
-    try:
-        return {item_id: _row(work, entry) for item_id, entry in view["items"].items()}
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def _row(work, entry):
     item = json.loads(entry[_RECORD])
     if not isinstance(item, dict):
@@ -126,9 +135,19 @@ def _row(work, entry):
     return work._index_row(item, entry[_CREATOR], entry[_DOING], entry[_BLOCKED])
 
 
-def _entries(rows):
-    return {item_id: [entry[11], entry[7], entry[9], entry[10], json.loads(entry[11])["rev"]]
-            for item_id, entry in rows.items()}
+def _entries(work, rows):
+    """View entries for replayed rows, reading each item's last sequence."""
+    store = QueueStore(work.root, work.queues)
+    entries = {}
+    for item_id, entry in rows.items():
+        rev = json.loads(entry[11])["rev"]
+        seq = _pointer(store, history_id(item_id, HISTORY_RETIREMENT_ORDINAL))
+        if seq is None:
+            seq = _pointer(store, history_id(item_id, rev))
+        if seq is None:
+            raise Denied("Missing work-item history pointer")
+        entries[item_id] = [entry[11], entry[7], entry[9], entry[10], rev, seq]
+    return entries
 
 
 def _write(work, view):
@@ -140,6 +159,19 @@ def _write(work, view):
         write_json(work.root / NAME, payload)
     except OSError:
         pass  # Derived state: a failed view write never fails the read.
+
+
+def _rebuild(work, position):
+    """The validating replay, stored only when its exact position is known."""
+    rows = {entry[0]: entry for _, entry in work.ledger_entries()}
+    view = {"schema": SCHEMA, "position": position, "head_id": None,
+            "items": _entries(work, rows)}
+    # The replay may have seen appends after the position was read, so its
+    # exact position is unknown unless none landed; only then is it stored.
+    if work.change_head() == position:
+        view["head_id"] = _head_id(work, position)
+        _write(work, view)
+    return view
 
 
 def _advance(work, view):
@@ -178,12 +210,12 @@ def _fold(work, store, view, row):
         item = created["work_item"]
         view["items"][item_id] = [canonical(item).decode(), created.get("actor"),
                                   lifecycle.doing_start(None, item),
-                                  waits.blocked_since(item), item["rev"]]
+                                  waits.blocked_since(item), item["rev"], row["seq"]]
         return
     if entry is None or ordinal != entry[_REV] + 1:
         raise Unfoldable("work history does not continue the view")
     if ordinal == HISTORY_RETIREMENT_ORDINAL:
-        _retire(work, view, item_id)
+        _retire(work, view, item_id, row["seq"])
         return
     current = json.loads(entry[_RECORD])
     expanded = reduce_message(record, lambda: current, item_id, ordinal)
@@ -193,12 +225,12 @@ def _fold(work, store, view, row):
                                   allow_missing_proof=True)
     view["items"][item_id] = [canonical(expanded).decode(), entry[_CREATOR],
                               lifecycle.doing_start(entry[_DOING], expanded),
-                              waits.blocked_since(expanded), ordinal]
+                              waits.blocked_since(expanded), ordinal, row["seq"]]
 
 
-def _retire(work, view, item_id):
+def _retire(work, view, item_id, seq):
     # One item's own chain, not the whole ledger: retirement is rare and the
     # exact row must come from the validating replay. The caller holds the
     # shared queue lock, so the locked chain walk runs directly.
     row = work._ledger_row(item_id, work._history_revisions_locked(item_id))
-    view["items"][item_id] = [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"]]
+    view["items"][item_id] = [row[11], row[7], row[9], row[10], json.loads(row[11])["rev"], seq]

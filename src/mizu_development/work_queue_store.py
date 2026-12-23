@@ -71,8 +71,8 @@ class QueueWorkStore:
         return self._work.change_head()
 
     def change_positions(self):
-        """Latest history sequence of every item, for the change feed."""
-        return self._work.change_positions()
+        """Latest history sequence of every item, from the derived view."""
+        return work_current_view.positions(self._work)
 
     def change_row(self, item_id):
         """(item, doing start) of one item, read from that item's own history.

@@ -7,7 +7,7 @@ from support import Fixture
 from mizu.fs import canonical, digest
 from mizu.kernel.queues import QueueStore
 from mizu.work_items import WorkItems
-from mizu_development import work_current_view
+from mizu_development import work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 
 KEYS = ("schema", "position", "head_id", "items")
@@ -105,6 +105,22 @@ class WorkCurrentViewTests(Fixture):
         self.path().write_text(canonical(payload).decode())
         self.assertEqual(work_current_view.rows(self.work()), self.replay())
         self.assertEqual(self.stored()["position"], self.work().change_head())
+
+    def test_positions_match_the_indexed_inventory(self):
+        alpha, _, _ = self.populate()
+        self.assertEqual(work_current_view.positions(self.work()), self.work().change_positions())
+        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        self.assertEqual(work_current_view.positions(self.work()), self.work().change_positions())
+
+    def test_the_change_feed_reads_positions_from_the_view(self):
+        alpha, _, _ = self.populate()
+        cursor = work_changes.page(QueueWorkStore(self.project), limit=64)["next_cursor"]
+        self.work().transition(alpha, expected_rev=2, status="blocked", actor="worker",
+                               wait={"kind": "code_change"})
+        with patch.object(WorkItems, "change_positions", side_effect=AssertionError("scan")):
+            page = work_changes.page(QueueWorkStore(self.project), cursor=cursor, limit=64)
+        self.assertEqual([row["item"]["id"] for row in page["items"]], [alpha])
 
     def test_an_empty_history_has_an_empty_view(self):
         self.assertEqual(work_current_view.rows(self.work()), {})
