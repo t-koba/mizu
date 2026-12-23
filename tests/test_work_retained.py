@@ -607,6 +607,13 @@ class RetainedWork(DevelopmentWorkFixture):
             self.assertEqual(frozen["blocked_work"]["diagnostic"], "queue_only")
             # The work-order plan is independent of the native work marker.
             self.assertEqual(frozen["work_order"]["status"], "absent")
+            from mizu_development import open_pages
+            with patch.object(open_pages, "blocked_liveness", return_value={
+                    "items": [], "total": None, "counts": None, "overflow_count": None,
+                    "truncated": None, "coverage_complete": False,
+                    "diagnostic": "unreadable"}):
+                self.assertEqual(self.project.status()["blocked_work"]["diagnostic"],
+                                 "unreadable")
 
     def test_catalog_status_uses_retained_inventory_without_consuming(self):
         def state():

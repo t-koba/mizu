@@ -330,8 +330,11 @@ class Project(ProjectSettings):
             blocked = open_pages.blocked_liveness(
                 queue_store, writer_roles=wait_writer_roles(self.config, self.roles))
             # The marker proves native is frozen, not that the queue holds every
-            # record: label the page queue-only so its coverage is not read as global.
-            blocked.update(coverage_complete=False, diagnostic="queue_only")
+            # record: label the page queue-only so its coverage is not read as global,
+            # but keep the scan's own failure or unknown diagnostic.
+            blocked["coverage_complete"] = False
+            if not blocked.get("diagnostic"):
+                blocked["diagnostic"] = "queue_only"
             work_status = {
                 "native_source": {"status": "frozen"},
                 "blocked_work": blocked,
