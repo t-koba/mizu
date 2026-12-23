@@ -140,8 +140,14 @@ class QueueWorkStore:
                 raise Denied("Invalid work-item wait selection")
         if holder is not None:
             identifier(holder)
+        if statuses is not None and all(status in lifecycle.OPEN_STATUSES for status in statuses):
+            entries = work_current_view.active(self._work)
+        elif statuses is not None and all(status in lifecycle.TERMINALS for status in statuses):
+            entries = work_current_view.terminal(self._work)
+        else:
+            entries = self._latest()
         found = []
-        for entry in sorted(self._latest().values(), key=lambda entry: entry[0]):
+        for entry in sorted(entries.values(), key=lambda entry: entry[0]):
             if statuses is not None and entry[2] not in statuses:
                 continue
             if wait_kinds is not None and entry[8] not in wait_kinds:
