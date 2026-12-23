@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 concurrency:
+  # One run per workflow and ref proceeds; a newer request waits and replaces
+  # an older waiting one, so a run that can still pass always finishes.
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   core:
     # Linux runs the full suite on 3.11/3.12 (3.14 as two stable-ID shards).
