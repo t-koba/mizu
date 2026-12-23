@@ -18,6 +18,7 @@ from mizu_development import lifecycle, work_records, work_replay, work_rows
 class QueueWorkStore:
     def __init__(self, project, queue_query, message_lookup=None):
         self.snapshots = project.snapshots
+        self.wait_settings = lambda: project.settings
         self._queue_query = queue_query
         self._message_lookup = message_lookup
         self._schema = work_records.declaration(project.config.queues)
