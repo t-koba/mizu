@@ -7,10 +7,10 @@ bounded suffix against immutable snapshot facts.
 """
 from __future__ import annotations
 
-from .errors import Denied, LimitExceeded
-from .fs import DIGEST, canonical, digest, identifier, loads_finite, mkdir, safe_read, sync_dir, write_json
-from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from mizu_development.work_history import _directory
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import DIGEST, canonical, digest, identifier, loads_finite, mkdir, safe_read, sync_dir, write_json
+from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
+from .work_history import _directory
 
 
 _CURSOR_BYTES = 1024

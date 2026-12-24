@@ -2515,7 +2515,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertEqual(ci_waits._read(self.store, item)["ancestry_distance"], 45)
 
     def test_exact_receipt_at_255_and_256_resumes_across_gc_and_restart(self):
-        from mizu import ci_ancestry
+        from mizu_development import ci_ancestry
         from mizu.fs import write_json as write_local
         from mizu.storage import _automatic_snapshot_gc
 
@@ -2640,7 +2640,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         self.assertFalse(sibling_path.exists())
 
     def test_long_proof_keeps_advancing_on_quiet_change_stream(self):
-        from mizu import ci_ancestry
+        from mizu_development import ci_ancestry
 
         self.config = dataclasses.replace(self.config, limits=dataclasses.replace(
             self.config.limits, history_index=8), vcs={**self.config.vcs, 'change_stream_enabled': True})

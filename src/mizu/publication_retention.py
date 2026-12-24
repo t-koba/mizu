@@ -78,7 +78,7 @@ def snapshot_roots(project, manifests, waits, resolutions):
     Ambiguity forbids polling, not retention. Missing or invalid evidence must
     prevent GC instead of hiding a root. Inventory and proofs use existing bounds.
     """
-    from . import ci_ancestry
+    from mizu_development import ci_ancestry
     from .publication import ReceiptKeyObservation
     from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
     observation = ReceiptKeyObservation(project.root, project.config.publication_evidence,

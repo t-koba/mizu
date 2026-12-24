@@ -3,7 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from mizu import ci_ancestry, publication_retention
+from mizu import publication_retention
+from mizu_development import ci_ancestry
 from mizu.errors import Denied
 from mizu.snapshot import Snapshots
 

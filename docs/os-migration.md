@@ -145,6 +145,9 @@ Wait grammar, registration, validation and readiness (transferred):
   `mizu_development.ci_observation` and `mizu_development.ci_wake`; the
   poll-state filename, cache limits, wake record version and due semantics
   are unchanged, and the kernel keeps only poll coordination and persistence.
+  Restartable exact-receipt ancestry proof checkpoints and their retention walks
+  likewise live in `mizu_development.ci_ancestry`; stored proof schemas and
+  bindings are unchanged, while the kernel retains generic snapshot storage.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read
