@@ -19,7 +19,7 @@ from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
 from mizu_development.work_rows import MAX_ROW_BYTES, timestamp_order
 from mizu_development.work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_BYTES as MAX_HISTORY_PAGE_BYTES
-from mizu.work_items import MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS
+from mizu_development.work_history import MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS
 
 
 class WorkItemTests(Fixture):
@@ -165,7 +165,7 @@ class WorkItemTests(Fixture):
             open_pages.page(self.store, cursor=None, limit=100, readonly=True)
 
     def test_history_message_has_expected_queue_envelope(self):
-        from mizu.work_items import HISTORY_QUEUE, history_id
+        from mizu_development.work_history import HISTORY_QUEUE, history_id
         message = history_message(self.project, self.item_id, 1)
         self.assertEqual(message["queue"], HISTORY_QUEUE)
         self.assertEqual(message["id"], history_id(self.item_id, 1))
@@ -572,7 +572,7 @@ class WorkItemTests(Fixture):
             with self.assertRaises(OSError):
                 self.change()
         pending = json.loads(intent.read_bytes())["message"]
-        from mizu.work_items import _decode_history
+        from mizu_development.work_history import _decode_history
         self.assertEqual(self.store.get(self.item_id), _decode_history(pending["body"]))
         self.assertFalse(intent.exists())
         self.assertEqual(self.ordinals(), [1, 2])

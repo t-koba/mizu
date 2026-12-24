@@ -23,7 +23,7 @@ def explain(store, item_id: str, *, after_rev=0, limit=25) -> dict:
     """
     # Format ceilings of the work-item record, owned by the kernel module that
     # defines the record; imported here so a store module can import this one.
-    from mizu.work_items import MAX_PROJECTION_BYTES, MAX_REVISIONS
+    from mizu_development.work_history import MAX_PROJECTION_BYTES, MAX_REVISIONS
 
     if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-item ID")

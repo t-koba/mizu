@@ -5,7 +5,7 @@ from types import MappingProxyType
 
 from mizu.prompt_sections import WORK_CAPABILITIES
 from mizu.tool_schema import array, obj, text
-from mizu.work_items import MAX_REVISIONS
+from mizu_development.work_history import MAX_REVISIONS
 from .work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_ROWS
 
 from . import lifecycle, waits
@@ -232,7 +232,7 @@ TOOLS = MappingProxyType({name: (manual, json.dumps(schema))
 def contracts(data, queues) -> tuple[tuple[str, str, str], ...]:
     from mizu.config import keys, strings, _prompt_statement
     from mizu.errors import ConfigError
-    from mizu.work_items import HISTORY_QUEUE
+    from mizu_development.work_history import HISTORY_QUEUE
 
     if "work_tools" not in data:
         return ()

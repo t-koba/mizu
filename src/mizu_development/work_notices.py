@@ -28,7 +28,7 @@ def message_id(queue: str, item_id: str, rev: int) -> str:
         raise Denied("Invalid work-notice queue")
     if not isinstance(item_id, str) or ITEM_ID.fullmatch(item_id) is None:
         raise Denied("Invalid work-notice item identity")
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     if type(rev) is not int or not 1 <= rev <= MAX_REVISIONS:
         raise Denied("Invalid work-notice revision")
     return digest(canonical(["work-notice-v1", queue, item_id, rev]))[:32]

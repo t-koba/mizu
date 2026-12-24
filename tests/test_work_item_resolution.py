@@ -20,7 +20,7 @@ from support import history_write_json as write_json
 from mizu.project import Project, ProjectSettings, check_project_settings
 from mizu.publication import Publication
 from mizu.unit_prompts import prompt_for
-from mizu.work_items import MAX_EVENT_BYTES
+from mizu_development.work_history import MAX_EVENT_BYTES
 from mizu.platform import IS_WINDOWS
 
 
@@ -415,14 +415,14 @@ class WaitResolutionTests(Fixture):
         snapshot = self.snapshot()
         self.reconcile()
         opened = self.store.get(item['id'])
-        from mizu.work_items import history_id
+        from mizu_development.work_history import history_id
         message = history_message(self.project, item['id'], opened['rev'])
         self.assertEqual(message['refs'], [history_id(item['id'], item['rev'])])
         proof = opened['wait_resolution']
         self.assertEqual(json.loads(message['body']['record']), {'wait_result': {
             'request_digest': digest(original), 'resolved_at': opened['updated_at'],
             'kind': 'due', 'evidence': proof['evidence']}})
-        from mizu import work_items
+        from mizu_development import work_history as work_items
         with patch.object(lifecycle, 'now', side_effect=AssertionError('replay consulted clock')), \
                 patch.object(work_items, '_record', wraps=work_items._record) as read:
             self.assertEqual(history_record(self.project, item['id'], opened['rev']), opened)

@@ -266,7 +266,8 @@ class Consumer:
 
 def prepare(consumer, selected, project, role_name, effective, *, role):
     """Only CAS attempts consume the budget. Recheck all grants under lock."""
-    from mizu import ci_waits, work_items
+    from mizu import ci_waits
+    from mizu_development import work_history
     store = project.work_items
 
     def selection():
@@ -303,7 +304,7 @@ def prepare(consumer, selected, project, role_name, effective, *, role):
         if attempts == limit:
             break
         if (item['status'] != 'blocked' or item['holder'] != role_name
-                or item['rev'] == work_items.MAX_REVISIONS
+                or item['rev'] == work_history.MAX_REVISIONS
                 or (item.get('wait') or {}).get('kind') not in kinds):
             continue
         try:

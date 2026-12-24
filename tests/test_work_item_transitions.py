@@ -13,7 +13,7 @@ from mizu.errors import Denied
 from mizu.fs import canonical, lock
 from mizu.protocol import tool_definitions
 from mizu.project import Project
-from mizu.work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
+from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL
 
 
 class CompletionContractTests(Fixture):

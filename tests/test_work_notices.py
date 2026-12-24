@@ -15,7 +15,7 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.message_acks import Source
-from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
 from mizu_development.work_queue_store import QueueWorkStore
 from support import work_store_project
 from mizu_development import lifecycle
@@ -198,7 +198,7 @@ class NoticeTests(unittest.TestCase):
         store = self.make_store(queues_for())
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
         store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-        with patch("mizu.work_items.MAX_REVISIONS", 2), \
+        with patch("mizu_development.work_history.MAX_REVISIONS", 2), \
             patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
             append = QueueStore.append
             def interrupt(qs, queue, *args, **kwargs):
@@ -334,7 +334,7 @@ class ResolutionNoticeTests(unittest.TestCase):
         blocked = self.block_object_wait(store, "w1", subj["id"])
         with self.assertRaisesRegex(Denied, "positive integer"):
             self.auto_resolve(store, {**blocked, "rev": float(blocked["rev"])})
-        with patch("mizu.work_items.MAX_EVENT_BYTES", len(canonical(blocked))), \
+        with patch("mizu_development.work_history.MAX_EVENT_BYTES", len(canonical(blocked))), \
                 self.assertRaisesRegex(LimitExceeded, "event exceeds byte bound"):
             self.auto_resolve(store, blocked)
         self.assertEqual(store.current(blocked["id"]), blocked)
@@ -451,7 +451,7 @@ class ResolutionNoticeTests(unittest.TestCase):
         self.assertIsNotNone(qs._message_by_id(notices.message_id("rq", opened["id"], opened["rev"])))
 
     def test_retirement_withdraws_resolution(self):
-        from mizu import work_items as wi
+        from mizu_development import work_history as wi
         store = self.make_store(self.res_queues())
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])

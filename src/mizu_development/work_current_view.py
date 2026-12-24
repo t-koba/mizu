@@ -26,7 +26,7 @@ import json
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest, read_json, write_json
 from mizu.kernel.queues import QueueStore
-from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _decode_history,
+from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, _decode_history,
                              _event_bound, _history_decl, _link, _pointer, _queue_read_stable,
                              history_id)
 

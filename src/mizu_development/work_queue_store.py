@@ -5,7 +5,7 @@ written by the host, replayed and validated on read. This adapter is the
 project's work store: it serves the surface the paging, ready and change code
 uses from that history and owns the write surface, appending validated records
 to the history. Reads delegate to the history reader
-(:class:`mizu.work_items.WorkItems`).
+(:class:`mizu_development.work_history.WorkItems`).
 
 Pages share one derived current-item view (``work_current_view``): rows are
 served at one exact history position, advanced by the messages appended
@@ -22,7 +22,7 @@ from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import canonical, digest, identifier, lock, reuse_owned_locks
 from mizu.kernel import QueueStore
 from mizu.smoke_refs import record_lock, require_pairs
-from mizu.work_items import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
+from mizu_development.work_history import (HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, MAX_PROJECTION_BYTES,
                              MAX_REVISIONS, WorkItems, _event_bound, _history_decl, _link,
                              _pointer, _predecessors, _present, history_id)
 from mizu_development import (creation, history_fields, lifecycle, notices, open_pages, waits,

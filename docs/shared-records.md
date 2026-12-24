@@ -168,7 +168,7 @@ receipt formats or the declared host publisher outcome route is required.
 
 Use one small, append-only record mechanism for delivery, wake hints, and per-recipient acknowledgements. It does **not** replace any source's lifecycle or authority:
 
-- `WorkItems` owns task seeds, CAS transitions, holder, waits, history and completion. A task marked `done` still requires passing verification bound to the exact published snapshot; `code_digest` remains the whole-capture digest.
+- `QueueWorkStore` (in `mizu_development`) owns task seeds, CAS transitions, holder, waits and completion, appending to the history that `mizu_development.work_history` replays. A task marked `done` still requires passing verification bound to the exact published snapshot; `code_digest` remains the whole-capture digest.
 - CI adapters, check jobs, review inputs, and publication receipts keep their existing evidence rules. Generic delivery cannot approve a publication, prove external-actor provenance, assign work, transition a task, or turn a diagnostic into a task/dependency.
 - A delivered record is immutable and has a stable identity namespaced by project and source event identity, not its prose or a timestamp. A source retry with the same identity and same content is idempotent; a conflicting reuse fails closed. Record payloads are bounded and kind-validated.
 - A record is routed only by current trusted kind policy over authenticated writer and structured subject/source fields, evaluated separately at delivery and wake time. The writer cannot choose arbitrary recipients; free text is never parsed to infer work or an assignment.

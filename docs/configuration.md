@@ -1858,7 +1858,7 @@ installation, login, package acquisition or deployment runs during work.
 
 ### Terminal work notices
 
-Terminal delivery is not a role setting. WorkItems stays authoritative and fans
+Terminal delivery is not a role setting. `QueueWorkStore` stays authoritative and fans
 each terminal (`done`/`dropped`) head out to every opt-in native queue
 declaration (see `src/mizu_development/notices.py`). A queue opts in by declaring the
 five required schema fields `item` (string), `rev` (integer),

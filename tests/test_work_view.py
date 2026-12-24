@@ -32,7 +32,7 @@ from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
 from mizu.message_acks import Source as MessageAckSource
 from mizu.project import Project
-from mizu.work_items import HISTORY_RETIREMENT_ORDINAL, MAX_EVENT_BYTES, MAX_REVISIONS
+from mizu_development.work_history import HISTORY_RETIREMENT_ORDINAL, MAX_EVENT_BYTES, MAX_REVISIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_SCRIPT = ROOT / "src" / "mizu_development" / "work_view.py"
@@ -434,7 +434,7 @@ class WorkView(DevelopmentWorkFixture):
                          closed_pages.page_readonly(self.store, limit=10, include_items=True))
 
         # The replay and retirement binding are one routine for both stores.
-        with patch("mizu.work_items.MAX_REVISIONS", 2), \
+        with patch("mizu_development.work_history.MAX_REVISIONS", 2), \
             patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
             exhausted = self.make_item("history-exhausted", "Exhausted item", "Description")
             self.store.transition(exhausted, expected_rev=1, status="doing", actor="worker")

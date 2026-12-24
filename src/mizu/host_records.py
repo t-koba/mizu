@@ -139,7 +139,7 @@ def write_publisher(project, *, kind, subject, payload):
 def _wake(project):
     """Best-effort host watch hint, never delivery or model admission authority."""
     with contextlib.suppress(OSError, NotImplementedError, Denied):
-        from .work_items import _directory
+        from mizu_development.work_history import _directory
         directory = project.root / 'waits'
         _directory(directory)
         mkdir(directory)

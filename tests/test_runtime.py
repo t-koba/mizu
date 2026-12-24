@@ -511,7 +511,7 @@ class EngineTests(Fixture):
         driver = ScriptDriver(attempt)
         self.assertEqual(Engine(self.config, driver=driver).run(self.project, "worker")["status"], "completed")
         self.assertEqual(len(driver.calls), 1)
-        from mizu.work_items import history_inventory as _history_inventory
+        from mizu_development.work_history import history_inventory as _history_inventory
         self.assertEqual(_history_inventory(self.project.root, self.project.work_items.queues), {})
 
     def test_complete_work_unit_publishes(self):

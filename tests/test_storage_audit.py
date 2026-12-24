@@ -155,7 +155,7 @@ class StorageAuditTests(Fixture):
         self.assertEqual(audit(self.project)["work_item_events_skipped"], 0)
         from mizu.kernel import QueueStore
         store = QueueStore(self.project.root, self.project.config.queues)
-        from mizu.work_items import history_id
+        from mizu_development.work_history import history_id
         hid = history_id(item["id"], 1)
         seq = store._id_pointer(hid)["seq"]
         message_path = (self.project.root / "queues" / "work_history" / "messages"

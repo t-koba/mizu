@@ -16,7 +16,7 @@ from mizu import smoke_retention as retention
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import held, write_json
-from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
 from mizu_development.work_queue_store import QueueWorkStore
 from mizu.smoke_refs import project_record_lock, shared_lock
 

@@ -9,7 +9,7 @@ from support import Fixture, ROOT
 from mizu.cli import execute, parser
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import canonical
-from mizu.work_items import WorkItems
+from mizu_development.work_history import WorkItems
 from mizu_development import open_pages, work_changes
 from mizu_development.work_queue_store import QueueWorkStore
 

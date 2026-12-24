@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
 from mizu.errors import ConfigError, Denied
-from mizu.work_items import MAX_EVENT_BYTES
+from mizu_development.work_history import MAX_EVENT_BYTES
 from mizu_development.work_queue_store import QueueWorkStore
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate

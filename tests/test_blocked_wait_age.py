@@ -111,7 +111,7 @@ class BlockedWaitAgeTests(Fixture):
         self.project.status()  # Initialize unrelated check-job status lock before observing writes.
         before = {p.relative_to(self.project.root): p.read_bytes()
                   for p in self.project.root.rglob("*") if p.is_file()}
-        with clock(10**9), patch("mizu.work_items.lock", side_effect=AssertionError("read-only lock")):
+        with clock(10**9), patch("mizu_development.work_history.lock", side_effect=AssertionError("read-only lock")):
             row = open_pages.page(self.store, cursor=None, limit=25, readonly=True)["items"][0]
             self.assertEqual(row["blocked_age_seconds"], 10**9)
             self.assertEqual(row["status"], "blocked")

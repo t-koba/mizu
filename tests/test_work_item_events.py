@@ -103,7 +103,7 @@ class TerminalNoticeQueueTests(Fixture):
         self.assert_quiet()
         self.assertEqual(closed_pages.page_readonly(self.items, limit=10)["total"], 0)
 
-    @patch("mizu.work_items.MAX_REVISIONS", 2)
+    @patch("mizu_development.work_history.MAX_REVISIONS", 2)
     @patch("mizu_development.work_queue_store.MAX_REVISIONS", 2)
     def test_retirement_wakes_at_exhausted_revision(self):
         key = self.create()

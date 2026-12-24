@@ -485,9 +485,9 @@ class CollectionTests(RetentionFixture):
         exact = self.record(1)
         item = self.block("queue-damage", {
             "kind": "ci", "publication_id": exact["publication_id"], "checks": ["unit"]})
-        from mizu.work_items import history_id
+        from mizu_development.work_history import history_id
         from mizu.kernel import QueueStore
-        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+        from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
         qstore = QueueStore(self.root, {HISTORY_QUEUE: _HISTORY_DECL})
         seq = qstore._id_pointer(history_id(item["id"], 1))["seq"]
         message_path = (self.root / "queues" / "work_history" / "messages"
@@ -669,7 +669,7 @@ class CollectionTests(RetentionFixture):
                                       newest["publication_id"]})
         self.assertNotIn(middle["publication_id"], self.ids())
 
-    @patch("mizu.work_items.MAX_REVISIONS", 2)
+    @patch("mizu_development.work_history.MAX_REVISIONS", 2)
     @patch("mizu_development.work_queue_store.MAX_REVISIONS", 2)
     def test_retired_publication_wait_pins_history_not_pending_ancestry(self):
         from mizu.storage import _work_item_references

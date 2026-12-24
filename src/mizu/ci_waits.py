@@ -28,7 +28,7 @@ from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
 from .vcs import _reject_terminal_controls, parse_status_checks
 from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from mizu_development import lifecycle
-from .work_items import _directory, _timestamp
+from mizu_development.work_history import _directory, _timestamp
 
 KINDS = ("ci", "publication_ci")
 MAX_CHECK_SET_BYTES = 2048

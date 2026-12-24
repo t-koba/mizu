@@ -11,7 +11,7 @@ from mizu.errors import Denied
 from mizu.kernel import parse_queues
 from mizu.kernel.queue_query import query_queue
 from mizu.kernel.queues import QueueStore
-from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
 from mizu_development.work_queue_store import QueueWorkStore
 from test_work_view import ITEM_A, ITEM_B, QUEUES, SCHEMA, row
 

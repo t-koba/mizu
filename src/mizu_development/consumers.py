@@ -30,7 +30,7 @@ class ReadySet:
 
 
 def parse(raw, queues, roles):
-    from mizu.work_items import HISTORY_QUEUE, _history_decl
+    from mizu_development.work_history import HISTORY_QUEUE, _history_decl
     if not isinstance(raw, dict):
         raise ConfigError('queue_consumers must be a table')
     if not raw:

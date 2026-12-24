@@ -194,7 +194,7 @@ class CiRequests:
         self._write(identity, "request", record, before=self._enroll if record["runs"] else None)
 
     def _active_dir(self):
-        from .work_items import _directory
+        from mizu_development.work_history import _directory
         directory = self.root / SEEK_DIR / "active"
         _directory(directory.parent)
         _directory(directory)

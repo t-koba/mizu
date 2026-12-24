@@ -108,7 +108,7 @@ def validate(store, wait, holder, proof):
         raise Denied('Work-item resolution identity/state mismatch')
     # Stop at the selected immutable revision: later dropped-to-done
     # corrections neither revoke nor replace the old terminal proof.
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     record = None
     with reading(subject['id']):
         for candidate in store.history(subject['id']):

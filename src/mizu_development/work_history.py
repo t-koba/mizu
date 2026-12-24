@@ -25,13 +25,13 @@ from pathlib import Path
 from mizu_development import (completion, creation, history_fields,
                               lifecycle, waits, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
-from .smoke_refs import validate_refs
-from .config import PublicationEvidence
-from .errors import Denied, LimitExceeded
-from .fs import (PREVIEW_BYTES, canonical, digest, lock,
+from mizu.smoke_refs import validate_refs
+from mizu.config import PublicationEvidence
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import (PREVIEW_BYTES, canonical, digest, lock,
                  can_reuse_lock, shared_lock)
-from .kernel import Queue, QueueField, QueueStore
-from .kernel.queues import MAX_MESSAGE_BYTES
+from mizu.kernel import Queue, QueueField, QueueStore
+from mizu.kernel.queues import MAX_MESSAGE_BYTES
 
 MAX_REVISIONS = 256  # Includes the immutable seed at revision 1.
 MAX_EVENT_BYTES = PREVIEW_BYTES + MAX_RESOLUTION_BYTES
@@ -366,7 +366,7 @@ class WorkItems:
         return revisions
 
     def acceptance_receipt(self, receipt_id):
-        from .acceptance import get
+        from mizu.acceptance import get
         return get(self.root, receipt_id)
 
     def _iter_chain(self, item_id: str, *, history_revisions=_HISTORY_UNSET, retirement=None,

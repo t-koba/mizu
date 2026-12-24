@@ -129,7 +129,7 @@ def forget_work_view(root: Path) -> None:
 def history_fingerprint(project):
     """Include queue metadata and raw envelopes, not just decoded record values."""
     from mizu.fs import digest
-    from mizu.work_items import HISTORY_QUEUE
+    from mizu_development.work_history import HISTORY_QUEUE
     root = project.root / "queues" / HISTORY_QUEUE
     return {path.relative_to(root): digest(path.read_bytes())
             for path in root.rglob("*") if path.is_file()}
@@ -137,7 +137,7 @@ def history_fingerprint(project):
 
 def extend_history(store, item, template):
     """Alternate open/doing until one revision below exhaustion, then reindex."""
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     previous = template["status"]
     for rev in range(template["rev"] + 1, MAX_REVISIONS):
         status = "open" if previous == "doing" else "doing"
@@ -156,7 +156,7 @@ def history_record(project, item_id, ordinal):
 def history_message_path(project, item_id, ordinal):
     """Resolve a real message through its queue pointer, even after body damage."""
     from mizu.kernel import QueueStore
-    from mizu.work_items import HISTORY_QUEUE, history_id
+    from mizu_development.work_history import HISTORY_QUEUE, history_id
     store = QueueStore(project.root, project.work_items.queues)
     pointer = store._id_pointer(history_id(item_id, ordinal))
     if not pointer or pointer["queue"] != HISTORY_QUEUE:
@@ -169,7 +169,7 @@ def history_message(project, item_id, ordinal):
 
 
 def history_ordinals(project, item_id):
-    from mizu.work_items import history_inventory
+    from mizu_development.work_history import history_inventory
     return sorted(history_inventory(project.root, project.work_items.queues).get(item_id, {}))
 
 
@@ -185,7 +185,7 @@ def corrupt_history_body(project, item_id, ordinal, mutate):
 
 def corrupt_history_record(project, item_id, ordinal, mutate=None, *, raw=None, record=None):
     """Mutate the stored event (before wait expansion), or substitute raw JSON."""
-    from mizu.work_items import HISTORY_QUEUE, _decode_history
+    from mizu_development.work_history import HISTORY_QUEUE, _decode_history
     from mizu_development import history_fields
 
     def replace(body):
@@ -293,7 +293,7 @@ def retired_store(project):
     serving converted projections and seals. The derived index is dropped on
     entry and exit so no stale row survives the simulated retirement.
     """
-    from mizu.work_items import HISTORY_QUEUE
+    from mizu_development.work_history import HISTORY_QUEUE
     directory = project.root / "queues" / HISTORY_QUEUE
     retired = project.root / "work-history-retired"
     if retired.exists():

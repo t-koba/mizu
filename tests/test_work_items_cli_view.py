@@ -184,7 +184,7 @@ class WorkItemsCliViewTests(Fixture):
             argv = ["--config", str(self.file), "work-items", "sample", "--closed", "2"]
             argv += ["--closed-cursor", cursor or ""]
             args = parser().parse_args(argv)
-            with patch("mizu.work_items.lock", side_effect=AssertionError("read lock")):
+            with patch("mizu_development.work_history.lock", side_effect=AssertionError("read lock")):
                 paged = execute(args)
             self.assertEqual(set(paged), {"open", "closed"})
             for row in paged["closed"]["items"]:
@@ -330,7 +330,7 @@ class WorkItemsCliViewTests(Fixture):
 
     def test_readonly_does_not_acquire_lock(self):
         self.make_open("Locked check")
-        import mizu.work_items as wi
+        import mizu_development.work_history as wi
         with patch.object(wi, "lock", side_effect=AssertionError("lock must not be acquired")):
             opened = open_pages.page(self.store, cursor=None, limit=25, readonly=True)
             closed = closed_pages.page_readonly(self.store, limit=10)

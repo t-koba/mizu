@@ -129,7 +129,7 @@ def capture_opening(context) -> dict:
     if getattr(context, "_work_order_generation", False) is None:
         raise Denied("Work-order review is unavailable")
     from mizu.ci_observation import wake_ci_facts
-    from mizu.work_items import HISTORY_QUEUE
+    from mizu_development.work_history import HISTORY_QUEUE
     goal = validate_generation(getattr(context, "goal_digest", None))
     review = "work_order" in set(getattr(context.role, "capabilities", ()))
     event_signature = None

@@ -6,7 +6,7 @@ import support  # noqa: F401  (puts src on the path)
 from support import Fixture
 from mizu.fs import canonical, digest
 from mizu.kernel.queues import QueueStore
-from mizu.work_items import WorkItems, history_inventory
+from mizu_development.work_history import WorkItems, history_inventory
 from mizu_development import closed_pages, work_changes, work_current_view
 from mizu_development.work_queue_store import QueueWorkStore
 

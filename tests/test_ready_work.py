@@ -9,7 +9,7 @@ from threading import Event
 from unittest.mock import patch
 
 from support import external_wait, Fixture, deadline_wait, ScriptDriver
-from mizu import work_items as work_items_module
+from mizu_development import work_history as work_items_module
 from mizu_development import open_pages, waits
 from mizu_development.open_pages import MAX_READY_WORK_AGE_SECONDS, _ready_work_age
 from mizu.errors import ConfigError, Denied
@@ -749,7 +749,7 @@ class ReadySetChangeTests(Fixture):
 
         previous = self.project.snapshots.get()
         from mizu.kernel.queues import QueueStore
-        from mizu.work_items import HISTORY_QUEUE
+        from mizu_development.work_history import HISTORY_QUEUE
         head_before = QueueStore(self.project.root, self.project.work_items.queues)._head(HISTORY_QUEUE)
         replacement = self.project.snapshots.create(
             self.project.snapshots.capture_files(self.project.workspace),

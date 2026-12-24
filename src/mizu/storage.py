@@ -131,7 +131,7 @@ def _check_member(name):
 
 
 def check_receipt_paths(root):
-    from .work_items import _present
+    from mizu_development.work_history import _present
     for name in _RETIRED_RECEIPTS:
         if _present(root / name):
             _check_member(name)
@@ -969,7 +969,7 @@ def _work_item_references(project: Project):
     gapped or unreadable history fails closed into ``skipped`` so reclaim
     cannot authorize a removal that hides a reference.
     """
-    from .work_items import HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, history_inventory
+    from mizu_development.work_history import HISTORY_QUEUE, HISTORY_RETIREMENT_ORDINAL, history_inventory
 
     ids: set[str] = set()
     pending: dict[str, set[str]] = {}

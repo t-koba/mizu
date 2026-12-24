@@ -5,7 +5,7 @@ import json
 import support
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
-from mizu.work_items import (HISTORY_QUEUE, _HISTORY_DECL, _HISTORY_MAX_DECL,
+from mizu_development.work_history import (HISTORY_QUEUE, _HISTORY_DECL, _HISTORY_MAX_DECL,
                              _history_decl, history_inventory)
 from mizu_development import history_fields
 from mizu_development.work_queue_store import QueueWorkStore

@@ -213,7 +213,7 @@ Work creation, successors and completion evidence (transferred):
   binds queue identities, validates bodies and enforces exact source references
   and acknowledgements. `mizu_development.work_notices` owns live intent recovery,
   publication and withdrawal. Unrelated transitions skip notice planning.
-- `WorkItems` retains history replay and reads; `QueueWorkStore` owns the
+- `mizu_development.work_history.WorkItems` retains history replay and reads; `QueueWorkStore` owns the
   write point, retaining locking, CAS, pre-lock CI queries, smoke pins and CI
   cleanup. The host supplies snapshot and receipt reads, retention and
   effective verification callbacks.
@@ -253,7 +253,7 @@ Mapping each store step onto queue facts:
 Cutover order and verification: head and history reads already come from the
 queue (history through `_history_get`, the index from `history_inventory`), so
 the audit comparing indexed rows with a queue replay is
-`WorkItems.audit(repair=True)`. The record lock is kept: `Ledger.write`
+`QueueWorkStore.audit(repair=True)`. The record lock is kept: `Ledger.write`
 documents that the caller holds it and replays pending intents from the records
 under locked use, so dropping it from the transition path would weaken the
 index's crash-consistency rather than remove redundant code. The
@@ -266,8 +266,11 @@ no role needs driver access or a rehearsal queue to produce one. Retirement at
 the revision ceiling stays native. The driver's direct appends to the `work`
 queue and the smoke-ownership marker remain rehearsal-only. The write point
 has moved to the queue-backed adapter
-(`mizu_development.work_queue_store.QueueWorkStore`), and the native writer is
-deleted. The remaining runtime cutover is the native reader code.
+(`mizu_development.work_queue_store.QueueWorkStore`), the native writer is
+deleted, and the history reader moved with it to
+`mizu_development.work_history`; `src/mizu/work_items.py` is deleted. The
+remaining stage-3 cutover is the kernel-side work-item policy surfaces
+(completion and ready-work host code).
 
 ## Why
 

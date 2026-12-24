@@ -1348,7 +1348,7 @@ def publication_policy(raw: dict) -> PublicationPolicy:
 
 def _kernel_queues(raw):
     from .kernel import parse_queues
-    from .work_items import HISTORY_QUEUE, _history_decl
+    from mizu_development.work_history import HISTORY_QUEUE, _history_decl
     queues = parse_queues(raw)
     if HISTORY_QUEUE in queues:
         try:

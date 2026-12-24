@@ -5,7 +5,7 @@ from . import work_order
 from mizu.errors import Denied
 from mizu.fs import canonical, digest, write_json
 from mizu.protocol import grant_aware_definition, operation_allowed, validate
-from mizu.work_items import HISTORY_QUEUE, _history_decl
+from mizu_development.work_history import HISTORY_QUEUE, _history_decl
 
 from . import closed_pages, lifecycle, open_pages, queue_reply_waits, work_review, work_rows
 from .work_queue_store import QueueWorkStore

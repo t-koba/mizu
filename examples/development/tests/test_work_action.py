@@ -30,7 +30,8 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_replay, work_view
     from mizu_development import work_writer
 
-from mizu import acceptance, host_records, proposal_waits, vcs, work_items
+from mizu import acceptance, host_records, proposal_waits, vcs
+from mizu_development import work_history as work_items
 from mizu.fs import canonical, digest, now, write_json
 from mizu.config import load
 from mizu.distribution import public_source_identity

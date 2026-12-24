@@ -41,7 +41,7 @@ class SmokeRetentionTests(unittest.TestCase):
         return root
 
     def owner(self, name='one'):
-        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+        from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
         root = self.data / 'projects' / name
         root.mkdir(parents=True)
         queues = {HISTORY_QUEUE: _HISTORY_DECL}
@@ -422,9 +422,9 @@ class SmokeRetentionTests(unittest.TestCase):
         created = store.create(idempotency_key='damage', title='Pinned', actor='worker',
                                smoke_refs=[self.a])
         item_id = created['record']['work_item']['id']
-        from mizu.work_items import history_id
+        from mizu_development.work_history import history_id
         from mizu.kernel import QueueStore
-        from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+        from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_DECL
         queues = {HISTORY_QUEUE: _HISTORY_DECL}
         qstore = QueueStore(store.root, queues)
         seq = qstore._id_pointer(history_id(item_id, 1))["seq"]
@@ -444,7 +444,7 @@ class SmokeRetentionTests(unittest.TestCase):
     def test_work_item_transition_inherits_or_explicitly_releases_refs(self):
         self.pair()
         _, store = self.owner()
-        from mizu.work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
+        from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL
         store.queues = {HISTORY_QUEUE: _HISTORY_MAX_DECL}
         created = store.create(idempotency_key='refs', title='Pinned', actor='worker',
                                smoke_refs=[self.a])

@@ -46,7 +46,7 @@ from mizu.kernel.queues import QueueStore  # noqa: E402
 from mizu.message_acks import Source  # noqa: E402
 from mizu.project import Project  # noqa: E402
 from mizu.storage import check_receipt_paths  # noqa: E402
-from mizu.work_items import HISTORY_QUEUE, _directory, _present  # noqa: E402
+from mizu_development.work_history import HISTORY_QUEUE, _directory, _present  # noqa: E402
 
 
 def _unique(pairs):

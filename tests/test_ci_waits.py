@@ -182,7 +182,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertFalse(consumer.changed(self.project, self.config, 'reviewer',
                                           reviewer, cursor))
         from mizu.kernel.queues import QueueStore
-        from mizu.work_items import HISTORY_QUEUE
+        from mizu_development.work_history import HISTORY_QUEUE
         queue = QueueStore(self.project.root, self.store.queues)
         history_head = queue._head(HISTORY_QUEUE)
 
@@ -962,7 +962,7 @@ class CiWaitTests(CiWaitFixture):
 
     def test_exact_exhausted_retirement_replays_missed_ci_cleanup(self):
         # Exercise the real exhaustion path with a short, validated chain.
-        with patch("mizu.work_items.MAX_REVISIONS", 3), \
+        with patch("mizu_development.work_history.MAX_REVISIONS", 3), \
             patch("mizu_development.work_queue_store.MAX_REVISIONS", 3):
             current, _, _, old_envelope, old_receipt = self._interrupted_ci_supersession()
             _, envelope, receipt = self._receipted_wait()

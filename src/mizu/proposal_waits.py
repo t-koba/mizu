@@ -21,7 +21,7 @@ from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedReco
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)
 from .smoke_refs import validate_refs
-from .work_items import MAX_REVISIONS
+from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
 from . import vcs

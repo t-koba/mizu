@@ -581,7 +581,7 @@ def _preflight(metadata, root, names, *, require_clean=False):
     """Bound enumeration before store replay (including permanent seed history)."""
     for name in names:
         if name == "queues/work_history":
-            from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
+            from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, history_inventory
             if require_clean and (root / "queues" / "intent.json").exists():
                 raise Denied("Unrecovered queue operation")
             inventory = history_inventory(root, {HISTORY_QUEUE: _HISTORY_MAX_DECL},
@@ -616,7 +616,7 @@ def _preflight(metadata, root, names, *, require_clean=False):
 def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     """Yield live (owner, refs, wait_refs) from one bounded store replay."""
     from .snapshot import Snapshots
-    from .work_items import WorkItems
+    from mizu_development.work_history import WorkItems
 
     class ReferenceItems(WorkItems):
         def acceptance_receipt(self, receipt_id):
@@ -632,7 +632,7 @@ def native_owners(metadata: Metadata, root: Path, *, require_clean=False):
     snapshots = ReferenceSnapshots(root, excludes=(), max_file=2**63-1,
                                    max_bytes=2**63-1, max_files=metadata.budgets.entries,
                                    create_dirs=False)
-    from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL
+    from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL
     store = ReferenceItems(root, snapshots,
                            queues={HISTORY_QUEUE: _HISTORY_MAX_DECL})
     for item_id, _, revisions in store._iter_items(recover=False):

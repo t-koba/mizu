@@ -17,7 +17,7 @@ RESOLUTION_FIELDS = {"item": "string", "rev": "integer", "work_resolution": "str
 
 
 def _routes(queues, marker, required, payload, minimum):
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     for name, decl in queues.items():
         fields = decl.fields
         if marker not in fields:

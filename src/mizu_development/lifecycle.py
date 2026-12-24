@@ -202,7 +202,7 @@ def replay_transition(store, previous: dict, record: dict, *, verify_snapshots: 
     immutable chain and the store's retained waits, snapshots and receipts decide.
     Only replay tolerates absent proof bytes.
     """
-    from mizu.work_items import MAX_REVISIONS, _timestamp
+    from mizu_development.work_history import MAX_REVISIONS, _timestamp
     from .wait_resolutions import validate_resolution
 
     fields = record.keys() - completion.COMPLETION_FIELDS - {"smoke_refs", "source_refs", "description", "wait_resolution", "reopen"}
@@ -309,7 +309,7 @@ def validate_transition(store, previous: dict, record: dict, *, verify_snapshots
 
 
 def retirement_request(item_id, expected_rev, status, actor, reason):
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     identifier(actor)
     if (type(expected_rev) is not int or expected_rev != MAX_REVISIONS
             or status != "dropped" or not _valid_reason(reason)):
@@ -323,7 +323,7 @@ def retirement_request(item_id, expected_rev, status, actor, reason):
 
 
 def _require_exhausted(current, actor):
-    from mizu.work_items import MAX_REVISIONS
+    from mizu_development.work_history import MAX_REVISIONS
     if current["rev"] != MAX_REVISIONS or current["status"] not in OPEN_STATUS_ORDER:
         raise Denied("Retirement requires an exhausted nonterminal work item")
     _check_open_holder(current, actor)
@@ -331,7 +331,7 @@ def _require_exhausted(current, actor):
 
 def replay_retirement(current, record, chain_sha256):
     """Validate the optional final message against every replayed revision."""
-    from mizu.work_items import _timestamp
+    from mizu_development.work_history import _timestamp
     if record is None:
         return current
     fields = {"schema", "request", "request_sha256", "chain_sha256", "created_at"}

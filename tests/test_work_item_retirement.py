@@ -12,7 +12,7 @@ from mizu_development import closed_pages, lifecycle, open_pages, work_notices
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
-from mizu.work_items import MAX_REVISIONS
+from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_queue_store import QueueWorkStore
 
 
@@ -202,7 +202,7 @@ class RetirementTests(Fixture):
             self.change()
         self.assertEqual(self.tree(), frozen)
 
-    @patch("mizu.work_items.MAX_REVISIONS", 4)
+    @patch("mizu_development.work_history.MAX_REVISIONS", 4)
     @patch("mizu_development.work_queue_store.MAX_REVISIONS", 4)
     @patch(f"{__name__}.MAX_REVISIONS", 4)
     def test_malformed_retirements_and_wrong_or_gapped_chains_fail_closed(self):
@@ -264,7 +264,7 @@ class RetirementTests(Fixture):
 
     def test_early_retirement_message_cannot_be_ignored(self):
         from mizu.kernel import QueueStore
-        from mizu.work_items import HISTORY_QUEUE, history_id
+        from mizu_development.work_history import HISTORY_QUEUE, history_id
         early = {"schema": 1,
                  "request": {"id": self.item_id, "expected_rev": 256, "status": "dropped",
                              "actor": "worker", "reason": "Not completion"},

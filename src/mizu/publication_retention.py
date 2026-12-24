@@ -248,7 +248,7 @@ def _may_follow(snapshots, checkers, anchor, sid):
 def _references(store, policy, candidates):
     """Return IDs that must be retained, or raise ``Uncertain``."""
     from .publication import _check_snapshot_binding, _snapshot_store
-    from .work_items import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
+    from mizu_development.work_history import HISTORY_QUEUE, _HISTORY_MAX_DECL, WorkItems
     project_root = Path(store.root).parent.parent
     pinned = {candidate["id"] for candidate in candidates if candidate["incoming"]}
     pinned.update(candidate["id"] for candidate in candidates if not candidate["valid"])

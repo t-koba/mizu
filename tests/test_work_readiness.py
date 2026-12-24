@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from mizu import runtime
-from mizu.work_items import WorkItems
+from mizu_development.work_history import WorkItems
 from mizu_development import open_pages as policy
 
 

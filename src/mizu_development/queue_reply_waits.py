@@ -88,7 +88,7 @@ def _binding(target):
 
 
 def register(store, wait, *, actor, holder, status):
-    from mizu.work_items import _queue_read_stable
+    from mizu_development.work_history import _queue_read_stable
     if status != "blocked":
         raise Denied("Queue-reply waits are blocked only")
     if not holder or holder != actor:
@@ -108,7 +108,7 @@ def register(store, wait, *, actor, holder, status):
 
 
 def witness(store, wait, *, holder):
-    from mizu.work_items import _queue_read_stable
+    from mizu_development.work_history import _queue_read_stable
     queues = _authorized(store, wait, holder)
     # A page may be streaming a ledger cursor. Never wait for a queue writer
     # here; the common liveness boundary reports contention as unknown.

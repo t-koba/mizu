@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical, digest
-from mizu.work_items import MAX_PROJECTION_BYTES
+from mizu_development.work_history import MAX_PROJECTION_BYTES
 
 from . import work_bounds
 
