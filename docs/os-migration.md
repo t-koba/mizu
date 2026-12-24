@@ -415,7 +415,7 @@ cutover.
 | 1. Queues | `mizu.kernel`: queue declarations, authenticated append, per-reader delivery facts, delayed delivery, reference lookup, retention, wake files; `queue_*` and `message_*` tools; `[queues]` configuration | — | The object store with states, transitions and requirements (`kernel/kinds.py`, `kernel/objects.py`, `kernel/events.py` as they are), `kernel_shadow.py`, `kernel_shadow_audit.py`, the `kernel-shadow` commands, `[kinds]` and role `subscribe` configuration, `objects_*` and `events_*` tools |
 | 2. Proposals, decisions, questions, answers, notices | Nothing new | Queues for each, and the policy text for who writes and reads them and what a reader does | insights, insight_index, insight_tools, decision_delivery, decision_reconciliation, decision_idle, record_migration, operator_records, operator_record_index, host_records and the insight branches in shared modules |
 | 3. Work items, waits, completion | Nothing new | Work as queue messages; retention preserves unresolved threads until policy retires them; reconsider waits from messages referring to the awaited thing; receipt-backed CI, publication-CI and proposal-merge outcomes refer to the exact wait event and source receipt; retired stored waits are converted offline; delayed self-messages are reminders only; completion is policy (holder judgement and an independent check) | work_items and work_item_* modules, native completion integration, ready-work projection |
-| 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; outcome effects from configuration | Outcome names and effects per role; which queues wake each role | idle_seconds re-evaluation loop, readiness recheck cadence, event-recovery polls, CI re-wake cadence, fixed wake order in runtime/scheduling, progress outcome lists |
+| 4. Wake and scheduling | Daemon sleeps on wakes and the earliest `deliver_at`; bounded additive wake rules evaluate recorded queue thresholds/ages, elapsed time and event kinds | Rule conditions and outcome effects per role; which queues and event kinds wake each role | `idle_seconds` re-evaluation, readiness cadence, CI re-wake cadence, fixed wake order and progress outcome lists. Native daemon, interval/calendar, event-batch and event-poll settings remain explicit service scheduling/recovery policy; rules do not replace them. |
 | 5. Drivers | Driver observations appended to configured queues; generic driver operations | Version control, CI, pull requests, publication and review as driver operations plus queues and policy; the default branch as `[vcs] default_branch`; replace the Stage-3 queue-backed CI/VCS wait-message producer without changing the wait contract | ci_* modules, the pull-request model in vcs, reviews, publication-state projection, `GO <branch>` title parsing |
 | 6. Child units and the writer | Child units started asynchronously, their result appended to a queue; workspace write is a resource with one holder | Delegation and consultation as role configuration; work order, continuation and parking rules as policy | delegation/consult special cases, continuations, `workspace == "write"` behavioural branches |
 | 7. Text and periphery | Unit openings and tool descriptions state facts only | Behavioural guidance in role policy files | instructional prompt text, installer source testing, smoke retention and `smoke_refs` in record schemas |
@@ -424,18 +424,17 @@ cutover.
 
 Authentication of authors, append-only history, fail-closed validation,
 bounded reads, sandbox isolation, grants, budgets and the single-holder
-property of a writable workspace are kernel integrity and stay. The stage-3
-target is to express lifecycle state, waits and completion as userland policy
-over declared queue messages, with the kernel enforcing only integrity and
-bounds. Receipt-backed CI/publication/proposal waits are part of that target,
-not an exception deferred past cutover; each terminal outcome must arrive as a
-message whose ref names the exact wait event and whose digest-bound payload
-preserves the exact source receipt identity. The Stage-3
-poller producer is temporary, reads only the queue-authoritative wait state
-for concerns already moved, and ends when Stage 5 replaces it with declared
-drivers. That target is not yet the current authority for unmoved concerns:
-the dedicated `Project.work_items` store and derived ledger remain in
-use for those concerns until each concern's verified, approved cutover lands.
+property of a writable workspace are kernel integrity and stay. Stage 3 is
+complete: work-item lifecycle, waits, completion and readiness are expressed
+through the declared `work` queue and development-userland policy, with no
+work-item policy modules left in `src/mizu`. Receipt-backed
+CI/publication/proposal waits keep their exact contract: each terminal outcome
+message refers to the current wait event and preserves the exact source receipt
+identity. The Stage-3 poller producer remains temporary and is the next Stage-5
+driver cutover; replacing it must not change that contract. Stage 4's
+`wake_rules` are additive fact gates. Native daemon, interval/calendar,
+event-batch and event-poll settings remain separate service scheduling and
+recovery policy, preserving their current cross-platform timing.
 
 Unsupported history remains unknown, never proof. Each cutover must preserve:
 
@@ -468,9 +467,11 @@ Unsupported history remains unknown, never proof. Each cutover must preserve:
 
 ## End-state acceptance criteria
 
-These are migration goals, not claims that all stages have landed. In particular,
-stage 3 remains incomplete while the dedicated work-item ledger is authoritative,
-and stage 5 remains incomplete as described above.
+These are migration goals, not claims that all stages have landed. Stage 3 is
+delivered; Stage 5 remains incomplete as described above. Stage 4 provides
+additive rules over recorded facts while retaining native schedule and recovery
+settings as a distinct service concern, rather than adding a second recurring
+calendar/timer grammar.
 
 - An idle deployment's daemons use near-zero CPU regardless of how many
   messages are retained; they wake only on messages in queues that wake them
