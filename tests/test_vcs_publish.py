@@ -1102,11 +1102,11 @@ class LineageTargetConfiguredTests(PublishFixture):
         from mizu.project import initialize
         from concurrent.futures import ThreadPoolExecutor
 
+        first = self.project
         second = initialize(self.config, "other", self.root / "source", self.goal,
                             ["worker", "reviewer"], ["python3 -m unittest"])
-        self.addCleanup(second.close)
+        self.project = second
         second.set_control(armed=True, paused=False, wake_generation="test-wake")
-        first = self.project
         config, role = with_caps(self, "worker", ["vcs_publish", "vcs_read"])
         config = dataclasses.replace(config, vcs=adapter_settings(PUSH_OK))
         targets = [self.target(), self.target(repository="2" * 64,

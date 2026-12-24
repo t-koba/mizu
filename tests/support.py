@@ -377,16 +377,13 @@ def bind_delivery(project, item_id, snapshot_id, *, expected_rev=1):
 
 def set_project_target(fixture, target):
     """Change trusted fixture metadata and reopen the project."""
-    from mizu.project import Project
     path = fixture.project.root / "project.toml"
     text = path.read_text().split("\n[vcs.lineage_target]\n")[0]
     if target is not None:
         text += "\n[vcs.lineage_target]\n" + "".join(
             f"{key} = {json.dumps(value)}\n" for key, value in target.items())
     path.write_text(text)
-    previous = fixture.project
-    previous.close()
-    fixture.project = Project(fixture.config, previous.name)
+    fixture.replace_project(fixture.config)
 
 
 def ci_binding(identity, publication):
@@ -405,6 +402,9 @@ class Fixture(unittest.TestCase):
         if getattr(project, "ledger", None) is not None:
             root = Path(project.root).absolute()
             _fixture_projects.setdefault(root, weakref.WeakSet()).add(project)
+            if root not in self._fixture_cleanup_roots:
+                self._fixture_cleanup_roots.add(root)
+                self.addCleanup(_close_fixture_projects, root)
 
     def replace_project(self, config):
         """Close the current owner and register its reopened fixture Project."""
@@ -420,6 +420,7 @@ class Fixture(unittest.TestCase):
         return text
 
     def setUp(self):
+        self._fixture_cleanup_roots = set()
         self.temporary = tempfile.TemporaryDirectory(prefix="mizu-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -440,7 +441,6 @@ class Fixture(unittest.TestCase):
         self.goal.write_text("Preserve correctness. Improve only with evidence.\n")
         self.project = initialize(self.config, "sample", source, self.goal,
                                   ["worker", "searcher", "reviewer", "reporter", "consult"], ["python3 -m unittest"])
-        self.addCleanup(_close_fixture_projects, self.project.root)
         self.project.set_control(armed=True, paused=False, wake_generation="test-wake")
 
     def _check_publication_replacement(self, kind, operation):
