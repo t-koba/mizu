@@ -5,7 +5,7 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import ci_observation, ci_wake
 from mizu.ci_observation import ci_cache_limits, wake_ci_failures
-from mizu.ci_polling import poll_ci
+from mizu_development.ci_polling import poll_ci
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
 from mizu.ci_wake import _ci_due_for, write_ci_wake

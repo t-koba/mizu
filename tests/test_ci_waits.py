@@ -23,6 +23,7 @@ from mizu.distribution import public_source_identity
 from mizu.runtime import (Context, Engine, _role_events_due,
                           poll_project_vcs, refresh_poll_state, should_run)
 from mizu_development.open_pages import _writer_wait_liveness
+from mizu_development import vcs_responses
 
 SHA = "b" * 40
 
@@ -407,7 +408,7 @@ class CiWaitTests(CiWaitFixture):
         # A declared conclusion survives the recorded-evidence round trip:
         # the selected rows are re-validated by terminal() on read-back.
         declared = {**exact, "state": "skipped", "terminal": True}
-        selected = ci_waits._terminal_rows(wait, vcs.parse_status_checks({"checks": [declared]}))
+        selected = ci_waits._terminal_rows(wait, vcs_responses.parse_status_checks({"checks": [declared]}))
         self.assertEqual(selected, [declared])
         self.assertEqual(ci_waits.terminal(wait, {"checks": selected}), selected)
         self.assertEqual(ci_waits._covered_checks(selected), selected)
@@ -441,7 +442,7 @@ class CiWaitTests(CiWaitFixture):
                 self.assertEqual(adapter.call_args.args[1],
                                  {"op": "status", "branch": "published", "sha": SHA})
                 result = observed["result"]
-                self.assertEqual(result["checks"], [row for row in vcs.parse_status_checks(
+                self.assertEqual(result["checks"], [row for row in vcs_responses.parse_status_checks(
                     {"checks": current_rows}) if row["sha"] == SHA])
                 diagnostics = result["ci_waits"]
                 self.assertEqual(diagnostics["items"], [{"work_item": item["id"], "rev": 2,
@@ -476,13 +477,13 @@ class CiWaitTests(CiWaitFixture):
             adapter.assert_called_once()
             self.assertEqual(observed["result"], {
                 "op": "status", "branch": "published", "trust": "external-untrusted",
-                "checks": vcs.parse_status_checks({"checks": self.rows()})})
+                "checks": vcs_responses.parse_status_checks({"checks": self.rows()})})
         reader = self.reader(("vcs_read",))
         with patch.object(vcs, "invoke", return_value={"checks": rows}), \
                 patch.object(ci_waits, "status_diagnostics", side_effect=AssertionError("not granted")):
             observed = reader.handle("vcs_read", {"op": "status", "publication_id": self.publication.id})
         self.assertNotIn("ci_waits", observed["result"])
-        self.assertEqual(observed["result"]["checks"], vcs.parse_status_checks({"checks": self.rows()}))
+        self.assertEqual(observed["result"]["checks"], vcs_responses.parse_status_checks({"checks": self.rows()}))
         reader = self.reader(("work_items_read",))
         with patch.object(vcs, "invoke") as adapter:
             with self.assertRaisesRegex(Denied, "no capability"):
@@ -696,7 +697,7 @@ class CiWaitTests(CiWaitFixture):
                            checks if state in ("success", "cancelled") else [])
         self.clock += 30
         with patch("mizu.vcs.invoke", return_value={"checks": adapter_checks, "runs": [run]}):
-            data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+            data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
             self.assertNotIn("runs", data)
             result = ci_waits.poll(self.config, self.project, self.state,
                                    now=self.clock, interval=15)
@@ -1298,7 +1299,7 @@ class CiWaitTests(CiWaitFixture):
         with patch("mizu.daemon_runtime.poll_upstream", return_value=None), \
                 patch("mizu.daemon_runtime.poll_ci", return_value=None), \
                 patch("mizu.daemon_runtime.poll_proposals", return_value=None), \
-                patch("mizu.vcs.read_via", return_value={"checks": self.rows()}) as reader:
+                patch("mizu_development.vcs_responses.read_via", return_value={"checks": self.rows()}) as reader:
             events = poll_project_vcs(self.config, self.project, {}, now=1000, interval=15)
         self.assertEqual(events[0]["observed"], 1)
         reader.assert_called_once()
@@ -1315,7 +1316,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual(adapter.call_args.args[1], {"op": "status", "branch": "published", "sha": SHA})
         # Existing exact-SHA tool behavior remains filtered.
         with patch("mizu.vcs.invoke", return_value={"checks": rows}):
-            data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+            data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
         self.assertEqual(len(data["checks"]), 2)
 
     def test_large_valid_set_and_evidence_bounds(self):
@@ -3357,7 +3358,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             ci_waits.poll(self.config, self.project, {}, now=1000, interval=15)
             adapter.assert_called_once()
             self.assert_readiness(items, True)
-            data = vcs.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
+            data = vcs_responses.read_via(self.config.vcs, "status", {"branch": "published", "sha": SHA})
         self.assertNotIn("ci_inventory", data)
 
 class CiRequestStateSurfaceTests(CiWaitFixture):
@@ -3425,7 +3426,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(self.store.get(item["id"]), self._without_state(item))
         seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             diagnostics = ci_waits.status_diagnostics(
                 self.store, "worker", self.receipt, {"checks": self.rows()},
                 policy=self.config.ci_requests)
@@ -3440,7 +3441,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         seek.unlink()
         self.assertFalse(seek.exists())
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="t-miss", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
@@ -3545,7 +3546,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self._write_reserve(self.publication.id, SHA, [marker])
         before_seek = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")):
+             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="r-pend", title="R")["record"]["work_item"]
             item = self._block(seed["id"])
             self.assertEqual(item["ci_request_state"]["state"], "unknown")

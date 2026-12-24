@@ -10,7 +10,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-# Mirrors ci_observation.MAX_CI_WAKE_ROWS and vcs.MAX_CHECKS; this stdlib-only
+# Mirrors ci_observation.MAX_CI_WAKE_ROWS and vcs_responses.MAX_CHECKS; this stdlib-only
 # driver cannot import the kernel configuration modules.
 MAX_ROWS = 2048
 MAX_TEXT = 256

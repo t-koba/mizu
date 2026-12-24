@@ -183,6 +183,7 @@ def _publication_outcome_is_exact(wait, row, record):
 def _validate_proposal_merged_wait(wait):
     """Validate the exact normalized stored ``proposal_merged`` wait shape."""
     from mizu import vcs
+    from mizu_development import vcs_responses
     from mizu.smoke_refs import validate_refs
 
     allowed = {"kind", "publication_id", "proposal_id", "head", "base", "smoke_refs"}
@@ -197,7 +198,7 @@ def _validate_proposal_merged_wait(wait):
         raise ConversionError("invalid ready-work proposal_merged proposal id")
     try:
         vcs._reject_terminal_controls(proposal_id, "invalid proposal id")
-        endpoints = {name: vcs._check_endpoint(wait[name]) for name in ("head", "base")}
+        endpoints = {name: vcs_responses._check_endpoint(wait[name]) for name in ("head", "base")}
     except Exception as exc:
         raise ConversionError("invalid ready-work proposal_merged endpoint") from exc
     if any(set(endpoint) != {"repo", "ref", "sha"} for endpoint in endpoints.values()):
@@ -246,8 +247,9 @@ def _proposal_merged_verdict(wait, row, evidence, *, local_report, event=None):
             or proposal.get("head") != wait["head"] or proposal.get("base") != wait["base"]):
         return None
     from mizu import vcs
+    from mizu_development import vcs_responses
     state = proposal.get("state")
-    if not isinstance(state, str) or state not in vcs.PROPOSAL_STATES:
+    if not isinstance(state, str) or state not in vcs_responses.PROPOSAL_STATES:
         return None
     record = evidence.get("merge_record")
     if "merge_ref" in evidence and record is None:

@@ -30,7 +30,7 @@ from mizu.message_acks import Source
 from mizu.project import Project
 from mizu.publication import Publication
 from mizu.shared_records import KindPolicy, SharedRecords
-from mizu.vcs_proposal_poll import poll_proposals
+from mizu_development.vcs_proposal_poll import poll_proposals
 
 WORKER = "role:worker"
 UNBOUND_DELIVERY = {"delivery_schema": 1, "delivery": "null\n"}

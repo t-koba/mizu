@@ -15,7 +15,8 @@ from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu.publication import Publication
 from mizu.runtime import Context, Engine, _role_events_due
-from mizu.vcs_proposal_poll import poll_proposals
+from mizu_development.vcs_proposal_poll import poll_proposals
+from mizu_development import vcs_responses
 
 SHA = "b" * 40
 
@@ -299,7 +300,7 @@ class ProposalWaitTests(Fixture):
                     {"proposal_complete_messages": {self.row["id"]: "invalid"}},
                     {"proposal_complete_messages": {"bad\nidentity": "a" * 32}},
                     {"proposal_complete_messages": {str(i): "a" * 32
-                                                    for i in range(vcs.MAX_PROPOSALS + 1)}}):
+                                                    for i in range(vcs_responses.MAX_PROPOSALS + 1)}}):
             with self.subTest(bad=bad):
                 write_json(path, bad)
                 with self.assertRaises(Denied):
@@ -315,8 +316,8 @@ class ProposalWaitTests(Fixture):
     def test_inventory_write_failure_prevents_row_writes(self):
         self.poll()
         before = read_json(self.project.root / "vcs-poll.json")
-        with (patch("mizu.vcs_proposal_poll.write_json", side_effect=OSError("disk full")),
-              patch("mizu.vcs.record_proposal_state") as record):
+        with (patch("mizu_development.vcs_proposal_poll.write_json", side_effect=OSError("disk full")),
+              patch("mizu_development.vcs_responses.record_proposal_state") as record):
             result = self.poll()
         self.assertFalse(result["ok"])
         record.assert_not_called()
@@ -344,8 +345,8 @@ class ProposalWaitTests(Fixture):
         message_id = read_json(path)["proposal_complete_messages"][pid]
         self.assertTrue(self.block()["wait"]["kind"] == "proposal_merged")
         queues = self.project.kernel_queues
-        title, body = vcs.proposal_facts(
-            vcs.parse_proposals({"proposals": [self.row]})[0], enumeration_complete=True)
+        title, body = vcs_responses.proposal_facts(
+            vcs_responses.parse_proposals({"proposals": [self.row]})[0], enumeration_complete=True)
         foreign_id = "f" * 32
         queues.append("proposals", {"title": title, "body": body}, "operator", id=foreign_id)
         point_at(foreign_id)

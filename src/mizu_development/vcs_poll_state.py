@@ -6,9 +6,9 @@ model input. No adapter calls or evidence writes happen here.
 """
 from __future__ import annotations
 
-from .ci_observation import _clean_ci_failures
-from .ci_polling import _merge_ci_success_maps
-from .vcs_proposal_poll import _valid_proposal_cursor
+from mizu.ci_observation import _clean_ci_failures
+from mizu_development.ci_polling import _merge_ci_success_maps
+from mizu_development.vcs_proposal_poll import _valid_proposal_cursor
 
 
 def _wall(value):

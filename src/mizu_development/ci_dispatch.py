@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from mizu import vcs as _vcs
+from mizu_development import vcs_responses
 from mizu.errors import Denied
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_text_diagnostic
 
@@ -121,7 +122,7 @@ def validate_ci_request(sha, workflows) -> None:
                    or "\n" in name or "\x00" in name for name in workflows)
             or len(set(workflows)) != len(workflows)):
         raise Denied("Invalid CI workflow list")
-    _vcs.validate_ci_utf8(*workflows)
+    vcs_responses.validate_ci_utf8(*workflows)
 
 
 def validate_ci_runs(runs, sha, workflows) -> list[dict]:
@@ -150,7 +151,7 @@ def validate_ci_runs(runs, sha, workflows) -> list[dict]:
             raise Denied("CI run is not bound to the requested published commit")
         if not isinstance(url, str) or len(url) > 4096:
             raise Denied("Invalid CI run URL")
-        _vcs.validate_ci_utf8(workflow, run, url)
+        vcs_responses.validate_ci_utf8(workflow, run, url)
         out.append({"workflow": workflow, "run_id": run, "head_sha": head_sha, "url": url})
     reported = {entry["workflow"] for entry in out}
     if reported != set(workflows) or len(out) != len(workflows):

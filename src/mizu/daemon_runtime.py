@@ -16,7 +16,7 @@ import time
 
 from . import admission, check_jobs, daemon_wake, editor, queue_facts
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
-from .ci_polling import _live_ci_branches, poll_ci
+from mizu_development.ci_polling import _live_ci_branches, poll_ci
 from .config import (
     DAEMON_POLICIES, Config, load, recorded_finish_effects,
     role_daemon_spacing_seconds,
@@ -30,8 +30,8 @@ from .role_admission import should_run, wake_rule_deadline
 from . import scoped_pause
 from .vcs_poll_policy import (upstream_fetch_due, vcs_poll_enabled,
                               vcs_poll_interval, vcs_poll_proposals_enabled)
-from .vcs_poll_state import _refresh_ci_cache, refresh_poll_state
-from .vcs_proposal_poll import poll_proposals
+from mizu_development.vcs_poll_state import _refresh_ci_cache, refresh_poll_state
+from mizu_development.vcs_proposal_poll import poll_proposals
 from .vcs_upstream_poll import poll_upstream
 
 #: Shared per-project poll lock name (state filename lives in ci_observation).

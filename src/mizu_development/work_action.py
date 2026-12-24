@@ -17,6 +17,7 @@ if __name__ == "__main__":
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
 from mizu import acceptance, vcs
+from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from mizu.config import load, role_policy_parts, wait_writer_roles
@@ -1262,7 +1263,7 @@ def main(envelope):
     if isinstance(result, StatusRead):
         # Never hold project locks across the adapter. Recheck the entire tail and receipt on return.
         settings = ProjectSettings(config, root.name).vcs_settings()
-        data = vcs.read_via(settings, "status", result.target, preserve_status_rows=True)
+        data = vcs_responses.read_via(settings, "status", result.target, preserve_status_rows=True)
         if not ci_waits._complete_status(result.target, data):
             raise Denied("Incomplete CI observation")
         result = replay((result, data))

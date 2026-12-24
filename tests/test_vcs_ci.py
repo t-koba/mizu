@@ -8,7 +8,8 @@ from unittest.mock import patch
 from support import Fixture
 from mizu import vcs
 from mizu.errors import Denied
-from mizu.ci_polling import poll_ci
+from mizu_development import vcs_responses
+from mizu_development.ci_polling import poll_ci
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -88,7 +89,7 @@ class CiLogSelectorTests(Fixture):
                     with self.assertRaises(Denied):
                         vcs.read_via(self.config.vcs, "log", args)
                     with self.assertRaises(Denied):
-                        vcs.parse_status_checks({"checks": [
+                        vcs_responses.parse_status_checks({"checks": [
                             {"check": check, "state": "success", "sha": SHA_A}]})
             invoke.assert_not_called()
 
@@ -165,9 +166,10 @@ def ordered_publications(project, config, *shas, branch="main"):
 class CiStatusTests(Fixture):
     def test_addressed_reads_name_a_missing_branch(self):
         for op in ("status", "log", "comments"):
+            reader = vcs_responses.read_via if op == "status" else vcs.read_via
             with self.subTest(op=op):
                 with self.assertRaises(Denied) as raised:
-                    vcs.read_via(self.config.vcs, op, {})
+                    reader(self.config.vcs, op, {})
                 self.assertIn(op, str(raised.exception))
                 self.assertIn("branch", str(raised.exception))
 
@@ -177,7 +179,7 @@ class CiStatusTests(Fixture):
             {"check": "lint", "state": "success", "sha": SHA_A},
         ]}
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code(payload)))
-        out = vcs.read_via(config.vcs, "status", {"branch": "main"})
+        out = vcs_responses.read_via(config.vcs, "status", {"branch": "main"})
         self.assertEqual(out["branch"], "main")
         self.assertEqual(len(out["checks"]), 2)
         self.assertEqual(out["checks"][1]["url"], "")
@@ -186,35 +188,35 @@ class CiStatusTests(Fixture):
     def test_status_malformed_refused(self):
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code({"nope": 1})))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "status", {"branch": "main"})
+            vcs_responses.read_via(config.vcs, "status", {"branch": "main"})
 
     def test_status_bad_sha_refused(self):
         payload = {"checks": [{"check": "unit", "state": "failure", "sha": "zz"}]}
         config = dataclasses.replace(self.config, vcs=adapter_settings(status_code(payload)))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "status", {"branch": "main"})
+            vcs_responses.read_via(config.vcs, "status", {"branch": "main"})
 
     def test_terminal_and_bidi_controls_refused(self):
         for check in ("ci\x1b[2K", "ci\r", "ci\u202e", "ci\x7f", "ci\u200b"):
             with self.assertRaises(Denied, msg=repr(check)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": check, "state": "success", "sha": SHA_A}]})
         for state in ("suc\x1bcess", "ok\u202e"):
             with self.assertRaises(Denied, msg=repr(state)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": state, "sha": SHA_A}]})
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                              "url": "https://ci/run/1\r\x1b[8m"}]})
         # The terminal declaration is the adapter's boolean fact about its
         # own state vocabulary; anything but a bool denies the row.
         for terminal in (1, "true", None):
             with self.assertRaises(Denied, msg=repr(terminal)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                                  "terminal": terminal}]})
-        rows = vcs.parse_status_checks(
+        rows = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "skipped", "sha": SHA_A, "terminal": True},
                         {"check": "lint", "state": "queued", "sha": SHA_A, "terminal": False}]})
         self.assertEqual([row["terminal"] for row in rows], [True, False])
@@ -309,7 +311,7 @@ class CiStatusTests(Fixture):
         return ordered_publications(self.project, self.config, *shas, branch=branch)
 
     def test_publication_order_stops_at_a_line_start(self):
-        from mizu.ci_polling import _publication_order
+        from mizu_development.ci_polling import _publication_order
         older = self._published(sha=SHA_C, code_digest="e" * 64)
         rewritten = self._published(sha=SHA_B, code_digest="d" * 64, line=False)
         head = self._published(sha=SHA_A, code_digest="c" * 64)
@@ -536,7 +538,7 @@ class CiStatusTests(Fixture):
                 yield next(page)
                 raise AssertionError("history must not be read without a cache")
             return {branch: one(page) for branch, page in pages.items()}, omitted
-        with patch("mizu.ci_polling.Publication.branch_pages", side_effect=bounded):
+        with patch("mizu_development.ci_polling.Publication.branch_pages", side_effect=bounded):
             out = poll_ci(config, self.project, {}, now=0.0, interval=15.0,
                           branches=["main"])
         self.assertTrue(out["ok"])
@@ -597,7 +599,7 @@ class CiStickyRedTests(Fixture):
 
     def test_superseding_sha_replaces_cached_failure(self):
         import dataclasses
-        from mizu.ci_polling import poll_ci
+        from mizu_development.ci_polling import poll_ci
         from mizu.ci_observation import current_ci_failures
         from mizu.fs import write_json
         newer, older = ordered_publications(self.project, self.config, SHA_A, SHA_B)
@@ -829,7 +831,7 @@ class CiCheckTimeTests(Fixture):
     """A provider's check times make the job time of a run derivable."""
 
     def test_status_carries_bounded_check_times(self):
-        rows = vcs.parse_status_checks(
+        rows = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                          "started_at": "2026-07-20T05:00:00+00:00",
                          "completed_at": "2026-07-20T05:03:20+00:00"}]})
@@ -838,13 +840,13 @@ class CiCheckTimeTests(Fixture):
         # The job time is derived here, so a consumer need not re-parse the text.
         self.assertEqual(rows[0]["job_seconds"], 200)
         # A check that has not finished may report only its start.
-        started = vcs.parse_status_checks(
+        started = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "pending", "sha": SHA_A,
                          "started_at": "2026-07-20T05:00:00+00:00"}]})
         self.assertNotIn("completed_at", started[0])
         self.assertNotIn("job_seconds", started[0])
         # Absent stays absent (exactly check/state/sha/url).
-        plain = vcs.parse_status_checks(
+        plain = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "success", "sha": SHA_A}]})
         self.assertEqual(set(plain[0]), {"check", "state", "sha", "url"})
 
@@ -853,11 +855,11 @@ class CiCheckTimeTests(Fixture):
                 ("2026-07-20T05:00:00+00:00", "2026-07-20T04:59:59+00:00"),
                 ("2026-07-20T05:00:00+02:00", "2026-07-20T04:00:00+02:00")):
             with self.assertRaises(Denied):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                                  "started_at": started, "completed_at": completed}]})
         # The same instants in another offset are the same order, so they pass.
-        rows = vcs.parse_status_checks(
+        rows = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                          "started_at": "2026-07-20T05:00:00+00:00",
                          "completed_at": "2026-07-20T06:00:00+01:00"}]})
@@ -865,23 +867,23 @@ class CiCheckTimeTests(Fixture):
         # The same instant in another offset: the job time is zero, not an hour.
         self.assertEqual(rows[0]["job_seconds"], 0)
         # A supplied job time is only accepted when it matches the derived one.
-        accepted = vcs.parse_status_checks(
+        accepted = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                          "started_at": "2026-07-20T05:00:00+00:00",
                          "completed_at": "2026-07-20T05:03:20+00:00", "job_seconds": 200}]})
         self.assertEqual(accepted[0]["job_seconds"], 200)
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                              "started_at": "2026-07-20T05:00:00+00:00",
                              "completed_at": "2026-07-20T05:03:20+00:00", "job_seconds": 5}]})
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                              "started_at": "2026-07-20T05:00:00+00:00", "job_seconds": 200}]})
         # A reported job longer than a week is refused rather than believed.
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                              "started_at": "2026-01-01T00:00:00+00:00",
                              "completed_at": "2026-07-20T00:00:00+00:00"}]})
@@ -890,11 +892,11 @@ class CiCheckTimeTests(Fixture):
         for bad in ("", "x" * 65, "yesterday", "2026-07-20T05:00:00", 3, None,
                     "2026-07-20T05:00:00+00:00\n"):
             with self.assertRaises(Denied, msg=repr(bad)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                                  "started_at": bad}]})
             with self.assertRaises(Denied, msg=repr(bad)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": "success", "sha": SHA_A,
                                  "completed_at": bad}]})
 
@@ -916,12 +918,12 @@ class CiRunIdentityTests(Fixture):
         })
 
     def test_status_accepts_valid_run(self):
-        rows = vcs.parse_status_checks(
+        rows = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "failure", "sha": SHA_A,
                          "run": "run-123"}]})
         self.assertEqual(rows[0]["run"], "run-123")
         # Absent stays absent (exactly check/state/sha/url).
-        plain = vcs.parse_status_checks(
+        plain = vcs_responses.parse_status_checks(
             {"checks": [{"check": "unit", "state": "failure", "sha": SHA_A}]})
         self.assertEqual(set(plain[0]), {"check", "state", "sha", "url"})
         self.assertNotIn("run", plain[0])
@@ -935,9 +937,9 @@ class CiRunIdentityTests(Fixture):
                "run": "opaque-workflow-or-job",
                "started_at": "2026-07-20T00:00:00+00:00",
                "completed_at": "2026-07-20T00:01:00+00:00"}
-        poll = vcs.parse_status_checks({"checks": [row]})
-        repeated_poll = vcs.parse_status_checks({"checks": [dict(row)]})
-        two_rows = vcs.parse_status_checks({"checks": [row, dict(row)]})
+        poll = vcs_responses.parse_status_checks({"checks": [row]})
+        repeated_poll = vcs_responses.parse_status_checks({"checks": [dict(row)]})
+        two_rows = vcs_responses.parse_status_checks({"checks": [row, dict(row)]})
         self.assertEqual(poll, repeated_poll)
         self.assertEqual(two_rows, poll + repeated_poll)
         self.assertEqual(poll[0]["job_seconds"], 60)
@@ -948,21 +950,21 @@ class CiRunIdentityTests(Fixture):
                            ("run_id", "workflow-1"), ("job_id", "job-1"),
                            ("attempt", 2)):
             with self.subTest(field=key), self.assertRaises(Denied):
-                vcs.parse_status_checks({"checks": [{**row, key: value}]})
+                vcs_responses.parse_status_checks({"checks": [{**row, key: value}]})
 
     def test_status_refuses_bad_run_and_unknown_keys(self):
         for bad in ("", "x" * 129, "run\n1", "run\x001", 3, None,
                     "ci\x1b[2K", "ci\u202e", "ci\x7f"):
             with self.assertRaises(Denied, msg=repr(bad)):
-                vcs.parse_status_checks(
+                vcs_responses.parse_status_checks(
                     {"checks": [{"check": "unit", "state": "failure",
                                  "sha": SHA_A, "run": bad}]})
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "failure",
                              "sha": SHA_A, "bogus": 1}]})
         with self.assertRaises(Denied):
-            vcs.parse_status_checks(
+            vcs_responses.parse_status_checks(
                 {"checks": [{"check": "unit", "state": "failure",
                              "sha": SHA_A, "run": "ok", "bogus": 1}]})
 
@@ -1307,7 +1309,7 @@ class CiCacheRetentionTests(Fixture):
 
     def test_default_helpers_and_malformed_runtime_fallback(self):
         from mizu.ci_observation import _clean_ci_failures, ci_cache_limits
-        from mizu.ci_polling import _merge_ci_success_maps
+        from mizu_development.ci_polling import _merge_ci_success_maps
         value = {f"branch-{i:03d}": self._rows(17) for i in range(129)}
         expected = {name: rows[:16] for name, rows in list(value.items())[:128]}
         self.assertEqual(_clean_ci_failures(value), expected)
@@ -1404,7 +1406,7 @@ class CiCacheRetentionTests(Fixture):
                     with (patch("mizu.daemon_runtime.poll_upstream", side_effect=fetch),
                           patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
                           patch("mizu.daemon_runtime.poll_proposals", return_value=None),
-                          patch("mizu.vcs.read_via", return_value={"checks": []})):
+                          patch("mizu_development.vcs_responses.read_via", return_value={"checks": []})):
                         events = poll_project_vcs(config, self.project, {"ci": ci},
                                                   now=15.0, interval=15.0)
                     event, = events
@@ -1434,7 +1436,7 @@ class CiCacheRetentionTests(Fixture):
                       patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
                       patch("mizu.daemon_runtime.poll_proposals", return_value=None),
                       patch("mizu.vcs.list_refs", side_effect=error),
-                      patch("mizu.vcs.read_via") as reader):
+                      patch("mizu_development.vcs_responses.read_via") as reader):
                     event, = poll_project_vcs(config, self.project, state,
                                               now=15.0, interval=15.0)
                 reader.assert_not_called()
@@ -1446,7 +1448,7 @@ class CiCacheRetentionTests(Fixture):
 
     def test_deferred_capacity_still_obeys_total_row_envelope(self):
         from mizu.ci_observation import MAX_CI_CACHE_ROWS, _clean_ci_failures
-        from mizu.ci_polling import _merge_ci_success_maps
+        from mizu_development.ci_polling import _merge_ci_success_maps
         config = self._config(2, 1024, ci_branch="wake")
         value = {f"branch-{i:04d}": self._rows(1)
                  for i in range(MAX_CI_CACHE_ROWS + 1)}
@@ -1477,7 +1479,7 @@ class CiCacheRetentionTests(Fixture):
               patch("mizu.daemon_runtime.poll_proposals", return_value=None),
               patch("mizu.vcs.list_refs",
                     side_effect=AssertionError("not-due poll must not read refs")),
-              patch("mizu.vcs.read_via",
+              patch("mizu_development.vcs_responses.read_via",
                     side_effect=AssertionError("not-due poll must not call the adapter"))):
             events = poll_project_vcs(config, self.project, state,
                                       now=15.0, interval=15.0)
@@ -1495,7 +1497,7 @@ class CiCacheRetentionTests(Fixture):
         with (patch("mizu.daemon_runtime.poll_upstream", return_value=None),
               patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
               patch("mizu.daemon_runtime.poll_proposals", return_value=None),
-              patch("mizu.vcs.read_via", return_value={"checks": []})):
+              patch("mizu_development.vcs_responses.read_via", return_value={"checks": []})):
             events = poll_project_vcs(config, self.project, state,
                                       now=25.0, interval=15.0)
         event = next(item for item in events if item["event"] == "ci_poll")
@@ -1648,7 +1650,7 @@ class CiNondeterminismTests(Fixture):
                                     now=current, interval=interval)
 
     def test_poll_cache_caps_preserve_configured_wake_branch_evidence(self):
-        from mizu.ci_polling import poll_ci
+        from mizu_development.ci_polling import poll_ci
         base_config = self._adapter_config({})
         config = dataclasses.replace(
             base_config, vcs={**base_config.vcs, "ci_branch": "selected"})
@@ -1731,7 +1733,7 @@ class CiNondeterminismTests(Fixture):
                       patch("mizu.daemon_runtime.poll_proposals", return_value=None),
                       patch("mizu.vcs.list_refs",
                             side_effect=AssertionError("stale daemon must not poll CI")),
-                      patch("mizu.vcs.read_via",
+                      patch("mizu_development.vcs_responses.read_via",
                             side_effect=AssertionError("stale daemon must not call the adapter"))):
                     events = poll_project_vcs(config, self.project, state,
                                               now=1101.0, interval=300.0)

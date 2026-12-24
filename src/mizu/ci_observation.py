@@ -1,8 +1,8 @@
 """Read-only validation and projection of cached CI observations.
 
 This module owns bounded normalization and presentation of the shared CI poll
-cache. Status polling lives in ``ci_polling``; per-role wake records and due
-policy live in ``ci_wake``.
+cache. Status polling lives in ``mizu_development.ci_polling``; per-role wake
+records and due policy live in ``ci_wake``.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .fs import read_json
 #: Shared per-project poll state filename (timestamps, cursors, bounded CI
 #: facts). Runtime persists it; this module only reads it. Single source so
 #: the read projection and runtime poll-state persister cannot disagree on the
-#: filename; ``ci_polling`` only updates the bounded CI fields in memory.
+#: filename; ``mizu_development.ci_polling`` only updates the bounded CI fields in memory.
 POLL_STATE_FILE = "vcs-poll.json"
 
 #: Prompt-only flattened failure projection cap; independent of cache retention.
@@ -39,7 +39,7 @@ def ci_cache_limits(config=None) -> tuple[int, int]:
         settings = {}
     branches = settings.get("ci_cache_max_branches", MAX_CI_FAILURE_BRANCHES)
     checks = settings.get("ci_cache_max_checks_per_branch", MAX_CI_CHECKS_PER_BRANCH)
-    from .vcs import MAX_CHECKS
+    from mizu_development.vcs_responses import MAX_CHECKS
     if (type(branches) is not int or not 1 <= branches <= MAX_CI_CACHE_ROWS
             or type(checks) is not int or not 1 <= checks <= MAX_CHECKS):
         return MAX_CI_FAILURE_BRANCHES, MAX_CI_CHECKS_PER_BRANCH
@@ -150,7 +150,8 @@ def _clean_ci_check_summaries(value, config=None, *, live_branches=None) -> dict
     evidence. Retention uses the same branch/check envelope and wake priority
     as failures; this mapping contains no history or check/run identities.
     """
-    from .vcs import MAX_CHECKS, _SHA, check_branch
+    from mizu_development.vcs_responses import MAX_CHECKS
+    from .vcs import _SHA, check_branch
     if not isinstance(value, dict):
         return {}
     max_branches, max_checks = ci_cache_limits(config)

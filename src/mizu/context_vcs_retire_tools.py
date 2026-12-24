@@ -8,6 +8,7 @@ grant, default or seam changes.
 from __future__ import annotations
 
 from . import vcs as _vcs
+from mizu_development import vcs_responses
 from .errors import Denied
 
 
@@ -28,7 +29,7 @@ class ContextVcsRetireMixin:
         # retire without touching the shared workspace.
         if self.role.workspace == "none":
             raise Denied("Branch retirement requires a visible workspace")
-        blocking = _vcs.live_proposal_refs(self.project, args.get("branch"))
+        blocking = vcs_responses.live_proposal_refs(self.project, args.get("branch"))
         if blocking:
             raise Denied("Branch retirement is blocked by open proposal "
                          f"reference(s) {', '.join(blocking)}; dispose the "

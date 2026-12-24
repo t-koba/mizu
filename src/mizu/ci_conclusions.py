@@ -137,7 +137,7 @@ def deliverable(project, project_config, role_name) -> list:
                 row["branch"] = branch
                 wanted.setdefault(branch, set()).add(row["sha"])
         if wanted:
-            from .ci_polling import _publication_order
+            from mizu_development.ci_polling import _publication_order
             ranks, complete, _lines = _publication_order(project, project_config, wanted)
             for row in rows:
                 branch = row.get("branch")

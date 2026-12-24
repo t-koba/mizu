@@ -9,7 +9,7 @@ from mizu.errors import Busy, ConfigError
 from mizu.vcs_poll_policy import (vcs_poll_max_ci_wait_targets,
                                   vcs_poll_proposals_enabled)
 from mizu.fs import lock
-from mizu.ci_polling import poll_ci
+from mizu_development.ci_polling import poll_ci
 from mizu.vcs_poll_policy import (MAX_CI_BRANCHES, capped_vcs_settings,
                                   vcs_poll_enabled, vcs_poll_interval)
 

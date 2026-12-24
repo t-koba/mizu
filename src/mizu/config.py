@@ -2315,7 +2315,7 @@ def _vcs(data: dict, queues: dict) -> dict:
         except Exception as exc:
             raise ConfigError(
                 "vcs.ci_wake_extra_branches must contain valid branch names") from exc
-    from .vcs import MAX_CHECKS
+    from mizu_development.vcs_responses import MAX_CHECKS
     number(vcs["ci_cache_max_branches"], "vcs.ci_cache_max_branches", 1, MAX_CI_CACHE_ROWS)
     number(vcs["ci_cache_max_checks_per_branch"], "vcs.ci_cache_max_checks_per_branch",
            1, MAX_CHECKS)

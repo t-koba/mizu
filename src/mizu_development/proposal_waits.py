@@ -25,6 +25,7 @@ from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
 from mizu import vcs
+from mizu_development import vcs_responses
 
 KIND = "proposal_merged"
 FIELDS = {"kind", "publication_id", "proposal_id"}
@@ -66,7 +67,7 @@ def observation(store, proposal_id: str, *, actor=None):
         if not isinstance(inventory, dict):
             raise Denied("Invalid VCS poll state")
         complete = inventory.get("proposal_complete_messages")
-        if not isinstance(complete, dict) or len(complete) > vcs.MAX_PROPOSALS:
+        if not isinstance(complete, dict) or len(complete) > vcs_responses.MAX_PROPOSALS:
             raise Denied("Invalid complete proposal inventory")
         for key, message_id in complete.items():
             _proposal_id(key)
@@ -97,21 +98,21 @@ def exact_observation(store, proposal_id: str, message_id: str, *, actor):
     if (not isinstance(body, dict) or set(body) != {"title", "body"}
             or not isinstance(body["title"], str) or not isinstance(body["body"], str)):
         raise Denied("Proposal observation body is unavailable")
-    if vcs._proposal_message_id(proposal_id, body["title"], body["body"]) != message_id:
+    if vcs_responses._proposal_message_id(proposal_id, body["title"], body["body"]) != message_id:
         raise Denied("Proposal observation id differs from its facts")
     facts = _facts(body["body"])
     if actor is not None and (facts.get("id") != proposal_id or facts.get("enumeration") != "complete"):
         raise Denied("Expected the exact complete proposal observation")
     state = facts.get("state")
-    title = f"Proposal {proposal_id} {state}"[:vcs.MAX_PROPOSAL_TITLE_CHARS]
-    if state not in vcs.PROPOSAL_STATES or body["title"] != title:
+    title = f"Proposal {proposal_id} {state}"[:vcs_responses.MAX_PROPOSAL_TITLE_CHARS]
+    if state not in vcs_responses.PROPOSAL_STATES or body["title"] != title:
         raise Denied("Proposal observation is not a complete proposal fact")
     endpoints = {}
     for key in ("head", "base"):
         parts = facts.get(key, "").rsplit(" ", 2)
         if len(parts) != 3:
             raise Denied("Unpinned proposal endpoint")
-        endpoints[key] = vcs._check_endpoint(dict(zip(("repo", "ref", "sha"), parts)))
+        endpoints[key] = vcs_responses._check_endpoint(dict(zip(("repo", "ref", "sha"), parts)))
     return message_id, state, endpoints
 
 
@@ -122,7 +123,7 @@ def normalize(store, value, *, stored=False):
         raise Denied("Invalid proposal_merged wait fields")
     proposal_id = _proposal_id(value["proposal_id"])
     if stored:
-        endpoints = {key: vcs._check_endpoint(value[key]) for key in ("head", "base")}
+        endpoints = {key: vcs_responses._check_endpoint(value[key]) for key in ("head", "base")}
         if any(set(endpoint) != {"repo", "ref", "sha"} for endpoint in endpoints.values()):
             raise Denied("Proposal wait requires pinned head and base endpoints")
     receipt = Publication.read_receipt(store.root, value["publication_id"])
@@ -167,7 +168,7 @@ def _validate(subject, payload):
     _proposal_id(wait["proposal_id"])
     validate_refs(wait.get("smoke_refs", []))
     for key in ("head", "base"):
-        if set(vcs._check_endpoint(wait[key])) != {"repo", "ref", "sha"}:
+        if set(vcs_responses._check_endpoint(wait[key])) != {"repo", "ref", "sha"}:
             raise Denied("Unpinned proposal merge endpoint")
 
 
@@ -191,7 +192,7 @@ def observe(project, rows):
     One event per matching blocked revision; exact replay is a no-op and no
     adapter call, raw text or separate evidence directory is involved.
     """
-    if not isinstance(rows, list) or len(rows) > vcs.MAX_PROPOSALS:
+    if not isinstance(rows, list) or len(rows) > vcs_responses.MAX_PROPOSALS:
         raise Denied("Invalid complete proposal enumeration")
     by_id = {row["id"]: row for row in rows}
     if len(by_id) != len(rows):

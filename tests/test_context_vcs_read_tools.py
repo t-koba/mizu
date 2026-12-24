@@ -212,7 +212,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                 context = _context()
                 context.role.workspace = workspace
                 with self.assertRaisesRegex(Denied, message), \
-                        patch(f"{OWNER}._vcs.read_via") as read, \
+                        patch(f"{OWNER}.vcs_responses.read_via") as read, \
                         patch(f"{OWNER}.write_json") as write:
                     Context._op_vcs_read(context, args)
                 read.assert_not_called()
@@ -229,7 +229,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                 "lineage_reason": "fresh", "status": "complete"}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}._vcs.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}) as status, \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}) as validate, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics") as diagnostics, \
@@ -274,7 +274,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         diagnostics = {"items": [{"work_item": "wi_1"}], "observed": 1}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}._vcs.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=diagnostics) as diag, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
@@ -308,7 +308,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
                        "ci_request_state": {"state": "not_requested", "request_ids": [], "truncated": False}}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}._vcs.read_via", return_value=data) as read, \
+                patch(f"{OWNER}.vcs_responses.read_via", return_value=data) as read, \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=diagnostics) as diag, \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \
@@ -330,7 +330,7 @@ class ContextVcsReadToolsTests(unittest.TestCase):
         data = {"checks": [], "lineage_observation": {"head": sha}, "lineage_reason": "fresh"}
         args = {"op": "status", "publication_id": receipt["publication_id"]}
         with patch(f"{OWNER}.Publication") as publication, \
-                patch(f"{OWNER}._vcs.read_via", return_value=data), \
+                patch(f"{OWNER}.vcs_responses.read_via", return_value=data), \
                 patch(f"{OWNER}.ci_waits.status_diagnostics", return_value=None), \
                 patch(f"{OWNER}.lineage.status", return_value={"state": "current"}), \
                 patch(f"{OWNER}.lineage.validate", return_value={"valid": True}), \

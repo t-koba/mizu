@@ -8,18 +8,19 @@ wake records/due policy stay in ``ci_wake``. This module never imports runtime.
 """
 from __future__ import annotations
 
-from . import vcs as _vcs
-from .ci_observation import (ci_cache_limits, _clean_ci_failures,
+from mizu import vcs as _vcs
+from mizu.ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries, _valid_ci_run)
-from .ci_requests import CiRequests
-from .config import MAX_CI_CACHE_ROWS
-from .ci_wake import effective_ci_wake_branches
-from .errors import Denied, MizuError
-from .fs import now as now_iso
-from .publication import Publication
-from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
+from mizu.ci_requests import CiRequests
+from mizu.config import MAX_CI_CACHE_ROWS
+from mizu.ci_wake import effective_ci_wake_branches
+from mizu.errors import Denied, MizuError
+from mizu.fs import now as now_iso
+from mizu.publication import Publication
+from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_default_branch, vcs_poll_max_branches,
                               vcs_poll_status_timeout)
+from mizu_development import vcs_responses
 
 #: Distinguishes an absent line assertion from an asserted line start (None).
 _ABSENT = object()
@@ -251,7 +252,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
     wake_branches = set(effective_ci_wake_branches(config))
     cache_branches, max_checks = ci_cache_limits(config)
     def _default_reader(settings, op, params):
-        return _vcs.read_via(capped_vcs_settings(settings, vcs_poll_status_timeout(config)),
+        return vcs_responses.read_via(capped_vcs_settings(settings, vcs_poll_status_timeout(config)),
                              op, params)
     do_read = reader if reader is not None else _default_reader
     targets = []
@@ -294,7 +295,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
             data = do_read(config.vcs, "status", {"branch": branch})
             # Validate injected readers too: malformed entries never contribute
             # to a count, and the parser bounds the complete observation.
-            head_reads.append((branch, _vcs.parse_status_checks(data)))
+            head_reads.append((branch, vcs_responses.parse_status_checks(data)))
         # Follow this installation's dispatched requests to their end, newest
         # dispatch first: a concluded run's result belongs to the published
         # history even after a newer head moved on. Bounded by one exact-SHA
@@ -406,7 +407,7 @@ def poll_ci(config, project, state: dict, *, now: float, interval: float,
         for sha, branch in followed.items():
             try:
                 data = do_read(config.vcs, "status", {"branch": branch, "sha": sha})
-                _absorb(branch, _vcs.parse_status_checks(data),
+                _absorb(branch, vcs_responses.parse_status_checks(data),
                         lambda row, branch=branch, sha=sha: _read_rank(branch, sha))
             except (Denied, OSError, ValueError):
                 continue

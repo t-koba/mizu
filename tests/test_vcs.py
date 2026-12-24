@@ -4,6 +4,7 @@ from support import Fixture
 from mizu import vcs
 from mizu.config import load
 from mizu.errors import ConfigError
+from mizu_development import vcs_responses
 
 
 class VcsConfigTests(Fixture):
@@ -95,7 +96,7 @@ class VcsStatusRunTests(unittest.TestCase):
             {"run_id": "completed-456", "sha": "b" * 40,
              "status": "completed", "conclusion": "success"},
         ]
-        self.assertEqual(vcs.parse_status_runs({"runs": runs}), runs)
+        self.assertEqual(vcs_responses.parse_status_runs({"runs": runs}), runs)
 
 
 if __name__ == "__main__":

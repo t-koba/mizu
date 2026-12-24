@@ -42,10 +42,17 @@ class AdapterCancelForwardingTests(unittest.TestCase):
 
     def test_read_via_forwards_cancel(self):
         from mizu import vcs
-        with patch.object(vcs, "run", boom):
-            with self.assertRaises(Sentinel):
-                vcs.read_via(vcs_settings(), "proposals", {}, cancel=lambda: True)
-            self.assertTrue(boom.kwargs["cancel"]())
+        from mizu_development import vcs_responses
+        for read in (
+            lambda: vcs.read_via(vcs_settings(), "log", {"branch": "main"},
+                                 cancel=lambda: True),
+            lambda: vcs_responses.read_via(vcs_settings(), "proposals", {},
+                                           cancel=lambda: True),
+        ):
+            with patch.object(vcs, "run", boom):
+                with self.assertRaises(Sentinel):
+                    read()
+                self.assertTrue(boom.kwargs["cancel"]())
 
     def test_mutating_helpers_forward_cancel(self):
         from mizu import vcs
@@ -111,7 +118,7 @@ class AdapterCancelWiringTests(Fixture):
         self.assertEqual(seen["cancel"], ctx.tools_cancelled)
 
     def test_vcs_read_op_passes_live_cancel(self):
-        from mizu import vcs
+        from mizu_development import vcs_responses
         seen = {}
 
         def fake_read(settings, op, params, **kwargs):
@@ -121,7 +128,7 @@ class AdapterCancelWiringTests(Fixture):
         import dataclasses
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(ctx.role, capabilities=ctx.role.capabilities + ("vcs_read",))
-        with patch.object(vcs, "read_via", fake_read):
+        with patch.object(vcs_responses, "read_via", fake_read):
             with self.assertRaises(Sentinel):
                 ctx.handle("vcs_read", {"op": "status", "branch": "main"})
         self.assertEqual(seen["cancel"], ctx.tools_cancelled)

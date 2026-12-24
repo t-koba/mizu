@@ -105,10 +105,10 @@ from .vcs_poll_policy import (POLL_CALL_TIMEOUT_CAP,
                               vcs_poll_enabled, vcs_poll_fetch_timeout,
                               vcs_poll_interval, vcs_poll_max_branches,
                               vcs_poll_proposals_enabled, vcs_poll_status_timeout)
-from .ci_polling import (_merge_ci_success_maps, _merge_ci_success_rows,
-                         _prune_ci_branch_map, _live_ci_branches)
-from .vcs_proposal_poll import _valid_proposal_cursor, poll_proposals
-from .vcs_poll_state import _refresh_ci_cache, refresh_poll_state
+from mizu_development.ci_polling import (_merge_ci_success_maps, _merge_ci_success_rows,
+                                                  _prune_ci_branch_map, _live_ci_branches)
+from mizu_development.vcs_proposal_poll import _valid_proposal_cursor, poll_proposals
+from mizu_development.vcs_poll_state import _refresh_ci_cache, refresh_poll_state
 from .vcs_upstream_poll import refresh_upstream
 # Keep the existing runtime imports available to callers.
 from .context_lifecycle import (ContextLifecycleMixin, WRAP_UP_OPS)

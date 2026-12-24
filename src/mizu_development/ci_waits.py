@@ -25,7 +25,8 @@ from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPoli
                              wait_page_bytes as _page_bytes)
 from mizu.publication import Publication, SHA
 from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from mizu.vcs import _reject_terminal_controls, parse_status_checks
+from mizu.vcs import _reject_terminal_controls
+from mizu_development.vcs_responses import parse_status_checks
 from mizu.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
@@ -500,7 +501,7 @@ def diagnose(wait, data):
 
     The wait is receipt-normalized by the caller. Validate check-name bounds
     here too so the returned rows are bounded independently of the adapter.
-    A supplied branch mismatch is informative; read_via normally synthesizes
+    A supplied branch mismatch is informative; the status read boundary normally synthesizes
     the requested branch, so equality is not proof of an observed branch.
     """
     _check_names(wait["checks"])
@@ -1658,7 +1659,7 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
     from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                                   vcs_poll_max_ci_wait_targets, vcs_poll_status_timeout)
-    from mizu.vcs import read_via
+    from mizu_development.vcs_responses import read_via
     if not config.vcs.get("poll_enabled") or not config.vcs.get("command"):
         return None
     if not upstream_fetch_due(state.get("last_ci_wait_poll"), now, interval):

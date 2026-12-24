@@ -31,7 +31,7 @@ class ContextVcsRetireDispatchTests(Fixture):
     def test_no_workspace_is_denied_before_any_adapter_dispatch(self):
         ctx = self.context("worker")
         ctx.role = dataclasses.replace(ctx.role, workspace="none")
-        with patch(f"{OWNER}._vcs.live_proposal_refs") as refs, \
+        with patch(f"{OWNER}.vcs_responses.live_proposal_refs") as refs, \
                 patch(f"{OWNER}._vcs.retire_via") as retire_via:
             with self.assertRaises(Denied) as refused:
                 ctx.dispatch("vcs_retire", ARGS)
@@ -44,7 +44,7 @@ class ContextVcsRetireDispatchTests(Fixture):
 class ContextVcsRetireMixinTests(unittest.TestCase):
     def test_live_proposal_references_block_before_mutation_or_adapter(self):
         context = _context()
-        with patch(f"{OWNER}._vcs.live_proposal_refs",
+        with patch(f"{OWNER}.vcs_responses.live_proposal_refs",
                    return_value=["forge:owner/repo#7", "forge:owner/repo#9"]) as refs, \
                 patch(f"{OWNER}._vcs.retire_via") as retire_via:
             with self.assertRaises(Denied) as refused:
@@ -60,7 +60,7 @@ class ContextVcsRetireMixinTests(unittest.TestCase):
     def test_retire_records_the_exact_record_and_observes_it(self):
         context = _context()
         before_local, observe = context._mutation_evidence.return_value
-        with patch(f"{OWNER}._vcs.live_proposal_refs", return_value=[]) as refs, \
+        with patch(f"{OWNER}.vcs_responses.live_proposal_refs", return_value=[]) as refs, \
                 patch(f"{OWNER}._vcs.retire_via", return_value=DATA) as retire_via:
             result = Context._op_vcs_retire(context, ARGS)
         refs.assert_called_once_with(context.project, ARGS["branch"])
@@ -79,7 +79,7 @@ class ContextVcsRetireMixinTests(unittest.TestCase):
         context = _context()
         _, observe = context._mutation_evidence.return_value
         failure = OSError("adapter down")
-        with patch(f"{OWNER}._vcs.live_proposal_refs", return_value=[]), \
+        with patch(f"{OWNER}.vcs_responses.live_proposal_refs", return_value=[]), \
                 patch(f"{OWNER}._vcs.retire_via", side_effect=failure):
             with self.assertRaises(Denied) as refused:
                 Context._op_vcs_retire(context, ARGS)

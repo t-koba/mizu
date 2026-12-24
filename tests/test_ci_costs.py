@@ -25,6 +25,7 @@ from mizu.errors import Denied
 from mizu.fs import lock, read_json
 from mizu.publication import Publication
 from mizu.runtime import Context
+from mizu_development import vcs_responses
 
 SHA = "a" * 40
 PUB = "b" * 64
@@ -53,20 +54,20 @@ def page(*rows):
 
 def status(*rows, publication=PUB, sha=SHA):
     return {"evidence_id": "observation", "evidence": "vcs-read/observation.json",
-            "result": {"checks": vcs.parse_status_checks({"checks": list(rows)}),
+            "result": {"checks": vcs_responses.parse_status_checks({"checks": list(rows)}),
                        "publication": {"publication_id": publication, "published_sha": sha}}}
 
 
 class IdentityTests(unittest.TestCase):
     def test_typed_bundle_and_legacy_stay_distinct(self):
-        row = vcs.parse_status_checks({"checks": [check()]})[0]
+        row = vcs_responses.parse_status_checks({"checks": [check()]})[0]
         self.assertEqual(row["job_seconds"], 60)
         self.assertEqual(tuple(row[key] for key in ("run", "group", "namespace", "attempt")),
                          (RUN, GROUP, NAMESPACE, 1))
         legacy = {"check": "core", "state": "success", "sha": SHA, "run": "opaque"}
-        self.assertNotIn("namespace", vcs.parse_status_checks({"checks": [legacy]})[0])
+        self.assertNotIn("namespace", vcs_responses.parse_status_checks({"checks": [legacy]})[0])
         del legacy["run"]
-        self.assertNotIn("group", vcs.parse_status_checks({"checks": [legacy]})[0])
+        self.assertNotIn("group", vcs_responses.parse_status_checks({"checks": [legacy]})[0])
 
     def test_every_partial_or_malformed_bundle_denies_whole_response(self):
         from itertools import combinations
@@ -92,14 +93,14 @@ class IdentityTests(unittest.TestCase):
             bad.append(check(**{key: "obsolete"}))
         for row in bad:
             with self.subTest(row=row), self.assertRaises(Denied):
-                vcs.parse_status_checks({"checks": [check(), row]})
+                vcs_responses.parse_status_checks({"checks": [check(), row]})
 
     def test_opaque_text_preserves_exact_values_and_accepts_bounds(self):
         for changes in ({"run": "x" * 128, "group": "y" * 128,
                          "namespace": "z" * 256, "attempt": 1073741824},
                         {"run": "001", "group": "1", "namespace": "not owner/name: α"},
                         {"run": "same", "group": "same", "namespace": "../many / segments"}):
-            row = vcs.parse_status_checks({"checks": [check(**changes)]})[0]
+            row = vcs_responses.parse_status_checks({"checks": [check(**changes)]})[0]
             for key, value in changes.items():
                 self.assertEqual(row[key], value)
 

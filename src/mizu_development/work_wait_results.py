@@ -9,6 +9,7 @@ from functools import partial
 from mizu_development import work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
 from mizu import vcs
+from mizu_development import vcs_responses
 from mizu_development import ci_waits
 from mizu.errors import Denied, MizuError
 
@@ -518,7 +519,7 @@ def _verify_receipt(payload: dict, wait: dict, lookup: Callable) -> None:
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ValueError("invalid receipt revision")
     if kind == "proposal_merged":
-        head, base = (vcs._check_endpoint(wait.get(key)) for key in ("head", "base"))
+        head, base = (vcs_responses._check_endpoint(wait.get(key)) for key in ("head", "base"))
         if ("sha" not in head or "sha" not in base or head["sha"] != sha
                 or vcs._short_branch_name(head["ref"]) != vcs._short_branch_name(branch)):
             raise ValueError("proposal endpoints do not match the pinned publication")
@@ -711,7 +712,7 @@ def _fixture_payload(wait: dict, receipt: Mapping, facts: dict | None, observed_
     if kind == "proposal_merged":
         if facts is None:
             return None
-        rows = vcs.parse_proposals(facts)
+        rows = vcs_responses.parse_proposals(facts)
         by_id = {row["id"]: row for row in rows}
         if len(by_id) != len(rows):
             raise ValueError("duplicate proposal fixture id")

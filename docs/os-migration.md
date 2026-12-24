@@ -118,6 +118,15 @@ Wait grammar, registration, validation and readiness (transferred):
   with the runtime readiness `waits.liveness` computes, but is not the
   runtime wait interpreter.
 
+- VCS response boundary: CI status-run/check and proposal response parsing
+  (including embedded proposal check rows), exact-SHA/wait metadata filtering,
+  proposal observation facts and the single status/proposal read boundary moved
+  to `mizu_development.vcs_responses` over the generic `mizu.vcs.invoke`
+  transport. Generic `mizu.vcs.read_via` serves only the other read operations.
+  The CI/proposal polling policies and persisted poll-state merge moved with
+  them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
+  and composition imports follow those owners.
+
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read
   grants, reopen guidance, CI coverage and finish wait text. Both sides

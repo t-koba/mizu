@@ -31,6 +31,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(DEV), *sys.path]):
     from mizu_development import work_writer
 
 from mizu import acceptance, host_records, vcs
+from mizu_development import vcs_responses
 from mizu_development import proposal_waits
 from mizu_development import work_history as work_items
 from mizu.fs import canonical, digest, now, write_json
@@ -1911,7 +1912,7 @@ print((root / 'response').read_text())
 
         def observe(sha, state="open", *, complete=True, target=base, mergeable=None):
             row = dict(id="42", state=state, draft=False, mergeable=mergeable, head=dict(head, sha=sha), base=target)
-            event = vcs.record_proposal_state(self.project, row, enumeration_complete=complete)
+            event = vcs_responses.record_proposal_state(self.project, row, enumeration_complete=complete)
             write_json(inventory, {"proposal_complete_messages": {"42": event["id"]}})
             return event["id"]
 

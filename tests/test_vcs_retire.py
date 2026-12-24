@@ -8,11 +8,12 @@ import uuid
 
 from support import Fixture, ROOT, host_child_cost
 from mizu import vcs
+from mizu_development import vcs_responses
 from mizu.ci_observation import POLL_STATE_FILE
 from mizu.errors import ConfigError, Denied
 from mizu.fs import mkdir, write_json
 from mizu.runtime import Context, check_consult_role
-from mizu.vcs_proposal_poll import poll_proposals
+from mizu_development.vcs_proposal_poll import poll_proposals
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -379,10 +380,10 @@ class RetireLiveRefTests(Fixture):
         # must see the live reference: refs/heads/mizu/x-1 blocks
         # exactly like mizu/x-1.
         self.observe(observed_proposal())
-        self.assertEqual(vcs.live_proposal_refs(self.project, "mizu/x-1"),
+        self.assertEqual(vcs_responses.live_proposal_refs(self.project, "mizu/x-1"),
                          ["forge:owner/repo#1"])
         self.assertEqual(
-            vcs.live_proposal_refs(self.project, "refs/heads/mizu/x-1"),
+            vcs_responses.live_proposal_refs(self.project, "refs/heads/mizu/x-1"),
             ["forge:owner/repo#1"])
         ctx = self.retire()
         with self.assertRaisesRegex(Denied, "forge:owner/repo#1"):

@@ -2547,7 +2547,7 @@ class ExactRequestStateTests(PublicationFixture):
     def test_read_only_never_dispatches_or_calls_adapter(self):
         before = self._seek_files()
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")), \
+             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")), \
              patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
              patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
             state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
@@ -2581,7 +2581,7 @@ class ExactRequestStateTests(PublicationFixture):
         write_json(reserve_path, intent)
         before = self._seek_files()
         with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
-             patch("mizu.vcs.read_via", side_effect=AssertionError("no adapter")), \
+             patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")), \
              patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
              patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
             state = self.store.exact_request_state(pub, SHA)

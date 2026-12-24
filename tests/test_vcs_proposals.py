@@ -10,6 +10,7 @@ from mizu import vcs
 from mizu.errors import Denied
 from mizu.fs import read_json
 from mizu.runtime import poll_proposals, poll_project_vcs, refresh_poll_state
+from mizu_development import vcs_responses
 from unittest import mock
 
 SHA_A = "a" * 40
@@ -54,7 +55,7 @@ class ProposalReadTests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 proposals_code({"proposals": [proposal()]})))
-        out = vcs.read_via(config.vcs, "proposals", {})
+        out = vcs_responses.read_via(config.vcs, "proposals", {})
         self.assertEqual(out["op"], "proposals")
         self.assertIsNone(out["branch"])
         self.assertEqual(len(out["proposals"]), 1)
@@ -68,7 +69,7 @@ class ProposalReadTests(Fixture):
 
         def reader(settings, op, params):
             seen.update(params)
-            return vcs.read_via(settings, op, params)
+            return vcs_responses.read_via(settings, op, params)
 
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
@@ -87,7 +88,7 @@ class ProposalReadTests(Fixture):
             config = dataclasses.replace(
                 self.config, vcs=adapter_settings(proposals_code(payload)))
             with self.assertRaises(Denied, msg=json.dumps(payload)[:60]):
-                vcs.read_via(config.vcs, "proposals", {})
+                vcs_responses.read_via(config.vcs, "proposals", {})
 
     def test_publish_ops_still_refused_on_read(self):
         with self.assertRaises(Denied):
@@ -98,7 +99,7 @@ class ProposalReadTests(Fixture):
             self.config, vcs=adapter_settings(
                 proposals_code({"checks": []})))
         with self.assertRaises(Denied):
-            vcs.read_via(config.vcs, "status", {})
+            vcs_responses.read_via(config.vcs, "status", {})
 
 
 class ProposalToolTests(Fixture):
@@ -159,29 +160,29 @@ class ProposalRecordTests(Fixture):
 
     def test_record_rejects_bad_proposals(self):
         with self.assertRaises(Denied):
-            vcs.record_proposal_state(self.project, dict(proposal(), id=""))
+            vcs_responses.record_proposal_state(self.project, dict(proposal(), id=""))
         with self.assertRaises(Denied):
-            vcs.record_proposal_state(self.project, {"id": "x"})
+            vcs_responses.record_proposal_state(self.project, {"id": "x"})
 
     def test_facts_derive_stable_queue_message_id(self):
         row = proposal()
-        first = vcs.record_proposal_state(self.project, row)
-        second = vcs.record_proposal_state(self.project, row)
+        first = vcs_responses.record_proposal_state(self.project, row)
+        second = vcs_responses.record_proposal_state(self.project, row)
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(first["changed"])
         self.assertFalse(second["changed"])
         self.assertRegex(first["id"], r"^[0-9a-f]{32}$")
         changed = dict(row, checks=[])
-        updated = vcs.record_proposal_state(self.project, changed)
+        updated = vcs_responses.record_proposal_state(self.project, changed)
         self.assertTrue(updated["changed"])
         self.assertNotEqual(updated["id"], first["id"])
         row = proposal()
         row["id"] = "x" * 128
-        title, _ = vcs.proposal_facts(vcs.parse_proposals({"proposals": [row]})[0])
-        self.assertLessEqual(len(title), vcs.MAX_PROPOSAL_TITLE_CHARS)
+        title, _ = vcs_responses.proposal_facts(vcs_responses.parse_proposals({"proposals": [row]})[0])
+        self.assertLessEqual(len(title), vcs_responses.MAX_PROPOSAL_TITLE_CHARS)
         self.assertEqual(title, f"Proposal {'x' * 128} open")
         with self.assertRaises(Denied):
-            vcs.parse_proposals({"proposals": [dict(row, id="")]})
+            vcs_responses.parse_proposals({"proposals": [dict(row, id="")]})
 
 
 def tombstoned_proposal(state="closed"):
@@ -208,11 +209,11 @@ class ProposalSchemaV2Tests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 proposals_code({"proposals": [tombstoned_proposal()]})))
-        out = vcs.read_via(config.vcs, "proposals", {})
+        out = vcs_responses.read_via(config.vcs, "proposals", {})
         (row,) = out["proposals"]
         self.assertTrue(row["head"].get("deleted"))
         self.assertNotIn("sha", row["head"])
-        title, body = vcs.proposal_facts(row)
+        title, body = vcs_responses.proposal_facts(row)
         self.assertIn("head: fork-owner/repo feature deleted", body)
         self.assertIn("closed", title)
 
@@ -226,31 +227,31 @@ class ProposalSchemaV2Tests(Fixture):
             row = proposal()
             row["head"] = head
             with self.assertRaises(Denied, msg=json.dumps(head)):
-                vcs.parse_proposals({"proposals": [row]})
+                vcs_responses.parse_proposals({"proposals": [row]})
 
     def test_reviews_are_revision_bound(self):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 proposals_code({"proposals": [reviewed_proposal()]})))
-        out = vcs.read_via(config.vcs, "proposals", {})
+        out = vcs_responses.read_via(config.vcs, "proposals", {})
         (row,) = out["proposals"]
         self.assertEqual(row["reviews"],
                          [{"reviewer": "octo", "verdict": "approved",
                            "sha": SHA_A}])
-        _, body = vcs.proposal_facts(row)
+        _, body = vcs_responses.proposal_facts(row)
         self.assertIn(f"review: octo approved {SHA_A}", body)
 
     def test_stale_review_sha_stays_put(self):
         row = reviewed_proposal()
         row["head"]["sha"] = SHA_B
-        parsed = vcs.parse_proposals({"proposals": [row]})[0]
+        parsed = vcs_responses.parse_proposals({"proposals": [row]})[0]
         self.assertEqual(parsed["reviews"][0]["sha"], SHA_A)
         self.assertEqual(parsed["head"]["sha"], SHA_B)
 
     def test_missing_reviews_read_unknown_not_none(self):
-        _, body = vcs.proposal_facts(proposal())
+        _, body = vcs_responses.proposal_facts(proposal())
         self.assertIn("reviews: unknown", body)
-        _, body = vcs.proposal_facts(dict(proposal(), reviews=[]))
+        _, body = vcs_responses.proposal_facts(dict(proposal(), reviews=[]))
         self.assertIn("reviews: none", body)
         for reviews in ([{"reviewer": "", "verdict": "approved",
                           "sha": SHA_A}],
@@ -262,7 +263,7 @@ class ProposalSchemaV2Tests(Fixture):
                         "yes",
                         [{}] * 65):
             with self.assertRaises(Denied):
-                vcs.parse_proposals(
+                vcs_responses.parse_proposals(
                     {"proposals": [dict(proposal(), reviews=reviews)]})
 
     def test_check_sha_keeps_tested_revision_provenance(self):
@@ -271,9 +272,9 @@ class ProposalSchemaV2Tests(Fixture):
         row = proposal()
         row["checks"] = [{"check": "rollup", "state": "success",
                           "sha": SHA_B}]
-        parsed = vcs.parse_proposals({"proposals": [row]})[0]
+        parsed = vcs_responses.parse_proposals({"proposals": [row]})[0]
         self.assertEqual(parsed["checks"][0]["sha"], SHA_B)
-        _, body = vcs.proposal_facts(row)
+        _, body = vcs_responses.proposal_facts(row)
         self.assertIn(f"check: rollup success {SHA_B}", body)
 
     def test_completeness_and_cursor_round_trip(self):
@@ -283,18 +284,18 @@ class ProposalSchemaV2Tests(Fixture):
                 "'cursor': 'c2'}))")
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(code))
-        out = vcs.read_via(config.vcs, "proposals", {"cursor": "c1"})
+        out = vcs_responses.read_via(config.vcs, "proposals", {"cursor": "c1"})
         self.assertFalse(out["complete"])
         self.assertEqual(out["cursor"], "c2")
 
     def test_proposal_cursor_schema_accepts_its_shared_maximum(self):
-        cursor = "x" * vcs.MAX_PROPOSAL_CURSOR
+        cursor = "x" * vcs_responses.MAX_PROPOSAL_CURSOR
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(proposals_code({
                 "proposals": [], "complete": False, "cursor": cursor})))
-        out = vcs.read_via(config.vcs, "proposals", {"cursor": cursor})
+        out = vcs_responses.read_via(config.vcs, "proposals", {"cursor": cursor})
         self.assertEqual(out["cursor"], cursor)
-        from mizu.vcs_proposal_poll import _valid_proposal_cursor
+        from mizu_development.vcs_proposal_poll import _valid_proposal_cursor
         self.assertEqual(_valid_proposal_cursor(cursor), cursor)
         self.assertIsNone(_valid_proposal_cursor(cursor + "x"))
 
@@ -305,25 +306,25 @@ class ProposalSchemaV2Tests(Fixture):
             config = dataclasses.replace(
                 self.config, vcs=adapter_settings(proposals_code(payload)))
             with self.assertRaises(Denied, msg=json.dumps(payload)[:60]):
-                vcs.read_via(config.vcs, "proposals", {})
+                vcs_responses.read_via(config.vcs, "proposals", {})
 
     def test_terminal_and_bidi_controls_refused(self):
         base = proposal()
         for identity in ("1\r\x1b[8m", "forge:owner/repo#\u202e", "x\x7f"):
             row = dict(base, id=identity)
             with self.assertRaises(Denied, msg=repr(identity)):
-                vcs.parse_proposals({"proposals": [row]})
+                vcs_responses.parse_proposals({"proposals": [row]})
         row = reviewed_proposal()
         row["reviews"] = [{"reviewer": "mallory\u202e", "verdict": "approved",
                            "sha": SHA_A}]
         with self.assertRaises(Denied):
-            vcs.parse_proposals({"proposals": [row]})
+            vcs_responses.parse_proposals({"proposals": [row]})
         with self.assertRaises(Denied):
-            vcs.parse_proposals({"proposals": [dict(base, url="https://x/\r")]})
+            vcs_responses.parse_proposals({"proposals": [dict(base, url="https://x/\r")]})
         with self.assertRaises(Denied):
-            vcs.read_via(self.config.vcs, "proposals", {"cursor": "c\x1b"})
+            vcs_responses.read_via(self.config.vcs, "proposals", {"cursor": "c\x1b"})
         with self.assertRaises(Denied):
-            vcs.record_proposal_state(self.project,
+            vcs_responses.record_proposal_state(self.project,
                                       dict(base, id="forge:owner/repo#1\u202e"))
 
     def test_current_shape_still_validates(self):
@@ -332,7 +333,7 @@ class ProposalSchemaV2Tests(Fixture):
         config = dataclasses.replace(
             self.config, vcs=adapter_settings(
                 proposals_code({"proposals": [proposal()]})))
-        out = vcs.read_via(config.vcs, "proposals", {})
+        out = vcs_responses.read_via(config.vcs, "proposals", {})
         self.assertIsNone(out["complete"])
         self.assertIsNone(out["cursor"])
         self.assertIsNone(out["proposals"][0]["reviews"])
@@ -378,7 +379,7 @@ class ProposalPollingTests(Fixture):
         with (mock.patch("mizu.daemon_runtime.poll_upstream", return_value=None),
               mock.patch("mizu.daemon_runtime.poll_ci", return_value=None),
               mock.patch("mizu.daemon_runtime.ci_waits.poll", return_value=None),
-              mock.patch("mizu.vcs.read_via", side_effect=responses)):
+              mock.patch("mizu_development.vcs_responses.read_via", side_effect=responses)):
             for tick, inventory in enumerate((expected, expected, expected, {})):
                 # Each tick starts with a new daemon's empty memory.
                 state = {}
@@ -423,7 +424,7 @@ class ProposalPollingTests(Fixture):
         reader = lambda settings, op, params: {
             "proposals": [proposal()], "complete": False,
             "cursor": "next-token"}
-        with mock.patch("mizu.runtime._vcs.record_proposal_state",
+        with mock.patch("mizu_development.vcs_responses.record_proposal_state",
                         side_effect=OSError("insight storage unavailable")):
             event = poll_proposals(self._config(), self.project, state,
                                    now=60.0, interval=15.0, reader=reader)
@@ -435,7 +436,7 @@ class ProposalPollingTests(Fixture):
         self.assertEqual(event["trust"], "external-untrusted")
 
     def test_poll_error_diagnostic_is_bounded(self):
-        from mizu.vcs_proposal_poll import MAX_PROPOSAL_POLL_ERROR_CHARS
+        from mizu_development.vcs_proposal_poll import MAX_PROPOSAL_POLL_ERROR_CHARS
         state = {}
 
         def fail(settings, op, params):
@@ -470,7 +471,7 @@ class ProposalPollingTests(Fixture):
 
     def test_recording_failure_keeps_page_cursor_for_retry(self):
         state = {"proposal_cursor": "old-token"}
-        with mock.patch("mizu.vcs.record_proposal_state",
+        with mock.patch("mizu_development.vcs_responses.record_proposal_state",
                         side_effect=Denied("recording unavailable")):
             event = poll_proposals(
                 self._config(), self.project, state, now=1.0, interval=15.0,

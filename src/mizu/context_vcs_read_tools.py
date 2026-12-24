@@ -13,7 +13,7 @@ callback resolving unchanged. Protocol bounds and grants stay unchanged.
 """
 from __future__ import annotations
 
-from mizu_development import ci_waits
+from mizu_development import ci_waits, vcs_responses
 from . import host_drivers
 from . import lineage
 from . import vcs as _vcs
@@ -38,7 +38,7 @@ class ContextVcsReadToolsMixin:
         # publication_id is a status-only locator resolved through the
         # validated durable receipt; callers cannot override its branch/SHA.
         # Branch stays required for addressed reads
-        # (status/log/comments/artifacts/artifact) inside read_via;
+        # (status/log/comments/artifacts/artifact) inside the read boundaries;
         # proposals enumerate with an optional branch filter; acquire
         # takes a proposal id, the exact head sha, and the explicit
         # content scope (plus an optional base sha pin for full scope)
@@ -100,9 +100,14 @@ class ContextVcsReadToolsMixin:
         try:
             # Keep the one adapter response for diagnostics, then restore the
             # ordinary exact-SHA checks view. No extra network observation.
-            data = _vcs.read_via(self.project.vcs_settings(self.config), args["op"], params,
-                             cancel=self.tools_cancelled,
-                             **({"preserve_status_rows": True} if diagnose_waits else {}))
+            settings = self.project.vcs_settings(self.config)
+            if args["op"] in {"status", "proposals"}:
+                data = vcs_responses.read_via(
+                    settings, args["op"], params, cancel=self.tools_cancelled,
+                    **({"preserve_status_rows": True} if diagnose_waits else {}))
+            else:
+                data = _vcs.read_via(settings, args["op"], params,
+                                     cancel=self.tools_cancelled)
         except OSError as exc:
             raise Denied(f"VCS read is unavailable: {exc}") from exc
         if diagnose_waits:

@@ -9,7 +9,7 @@ import uuid
 
 from support import Fixture
 from mizu import vcs
-from mizu.ci_polling import _live_ci_branches, poll_ci
+from mizu_development.ci_polling import _live_ci_branches, poll_ci
 from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.fs import mkdir

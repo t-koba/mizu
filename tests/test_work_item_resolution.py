@@ -1103,7 +1103,7 @@ class WaitResolutionTests(Fixture):
         self.reconcile()
         self.assertEqual(self.store.get(item['id']), item)
         receipt = self.receipt(snapshot)
-        with patch('mizu.vcs.read_via', side_effect=AssertionError('No hosted CI request')):
+        with patch('mizu_development.vcs_responses.read_via', side_effect=AssertionError('No hosted CI request')):
             self.reconcile()
         opened = self.store.get(item['id'])
         self.assertEqual(opened['delivery'], item['delivery'])

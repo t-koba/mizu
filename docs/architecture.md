@@ -24,8 +24,9 @@ completed and pending migration stages. The proposal, decision, question,
 answer, notice and receipt flows now use declared queues and policy text. The dedicated work-item ledger (reader
 `mizu_development/work_history.py`, writes owned by
 `mizu_development/work_queue_store.py`), the wait implementations (`waits`,
-`published_waits`, `object_waits`, `proposal_waits`, `ci_waits`), completion
-rules and readiness projection all live in `src/mizu_development`; `src/mizu`
+`published_waits`, `object_waits`, `proposal_waits`, `ci_waits`), the VCS
+status/proposal response boundary and CI/proposal polling, completion rules
+and readiness projection all live in `src/mizu_development`; `src/mizu`
 keeps generic mechanism (queues, locks, snapshots, shared records, acceptance
 receipts) and configuration parsing; the example queue reader and writer
 do not switch runtime authority. A
@@ -69,9 +70,11 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `ci_conclusions.py` | Per-role bounded record of requested CI runs, one-shot conclusion delivery facts and their prompt schema (never raises) | Request identity, polling, wake policy, admission, dispatch |
 | `publication.py` | Immutable snapshot publication commit point and its source-commit evidence; runtime re-exports `source_commit` | Which snapshot is published, or why publication was refused |
 | `vcs_poll_policy.py` | Pure VCS poll bounds, timeout caps, cadence, settings capping, and due calculations | Poll orchestration, adapter calls, cache/wake state, admission, dispatch, session lifecycle |
-| `vcs_proposal_poll.py` | One-page opted-in VCS proposal polling, cursor validation, and proposal recording | Shared poll-state persistence, coordinator error conversion, admission, dispatch, session lifecycle |
+| `mizu_development/vcs_proposal_poll.py` | One-page opted-in VCS proposal polling, cursor validation, and proposal recording over `vcs_responses` | Shared poll-state persistence, coordinator error conversion, admission, dispatch, session lifecycle |
 | `vcs_upstream_poll.py` | Upstream ref fetch/injection and due periodic fetch events, with capped adapter settings | Sync grant checks, shared poll-state persistence, daemon orchestration, admission, dispatch, session lifecycle |
-| `ci_polling.py` | Bounded CI branch polling into the CI notification cache with success-cache merge/prune helpers | Poll coordination, shared poll-state persistence, daemon orchestration, cache projections, per-role wake policy, admission, dispatch, session lifecycle |
+| `mizu_development/vcs_poll_state.py` | Bounded fail-safe merge of persisted VCS poll timestamps, cursors and CI caches | Adapter calls, evidence writes, admission, dispatch, session lifecycle |
+| `mizu_development/vcs_responses.py` | Development-owned CI status-run/check and proposal response schemas, exact-SHA/wait metadata filtering, lineage observation, proposal facts and the single status/proposal read boundary over generic `mizu.vcs.invoke` | Generic VCS transport, non-status/proposal reads, publication authority |
+| `mizu_development/ci_polling.py` | Bounded CI branch polling into the CI notification cache with success-cache merge/prune helpers over `vcs_responses` | Poll coordination, shared poll-state persistence, daemon orchestration, cache projections, per-role wake policy, admission, dispatch, session lifecycle |
 | `pi.py`, `adapters/pi/` | Version-specific RPC and session transport | Model selection policy |
 | `codex.py`, `claude.py` | Trusted CLI argv, isolated per-run config, event parsing | Research quality, host-tool absence |
 | `mcp_loop.py` | Shared LF-framed JSON-RPC stdio loop for MCP servers | Tool semantics or protocol extensions |
@@ -82,7 +85,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
 | `mizu_development/work_history.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
-| `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` waits: registration, evidence interpretation, absence and retirement decisions, delivery to the holder | CI polling or publication itself (adapter observation stays with the host VCS modules) |
+| `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` waits: registration, evidence interpretation, absence and retirement decisions, delivery to the holder | CI polling or publication itself (status observation uses `vcs_responses`) |
 | `mizu_development/proposal_waits.py` | Exact `proposal_merged` waits: receipt-pinned registration, complete-observation merge evidence, delivery to the holder | Proposal polling (host) or deciding what a merge means |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
