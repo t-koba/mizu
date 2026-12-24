@@ -16,10 +16,10 @@ import mizu.fs
 from support import ci_binding, Fixture, bind_delivery, set_project_target
 from mizu_development import open_pages, waits
 from mizu.cli import execute, parser
-from mizu import acceptance, ci_requests, publication_retention
-from mizu_development import ci_waits
+from mizu import acceptance, publication_retention
+from mizu_development import ci_requests, ci_waits
 from mizu.config import CiRequestEvidence, PublicationEvidence, load
-from mizu.ci_requests import CiRequests, request_id
+from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, LimitExceeded, MissingPublicationReceipt
 from mizu.fs import canonical, digest

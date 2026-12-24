@@ -91,8 +91,8 @@ Wait grammar, registration, validation and readiness (transferred):
   The `ci`, `publication_ci` and `proposal_merged` wait implementations
   (`mizu_development.ci_waits`, `mizu_development.proposal_waits`) moved
   with the rest of the wait grammar; the kernel keeps adapter observation
-  and the host mechanism they query (CI request records, ancestry,
-  held-fact events, delivery settlement, lineage) plus the work-item store.
+  and the host mechanism they query (ancestry, held-fact events, delivery
+  settlement, lineage) plus the work-item store.
   Object waits on work items are owned by the same shipped policy
   (`mizu_development.object_waits`): it normalizes the exact subject, checks
   dependency cycles and replays terminal proofs against the recorded revision;
@@ -126,6 +126,13 @@ Wait grammar, registration, validation and readiness (transferred):
   The CI/proposal polling policies and persisted poll-state merge moved with
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
+
+- CI request ledger: durable workflow-attempt markers, validated outcomes,
+  per-publication seek proofs, reservations, active indexes, the activity
+  token, bounded scans and exact receipt lookup moved to
+  `mizu_development.ci_requests`; the kernel keeps only the generic locks,
+  evidence reads and adapter transport it builds on. Receipt, marker, seek,
+  activity and publication/workflow/attempt bindings are unchanged.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read

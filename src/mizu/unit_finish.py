@@ -151,7 +151,7 @@ def _bare_wait_external_denial(context):
                 or not isinstance(publication_id, str) or not publication_id
                 or not isinstance(published_sha, str) or not published_sha):
             return _bare_wait_refusal("published CI receipt identity is malformed")
-        from .ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         requests = CiRequests(context.project.root, getattr(context.config, "ci_requests", None))
         batches = requests.exact_batches(publication_id, published_sha)
         if batches is None:

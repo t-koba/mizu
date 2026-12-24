@@ -15,7 +15,7 @@ import uuid
 from time import time
 
 from mizu import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
-from mizu.ci_requests import MAX_COVERED_BYTES, CiRequests
+from mizu_development.ci_requests import MAX_COVERED_BYTES, CiRequests
 from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
 from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)

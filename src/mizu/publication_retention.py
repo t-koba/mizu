@@ -123,7 +123,7 @@ def _snapshot_digests(snapshots, policy):
 
 def _ci_store(project_root: Path, policy):
     """Bounded CI request view for discovery and retirement."""
-    from .ci_requests import CiRequests
+    from mizu_development.ci_requests import CiRequests
     return CiRequests(project_root, policy=CiRequestEvidence(
         name_processing_limit=policy.name_processing_limit,
         record_limit=policy.record_limit))

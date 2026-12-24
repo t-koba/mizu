@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger
-from mizu import acceptance, ci_requests, delivery_settlement, held_fact_events, vcs
-from mizu_development import ci_waits
+from mizu import acceptance, delivery_settlement, held_fact_events, vcs
+from mizu_development import ci_requests, ci_waits
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
@@ -3419,13 +3419,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_invalid_request_evidence_reports_unknown_read_only_on_transition_and_status(self):
         self._corrupt_marker()
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="t-bad", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
         self.assertEqual(self.store.get(item["id"]), self._without_state(item))
         seek_before = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             diagnostics = ci_waits.status_diagnostics(
                 self.store, "worker", self.receipt, {"checks": self.rows()},
@@ -3440,7 +3440,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         seek = self.project.root / "evidence" / "ci-requests" / "seek" / f"{self.publication.id}.json"
         seek.unlink()
         self.assertFalse(seek.exists())
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="t-miss", title="T")["record"]["work_item"]
             item = self._block(seed["id"])
@@ -3519,7 +3519,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
 
     def _write_reserve(self, publication_id, sha, markers, attempt=1):
-        from mizu.ci_requests import RESERVE_VERSION, request_id
+        from mizu_development.ci_requests import RESERVE_VERSION, request_id
         from mizu.fs import write_json as _write
         workflows = sorted(m["workflows"][0] for m in markers)
         batch = request_id(publication_id, sha, workflows, attempt)
@@ -3531,7 +3531,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         return batch
 
     def _marker_for(self, publication_id, sha, workflows=("unit",), attempt=1, persist=False):
-        from mizu.ci_requests import CiRequests, request_id
+        from mizu_development.ci_requests import CiRequests, request_id
         identity = request_id(publication_id, sha, list(workflows), attempt)
         marker = {**ci_binding(identity, publication_id), "sha": sha,
                   "workflows": list(workflows), "dispatched_at": "2026-10-20T00:00:00+00:00",
@@ -3545,7 +3545,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         _, marker = self._marker_for(self.publication.id, SHA, ("unit",))
         self._write_reserve(self.publication.id, SHA, [marker])
         before_seek = sorted((self.project.root / "evidence" / "ci-requests" / "seek").iterdir())
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")):
             seed = self.store.create(actor="worker", idempotency_key="r-pend", title="R")["record"]["work_item"]
             item = self._block(seed["id"])
@@ -3570,13 +3570,13 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
             self.assertNotIn("ci_request_state", self.store.get(seed["id"]))
         # Invalid reservation evidence is unknown too, never not_requested.
         reserve_path.write_text("corrupt")
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             seed = self.store.create(actor="worker", idempotency_key="r-inv", title="R")["record"]["work_item"]
             item = self._block(seed["id"])
         self.assertEqual(item["ci_request_state"]["state"], "unknown")
 
     def test_sibling_transition_reports_unresolved_or_unknown_state(self):
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         cases = (
             # label, resolved attempt, corrupt sibling SHA, expected state, expected request ids
             ("resolved sibling leaves the other unresolved", 2, None, "unresolved", (1, 2)),
@@ -3604,7 +3604,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
                     bad = dict(m2)
                     bad["sha"] = corrupt_sha
                     path.write_text(json.dumps(bad))
-                with patch("mizu.ci_requests.CiRequests.daily",
+                with patch("mizu_development.ci_requests.CiRequests.daily",
                            side_effect=AssertionError("no daily scan")):
                     seed = self.store.create(actor="worker", idempotency_key="r-sibling",
                                              title="R")["record"]["work_item"]
@@ -3616,7 +3616,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
 
     def test_lowering_limit_keeps_truthful_state_on_all_surfaces(self):
         import dataclasses
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         from mizu.config import CiRequestEvidence
         pub, sha = self.publication.id, SHA
         first, m1 = self._marker_for(pub, sha, ("unit",), attempt=1)
@@ -3631,7 +3631,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         tight_config = dataclasses.replace(self.config, ci_requests=tight_policy)
         # Transition with tight config.
         seed = self.store.create(actor="worker", idempotency_key="r-lim", title="R")["record"]["work_item"]
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             item = self._block(seed["id"], config=tight_config)
         self.assertEqual(item["ci_request_state"]["state"], "unresolved")
         # Opening with tight config.
@@ -3645,7 +3645,7 @@ class CiRequestStateSurfaceTests(CiWaitFixture):
         self.assertEqual(diagnostics["ci_request_state"]["state"], "unresolved")
 
     def test_incomplete_active_index_migration_does_not_block_exact_wait(self):
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         from mizu.config import CiRequestEvidence
 
         policy = CiRequestEvidence(record_limit=1)

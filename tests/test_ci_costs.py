@@ -18,7 +18,7 @@ _SPEC = importlib.util.spec_from_file_location("ci_costs_driver", DRIVER)
 ci_costs_driver = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ci_costs_driver)
 observed_costs = ci_costs_driver.observed_costs
-from mizu.ci_requests import CiRequests, member_id, request_id
+from mizu_development.ci_requests import CiRequests, member_id, request_id
 from mizu.config import CiRequestEvidence
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied

@@ -11,7 +11,7 @@ from __future__ import annotations
 from mizu import vcs as _vcs
 from mizu.ci_observation import (ci_cache_limits, _clean_ci_failures,
                              _clean_ci_successes, _clean_ci_check_summaries, _valid_ci_run)
-from mizu.ci_requests import CiRequests
+from mizu_development.ci_requests import CiRequests
 from mizu.config import MAX_CI_CACHE_ROWS
 from mizu.ci_wake import effective_ci_wake_branches
 from mizu.errors import Denied, MizuError

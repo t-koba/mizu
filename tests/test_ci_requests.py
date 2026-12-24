@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import ci_binding, Fixture, ScriptDriver
-from mizu import ci_requests
-from mizu.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, RECORD_BYTES,
+from mizu_development import ci_requests
+from mizu_development.ci_requests import (ACTIVITY, CI_DIAGNOSTIC_RECORD_BYTES, RECORD_BYTES,
                               CiRequests, _unresolved_summary, request_id)
 from mizu.config import CiRequestEvidence, PublicationEvidence
 from mizu.errors import Busy, Denied, LimitExceeded
@@ -941,7 +941,7 @@ class CiRequestTests(PublicationFixture):
                   "head_sha": SHA, "url": "https://ci.invalid/1"}
         lint_run = {"workflow": "lint", "run_id": "run-lint",
                     "head_sha": SHA, "url": "https://ci.invalid/2"}
-        import mizu.ci_requests as ci_module
+        import mizu_development.ci_requests as ci_module
         original = ci_module.write_json
         seen = []
 
@@ -952,7 +952,7 @@ class CiRequestTests(PublicationFixture):
                     raise OSError("injected dispatch failure")
             return original(path, value, exclusive=exclusive)
 
-        with patch("mizu.ci_requests.write_json", side_effect=faulty), \
+        with patch("mizu_development.ci_requests.write_json", side_effect=faulty), \
                 patch("mizu.vcs.run") as adapter:
             with self.assertRaises(OSError):
                 self.request(self.context({"runs": [ci_run, lint_run]}),
@@ -1022,7 +1022,7 @@ class CiRequestTests(PublicationFixture):
         pid = os.fork()
         if pid == 0:
             try:
-                import mizu.ci_requests as ci_module
+                import mizu_development.ci_requests as ci_module
                 original = ci_module.write_json
 
                 def crash_after_intent(path, value, *, exclusive=False):
@@ -1031,7 +1031,7 @@ class CiRequestTests(PublicationFixture):
                         os._exit(91)
                     return result
 
-                with patch("mizu.ci_requests.write_json", side_effect=crash_after_intent):
+                with patch("mizu_development.ci_requests.write_json", side_effect=crash_after_intent):
                     with patch("mizu.vcs.run",
                                side_effect=lambda *args, **kwargs: os._exit(99)):
                         self.request(self.context({"runs": [ci_run, lint_run]}),
@@ -1079,7 +1079,7 @@ class CiRequestTests(PublicationFixture):
         if pid == 0:
             # Child: crash immediately before the second dispatch write.
             try:
-                import mizu.ci_requests as ci_module
+                import mizu_development.ci_requests as ci_module
                 original = ci_module.write_json
                 seen = []
 
@@ -1090,7 +1090,7 @@ class CiRequestTests(PublicationFixture):
                             os._exit(91)
                     return original(path, value, exclusive=exclusive)
 
-                with patch("mizu.ci_requests.write_json", side_effect=faulty):
+                with patch("mizu_development.ci_requests.write_json", side_effect=faulty):
                     with patch("mizu.vcs.run",
                                side_effect=lambda *args, **kwargs: os._exit(99)):
                         self.request(self.context({"runs": [ci_run, lint_run]}),
@@ -1861,7 +1861,7 @@ class CiRequestTests(PublicationFixture):
                 raise OSError("index is not writable")
             return original(path, value, **kwargs)
 
-        with patch("mizu.ci_requests.write_json", fail_index):
+        with patch("mizu_development.ci_requests.write_json", fail_index):
             with self.assertRaises(OSError):
                 store.mark_dispatch(second, marker)
         self.assertIsNone(store.dispatched(second))
@@ -2464,7 +2464,7 @@ class ExactRequestStateTests(PublicationFixture):
         target = self.project.root / "evidence" / "ci-requests" / "seek" / f'{self.receipt["publication_id"]}.json'
         target.unlink()
         self.assertEqual(self._seek_files(), [name for name in before if name != target.name])
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
         self.assertEqual(state["state"], "unknown")
         self.assertEqual(state["request_ids"], [])
@@ -2513,7 +2513,7 @@ class ExactRequestStateTests(PublicationFixture):
         bad = dict(self._marker(identity, self.receipt["publication_id"], SHA))
         bad["sha"] = OTHER_SHA
         path.write_text(json.dumps(bad))
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
         self.assertEqual(state["state"], "unknown")
 
@@ -2534,7 +2534,7 @@ class ExactRequestStateTests(PublicationFixture):
         self.assertEqual(state["state"], "unknown")
 
     def test_pending_or_invalid_retirement_journal_reports_unknown(self):
-        from mizu.ci_requests import SEEK_RETIRE, RETIRE_VERSION
+        from mizu_development.ci_requests import SEEK_RETIRE, RETIRE_VERSION
         path = self.project.root / "evidence" / "ci-requests" / "seek" / SEEK_RETIRE
         write_json(path, {"version": RETIRE_VERSION,
                           "pending": [self.receipt["publication_id"]]})
@@ -2546,10 +2546,10 @@ class ExactRequestStateTests(PublicationFixture):
 
     def test_read_only_never_dispatches_or_calls_adapter(self):
         before = self._seek_files()
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")), \
-             patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
-             patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
+             patch("mizu_development.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
+             patch("mizu_development.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
             state = self.store.exact_request_state(self.receipt["publication_id"], SHA)
         self.assertEqual(state["state"], "not_requested")
         self.assertEqual(self._seek_files(), before)
@@ -2569,7 +2569,7 @@ class ExactRequestStateTests(PublicationFixture):
 
     def test_pending_reservation_never_reports_not_requested(self):
         # No markers, but a valid pending reservation exists: absence cannot be proven.
-        from mizu.ci_requests import RESERVE_VERSION, request_id
+        from mizu_development.ci_requests import RESERVE_VERSION, request_id
         pub = self.receipt["publication_id"]
         identity = request_id(pub, SHA, ["ci"])
         marker = self._marker(identity, pub, SHA)
@@ -2580,10 +2580,10 @@ class ExactRequestStateTests(PublicationFixture):
         reserve_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(reserve_path, intent)
         before = self._seek_files()
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")), \
              patch("mizu_development.vcs_responses.read_via", side_effect=AssertionError("no adapter")), \
-             patch("mizu.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
-             patch("mizu.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
+             patch("mizu_development.ci_requests.CiRequests.mark_dispatch", side_effect=AssertionError("no write")), \
+             patch("mizu_development.ci_requests.CiRequests.record_outcome", side_effect=AssertionError("no write")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
         self.assertEqual(state["request_ids"], [])
@@ -2595,14 +2595,14 @@ class ExactRequestStateTests(PublicationFixture):
         reserve_path = self.store._reserve_path(pub)
         reserve_path.parent.mkdir(parents=True, exist_ok=True)
         reserve_path.write_text("not-json")
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
         self.assertNotEqual(state["state"], "not_requested")
 
     def test_reservation_with_matching_entry_reports_unknown_with_id(self):
         # A validated match plus a pending journal is still unknown (cannot prove completeness).
-        from mizu.ci_requests import RESERVE_VERSION, request_id
+        from mizu_development.ci_requests import RESERVE_VERSION, request_id
         pub = self.receipt["publication_id"]
         identity = request_id(pub, SHA, ["ci"])
         self.store.mark_dispatch(identity, self._marker(identity, pub, SHA))
@@ -2613,13 +2613,13 @@ class ExactRequestStateTests(PublicationFixture):
         reserve_path = self.store._reserve_path(pub)
         reserve_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(reserve_path, intent)
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
         self.assertIn(identity, state["request_ids"])
 
     def test_other_sha_reservation_still_blocks_not_requested(self):
-        from mizu.ci_requests import RESERVE_VERSION, request_id
+        from mizu_development.ci_requests import RESERVE_VERSION, request_id
         pub = self.receipt["publication_id"]
         other_identity = request_id(pub, OTHER_SHA, ["ci"])
         other_marker = self._marker(other_identity, pub, OTHER_SHA)
@@ -2629,7 +2629,7 @@ class ExactRequestStateTests(PublicationFixture):
         reserve_path = self.store._reserve_path(pub)
         reserve_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(reserve_path, intent)
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
 
@@ -2668,7 +2668,7 @@ class ExactRequestStateTests(PublicationFixture):
         bad = dict(self._marker(second, pub, SHA, attempt=2))
         bad["sha"] = OTHER_SHA
         path.write_text(json.dumps(bad))
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
         self.assertIn(first, state["request_ids"])
@@ -2690,7 +2690,7 @@ class ExactRequestStateTests(PublicationFixture):
         record["entries"][0]["date"] = "2026-10-21"
         record["entries_digest"] = digest(canonical(record["entries"]))
         seek_path.write_text(_json.dumps(record))
-        with patch("mizu.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
+        with patch("mizu_development.ci_requests.CiRequests.daily", side_effect=AssertionError("no daily scan")):
             state = self.store.exact_request_state(pub, SHA)
         self.assertEqual(state["state"], "unknown")
 

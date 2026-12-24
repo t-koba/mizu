@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from mizu_development import ci_dispatch as _ci
 from .ci_conclusions import note_pending
-from .ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
+from mizu_development.ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
 from .fs import canonical, now, write_json

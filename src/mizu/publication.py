@@ -1515,7 +1515,7 @@ class Publication:
         an unlink and its index commit without scanning the CI ledger. An
         unreadable receipt is left pinned rather than assumed absent.
         """
-        from .ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         ci = CiRequests(store.root.parent.parent)
         current_ids = {entry["publication_id"] for entry in current["entries"]}
         for entry in previous["entries"]:
@@ -1532,7 +1532,7 @@ class Publication:
         the index commit: it is cleared only after the new index is published,
         while the initial empty index makes a crashed first append recoverable.
         """
-        from .ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         directory, _, lock_path = _key_index_paths(store)
         mkdir(directory)
         with kernel_lock(lock_path):

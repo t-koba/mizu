@@ -57,7 +57,7 @@ def fit_previews(row, *, margin=0):
 
 def request_state(store, publication_id, sha, policy=None):
     """One exact local receipt lookup; uncertainty never implies no dispatch."""
-    from mizu.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
+    from mizu_development.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
 
     unknown = {"state": "unknown", "request_ids": [], "truncated": False}
     if policy is None:

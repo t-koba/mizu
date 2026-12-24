@@ -106,7 +106,7 @@ def deliverable(project, project_config, role_name) -> list:
         pending = read_pending(project, role_name)
         if not pending:
             return []
-        from .ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         from .publication import Publication
         store = CiRequests(project.root, project_config.ci_requests)
         rows = []

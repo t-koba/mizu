@@ -20,7 +20,7 @@ from . import vcs as _vcs
 from .errors import Denied, LimitExceeded
 from .fs import loads_finite, write_json
 from .publication import Publication
-from .ci_requests import CiRequests
+from mizu_development.ci_requests import CiRequests
 
 
 # Keys the kernel owns in a vcs_read record. An external-untrusted driver

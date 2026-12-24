@@ -568,7 +568,7 @@ class BareWaitExternalInflightTests(Fixture):
                       "checks": checks}
 
     def _dispatch_unresolved(self, publication_id, sha, *, workflow="ci", covered=None):
-        from mizu.ci_requests import CiRequests, request_id
+        from mizu_development.ci_requests import CiRequests, request_id
         from support import ci_binding
         store = CiRequests(self.project.root, self.config.ci_requests)
         identity = request_id(publication_id, sha, [workflow])
@@ -580,7 +580,7 @@ class BareWaitExternalInflightTests(Fixture):
         return identity
 
     def _dispatch_with_run_binding(self, publication_id, sha, *, workflow="ci", run_id="r1", covered=None):
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         from support import ci_binding
         identity = self._dispatch_unresolved(
             publication_id, sha, workflow=workflow, covered=covered)
@@ -595,7 +595,7 @@ class BareWaitExternalInflightTests(Fixture):
         return identity
 
     def _dispatch_batch_with_runs(self, publication_id, sha, covered, runs):
-        from mizu.ci_requests import CiRequests, member_id, request_id
+        from mizu_development.ci_requests import CiRequests, member_id, request_id
         from support import ci_binding
         workflows = sorted(runs)
         batch = request_id(publication_id, sha, workflows)
@@ -622,7 +622,7 @@ class BareWaitExternalInflightTests(Fixture):
         return batch
 
     def _dispatch_not_dispatched(self, publication_id, sha):
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         from support import ci_binding
         identity = self._dispatch_unresolved(publication_id, sha)
         store = CiRequests(self.project.root, self.config.ci_requests)
@@ -747,7 +747,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_one_request_terminal_result_does_not_settle_another_batch(self):
         from mizu import held_fact_events
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)
         self._select_branch()
@@ -780,7 +780,7 @@ class BareWaitExternalInflightTests(Fixture):
             self._bare(self.context("worker"))
 
     def test_partial_dispatch_has_no_bare_wait_route_until_coverage_is_terminal(self):
-        from mizu.ci_requests import CiRequests, member_id, request_id
+        from mizu_development.ci_requests import CiRequests, member_id, request_id
         from support import ci_binding
 
         self._configure("refuse", True)
@@ -837,7 +837,7 @@ class BareWaitExternalInflightTests(Fixture):
         self.assertEqual(self._bare(self.context("worker")), {"sealed": True})
 
     def test_reused_run_identity_cannot_prove_a_published_request_batch(self):
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
 
         self._configure("refuse", True)
         self._select_branch()
@@ -894,7 +894,7 @@ class BareWaitExternalInflightTests(Fixture):
 
     def test_published_no_dispatch_and_unknown_state_refuses(self):
         from unittest.mock import patch
-        from mizu.ci_requests import CiRequests
+        from mizu_development.ci_requests import CiRequests
         # No request dispatched: proven absence parks.
         self._configure("refuse", True)
         self._select_branch()

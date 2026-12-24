@@ -26,7 +26,7 @@ import datetime as dt
 
 from . import ci_observation, host_drivers
 from .ci_observation import MAX_CI_WAKE_BRANCHES, _valid_ci_run
-from .ci_requests import CiRequests
+from mizu_development.ci_requests import CiRequests
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
 from .publication import ObsoletePublicationKeyIndex, Publication

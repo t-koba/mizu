@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from support import ci_binding, external_wait, Fixture, ScriptDriver, corrupt_history_record
 from test_ci_waits import CiWaitFixture, SHA
-from mizu.ci_requests import CiRequests, request_id
+from mizu_development.ci_requests import CiRequests, request_id
 from mizu.config import wait_writer_roles
 from mizu.engine_run import finish_progress
 from mizu.errors import Busy, Denied, LimitExceeded

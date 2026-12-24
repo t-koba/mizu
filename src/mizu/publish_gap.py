@@ -1,5 +1,5 @@
 """Read-only opening projection of local publication and CI evidence."""
-from .ci_requests import CiRequests
+from mizu_development.ci_requests import CiRequests
 from .errors import MizuError
 from .head_state_observation import MAX_IDENTITIES, _poll_cache
 from .publication import ObsoletePublicationKeyIndex, Publication

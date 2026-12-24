@@ -16,7 +16,7 @@ from mizu import head_state_observation, prompt_sections, queue_facts
 from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
 from mizu.fs import canonical
-from mizu.ci_requests import CiRequests, request_id
+from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import mkdir, write_json
 from mizu.publication import Publication
@@ -379,7 +379,7 @@ class CiHeadStateTests(Fixture):
         before = evidence_files()
         with patch("mizu.vcs.invoke") as invoke, \
                 patch("mizu_development.ci_dispatch.request_runs_via") as dispatch, \
-                patch("mizu.ci_requests.CiRequests.mark_dispatch") as mark:
+                patch("mizu_development.ci_requests.CiRequests.mark_dispatch") as mark:
             self.facts()
             self.calls = []
             with patch("mizu.host_drivers.observe", side_effect=self.observed):

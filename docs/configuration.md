@@ -2635,8 +2635,10 @@ implements the single-invocation contract and read-only ref injection.
 proposal response schemas, exact-SHA/wait metadata filtering, proposal
 observation facts and the single status/proposal read boundary built on
 `mizu.vcs.invoke`; generic `mizu.vcs.read_via` serves the other read
-operations. `mizu_development.ci_polling`, `vcs_proposal_poll` and
-`vcs_poll_state` own periodic CI/proposal polling and persisted poll state.
+operations. `src/mizu_development/ci_requests.py` owns the durable CI
+workflow-attempt ledger and its bounded local reads. `mizu_development.ci_polling`,
+`vcs_proposal_poll` and `vcs_poll_state` own periodic CI/proposal polling and
+persisted poll state.
 `src/mizu/context_host_tools.py` (`ContextHostToolsMixin._op_sync`)
 implements the grant-gated `sync` refresh; `src/mizu/daemon_runtime.py`
 (`poll_project_vcs` coordinating `refresh_upstream`, `upstream_fetch_due`/`poll_upstream`) implements the
@@ -3533,8 +3535,9 @@ carries that code digest, or when the bounded scan stopped before deciding;
 passing both locators, or neither, is also refused. The role needs
 `vcs_request` and the operator must enable `[vcs].request_grant`. The shipped
 `mizu_development.ci_dispatch` policy owns this provider-facing request and
-outcome schema; the kernel supplies bounded VCS adapter transport and the
-durable attempt ledger. The adapter receives:
+outcome schema; `mizu_development.ci_requests` owns the durable attempt
+ledger; the kernel supplies bounded VCS adapter transport. The adapter
+receives:
 
 ```json
 {"op":"request_runs","publication_id":"…","sha":"…","workflows":[{"workflow":"unit","request_id":"…","attempt":1}]}

@@ -292,7 +292,7 @@ class CiStatusTests(Fixture):
     def _dispatched(self, receipt, workflow="ci",
                     dispatched_at="2026-10-20T00:00:00+00:00"):
         from support import ci_binding
-        from mizu.ci_requests import CiRequests, request_id
+        from mizu_development.ci_requests import CiRequests, request_id
         publication, sha = receipt["publication_id"], receipt["published_sha"]
         identity = request_id(publication, sha, [workflow])
         ledger = CiRequests(self.project.root, self.config.ci_requests)

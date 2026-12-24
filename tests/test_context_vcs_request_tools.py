@@ -8,7 +8,7 @@ no-spend refusals, without repeating the full CI request suites.
 import unittest
 from unittest.mock import Mock, patch
 
-from mizu.ci_requests import request_id
+from mizu_development.ci_requests import request_id
 from mizu.context_vcs_request_tools import (MAX_COVERED_BYTES,
                                             ContextVcsRequestToolsMixin)
 from mizu.errors import Denied

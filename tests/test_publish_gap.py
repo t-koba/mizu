@@ -6,7 +6,7 @@ from unittest.mock import patch
 from support import ci_binding, Fixture
 from test_ci_requests import adapter_settings, runs
 from mizu.ci_observation import POLL_STATE_FILE
-from mizu.ci_requests import CiRequests, request_id
+from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import safe_read, write_json
 from mizu.publication import ObsoletePublicationKeyIndex, Publication
@@ -370,7 +370,7 @@ class PublishGapTests(Fixture):
         captured = snaps.capture_files(self.project.workspace)
 
         def bulk_write(store, record, kind, policy, before_stamp):
-            from mizu.ci_requests import CiRequests
+            from mizu_development.ci_requests import CiRequests
             ci = CiRequests(store.root.parent.parent)
             ci._establish_empty_locked(record["publication_id"])
             store._write(kind, record)
