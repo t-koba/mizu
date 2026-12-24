@@ -120,6 +120,40 @@ class InputHistoryTests(Fixture):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM bodies").fetchone()[0], 2)
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='record_blocks'").fetchone())
 
+    def test_interrupted_compaction_retries_before_accepting_records(self):
+        path = input_history._index_path(self.project, "worker")
+        path.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(str(path), isolation_level=None)) as db:
+            db.execute(input_history._SCHEMA)
+            db.execute(input_history._BODIES_SCHEMA)
+            db.execute(input_history._BODY_BLOCK_SCHEMA)
+            db.execute(input_history._SOURCE_INDEX)
+            db.execute(f"PRAGMA user_version={input_history._MIGRATED_SCHEMA_VERSION}")
+
+        class InterruptedVacuum(sqlite3.Connection):
+            interrupt = True
+
+            def execute(self, sql, parameters=()):
+                if sql == "VACUUM" and self.interrupt:
+                    self.interrupt = False
+                    raise sqlite3.OperationalError("simulated interruption")
+                return super().execute(sql, parameters)
+
+        with contextlib.closing(sqlite3.connect(
+                str(path), isolation_level=None, factory=InterruptedVacuum)) as db:
+            with self.assertRaises(sqlite3.OperationalError):
+                input_history._ensure_schema(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
+                             input_history._MIGRATED_SCHEMA_VERSION)
+
+        record_id = input_history.append(self.project, "worker", "tool", "after retry",
+                                         {"operation": "files"}, operation="files")
+        self.assertIsNotNone(record_id)
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
+                             input_history._SCHEMA_VERSION)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
+
     def test_corrupt_legacy_history_is_not_partially_migrated(self):
         path = input_history._index_path(self.project, "worker")
         path.parent.mkdir(parents=True)
