@@ -31,6 +31,10 @@ mismatch cannot be waived. The test never downloads dependencies.
   an SDK error without executing host code. Host regressions separately check
   policy byte bounds, identity boundaries, one-time rekey/no-scan behavior,
   family ownership and current-grant admission.
+- The ordinary Pi production launcher through its actual RPC handshake and prompt path,
+  with a test-only registered provider and loopback fake bridge. One transient provider
+  failure causes exactly one SDK retry; the host-facing bridge receives per-attempt
+  admission/completion and usage calls, and RPC reports one settled, non-aborted run.
 - The real coding SDK's safe-point reselection path: explicit `high` switches to an
   option-omitting profile and resolves to the installed SDK default; a reopened
   legacy transcript with `high` is reconciled under that profile before inference.
@@ -78,9 +82,10 @@ live-provider or installed CLI test. It uses a test-only model/provider, no prod
 changes, no network and no inference. Signatures are opaque fixtures, not
 cryptographically validated. Coverage is same-model Anthropic Messages replay;
 it does not claim other providers' serialization, cross-model reasoning
-conversion, crash-mid-stream recovery, branch/bug-report text formatting, or
-Mizu adapter RPC/extension wiring. Existing bridge and durable tests cover
-separate adapter contracts. No persistent-exec-session mode is implemented here.
+conversion, crash-mid-stream recovery, or branch/bug-report text formatting. The
+managed retry case uses a fake loopback bridge peer and does not test Mizu's Python
+Bridge server, live providers, or OS sandbox boundary. No persistent-exec-session
+mode is implemented here.
 
 
 ## Native provider catalog control path

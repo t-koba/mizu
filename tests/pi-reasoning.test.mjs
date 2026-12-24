@@ -874,3 +874,156 @@ test('ordinary Pi authority and tools persist as positional deltas across file-b
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+test('managed Pi launcher retries an offline faux provider through RPC and settles host accounting', { timeout: 30000 }, async () => {
+  const { spawn } = await import('node:child_process');
+  const { createInterface } = await import('node:readline');
+  const { createServer } = await import('node:net');
+  const directory = await mkdtemp(join(tmpdir(), 'mizu-managed-retry-'));
+  const providerPath = new URL('../adapters/pi/node_modules/@earendil-works/pi-ai/dist/providers/anthropic.js', import.meta.url).href;
+  const apiPath = new URL('../adapters/pi/node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js', import.meta.url).href;
+  const attemptsPath = join(directory, 'provider-attempts.jsonl');
+  const extension = join(directory, 'retry-provider.mjs');
+  const effective = join(directory, 'effective.json');
+  const bridgePath = join(directory, 'bridge.json');
+  const calls = [];
+  const server = createServer(socket => {
+    let bytes = '';
+    socket.on('data', chunk => {
+      bytes += chunk.toString('utf8');
+      const end = bytes.indexOf('\n');
+      if (end < 0) return;
+      try {
+        const message = JSON.parse(bytes.slice(0, end));
+        assert.equal(message.token, 'test-only-bridge-token');
+        calls.push(message);
+        socket.end(JSON.stringify({ ok: true, result: {} })+'\n');
+      } catch (error) {
+        socket.destroy(error);
+      }
+    });
+  });
+  let child;
+  try {
+    await writeFile(extension, `
+      import { appendFileSync } from 'node:fs';
+      import { anthropicProvider } from ${JSON.stringify(providerPath)};
+      import * as api from ${JSON.stringify(apiPath)};
+      const base = anthropicProvider().getModels().find(item => item.reasoning);
+      const model = { ...base, provider: 'mizu-managed-retry', id: 'offline-retry-model',
+        baseUrl: 'https://replay.invalid', contextWindow: 100000, maxTokens: 2048 };
+      function response(events) {
+        return new Response(events.map(event => 'event: '+event.type+'\\ndata: '+JSON.stringify(event)+'\\n\\n').join(''),
+          { headers: { 'content-type': 'text/event-stream' } });
+      }
+      function failed() {
+        return response([
+          { type: 'message_start', message: { id: 'first-attempt', type: 'message', role: 'assistant',
+            model: model.id, content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+          { type: 'message_delta', delta: { stop_reason: 'refusal',
+            stop_details: { explanation: 'server_busy: transient offline fixture' }, stop_sequence: null },
+            usage: { output_tokens: 0 } },
+          { type: 'message_stop' },
+        ]);
+      }
+      function succeeded() {
+        return response([
+          { type: 'message_start', message: { id: 'retry-success', type: 'message', role: 'assistant',
+            model: model.id, content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Recovered through managed RPC.' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null },
+            usage: { output_tokens: 1 } },
+          { type: 'message_stop' },
+        ]);
+      }
+      export default pi => {
+        let attempts = 0;
+        const options = value => ({ ...value, apiKey: 'test-only', maxRetries: 0,
+          fetch: async () => {
+            attempts++;
+            appendFileSync(${JSON.stringify(attemptsPath)}, JSON.stringify({ attempt: attempts })+'\\n');
+            return attempts === 1 ? failed() : succeeded();
+          } });
+        pi.registerProvider({ id: model.provider, name: 'Managed retry fixture',
+          auth: { apiKey: { resolve: async () => ({ auth: { apiKey: 'test-only' }, source: 'fixture' }) } },
+          getModels: () => [model],
+          stream: (selected, context, value) => api.stream(selected, context, options(value)),
+          streamSimple: (selected, context, value) => api.streamSimple(selected, context, options(value)),
+        });
+      };
+    `, 'utf8');
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    await writeFile(bridgePath, JSON.stringify({ transport: 'tcp', host: '127.0.0.1', port: address.port,
+      token: 'test-only-bridge-token', timeout_ms: 5000, tools: [], joined_operations: [] }));
+    await writeFile(effective, JSON.stringify({ provider: 'mizu-managed-retry', model: 'offline-retry-model',
+      agentDir: directory, cwd: directory, sessionDir: join(directory, 'sessions'), resume: null,
+      cacheKey: 'a'.repeat(32), resources: [{ kind: 'extension', path: extension }], engine_tools: [],
+      mcp_servers: {}, systemPrompt: 'Managed offline retry contract.', promptCwd: '/workspace',
+      authority_sections: [['mizu_authority_policy_0', 'No external services or production authority.'],
+        ['mizu_authority_charter', 'Exercise only the managed launcher and fake provider.']],
+      options: { settings: { compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1,
+        baseDelayMs: 0, maxAgentDelayMs: 0 }, cacheWarming: 'off' } } }));
+    child = spawn(process.execPath, ['adapters/pi/launcher.mjs', effective], {
+      cwd: process.cwd(), env: { ...process.env, MIZU_BRIDGE_CONFIG: bridgePath },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const lines = createInterface({ input: child.stdout });
+    const iterator = lines[Symbol.asyncIterator]();
+    const next = async () => {
+      const result = await iterator.next();
+      if (result.done) throw new Error(`Managed Pi launcher exited early: ${stderr}`);
+      return JSON.parse(result.value);
+    };
+    child.stdin.write(JSON.stringify({ id: 'state', type: 'get_state' })+'\n');
+    const state = await next();
+    assert.equal(state.id, 'state');
+    assert.equal(state.success, true, stderr);
+    assert.equal(state.data.model.provider, 'mizu-managed-retry');
+    assert.equal(state.data.model.id, 'offline-retry-model');
+    child.stdin.write(JSON.stringify({ id: 'work', type: 'prompt', message: 'Exercise one managed retry.' })+'\n');
+    const events = [];
+    while (true) {
+      const event = await next();
+      events.push(event);
+      if (event.type === 'agent_settled') break;
+    }
+    assert.equal(events.find(event => event.id === 'work')?.success, true, stderr);
+    assert.equal(events.filter(event => event.type === 'auto_retry_start').length, 1);
+    assert.equal(events.filter(event => event.type === 'auto_retry_end').length, 1);
+    assert.ok(events.some(event => JSON.stringify(event).includes('Recovered through managed RPC.')));
+    assert.equal(events.at(-1).aborted, false);
+    child.stdin.end();
+    await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', code => code === 0 ? resolve() : reject(new Error(`Managed Pi exit ${code}: ${stderr}`)));
+    });
+    lines.close();
+    const attempts = (await readFile(attemptsPath, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(attempts, [{ attempt: 1 }, { attempt: 2 }]);
+    const budgets = calls.filter(call => call.operation === '_budget').map(call => call.arguments.sequence);
+    assert.equal(budgets.length, 2, 'each managed provider attempt crosses host admission');
+    assert.ok(budgets[0] < budgets[1], 'admission sequence advances across the retry');
+    const completed = calls.filter(call => call.operation === '_request_done')
+      .map(call => ({ sequence: call.arguments.sequence, failed: call.arguments.failed }));
+    assert.deepEqual(completed.map(call => call.sequence), budgets);
+    assert.ok(completed.every(call => call.failed === false),
+      'provider-level retry responses are admitted and completed without aborting the managed unit');
+    const usage = calls.filter(call => call.operation === '_model_usage');
+    assert.equal(usage.length, 2, 'usage from both provider responses reaches the host');
+    assert.ok(usage[0].arguments.sequence > budgets[0] && usage[0].arguments.sequence < budgets[1]);
+    assert.ok(usage[1].arguments.sequence > budgets[1]);
+    assert.equal(calls.filter(call => call.operation === '_hello').length, 1);
+  } finally {
+    if (child && child.exitCode === null) child.kill();
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
