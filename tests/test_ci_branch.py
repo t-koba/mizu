@@ -150,6 +150,30 @@ class CiWakeTests(Fixture):
         with self.assertRaises(ConfigError):
             load(self.file)
 
+    def test_active_legacy_ci_wake_requires_explicit_route_or_disable(self):
+        original = self.file.read_text()
+        active = original.replace('ci_branch = ""', 'ci_branch = "mizu"', 1)
+        active = active.replace('command = []', 'command = ["test-adapter"]', 1)
+        active = active.replace("poll_enabled = false", "poll_enabled = true", 1)
+        without_route = "".join(
+            line for line in active.splitlines(keepends=True)
+            if not line.lstrip().startswith("ci_wake_queue ="))
+        self.file.write_text(without_route)
+        with self.assertRaisesRegex(ConfigError, "explicit vcs.ci_wake_queue"):
+            load(self.file)
+
+        inactive = without_route.replace("poll_enabled = true", "poll_enabled = false", 1)
+        self.file.write_text(inactive)
+        self.assertEqual(load(self.file).vcs["ci_wake_queue"], "")
+
+        explicitly_disabled = without_route.replace(
+            "[vcs]\n", '[vcs]\nci_wake_queue = ""\n', 1)
+        self.file.write_text(explicitly_disabled)
+        config = load(self.file)
+        self.assertEqual(config.vcs["ci_wake_queue"], "")
+        self.assertTrue(config.roles["worker"].ci_wake)
+        self.file.write_text(original)
+
     def test_ci_queue_requires_readable_prompt_subscriber(self):
         original = self.file.read_text()
         ci_queue_decl = ('[queues.ci_wake_observations] # bounded CI event wake projection\n'

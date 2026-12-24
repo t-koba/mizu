@@ -40,8 +40,10 @@ facts from the cache rather than trusting the message as a CI verdict. A new
 failure/head replaces the previous projection, and an unchanged red is
 re-emitted at the configured interval only after every declared reader has
 delivered the prior message. The generated declaration expires unread messages
-and retains seven days. Empty `vcs.ci_wake_queue` disables this event route;
-receipt-pinned CI waits remain separate.
+and retains seven days. An explicit empty `vcs.ci_wake_queue` disables this
+event route; active CI polling with a selected branch and a `ci_wake` role must
+name the route or configuration load fails visibly. Receipt-pinned CI waits
+remain separate.
 
 ## `ci_dispatch_observations`
 

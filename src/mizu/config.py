@@ -2272,6 +2272,7 @@ def _vcs(data: dict, queues: dict, roles: dict) -> dict:
                "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
                "retire_grant", "owned_prefixes", "protected_refs",
                "close_grant", "merge_grant"}, "vcs")
+    raw_vcs = vcs
     vcs = {"command": [], "timeout_seconds": 20,
            "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
            "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
@@ -2340,6 +2341,13 @@ def _vcs(data: dict, queues: dict, roles: dict) -> dict:
     vcs["ci_wait_descendants"] = boolean(vcs["ci_wait_descendants"], "vcs.ci_wait_descendants")
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
+    active_ci_wake = (vcs["poll_enabled"] and bool(vcs["command"])
+                      and bool(vcs["ci_branch"] or vcs["ci_wake_extra_branches"])
+                      and any(role.ci_wake for role in roles.values()))
+    if active_ci_wake and "ci_wake_queue" not in raw_vcs:
+        raise ConfigError(
+            "Active cached-CI wake policy requires an explicit vcs.ci_wake_queue; "
+            "declare its queue or set vcs.ci_wake_queue = \"\" to disable it")
     from .kernel.queues import allows as _queue_allows
     for key, writer in (("observation_queue", "host"), ("ci_wake_queue", "host"), ("approval_queue", "operator")):
         vcs[key] = string(vcs[key], f"vcs.{key}")

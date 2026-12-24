@@ -1452,11 +1452,15 @@ poller publishes only after the cache is persisted. The event carries a digest
 of bounded selected failure facts and the published snapshot id, not per-check
 payloads. Unchanged red is re-emitted at `ci_rewake_seconds` (default `1800`,
 range 60–86,400) only after all configured readers have delivered the previous
-event; a changed failure/head replaces it immediately. An empty queue setting
-fails closed with no cached-CI event admission. `mizu configure` does not
-rewrite existing private configs: add the queue declaration and set
-`vcs.ci_wake_queue` explicitly to enable the new route. Receipt-pinned CI wait
-settlement remains separate and unchanged.
+event; a changed failure/head replaces it immediately. An explicit empty
+queue setting disables cached-CI event admission.
+`mizu configure` does not rewrite existing private configs: when polling is
+enabled with an adapter, a CI branch and any `ci_wake` role are active,
+omitting the new key is a load error
+rather than silently disabling the former wake signal. Declare the dedicated
+queue and set `vcs.ci_wake_queue` to preserve cached-CI wakes, or set it to
+`""` explicitly to disable them. Receipt-pinned CI wait settlement remains
+separate and unchanged.
 
 
 `roles.<name>.wake_rules` is a list of at most 16 generic wake rules over facts
@@ -2671,7 +2675,7 @@ best-effort daemon periodic fetch.
 | `default_branch` | `""` (shipped example: `"main"`) | Default branch added to the CI live-ref inventory and used as the empty-workspace poll target and for the `sync` receipt `upstream` SHA; empty adds no branch and leaves `upstream` null |
 | `ci_wait_descendants` | `true` | Strict boolean: snapshot-bound `publication_ci` waits may observe a published strict descendant whose ancestry is proven by immutable snapshot facts. Exact snapshot-bearing receipts can resume across poll ticks; each proof window is bounded by `limits.history_index` lift reads plus endpoint reads rather than total parent edges; `false` keeps exact-only matching. Manifests without a valid fact are rejected. Existing receipt-pinned `ci` waits are unchanged; see [CI waits](scheduling.md#exact-sha-work-item-ci-waits) |
 | `ci_wake_extra_branches` | `[]` | Add up to 64 valid branch names to the CI wake set; deduplicated with `ci_branch`; empty preserves existing default behavior |
-| `ci_wake_queue` | `""` | Optional dedicated host-only-writable, host-readable queue for cached-CI wake events; empty disables event admission; configured readers must satisfy queue grants and prompt/event gates |
+| `ci_wake_queue` | `""` | Dedicated host-only-writable, host-readable queue for cached-CI wake events; explicit empty disables admission. Active polling with a configured adapter, selected CI branch and any `ci_wake` role requires this key to be present so existing configs cannot silently lose wakes; configured readers must satisfy queue grants and prompt/event gates |
 | `ci_cache_max_branches` | `128` | Retained branches per failure/success map (integer 1–2048); effective capacity is the maximum of this value, the deduplicated selected wake-branch count, and one |
 | `ci_cache_max_checks_per_branch` | `16` | Retained rows per branch (integer 1–1024, bounded by the local VCS status-parser cap); effective branch capacity times this value must not exceed 2048 |
 | `poll_enabled` | `false` | Explicit opt-in for daemon upstream/CI polling, including receipt-pinned work-item waits; `false` disables all daemon adapter calls and refuses new receipt-bound waits |
