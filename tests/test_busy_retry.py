@@ -95,14 +95,26 @@ class BusyRetryTests(Fixture):
     def test_cli_run_waits_even_without_recovery_window(self):
         self._retune(idle_seconds=1, busy_retry_seconds=0, admission_wait_seconds=0)
         args = parser().parse_args(["--config", str(self.file), "run", "sample", "--role", "worker"])
-        held = lock(self.project.root / "locks/workspace.lock")
-        held.__enter__()
-        timer = threading.Timer(0.15, held.__exit__, args=(None, None, None))
-        timer.start()
+        acquired = threading.Event()
+        holder_errors = []
+
+        def hold_then_release():
+            try:
+                with lock(self.project.root / "locks/workspace.lock"):
+                    acquired.set()
+                    time.sleep(0.15)
+            except BaseException as exc:
+                holder_errors.append(exc)
+
+        holder = threading.Thread(target=hold_then_release)
+        holder.start()
         try:
+            self.assertTrue(acquired.wait(5))
             started = time.monotonic()
             with patch("mizu.runtime.Engine", side_effect=lambda config, stop: Engine(config, stop=stop, driver=ScriptDriver())):
                 self.assertEqual(execute(args)["status"], "completed")
             self.assertGreaterEqual(time.monotonic() - started, 0.1)
         finally:
-            timer.join(5)
+            holder.join(5)
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(holder_errors, [])
