@@ -543,6 +543,10 @@ def _incomplete(days, limited, reason, progress=None):
     return result
 
 
+class _RunPassLimited(Exception):
+    """A journal-backed pass reached its per-run source-read budget."""
+
+
 def _components(names, facts, pins, clock, days):
     """Yield retiring components from sorted run names, one at a time.
 
@@ -678,32 +682,12 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
                 raise Denied("Unsafe run directory")
         reads = 0
         facts_by_run = {} if journal is None else None
-        for run in names:
-            directory = root / "runs" / run
-            # One run is one step: its records get their own entry and byte
-            # budgets, so neither another run's size nor the number of runs
-            # already read can refuse it.
-            read_scan = Scan(root)
-            facts = journal.get(run) if journal is not None else None
-            if facts is None or not _journal_current(facts, directory):
-                if journal is not None and reads >= max(1, project.config.limits.run_retention_scan_runs):
-                    return _incomplete(days, True, "Run-retention pass budget reached",
-                                       progress={"carried": len(journal), "listed": len(names)})
-                try:
-                    facts = _run_facts(read_scan, directory, clock)
-                except LimitExceeded as exc:
-                    if journal is None:
-                        raise
-                    return _incomplete(days, True, str(exc)[:256],
-                                       progress={"carried": len(journal), "listed": len(names)})
-                except (Denied, ValueError, TypeError, KeyError, OverflowError, RecursionError):
-                    raise
-                if journal is not None:
-                    journal.put(run, facts)
-                    reads += 1
-            if facts_by_run is not None:
-                facts_by_run[run] = facts
-        if journal is not None:
+        if journal is None:
+            for run in names:
+                # One run is one step: its records get their own entry and byte
+                # budgets, so another run's size cannot refuse it.
+                facts_by_run[run] = _run_facts(Scan(root), root / "runs" / run, clock)
+        else:
             journal.forget(set(journal.names()) - set(names))
 
         # A current typed review owns its immutable run receipt. Replacing the
@@ -756,11 +740,21 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
 
 
         def carried(run):
+            nonlocal reads
             if facts_by_run is not None:
                 return facts_by_run[run]
+            directory = root / "runs" / run
             entry = journal.get(run)
-            if entry is None:
-                raise Denied("Carried run fact vanished during assembly")
+            if entry is not None and _journal_current(entry, directory):
+                return entry
+            if reads >= max(1, project.config.limits.run_retention_scan_runs):
+                raise _RunPassLimited("Run-retention pass budget reached")
+            try:
+                entry = _run_facts(Scan(root), directory, clock)
+            except LimitExceeded as exc:
+                raise _RunPassLimited(str(exc)) from exc
+            journal.put(run, entry)
+            reads += 1
             return entry
 
         by_run = {}
@@ -828,6 +822,14 @@ def plan(project, *, settlement_pins=None, scan=None, journal=None):
                 "source_archives": source_archives, "source_victims": source_victims,
                 "source_empty_dirs": source_empty_dirs, "plan_sha256": plan_sha256,
                 "spool": None if spool_path is None else spool_path.relative_to(root).as_posix()}
+    except _RunPassLimited as exc:
+        if spool_path is not None:
+            try:
+                spool_path.unlink()
+            except FileNotFoundError:
+                pass
+        return _incomplete(days, True, str(exc)[:256],
+                           progress={"carried": len(journal), "listed": len(names)})
     except (Denied, LimitExceeded, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
         if spool_path is not None:
             try:

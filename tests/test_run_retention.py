@@ -154,11 +154,21 @@ class RunRetentionTests(Fixture):
                 break
         self.assertTrue(result["run_retention"]["complete"], result["run_retention"])
         self.assertGreater(passes, 1)
-        # Established facts are reused: a carried journal needs no record reads.
-        with mock.patch.object(storage_runs, "_run_facts",
-                               side_effect=AssertionError("reread")):
+        # Rebuild the graph from each carried entry once without rereading source records.
+        journal_reads = []
+        get = storage_runs.Journal.get
+
+        def count_get(journal, run):
+            journal_reads.append(run)
+            return get(journal, run)
+
+        with mock.patch.object(storage_runs.Journal, "get", count_get), \
+                mock.patch.object(storage_runs, "_run_facts",
+                                  side_effect=AssertionError("reread")):
             again = prune(self.project, apply=True)
         self.assertTrue(again["run_retention"]["complete"])
+        self.assertEqual(len(journal_reads), again["run_retention"]["runs_seen"])
+        self.assertEqual(len(set(journal_reads)), len(journal_reads))
 
     def test_compressed_copy_keeps_mtime_so_drop_clock_does_not_restart(self):
         self.project.set_control(paused=True)

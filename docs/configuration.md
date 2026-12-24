@@ -802,19 +802,24 @@ report overrides and the `run_retention_days` expiry window; the run listing
 itself is not capped.
 An apply pass keeps what it established in `maintenance/run-retention/runs/`,
 one record per run: each run's reference links, terminal stamp and a
-fingerprint of the exact records and directories they came from. A later pass
+fingerprint of the records and directories they came from. A later pass
 reuses an entry only while every fingerprinted path still has the same size and
 modification time, re-reads changed and new runs, and drops entries for removed
 runs. No single file holds the whole carried history, so its size follows the
 deployment's runs rather than a constant. The journal is a cache, not evidence:
 a missing, corrupt or oversized entry is discarded and rebuilt, and nothing is
 deleted from its contents alone - the complete carried graph is closed over the
-live pins of the same pass. Regular cost therefore
-follows new and expiring runs rather than total history, and a history larger
-than one pass converges over several passes. A dry run neither reads nor
-writes it. Each run's carried facts are bounded by that run's own records, not
-by the entry budget of a pass, so one large run never restarts the same pass
-forever. Typed source discovery reads current queue messages
+live pins of the same pass. Each apply performs one journal lookup per run to
+validate its fingerprint or discover a cache miss, then rebuilds that graph;
+unchanged source records are not reopened. New and changed source reads are bounded by
+`run_retention_scan_runs`, and expiring components receive a full payload
+preflight. Journal/stat traversal and graph closure therefore remain
+proportional to the total retained run set, while source-record parsing follows
+new or changed runs. A history larger than one pass converges over later
+passes. A dry run neither reads nor writes the journal. Each run's carried facts
+are bounded by that run's own records, not by the entry budget of a pass, so
+one large run never restarts the same pass forever. Typed source discovery
+reads current queue messages
 and validates only nonterminal WorkItem chains; completeness is accounted
 per indexed item (indexed revision counts plus seed and retirement
 pointer checks summed against the retained history head), so an index
