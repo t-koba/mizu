@@ -1368,7 +1368,7 @@ def _kernel_persistent(raw):
 
 
 def _smoke_ownership(raw):
-    from .kernel.drivers import parse_command
+    from .kernel.drivers import COMMAND_KEYS, parse_command
     if not isinstance(raw, dict):
         raise ConfigError("smoke_ownership must be a table")
     commands = {}
@@ -1376,6 +1376,7 @@ def _smoke_ownership(raw):
         where = f"smoke_ownership.{name}"
         if not ID.fullmatch(name):
             raise ConfigError(f"{where} must be a lowercase identifier")
+        keys(spec, COMMAND_KEYS, where)
         driver = parse_command(name, spec, where)
         if not Path(driver.command[0]).is_absolute():
             raise ConfigError(f"{where}.command[0] must be an absolute executable path")

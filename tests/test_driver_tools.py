@@ -188,7 +188,7 @@ class Dispatch(Fixture):
         self.assertEqual(set(context),
                          {"project_root", "config_file", "project", "role", "run_id"})
         self.assertEqual(context["project_root"], str(self.project.root))
-        self.assertEqual(context["config_file"], str(self.file))
+        self.assertEqual(context["config_file"], str(ctx.config.file))
         self.assertEqual(context["project"], self.project.name)
         self.assertEqual((context["role"], context["run_id"]),
                          ("worker", ctx.run_dir.name))

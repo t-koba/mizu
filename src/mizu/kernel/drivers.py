@@ -51,7 +51,7 @@ MAX_BYTES_MAX = 16777216
 DIAGNOSTIC_BYTES_DEFAULT = 0
 #: Upper observation count in one response; a fixed mechanism bound.
 MAX_OBSERVATIONS = 1024
-_COMMAND_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
+COMMAND_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
                           "diagnostic_bytes"})
 #: Generic request/response value bound before serialization or interpretation.
 VALUE_MAX_DEPTH = 32
@@ -114,7 +114,7 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
     if names is not None and any(not isinstance(role, str) for role in names):
         raise ConfigError("drivers role names must be strings")
     result = {}
-    allowed = _COMMAND_KEYS | {"observation_queue", "roles", "description"}
+    allowed = COMMAND_KEYS | {"observation_queue", "roles", "description"}
     for name, spec in raw.items():
         where = f"drivers.{name}"
         if not isinstance(name, str) or not NAME.fullmatch(name):
