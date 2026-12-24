@@ -10,7 +10,7 @@ import uuid
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
-from support import Fixture, set_project_target
+from support import Fixture, set_project_target, with_vcs_wait_driver
 from mizu import held_fact_events, publication
 from mizu.cli import execute, parser
 from mizu.config import PublicationEvidence
@@ -465,7 +465,7 @@ class ExternalPublicationTests(Fixture):
         self.assertFalse(listing["truncated"])
 
     def test_ci_wait_pins_an_external_receipt_branch_and_sha(self):
-        config = dataclasses.replace(self.config, vcs={**self.config.vcs,
+        config = with_vcs_wait_driver(self.config, updates={
             "poll_enabled": True, "command": ["configured-adapter"], "poll_max_branches": 2})
         project = type(self.project)(config, "sample")
         store = project.work_items
