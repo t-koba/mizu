@@ -4,8 +4,9 @@
 written by the host, replayed and validated on read. This adapter is the
 project's work store: it serves the surface the paging, ready and change code
 uses from that history and owns the write surface, appending validated records
-to the history. Reads delegate to the history reader
-(:class:`mizu_development.work_history.WorkItems`).
+to the history. The store subclasses the history reader
+(:class:`mizu_development.work_history.WorkItems`), so reads and writes
+share one configuration.
 
 Pages share one derived current-item view (``work_current_view``): rows are
 served at one exact history position, advanced by the messages appended
@@ -30,71 +31,32 @@ from mizu_development import (creation, history_fields, lifecycle, notices, open
 from mizu_development.wait_resolutions import reduce_message
 
 
-class QueueWorkStore:
-    """The page-facing store surface over the replayed work-history queue.
+class QueueWorkStore(WorkItems):
+    """The project's work store: the history reader plus the write surface.
 
     Reads are lock-free: the history is append-only and every record
-    immutable, so one stable replay already sees a consistent state.
+    immutable, so one stable replay already sees a consistent state. One
+    object holds the configuration, so read replay and write commits
+    validate against the same settings.
     """
 
-    def __init__(self, project, reader=None, *, queues=None):
-        self.root = project.root
-        self.snapshots = project.snapshots
-        self.roles = project.config.roles
-        self.ci_wait_settings = project.vcs_settings
-        self.publication_evidence = project.config.publication_evidence
-        self.record_kinds = project.config.record_kinds
-        self.completion_evidence = project.config.completion_evidence
-        self.ci_request_roles = lambda: wait_ci_request_roles(project.config, project.roles)
-        self.wait_settings = lambda: project.settings
-        self.writer_roles_lookup = lambda: wait_writer_roles(project.config, project.roles)
-        selected_queues = project.config.queues if queues is None else queues
-        source = reader
-        while isinstance(source, QueueWorkStore):
-            source = source._work
-        if source is None:
-            source = WorkItems(
-                self.root, self.snapshots, vcs=project.config.vcs,
-                queues=selected_queues, roles=project.config.roles,
-                completion_evidence=project.config.completion_evidence,
-                writer_roles_lookup=lambda: wait_writer_roles(project.config, project.roles),
-                wait_settings=lambda: project.settings,
-                ci_wait_settings=project.vcs_settings,
-                ci_request_settings=project.config.ci_requests,
-                ci_request_roles=lambda: wait_ci_request_roles(project.config, project.roles),
-                record_kinds=project.config.record_kinds,
-                publication_evidence=project.config.publication_evidence,
-                effective_verification_projection=project.effective_verification_projection)
-        self._work = source
-        self.queues = selected_queues
+    def __init__(self, project, *, queues=None):
+        super().__init__(
+            project.root, project.snapshots, vcs=project.config.vcs,
+            queues=project.config.queues if queues is None else queues,
+            roles=project.config.roles,
+            completion_evidence=project.config.completion_evidence,
+            writer_roles_lookup=lambda: wait_writer_roles(project.config, project.roles),
+            wait_settings=lambda: project.settings,
+            ci_wait_settings=project.vcs_settings,
+            ci_request_settings=project.config.ci_requests,
+            ci_request_roles=lambda: wait_ci_request_roles(project.config, project.roles),
+            record_kinds=project.config.record_kinds,
+            publication_evidence=project.config.publication_evidence,
+            effective_verification_projection=project.effective_verification_projection)
         #: The project ledger, which still owns the check-job index.
         self._ledger = project.ledger
-        self.effective_verification_projection = self._work.effective_verification_projection
         self._rows = None
-
-    @property
-    def vcs(self):
-        return self._work.vcs
-
-    @vcs.setter
-    def vcs(self, value):
-        self._work.vcs = value
-
-    @vcs.deleter
-    def vcs(self):
-        del self._work.vcs
-
-    @property
-    def queues(self):
-        return self._work.queues
-
-    @queues.setter
-    def queues(self, value):
-        self._work.queues = value
-
-    @queues.deleter
-    def queues(self):
-        del self._work.queues
 
     def _latest(self):
         """Latest history row per item, from the derived view when it is exact.
@@ -105,16 +67,16 @@ class QueueWorkStore:
         advanced from the history itself and falls back to the validating
         replay; see ``work_current_view``.
         """
-        head = self._work.change_head()
+        head = self.change_head()
         if self._rows is None or self._rows[0] != head:
-            self._rows = (head, work_current_view.rows(self._work))
+            self._rows = (head, work_current_view.rows(self))
         return self._rows[1]
 
     def _active_rows(self, *, locked):
         # The history is append-only and every record immutable, so a
         # read-only replay already sees one consistent state: the lock buys
         # nothing. Rows keep the tuple shape the paging code decodes.
-        yield from work_current_view.active(self._work).values()
+        yield from work_current_view.active(self).values()
 
     def terminal_keys(self, *, locked=False):
         """Stream (id, status, update order, handle) of terminal items.
@@ -122,19 +84,16 @@ class QueueWorkStore:
         The handle is the stored name ``terminal_record`` opens by, so a page
         that reads its returned rows never lists the terminal set again.
         """
-        yield from work_current_view.terminal_keys(self._work)
+        yield from work_current_view.terminal_keys(self)
 
     def terminal_record(self, item_id, handle=None):
         """One terminal item's record text, opened from its own stored file."""
-        return work_current_view.terminal_record(self._work, item_id, handle)
+        return work_current_view.terminal_record(self, item_id, handle)
 
-    def change_head(self):
-        """Highest history sequence, for cheap unchanged polls."""
-        return self._work.change_head()
 
     def change_positions(self, after=None):
         """Latest history sequence per item and the fence, from the derived view."""
-        return work_current_view.positions(self._work, after)
+        return work_current_view.positions(self, after)
 
     def items_head(self):
         """Item-store identity and head sequence, for waiter-scan invalidation.
@@ -143,7 +102,7 @@ class QueueWorkStore:
         append-only history never reuses a sequence, so the head alone
         changes whenever an item does, and no rebuild can reset the counter.
         """
-        return HISTORY_QUEUE, self._work.change_head()
+        return HISTORY_QUEUE, self.change_head()
 
     def history(self, item_id, *, retirement=None, verify_snapshots=True):
         """Each validated revision of one item, from its own history chain.
@@ -152,8 +111,8 @@ class QueueWorkStore:
         checks and retirement binding are the writer's own routine, so reads
         and writes validate identically.
         """
-        revisions = self._work._history_revisions(item_id)
-        yield from self._work._iter_chain(item_id, history_revisions=revisions,
+        revisions = self._history_revisions(item_id)
+        yield from self._iter_chain(item_id, history_revisions=revisions,
                                           retirement=retirement,
                                           verify_snapshots=verify_snapshots)
 
@@ -164,14 +123,11 @@ class QueueWorkStore:
         this read is current even when this store view predates the position
         that selected the row; a newer row is then delivered again.
         """
-        revisions = self._work._history_revisions(item_id)
-        item, since, _ = self._work._current_hold(
+        revisions = self._history_revisions(item_id)
+        item, since, _ = self._current_hold(
             item_id, history_revisions=revisions, verify_snapshots=False)
         return item, since
 
-    @staticmethod
-    def _decode(raw, since=None, blocked_since=None):
-        return WorkItems._decode(raw, since, blocked_since)
 
     def _project(self, entry):
         item, since = self._decode(entry[11], entry[9], entry[10])
@@ -179,29 +135,15 @@ class QueueWorkStore:
                                     MAX_PROJECTION_BYTES)
         return item, since, view
 
-    def get(self, item_id):
-        """Current record under the records lock, recovering a pending append."""
-        return self._work.get(item_id)
 
-    def _get(self, item_id, **options):
-        """Strict head read without locks, for callers already holding them."""
-        return self._work._get(item_id, **options)
 
-    def _plain(self, item_id):
-        return self._work._plain(item_id)
 
-    def current(self, item_id):
-        """Current record without locks, validated from the item's own history."""
-        return self._work.current(item_id)
 
     def projection(self, item_id):
         """One bounded item with its hold and blocked ages."""
-        item, since, blocked_since = self._work._current_hold(item_id, verify_snapshots=True)
+        item, since, blocked_since = self._current_hold(item_id, verify_snapshots=True)
         return work_rows.projection(item, since, blocked_since, MAX_PROJECTION_BYTES)
 
-    def acceptance_receipt(self, receipt_id):
-        from mizu import acceptance
-        return acceptance.get(self.root, receipt_id)
 
     def current_items(self, *, statuses=None, wait_kinds=None, holder=None,
                       include_unheld=False, include_blocked_since=False):
@@ -217,9 +159,9 @@ class QueueWorkStore:
         if holder is not None:
             identifier(holder)
         if statuses is not None and all(status in lifecycle.OPEN_STATUSES for status in statuses):
-            entries = work_current_view.active(self._work)
+            entries = work_current_view.active(self)
         elif statuses is not None and all(status in lifecycle.TERMINALS for status in statuses):
-            entries = work_current_view.terminal(self._work)
+            entries = work_current_view.terminal(self)
         else:
             entries = self._latest()
         found = []
@@ -243,7 +185,7 @@ class QueueWorkStore:
 
     def history_known(self, item_id):
         """Whether any immutable history exists for this identity."""
-        return work_current_view.known(self._work, item_id)
+        return work_current_view.known(self, item_id)
 
     def _ci_unreachable_hints(self, *, role_name=None):
         """Ask the adapter about current CI waiters without the records lock."""
@@ -484,47 +426,17 @@ class QueueWorkStore:
             item_id, expected_rev, build, publication=publication,
             retirement=retirement)
 
-    def _recover_history(self):
-        return self._work._recover_history()
 
-    def check_source(self):
-        """Verify the work queues are present and readable."""
-        return self._work.check_source()
 
-    def _iter_chain(self, item_id, **options):
-        """Validated revision chain of one item, shared with the writer."""
-        return self._work._iter_chain(item_id, **options)
 
-    def _iter_items(self, **options):
-        return self._work._iter_items(**options)
 
-    def _history_revisions_locked(self, item_id, **options):
-        return self._work._history_revisions_locked(item_id, **options)
 
-    def _creation_record(self, item_id):
-        """The immutable seed record of one item, from its history."""
-        return self._work._creation_record(item_id)
 
-    def _history_record(self, item_id, ordinal, prior=None):
-        """One immutable history record of the item's chain."""
-        return self._work._history_record(item_id, ordinal, prior)
 
-    def _validate_seed_replay(self, seed):
-        return self._work._validate_seed_replay(seed)
 
-    def _current_hold(self, item_id, **options):
-        return self._work._current_hold(item_id, **options)
 
-    def _head_record(self, item_id, **options):
-        return self._work._head_record(item_id, **options)
 
-    def _index_row(self, *args):
-        """The page row shape shared by the view and the writer."""
-        return self._work._index_row(*args)
 
-    def ledger_entries(self, **options):
-        """Validating replay of every chain, the audit source of the view."""
-        return self._work.ledger_entries(**options)
 
     def audit(self, *, repair=False):
         """Replay every chain strictly and report corruption.
@@ -555,6 +467,3 @@ class QueueWorkStore:
                             for item_id, exc in errors[:work_bounds.MAX_PAGE_ROWS]],
                 "corrupt_count": len(errors)}
 
-    def validated_live_heads(self):
-        """Validated nonterminal heads under the owned queue lock."""
-        return self._work.validated_live_heads()

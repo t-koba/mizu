@@ -27,7 +27,7 @@ answer, notice and receipt flows now use declared queues and policy text. The de
 `published_waits`, `object_waits`, `proposal_waits`, `ci_waits`), completion
 rules and readiness projection all live in `src/mizu_development`; `src/mizu`
 keeps generic mechanism (queues, locks, snapshots, shared records, acceptance
-receipts) and configuration parsing. The example queue reader and writer
+receipts) and configuration parsing; the example queue reader and writer
 do not switch runtime authority. A
 Markdown policy explains which work to choose; it cannot grant capabilities or
 change limits.

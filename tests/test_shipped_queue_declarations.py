@@ -374,7 +374,7 @@ class ShippedQueueDeclarations(unittest.TestCase):
                         flat,
                     )
                     self.assertIn(
-                        "Stage 3 is not complete: the dedicated work-item ledger, waits, completion rules and readiness projection remain in `src/mizu`",
+                        "completion rules and readiness projection all live in `src/mizu_development`",
                         flat,
                     )
                     self.assertIn(

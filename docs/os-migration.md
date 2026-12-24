@@ -90,8 +90,9 @@ Wait grammar, registration, validation and readiness (transferred):
   proof and replay using the recorded binding independently of current flags.
   The `ci`, `publication_ci` and `proposal_merged` wait implementations
   (`mizu_development.ci_waits`, `mizu_development.proposal_waits`) moved
-  with the rest of the wait grammar; the kernel keeps only adapter
-  observation and the work-item store they query.
+  with the rest of the wait grammar; the kernel keeps adapter observation
+  and the host mechanism they query (CI request records, ancestry,
+  held-fact events, delivery settlement, lineage) plus the work-item store.
   Object waits on work items are owned by the same shipped policy
   (`mizu_development.object_waits`): it normalizes the exact subject, checks
   dependency cycles and replays terminal proofs against the recorded revision;
@@ -112,8 +113,10 @@ Wait grammar, registration, validation and readiness (transferred):
   write and replay, with the recorded timestamp and unchanged proof checks. The host still recognizes the
   proof field and applies its size bound. It supplies history, snapshots
   and ledger append. `WorkItems` delegates wait
-  normalization to development policy. The `work_ready` rehearsal projection
-  shares low-level validators but not the runtime wait interpreter.
+  normalization to development policy. `work_ready` is the rehearsal
+  driver's conservative ready projection: it shares low-level validators
+  with the runtime readiness `waits.liveness` computes, but is not the
+  runtime wait interpreter.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read
@@ -272,9 +275,12 @@ queue and the smoke-ownership marker remain rehearsal-only. The write point
 has moved to the queue-backed adapter
 (`mizu_development.work_queue_store.QueueWorkStore`), the native writer is
 deleted, and the history reader moved with it to
-`mizu_development.work_history`; `src/mizu/work_items.py` is deleted. The
-remaining stage-3 cutover is the kernel-side work-item policy surfaces
-(completion and ready-work host code).
+`mizu_development.work_history`; `src/mizu/work_items.py` is deleted.
+Completion rules (`mizu_development.completion`), every wait
+implementation and the readiness projections have moved the same way;
+no dedicated work-item policy remains in `src/mizu` beyond generic
+mechanism, configuration parsing, and the host calls that sample the
+development policy.
 
 ## Why
 

@@ -243,7 +243,7 @@ class CompletionContractTests(Fixture):
         self.assertIsNone(done["completion_evidence"])
         self.assertEqual(done["verification"]["receipt_id"], receipt_id)
         with patch.object(store, "binding", wraps=store.binding) as manifest, \
-                patch.object(items._work, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
+                patch.object(items, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
             self.assertEqual(self.project.work_items.explain(done["id"])["item"], done)
             manifest.assert_called_once_with(snapshot["id"])
             receipt.assert_called_once_with(receipt_id)

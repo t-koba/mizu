@@ -25,7 +25,7 @@ class LiftTests(support.Fixture):
         self.assertNotIn("status", json.loads(before)["body"])
 
         store = self.reopen(_HISTORY_MAX_DECL)
-        view = QueueWorkStore(self.project, store, queues=store.queues)
+        view = QueueWorkStore(self.project, queues=store.queues)
         self.assertEqual(store.get(item), doing)
         opened = store.transition(item, expected_rev=2, status="open", actor=actor, reason="pause")
         self.assertEqual(support.history_message_path(self.project, item, 2).read_bytes(), before)
