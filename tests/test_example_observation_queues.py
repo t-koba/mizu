@@ -36,11 +36,12 @@ DRIVER_FRAGMENT = EXAMPLE / "observation_drivers.toml"
 DRIVER = EXAMPLE / "drivers" / "ci_costs_driver.py"
 HEAD_DRIVER = EXAMPLE / "drivers" / "ci_head_state_driver.py"
 HEAD_QUEUE = "ci_head_state_observations"
+CI_WAKE_QUEUE = "ci_wake_observations"
 DISPATCH_QUEUE = "ci_dispatch_observations"
 SUMMARY_DRIVER = EXAMPLE / "drivers" / "ci_summary_driver.py"
 SUMMARY_QUEUE = "ci_summary_observations"
-ALL_QUEUES = ("vcs_observations", "ci_observations", DISPATCH_QUEUE,
-              HEAD_QUEUE, SUMMARY_QUEUE)
+ALL_QUEUES = ("vcs_observations", "ci_observations", CI_WAKE_QUEUE,
+              DISPATCH_QUEUE, HEAD_QUEUE, SUMMARY_QUEUE)
 POLICY = EXAMPLE / "policies" / "observations.md"
 README = EXAMPLE / "README.md"
 
@@ -80,12 +81,22 @@ class ObservationDeclaration(unittest.TestCase):
             queue = queues[name]
             # A driver appends as host, so host must hold the write grant.
             self.assertTrue(allows(queue.write, "host"), name)
-            # VCS/CI observations wake workers; exact dispatch outcomes and
-            # prompt-time projections are readable facts, not wake admissions.
+            # Source observations and cache-change events wake configured
+            # workers; dispatch outcomes and prompt-time projections do not.
             if name in ("vcs_observations", "ci_observations"):
                 self.assertIn("role:*", queue.read)
                 self.assertEqual(queue.wake, ("role:worker",), name)
                 self.assertIsNone(queue.retain_last, name)
+            elif name == CI_WAKE_QUEUE:
+                self.assertIn("host", queue.read)
+                self.assertIn("role:worker", queue.read)
+                self.assertIn("operator", queue.read)
+                self.assertNotIn("role:*", queue.read)
+                self.assertEqual(queue.wake, ("role:worker",), name)
+                self.assertEqual(queue.retain_days, 7, name)
+                self.assertIsNone(queue.retain_last, name)
+                self.assertTrue(queue.expire_unread, name)
+                self.assertEqual(queue.replace, ("author",), name)
             elif name == DISPATCH_QUEUE:
                 self.assertIn("role:worker", queue.read)
                 self.assertIn("operator", queue.read)
@@ -106,7 +117,12 @@ class ObservationDeclaration(unittest.TestCase):
             self.assertTrue(fields["summary"].required)
             self.assertEqual(fields["driver"].max, 80)
             self.assertEqual(fields["summary"].max, 4096)
-            if name == DISPATCH_QUEUE:
+            if name == CI_WAKE_QUEUE:
+                self.assertTrue(fields["observed_at"].required)
+                self.assertTrue(fields["digest"].required)
+                self.assertEqual(fields["snapshot"].max, 64)
+                self.assertNotIn("detail", fields)
+            elif name == DISPATCH_QUEUE:
                 self.assertEqual(fields["publication_id"].max, 64)
                 self.assertEqual(fields["sha"].max, 64)
                 self.assertEqual(fields["request_id"].max, 64)
@@ -210,11 +226,17 @@ class ObservationDeclaration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = QueueStore(Path(tmp), queues)
             for name in ALL_QUEUES:
-                body = ({"driver": "ci_dispatch", "kind": "ci_request_outcome",
-                         "summary": "CI workflow outcome: run", "publication_id": "a" * 64,
-                         "sha": "b" * 40, "request_id": "c" * 64, "workflow": "unit",
-                         "attempt": 1, "outcome": "run", "run_id": "run-1"}
-                        if name == DISPATCH_QUEUE else dict(OBSERVATION))
+                if name == CI_WAKE_QUEUE:
+                    body = {"driver": "ci_wake", "kind": "cache_changed",
+                            "summary": "CI cache changed", "observed_at": OBSERVATION["observed_at"],
+                            "digest": "d" * 64, "snapshot": "e" * 64}
+                elif name == DISPATCH_QUEUE:
+                    body = {"driver": "ci_dispatch", "kind": "ci_request_outcome",
+                            "summary": "CI workflow outcome: run", "publication_id": "a" * 64,
+                            "sha": "b" * 40, "request_id": "c" * 64, "workflow": "unit",
+                            "attempt": 1, "outcome": "run", "run_id": "run-1"}
+                else:
+                    body = dict(OBSERVATION)
                 ack = store.append(name, body, "host")
                 self.assertEqual(ack["seq"], 1)
                 self.assertIn("id", ack)
@@ -384,7 +406,8 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             rows = ci_head_state_facts(head_project, head_config)
             self.assertEqual(rows, [{
                 "subject": "main", "revision": "", "runs": [], "requests": [],
-                "no_head": True, "no_evidence": False, "may_be_incomplete": False}])
+                "checks": [], "no_head": True, "no_evidence": False,
+                "may_be_incomplete": False}])
             head_page = project.kernel_queues.read(HEAD_QUEUE, "role:worker")
             self.assertEqual((head_page["head"], len(head_page["messages"])), (1, 1))
             self.assertEqual(head_page["messages"][0]["author"], "host")
@@ -512,7 +535,8 @@ class GeneratedDeploymentCosts(unittest.TestCase):
                 os.chdir(previous)
             self.assertEqual(head_rows, [{
                 "subject": "main", "revision": "", "runs": [], "requests": [],
-                "no_head": True, "no_evidence": False, "may_be_incomplete": False}])
+                "checks": [], "no_head": True, "no_evidence": False,
+                "may_be_incomplete": False}])
             self.assertEqual(summary_rows, [{
                 "subject": "off-wake", "revision": "a" * 40,
                 "outcome": "failure", "non_passing_checks": 1,
@@ -536,7 +560,8 @@ class HeadStateObservationAppend(unittest.TestCase):
             "subject": "main", "head": "", "head_unreadable": False,
             "head_page_scan_stopped": False,
             "exact_page": {"pairs": [], "truncated": False, "scan_stopped": False},
-            "recordings": [], "runs": [], "cache_incomplete": False,
+            "recordings": [], "runs": [], "checks": [], "checks_incomplete": False,
+            "cache_incomplete": False,
             "branch_incomplete": False, "requests": None}]}
         result = subprocess.run([sys.executable, str(HEAD_DRIVER)],
                                 input=json.dumps(payload), text=True,
