@@ -180,7 +180,7 @@ class CompletionReopenTests(Fixture):
             template = self.change(self.change(seed, 'doing'), 'doing', snapshot_id=snapshot['id'])
             # Seed ordinary middle revisions without per-record fsync; the
             # boundary closures, reopening and refusal still use real CAS writes.
-            fill_history(self.project.work_writer, template, source_rev)
+            fill_history(self.project.work_items, template, source_rev)
             previous = history_record(self.project, seed['id'], source_rev - 1)
             done = self.change(previous, 'done', snapshot_id=snapshot['id'])
             if source_rev == 253:

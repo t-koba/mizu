@@ -11,12 +11,13 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from support import Fixture, ScriptDriver
+from support import Fixture, ScriptDriver, work_store_project
 from mizu import smoke_retention as retention
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
 from mizu.fs import held, write_json
-from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
+from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development.work_queue_store import QueueWorkStore
 from mizu.smoke_refs import project_record_lock, shared_lock
 
 CLOCK = 2_000_000_000
@@ -61,7 +62,7 @@ class AutomaticSmokeRetentionTests(unittest.TestCase):
     def test_due_expires_only_old_unpinned_pairs_and_preserves_artifacts(self):
         free, pinned, recent = self.pair(), self.pair("b"), self.pair("c", age=31)
         root = self.data / "projects/owner"
-        WorkItems(root, None, queues={HISTORY_QUEUE: _HISTORY_DECL}).create(
+        QueueWorkStore(work_store_project(root, {HISTORY_QUEUE: _HISTORY_DECL}), queues={HISTORY_QUEUE: _HISTORY_DECL}).create(
             idempotency_key="live", title="Live", actor="worker", smoke_refs=["b" * 32])
         for name in ("snapshots/keep.json", "objects/keep"):
             target = root / name
@@ -81,7 +82,7 @@ class AutomaticSmokeRetentionTests(unittest.TestCase):
     def test_only_manual_apply_scans_owners_without_expiry_candidates(self):
         self.pair(age=31)
         root = self.data / "projects/owner"
-        WorkItems(root, None, queues={HISTORY_QUEUE: _HISTORY_DECL}).create(
+        QueueWorkStore(work_store_project(root, {HISTORY_QUEUE: _HISTORY_DECL}), queues={HISTORY_QUEUE: _HISTORY_DECL}).create(
             idempotency_key="live", title="Live", actor="worker", smoke_refs=["a" * 32])
         with project_record_lock(root):
             self.assertEqual(self.maintain(), self.completed())

@@ -12,7 +12,8 @@ from mizu_development import closed_pages, lifecycle, open_pages, work_notices
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.storage import audit
-from mizu.work_items import MAX_REVISIONS, WorkItems
+from mizu.work_items import MAX_REVISIONS
+from mizu_development.work_queue_store import QueueWorkStore
 
 
 class RetirementTests(Fixture):
@@ -48,7 +49,7 @@ class RetirementTests(Fixture):
         template = self.change("doing", expected_rev=2, snapshot_id=snapshot["id"])
         if smoke_refs:
             self.assertEqual(template["smoke_refs"], smoke_refs)
-        fill_history(self.project.work_writer, template, revisions)
+        fill_history(self.project.work_items, template, revisions)
         if blocked:
             self.last = self.change("blocked", expected_rev=revisions - 1,
                                     wait={"kind": "code_change"})
@@ -86,7 +87,7 @@ class RetirementTests(Fixture):
         before = self.tree()
         with patch.object(work_notices, "committing", wraps=work_notices.committing) as wake:
             retired = self.change(reason="  Retire exhausted tracking; not completion  ")
-        wake.assert_called_once_with(self.project.work_writer, self.last, retired)
+        wake.assert_called_once_with(self.project.work_items, self.last, retired)
         self.assertEqual(retired["status"], "dropped")
         self.assertEqual(retired["rev"], MAX_REVISIONS)
         self.assertIsNone(retired["holder"])
@@ -128,16 +129,16 @@ class RetirementTests(Fixture):
     def test_exact_retry_and_concurrent_conflicts_are_immutable(self):
         self.exhaust()
         # A response may be lost after the exclusive publication has committed.
-        original_write = WorkItems._append_history
+        original_write = QueueWorkStore._append_history
         def uncertain(*args, **kwargs):
-            original_write(self.project.work_writer, *args, **kwargs)
+            original_write(self.project.work_items, *args, **kwargs)
             raise OSError("response lost")
-        with patch.object(self.project.work_writer, "_append_history", side_effect=uncertain):
+        with patch.object(self.project.work_items, "_append_history", side_effect=uncertain):
             with self.assertRaisesRegex(OSError, "response lost"):
                 self.change()
         frozen = self.tree()
         expected = self.store.get(self.item_id)
-        with patch.object(self.project.work_writer, "_append_history", side_effect=AssertionError("retry wrote")), \
+        with patch.object(self.project.work_items, "_append_history", side_effect=AssertionError("retry wrote")), \
                 patch.object(work_notices, "committing", side_effect=AssertionError("retry woke")):
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                 results = list(pool.map(lambda _: self.change(), range(3)))
@@ -202,6 +203,7 @@ class RetirementTests(Fixture):
         self.assertEqual(self.tree(), frozen)
 
     @patch("mizu.work_items.MAX_REVISIONS", 4)
+    @patch("mizu_development.work_queue_store.MAX_REVISIONS", 4)
     @patch(f"{__name__}.MAX_REVISIONS", 4)
     def test_malformed_retirements_and_wrong_or_gapped_chains_fail_closed(self):
         self.exhaust()

@@ -1,6 +1,7 @@
 """Internal work-item seeds, append-only CAS, evidence and fail-closed reads."""
 import concurrent.futures
 import copy
+import dataclasses
 import json
 import os
 import threading
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from mizu_development import lifecycle, open_pages
+from mizu_development.completion import CompletionEvidence
 from mizu_development.work_queue_store import QueueWorkStore
 from support import (Fixture, corrupt_history_body, corrupt_history_record, fill_history, forget_work_view,
                      history_fingerprint, history_message, history_message_path, history_ordinals,
@@ -17,10 +19,7 @@ from mizu.errors import Denied, LimitExceeded, SnapshotConflict
 from mizu.fs import PREVIEW_BYTES, canonical
 from mizu_development.work_rows import MAX_ROW_BYTES, timestamp_order
 from mizu_development.work_bounds import MAX_CURSOR_CHARS, MAX_PAGE_BYTES as MAX_HISTORY_PAGE_BYTES
-from mizu.work_items import (
-    MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS,
-    WorkItems,
-)
+from mizu.work_items import MAX_EVENT_BYTES, MAX_PROJECTION_BYTES, MAX_REVISIONS
 
 
 class WorkItemTests(Fixture):
@@ -350,7 +349,9 @@ class WorkItemTests(Fixture):
         self.assertEqual(completed["delivered_tree"], older["code_digest"])
 
     def test_standalone_store_has_no_implicit_completion_contract(self):
-        store = WorkItems(self.project.root, self.project.snapshots, queues=self.project.config.queues)
+        project = copy.copy(self.project)
+        project.config = dataclasses.replace(self.project.config, completion_evidence=CompletionEvidence())
+        store = QueueWorkStore(project)
         snapshot = self.snapshot("valid")
         with self.assertRaisesRegex(Denied, "Unknown completion contract"):
             store.transition(self.item_id, expected_rev=1, status="done", actor="worker",
@@ -548,13 +549,13 @@ class WorkItemTests(Fixture):
 
     def test_revision_bound_includes_seed(self):
         template = self.change()
-        fill_history(self.project.work_writer, template, MAX_REVISIONS)
+        fill_history(self.project.work_items, template, MAX_REVISIONS)
         self.change(expected_rev=MAX_REVISIONS - 1)
         self.assertEqual(self.store.get(self.item_id)["rev"], MAX_REVISIONS)
         with self.assertRaises(Denied):
             self.change("open", expected_rev=MAX_REVISIONS)
         self.assertNotIn(MAX_REVISIONS + 1, self.ordinals())
-        self.project.work_writer._append_history(self.item_id, MAX_REVISIONS + 1, template)
+        self.project.work_items._append_history(self.item_id, MAX_REVISIONS + 1, template)
         forget_work_view(self.project.root)
         with self.assertRaises(Denied):
             self.store.get(self.item_id)
@@ -640,7 +641,7 @@ class WorkItemTests(Fixture):
         barrier = threading.Barrier(2)
 
         def attempt(actor):
-            store = WorkItems(self.project.root, self.project.snapshots, queues=self.project.config.queues)
+            store = QueueWorkStore(self.project)
             barrier.wait(timeout=5)
             try:
                 return store.transition(self.item_id, expected_rev=1, status="doing", actor=actor)

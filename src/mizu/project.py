@@ -14,7 +14,7 @@ from pathlib import Path
 from mizu_development import consumers, open_pages, published_waits, wait_resolutions
 from .budget import Budget
 from .config import (Config, ProjectImport, _lineage_target, keys, strings,
-                     wait_ci_request_roles, wait_writer_roles)
+                     wait_writer_roles)
 from .errors import ConfigError, Denied, LimitExceeded, MizuError
 from .fs import ID, SCRIPT_MAX, atomic_write, identifier, lock, mkdir, now, read_json, safe_read, sync_dir, write_json
 from .check_job_index import CHECK_JOBS, CheckJobSource
@@ -25,7 +25,6 @@ from .snapshot import open_store
 from mizu_development.progress import (no_progress_recovery_due,
                                          progress_disposition, progress_projection)
 from .ledger import Ledger
-from .work_items import WorkItems
 from mizu_development.work_queue_store import QueueWorkStore
 
 
@@ -138,24 +137,11 @@ class Project(ProjectSettings):
         self.snapshots = open_store(self.root, config, create_dirs=not read_only)
         #: Current-state index shared by the project's record stores.
         self.ledger = Ledger(self.root)
-        # The work store reads the history queue; its writer is still the
-        # native append point, so the project keeps both until that moves.
-        self.work_writer = WorkItems(self.root, self.snapshots, vcs=config.vcs,
-                                     queues=config.queues, roles=config.roles,
-                                     completion_evidence=config.completion_evidence,
-                                     writer_roles_lookup=lambda: wait_writer_roles(self.config, self.roles),
-                                     wait_settings=lambda: self.settings,
-                                     ci_wait_settings=self.vcs_settings,
-                                     ci_request_settings=config.ci_requests,
-                                     ci_request_roles=lambda: wait_ci_request_roles(self.config, self.roles),
-                                     record_kinds=config.record_kinds,
-                                     publication_evidence=config.publication_evidence,
-                                     effective_verification_projection=self.effective_verification_projection)
-        self.work_items = QueueWorkStore(self, self.work_writer)
+        self.work_items = QueueWorkStore(self)
         self.ledger.attach(CHECK_JOBS, CheckJobSource(self))
         if not read_only:
             from mizu_development import work_notices
-            work_notices.recover(self.work_writer)
+            work_notices.recover(self.work_items)
         from .role_state import RoleStateStore
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
@@ -322,7 +308,7 @@ class Project(ProjectSettings):
         from mizu_development.finish import idle_with_open_work
         idle_diagnostic = idle_with_open_work(snapshot)
         try:
-            self.work_items.require_native_writer()
+            self.work_items.require_writes_allowed()
         except Denied:
             # Even an unsafe marker freezes native work. Do not present it as current:
             # work items live in work_history, so read the blocked work from its replay.

@@ -11,7 +11,7 @@ from mizu.errors import ConfigError, Denied
 from mizu.fs import canonical, text_preview
 from mizu.project import Project
 from mizu.runtime import prompt_delta_for, prompt_for
-from mizu.work_items import WorkItems
+from mizu_development.work_queue_store import QueueWorkStore
 from mizu_development.work_rows import MAX_ROW_BYTES, open_row
 
 
@@ -21,8 +21,13 @@ CHILD_RELEASE_SECONDS = 600
 
 
 def claim(root, item_id, actor, ready, release, results, config_file):
+    from types import SimpleNamespace
     root = Path(root)
-    store = WorkItems(root, None, queues=load(Path(config_file)).queues)
+    config = load(Path(config_file))
+    project = SimpleNamespace(root=root, snapshots=None, config=config,
+                              vcs_settings=config.vcs, ledger=None, settings={},
+                              roles=(), effective_verification_projection=None)
+    store = QueueWorkStore(project, queues=config.queues)
     ready.put(actor)
     if not release.wait(CHILD_RELEASE_SECONDS):
         results.put((actor, "timeout"))

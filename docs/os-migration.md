@@ -65,7 +65,7 @@ Transferred (shipped runtime, authoritative):
 - Reopen: `mizu_development.work_tools.reopen` owns the challenge policy
   (capability, the `completion_evidence.reopen_roles` allowlist, reason
   validation and record construction), and the host keeps only the atomic
-  write point: `WorkItems.append_successor` runs the same locked CAS,
+  write point: `QueueWorkStore.append_successor` runs the same locked CAS,
   recorded-contract replay, live-pair and liveness checks and immutable
   append as every other transition. The shipped policy writes the record and
   the host appends it at that point, so no role needs driver access or a
@@ -213,9 +213,10 @@ Work creation, successors and completion evidence (transferred):
   binds queue identities, validates bodies and enforces exact source references
   and acknowledgements. `mizu_development.work_notices` owns live intent recovery,
   publication and withdrawal. Unrelated transitions skip notice planning.
-- `WorkItems` retains history, locking, CAS, pre-lock CI queries, smoke pins
-  and CI cleanup. The host supplies snapshot and receipt reads,
-  retention and effective verification callbacks.
+- `WorkItems` retains history replay and reads; `QueueWorkStore` owns the
+  write point, retaining locking, CAS, pre-lock CI queries, smoke pins and CI
+  cleanup. The host supplies snapshot and receipt reads, retention and
+  effective verification callbacks.
   The shipped policy is release-linked, not loaded from a managed workspace.
 
 ### Write-path cutover: from store CAS to queue facts
@@ -223,7 +224,7 @@ Work creation, successors and completion evidence (transferred):
 A transition is already one immutable message on the `work_history` queue, and
 the item index is a derived domain of that source (`Ledger.rebuild("items")`
 discards it and rebuilds from the records under the record lock).
-`WorkItems._transition_cas` is the shared host write point - manual
+`QueueWorkStore._transition_cas` is the shared host write point - manual
 transitions, wait resolutions and exhaustion retirement all reach it: the
 shipped development policy builds the record, and the host re-reads the head,
 enforces the exact revision CAS, replays the recorded contract, checks live
@@ -263,9 +264,10 @@ transition, blocked, completion and wait registration included - and the host
 applies the shipped wait and completion policy at the single write point, so
 no role needs driver access or a rehearsal queue to produce one. Retirement at
 the revision ceiling stays native. The driver's direct appends to the `work`
-queue and the smoke-ownership marker remain rehearsal-only. The remaining
-runtime cutover is the store's: switching the write point to the queue-backed
-adapter and deleting the native work_items/completion/ready code.
+queue and the smoke-ownership marker remain rehearsal-only. The write point
+has moved to the queue-backed adapter
+(`mizu_development.work_queue_store.QueueWorkStore`), and the native writer is
+deleted. The remaining runtime cutover is the native reader code.
 
 ## Why
 

@@ -20,7 +20,7 @@ class QueueReplyTests(Fixture):
         super().setUp()
         self.store = self.project.work_items
         self.q = self.project.kernel_queues
-        self.q.queues = self.store.queues = self.project.work_writer.queues = dict(self.store.queues)
+        self.q.queues = self.store.queues = self.project.work_items.queues = dict(self.store.queues)
         self.target = self.q.append_generic("questions", {"question": "hello"}, "role:worker")
         self.request = {"kind": "queue_reply", "queue": "questions",
                         "message_id": self.target["id"], "responder": "operator"}

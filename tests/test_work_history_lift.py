@@ -5,7 +5,7 @@ import json
 import support
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import PREVIEW_BYTES, canonical
-from mizu.work_items import (HISTORY_QUEUE, WorkItems, _HISTORY_DECL, _HISTORY_MAX_DECL,
+from mizu.work_items import (HISTORY_QUEUE, _HISTORY_DECL, _HISTORY_MAX_DECL,
                              _history_decl, history_inventory)
 from mizu_development import history_fields
 from mizu_development.work_queue_store import QueueWorkStore
@@ -13,8 +13,7 @@ from mizu_development.work_queue_store import QueueWorkStore
 
 class LiftTests(support.Fixture):
     def reopen(self, declaration):
-        root = self.project.root
-        return WorkItems(root, self.project.snapshots, queues={HISTORY_QUEUE: declaration})
+        return QueueWorkStore(self.project, queues={HISTORY_QUEUE: declaration})
 
     def test_mixed_history_reopen_and_rebuild(self):
         bare = self.reopen(_HISTORY_DECL)
@@ -26,7 +25,7 @@ class LiftTests(support.Fixture):
         self.assertNotIn("status", json.loads(before)["body"])
 
         store = self.reopen(_HISTORY_MAX_DECL)
-        view = QueueWorkStore(self.project, store)
+        view = QueueWorkStore(self.project, store, queues=store.queues)
         self.assertEqual(store.get(item), doing)
         opened = store.transition(item, expected_rev=2, status="open", actor=actor, reason="pause")
         self.assertEqual(support.history_message_path(self.project, item, 2).read_bytes(), before)

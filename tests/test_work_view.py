@@ -434,7 +434,8 @@ class WorkView(DevelopmentWorkFixture):
                          closed_pages.page_readonly(self.store, limit=10, include_items=True))
 
         # The replay and retirement binding are one routine for both stores.
-        with patch("mizu.work_items.MAX_REVISIONS", 2):
+        with patch("mizu.work_items.MAX_REVISIONS", 2), \
+            patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
             exhausted = self.make_item("history-exhausted", "Exhausted item", "Description")
             self.store.transition(exhausted, expected_rev=1, status="doing", actor="worker")
             self.store.transition(exhausted, expected_rev=2, status="dropped",

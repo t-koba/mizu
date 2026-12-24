@@ -193,7 +193,7 @@ class CompletionContractTests(Fixture):
         item = self.item()
         snapshot = self.project.snapshots.get()  # Deliberately no passing verification.
         binding = bind_delivery(self.project, item["id"], snapshot["id"])
-        with patch.object(self.project.work_writer, "effective_verification_projection",
+        with patch.object(self.project.work_items, "effective_verification_projection",
                           side_effect=AssertionError("Attestation must not select verification")):
             done = self.change(binding, "done", evidence={"statement": "Manual check"})
             with patch.object(self.project.snapshots, "binding", wraps=self.project.snapshots.binding) as manifest:
@@ -217,7 +217,7 @@ class CompletionContractTests(Fixture):
         with self.assertRaisesRegex(Denied, "verified_snapshot_v1:.*passing digest-bound verification"):
             self.change(dropped, "done", snapshot_id=snapshot["id"])
         # The action itself must reject an embedded result, not rely on replay.
-        items = self.project.work_writer
+        items = self.project.work_items
         with patch.object(items, "effective_verification_projection", return_value=(snapshot["verification"], None)), \
                 patch.object(items, "_commit_transition", side_effect=AssertionError("reached commit")), \
                 self.assertRaisesRegex(Denied, "retained"):
@@ -243,7 +243,7 @@ class CompletionContractTests(Fixture):
         self.assertIsNone(done["completion_evidence"])
         self.assertEqual(done["verification"]["receipt_id"], receipt_id)
         with patch.object(store, "binding", wraps=store.binding) as manifest, \
-                patch.object(items, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
+                patch.object(items._work, "acceptance_receipt", wraps=items.acceptance_receipt) as receipt:
             self.assertEqual(self.project.work_items.explain(done["id"])["item"], done)
             manifest.assert_called_once_with(snapshot["id"])
             receipt.assert_called_once_with(receipt_id)
@@ -346,7 +346,7 @@ class CompletionContractTests(Fixture):
         with self.assertRaisesRegex(Denied, "retained published"):
             self.change(item, "done", snapshot_id=snapshot["id"])
         snapshots.publish(snapshot)
-        with patch("mizu.work_items.lock", wraps=lock) as guard:
+        with patch("mizu_development.work_queue_store.lock", wraps=lock) as guard:
             done = self.change(item, "done", snapshot_id=snapshot["id"])
         self.assertEqual(guard.call_args_list[0].args[0].name, "publication.lock")
         self.assertIsNone(done["delivery"])

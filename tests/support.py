@@ -320,6 +320,23 @@ def completion_table():
     return tomllib.loads((ROOT / "config/config.example.toml").read_text(encoding="utf-8"))["completion_evidence"]
 
 
+def work_store_project(root, queues, *, snapshots=None, vcs=None,
+                       completion_evidence=None, publication_evidence=None,
+                       record_kinds=None, ci_requests=None, ledger=None):
+    """Minimal project namespace for standalone queue work-store fixtures."""
+    from types import SimpleNamespace
+    from mizu.config import PublicationEvidence
+    from mizu_development.completion import CompletionEvidence
+    config = SimpleNamespace(
+        queues=queues, roles={}, vcs=vcs or {},
+        completion_evidence=CompletionEvidence() if completion_evidence is None else completion_evidence,
+        publication_evidence=PublicationEvidence() if publication_evidence is None else publication_evidence,
+        record_kinds=record_kinds or {}, ci_requests=ci_requests)
+    return SimpleNamespace(root=Path(root), snapshots=snapshots, config=config,
+                           vcs_settings=vcs or {}, ledger=ledger, settings={},
+                           roles=(), effective_verification_projection=None)
+
+
 def bind_delivery(project, item_id, snapshot_id, *, expected_rev=1):
     """Record the two explicit lifecycle revisions needed by completion fixtures."""
     store = project.work_items

@@ -328,7 +328,7 @@ class ContextVcsRequestToolsMixin:
                 registered.append(entry["id"])
         if not register and len(waiting) < len(waits):
             # Refuse before spending a run. Transition checks again under records.lock.
-            self.project.work_items.require_native_writer()
+            self.project.work_items.require_writes_allowed()
         return {"registered": registered, "waiting": waiting,
                 "moved": moved, "refused": refused, "not_applied": []}
 

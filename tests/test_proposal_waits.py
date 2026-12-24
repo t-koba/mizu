@@ -75,9 +75,9 @@ class ProposalWaitTests(Fixture):
         with self.assertRaises(Denied):
             self.store.transition(blocked["id"], expected_rev=1, status="blocked",
                                   actor="worker", wait=self.wait)
-        with patch.dict(self.project.work_writer.vcs, {"poll_enabled": False}), self.assertRaises(Denied):
+        with patch.dict(self.project.work_items.vcs, {"poll_enabled": False}), self.assertRaises(Denied):
             self.block(wait=self.wait)
-        with patch.dict(self.project.work_writer.vcs, {"poll_proposals_enabled": False}), self.assertRaises(Denied):
+        with patch.dict(self.project.work_items.vcs, {"poll_proposals_enabled": False}), self.assertRaises(Denied):
             self.block(wait=self.wait)
 
     def test_wrong_receipt_proposal_or_endpoints_denied(self):

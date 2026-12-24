@@ -1,20 +1,16 @@
-"""Append-audited work-item store with bounded history reads; no scheduling.
+"""Durable work-item history reader and replay.
 
 Seeds are immutable creation records in the durable ``work_history`` queue
 (ordinal 1): a ``direct`` record created by a role (its ID is bound to the
 actor and idempotency key), or an ``imported`` record written by host
-tooling. Each successful CAS appends one message to ``work_history``
-under records.lock, after replaying and validating the
-item's whole chain. Reads follow an item's own chain, so their cost is
-proportional to that item's history; pages share a derived view of the
-current entries (:mod:`mizu_development.work_current_view`). Full-chain
-validation runs at write time and in :meth:`WorkItems.audit`. Hold ages and
-wait liveness are computed from current records on every read. An item's
-origin is an opaque reference and is never interpreted. Retrying a committed
-CAS requires a re-read. Same-status events require a scope/reference change,
-held-open release, or delivery binding; only
-a proven forward dropped-to-done correction or explicit audited completion
-reopening may follow a terminal event.
+tooling. Reads follow an item's own chain, so their cost is proportional to
+that item's history; pages share a derived view of the current entries
+(:mod:`mizu_development.work_current_view`). Full-chain validation runs when a
+record is written and when a chain is replayed, including in
+:meth:`WorkItems.audit`. Hold ages and wait liveness are computed from current
+records on every read. An item's origin is an opaque reference and is never
+interpreted. Writes are owned by
+:class:`mizu_development.work_queue_store.QueueWorkStore`.
 """
 from __future__ import annotations
 
@@ -27,14 +23,13 @@ import stat
 from pathlib import Path
 
 from mizu_development import (completion, creation, history_fields,
-                              lifecycle, notices, waits, work_notices, work_rows)
+                              lifecycle, waits, work_rows)
 from mizu_development.wait_resolutions import MAX_RESOLUTION_BYTES, reduce_message
-from .smoke_refs import record_lock, validate_refs, require_pairs
-from . import lock_diagnostics
+from .smoke_refs import validate_refs
 from .config import PublicationEvidence
 from .errors import Denied, LimitExceeded
 from .fs import (PREVIEW_BYTES, canonical, digest, lock,
-                 can_reuse_lock, reuse_owned_locks, shared_lock)
+                 can_reuse_lock, shared_lock)
 from .kernel import Queue, QueueField, QueueStore
 from .kernel.queues import MAX_MESSAGE_BYTES
 
@@ -295,31 +290,6 @@ class WorkItems:
     def _history_record(self, item_id: str, ordinal: int, prior=None):
         return _history_get(self.root, self.queues, item_id, ordinal, prior)
 
-    def _append_history(self, item_id: str, ordinal: int, record: dict) -> None:
-        self.check_source()
-        decl = _history_decl(self.queues)
-        hid = history_id(item_id, ordinal)
-        encoded = canonical(record)
-        if len(encoded) > _event_bound(record):
-            raise LimitExceeded("Work-item event exceeds byte bound")
-        stripped, values = history_fields.split(record, decl.fields)
-        # Removing members can only shrink canonical JSON.
-        raw = canonical(stripped) if values else encoded
-        body = {"item": item_id, "ordinal": ordinal, "record": raw.decode(), **values}
-        store = QueueStore(self.root, self.queues)
-        refs = _predecessors(item_id, ordinal)
-        guard = {}
-        if refs:
-            seq = _pointer(store, refs[0])
-            if seq is None:
-                raise Denied("Missing work-item history predecessor")
-            prev = store._retained_row(HISTORY_QUEUE, seq)
-            _link(store, prev, refs[0], seq)
-            guard = {"_expected_ref": (HISTORY_QUEUE, digest(canonical(prev["body"])),
-                                       digest(canonical(prev["refs"]))),
-                     "_expected_tail": (HISTORY_QUEUE, refs[0])}
-        store.append(HISTORY_QUEUE, body, actor="host", refs=refs, id=hid, **guard)
-
     def _creation_record(self, item_id: str) -> dict | None:
         record = self._history_record(item_id, 1)
         if record is None:
@@ -333,45 +303,6 @@ class WorkItems:
         for index, record in enumerate(self._iter_chain(item_id)):
             if index == 0 and record != seed:
                 raise Denied("Conflicting work-item seed replay")
-
-    def create(self, *, idempotency_key, title, actor, origin=None,
-               description=creation.DESCRIPTION_UNSET, scope=creation.SCOPE_UNSET,
-               smoke_refs=None, source_refs=None, base=None) -> dict:
-        item_id = creation.create_id(actor, idempotency_key)
-        creation.validate_origin(origin)
-        with lock_diagnostics.operation("write"), record_lock(self.root):
-            commit = self.committing([item_id])
-            existing = self._creation_record(item_id)
-            if existing is not None or base is None:
-                record = creation.direct(item_id, existing, actor=actor, idempotency_key=idempotency_key,
-                                         title=title, origin=origin, description=description,
-                                         scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
-            else:
-                record = self._requested_seed(base, item_id, actor=actor,
-                                              idempotency_key=idempotency_key, title=title,
-                                              origin=origin, description=description, scope=scope,
-                                              smoke_refs=smoke_refs, source_refs=source_refs)
-            if existing is not None:
-                self._validate_seed_replay(record["work_item"])
-                return {"record": record, "created": False}
-            if smoke_refs is not None:
-                require_pairs(self.root, smoke_refs)
-            with commit:
-                self._append_history(item_id, 1, record)
-            return {"record": record, "created": True}
-
-    def _requested_seed(self, record, item_id, *, actor, idempotency_key, title, origin,
-                        description, scope, smoke_refs, source_refs) -> dict:
-        """Accept a writer's creation record only if it is exactly the requested seed."""
-        record = creation.validate_record(item_id, record)
-        seed = record["work_item"]
-        expected = creation.make_seed(
-            item_id, title, origin, seed["created_at"], description=description,
-            scope=scope, smoke_refs=smoke_refs, source_refs=source_refs)
-        if record != {"kind": "direct", "actor": actor,
-                      "idempotency_key": idempotency_key, "work_item": expected}:
-            raise Denied("Work writer returned a mismatched creation record")
-        return record
 
     def _iter_items(self, *, recover: bool = False, name_limit: int | None = None):
         if recover:
@@ -537,25 +468,6 @@ class WorkItems:
                     raise
                 errors.append((item_id, exc))
 
-    def require_native_writer(self):
-        # Selection belongs to retention. Even a broken marker excludes native writes.
-        if _present(self.root / "smoke-ownership.json"):
-            raise Denied("Smoke ownership marker prohibits native work-item writes")
-
-    def committing(self, item_ids):
-        self.require_native_writer()
-        _history_decl(self.queues)
-        self._recover_history()
-        return self._commit_history(item_ids)
-
-    @contextlib.contextmanager
-    def _commit_history(self, item_ids):
-        # Take queues before publishing the intent: otherwise private replays
-        # can keep renewing shared locks while the append waits for exclusive.
-        path = self.root / "locks" / "queues.lock"
-        with lock(path), reuse_owned_locks((path,)):
-            yield
-
     @staticmethod
     def _decode(raw, since=None, blocked_since=None):
         item = json.loads(raw)
@@ -645,133 +557,3 @@ class WorkItems:
         with _queue_read_stable(self.root):
             inventory = history_inventory(self.root, self.queues)
         return {item_id: max(slots.values()) for item_id, slots in inventory.items()}
-
-    def _transition_ci_unreachable(self, item_id: str):
-        """Gather one transition's CI hint from the target alone, outside any lock.
-
-        ``None`` means the durable index could not be verified; an empty
-        mapping means the target is not a held CI waiter. Otherwise the
-        mapping holds one exact wait identity and its answer, where ``None``
-        is a legitimate still-pending result from an adapter query.
-        """
-        from . import ci_waits
-        bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
-        try:
-            item = self._head_record(item_id, verify_snapshots=False)
-        except bounded:
-            return None
-        wait = item.get("wait")
-        if (item.get("status") not in lifecycle.HOLDING
-                or not isinstance(wait, dict)
-                or wait.get("kind") not in ("ci", "publication_ci")):
-            return {}
-        try:
-            reason = ci_waits.unreachable(self, item)
-        except (*bounded, KeyError):
-            # An unanswered adapter keeps the wait pending; only an
-            # unverifiable index may justify refusing a held CI waiter.
-            reason = None
-        return {waits.ci_wait_identity(item): reason}
-
-    def append_successor(self, item_id: str, *, expected_rev, build, publication=False) -> dict:
-        """Run one userland-built successor against the locked head and append it.
-
-        The shipped development policy owns the record's meaning and its
-        operation checks; this host write point re-reads the head under the
-        record lock, enforces the exact revision CAS, replays the recorded
-        contract, checks live pairs and liveness, and appends the immutable
-        event with its publication.
-        """
-        return self._transition_cas(item_id, expected_rev, build, publication=publication)
-
-    def _commit_transition(self, previous, record, commit, *, message):
-        lifecycle.validate_transition(self, previous, record)
-        if len(canonical(record)) > _event_bound(record):
-            raise LimitExceeded("Work-item event exceeds byte bound")
-        self._append_transition(previous, record, commit, record["rev"], message)
-
-    def _append_transition(self, previous, record, commit, ordinal, message):
-        notify = notices.eligible(previous) or notices.eligible(record)
-        publication = work_notices.committing(self, previous, record) if notify else contextlib.nullcontext()
-        with publication, commit:
-            self._append_history(previous["id"], ordinal, message)
-
-    def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
-        """Build against locked exact history, validate and append one successor."""
-        from .ci_waits import retire_waiter
-        if type(expected_rev) is not int or expected_rev < 1:
-            raise Denied("Expected revision must be a positive integer")
-        # Only the target peek may query CI. Locked liveness checks its identity.
-        ci_unreachable = self._transition_ci_unreachable(item_id)
-        guard = (lock(self.snapshots.root / "locks" / "publication.lock")
-                 if publication else contextlib.nullcontext())
-        with guard, record_lock(self.root):
-            commit = self.committing([item_id])
-            work_notices.recover_locked(self)
-            superseded_ci = []
-            replay = False
-            if expected_rev == MAX_REVISIONS:
-                if retirement is None:
-                    raise Denied("Transition requires explicit retirement")
-                request = retirement(expected_rev)
-                state = {}
-                for current in self._iter_chain(item_id, retirement=state, superseded_ci=superseded_ci):
-                    pass
-                message, record = lifecycle.retire(current, request, state)
-                replay = state["record"] is not None
-                if not replay:
-                    require_pairs(self.root, current.get("smoke_refs", []))
-                    self._append_transition(current, record, commit, HISTORY_RETIREMENT_ORDINAL, message)
-            else:
-                blocked_waiter = {}
-                current, _, _ = self._current_hold(
-                    item_id, blocked_waiter=blocked_waiter,
-                    superseded_ci=superseded_ci)
-                if current["rev"] != expected_rev:
-                    for waiter in superseded_ci:
-                        retire_waiter(self, waiter, replay=True)
-                    raise Denied("Work item changed; re-read before transitioning")
-                message = build(current)
-                record = reduce_message(message, lambda: current, item_id, expected_rev + 1)
-                lifecycle.check_blocked_liveness(self, current, blocked_waiter, ci_unreachable,
-                                                 status=record["status"], reason=record["reason"])
-                if record.get("smoke_refs") is not None:
-                    require_pairs(self.root, record["smoke_refs"])
-                if record["wait"] is not None:
-                    require_pairs(self.root, record["wait"].get("smoke_refs", []))
-                self._commit_transition(current, record, commit, message=message)
-            retire_waiter(self, current, replay=replay)
-            for waiter in superseded_ci:
-                retire_waiter(self, waiter, replay=True)
-            return record
-
-    def transition(self, item_id: str, *, expected_rev, status, actor, reason=None,
-                   wait=None, snapshot_id=None, scope=None, smoke_refs=None,
-                   source_refs=None, evidence=None) -> dict:
-        """Append one immutable CAS event; terminal metadata wakes subscribers.
-
-        The event states the optional descriptive scope for the item at that revision: a
-        supplied scope sets it from this revision on, an omitted one inherits
-        the previous revision's scope. Actor is trusted
-        caller attribution, not authorization. Done records the resolved
-        deployment contract. Inline evidence, delivery and snapshot proof
-        are independent requirements. A doing-to-doing snapshot_id binds
-        delivery; done must match it when both delivery and proof are required.
-        Binding, snapshot-only proof and published waits validate retained
-        membership under publication.lock then the project record lock.
-        Completion copies valid embedded proof or pins an independently
-        retained acceptance receipt by immutable ID, never the live workspace.
-        All validation precedes the exclusive atomic
-        write. Stale CAS appends nothing but can replay CI delivery retirement;
-        cancellation/process death releases the shared project lock. Manual
-        transitions never carry wait-resolution proof; automatic reopening
-        lives only in the shipped development wait policy.
-        """
-        build, publication, retirement = lifecycle.manual(
-            self, item_id, status=status, actor=actor, reason=reason, wait=wait,
-            snapshot_id=snapshot_id, scope=scope, smoke_refs=smoke_refs,
-            source_refs=source_refs, evidence=evidence)
-
-        return self._transition_cas(
-            item_id, expected_rev, build, publication=publication,
-            retirement=retirement)

@@ -13,7 +13,7 @@ from mizu import smoke_retention as retention
 from mizu.errors import Busy, Denied, LimitExceeded
 from mizu.fs import write_json
 from mizu.smoke_refs import shared_lock
-from mizu.work_items import WorkItems
+from mizu_development.work_queue_store import QueueWorkStore
 
 
 class SmokeRetentionTests(unittest.TestCase):
@@ -44,8 +44,8 @@ class SmokeRetentionTests(unittest.TestCase):
         from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
         root = self.data / 'projects' / name
         root.mkdir(parents=True)
-        items = WorkItems(root, None,
-                          queues={HISTORY_QUEUE: _HISTORY_DECL})
+        queues = {HISTORY_QUEUE: _HISTORY_DECL}
+        items = QueueWorkStore(support.work_store_project(root, queues), queues=queues)
         return items, items
 
     def insight(self, store, refs=None):

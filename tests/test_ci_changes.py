@@ -330,7 +330,7 @@ class CiChangesTests(CiWaitFixture):
 
     def test_new_receipt_and_pinned_publication_branch_enroll_without_subject(self):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "ci_branch": "published"})
-        self.store.vcs = self.project.work_writer.vcs = self.config.vcs
+        self.store.vcs = self.project.work_items.vcs = self.config.vcs
         snapshot = self.project.snapshots.get()
         wait = {"kind": "publication_ci", "snapshot_id": snapshot["id"], "checks": ["unit", "lint"]}
         item = self.block(wait=wait)
@@ -395,7 +395,7 @@ class CiChangesTests(CiWaitFixture):
     def test_new_snapshot_forces_one_full_scan(self):
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
                                                           "ci_branch": "published"})
-        self.store.vcs = self.project.work_writer.vcs = self.config.vcs
+        self.store.vcs = self.project.work_items.vcs = self.config.vcs
         snapshot = self.project.snapshots.get()
         self.block(wait={"kind": "publication_ci", "snapshot_id": snapshot["id"],
                          "checks": ["unit", "lint"]})

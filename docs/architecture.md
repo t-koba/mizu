@@ -77,7 +77,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `snapshot.py` | Content objects, immutable manifests, published pointer | Semantic correctness |
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
-| `work_items.py` | Durable `queues/work_history` records, CAS lifecycle, ledger-indexed reads and bounded by-ID history | Work-item scheduling and policy |
+| `work_items.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
 | `mizu_development/work_order.py` | Writer's bounded atomic current plan with CAS, explicit schema-1 migration, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |
@@ -490,8 +490,10 @@ work record. The isolated `work_action` driver is a rehearsal over the same
 queue policy: its `work` queue is kept rehearsal-shaped by its own policy
 check, it is never granted for operational data, and it is not part of the
 operational produce path. The record policy that decides what a record says is
-`mizu_development.work_writer`; the host's writes still go through the native
-writer until the produce path is cut over to it.
+`mizu_development.lifecycle`, `mizu_development.completion` and
+`mizu_development.work_writer`. Writes are owned by
+`mizu_development.work_queue_store.QueueWorkStore`, which appends validated
+records to `queues/work_history`; the native writer is deleted.
 
 Full-chain validation runs when a record is written and when a chain is
 replayed. `WorkItems.audit` (`mizu work-items PROJECT --audit`) replays every
@@ -500,7 +502,7 @@ stored wait evidence). It reports corrupt chains without changing anything;
 `--repair` discards the derived view so the next read rebuilds it from history,
 and audits the check-job index. Reads serve only what the fold validated.
 
-Direct creation calls a lock-held `WorkItems.create` preflight: title,
+Direct creation calls a lock-held `QueueWorkStore.create` preflight: title,
 optional description and scope, opaque origin validation, safe empty item slot
 and exact ID binding. Preflight writes no seed. Direct creation appends
 ordinal 1 to `queues/work_history`; a pre-existing queue record for the ID is
@@ -614,7 +616,7 @@ builds the successor record with `mizu_development.lifecycle.reopen`, accepting
 only current done at revision <= 252. Above that cutoff it refuses for revision
 headroom: the four strict reopen/claim/bind/close appends must fit under the
 unchanged revision-256 ceiling. The host keeps only the atomic append point,
-`WorkItems.append_successor`, which runs the same locked head re-read, exact
+`QueueWorkStore.append_successor`, which runs the same locked head re-read, exact
 revision CAS, recorded-contract replay and immutable `work_history` append as
 every other transition; it never interprets the reason or the challenge policy.
 

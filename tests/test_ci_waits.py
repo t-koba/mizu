@@ -574,7 +574,7 @@ class CiWaitTests(CiWaitFixture):
             with self.subTest(extra=extra), self.assertRaises(Denied):
                 self.block(str(extra), wait={**self.wait, **extra})
         for changes in ({"poll_enabled": False}, {"command": []}):
-            with patch.dict(self.project.work_writer.vcs, changes), self.assertRaises(Denied):
+            with patch.dict(self.project.work_items.vcs, changes), self.assertRaises(Denied):
                 self.block(str(changes))
         self.publication.path("receipt").unlink()  # dispatched, uncertain, not completed
         with self.assertRaises(Denied):
@@ -962,7 +962,8 @@ class CiWaitTests(CiWaitFixture):
 
     def test_exact_exhausted_retirement_replays_missed_ci_cleanup(self):
         # Exercise the real exhaustion path with a short, validated chain.
-        with patch("mizu.work_items.MAX_REVISIONS", 3):
+        with patch("mizu.work_items.MAX_REVISIONS", 3), \
+            patch("mizu_development.work_queue_store.MAX_REVISIONS", 3):
             current, _, _, old_envelope, old_receipt = self._interrupted_ci_supersession()
             _, envelope, receipt = self._receipted_wait()
             retire = {"expected_rev": 3, "status": "dropped", "actor": "worker", "reason": "Exhausted"}
@@ -1919,8 +1920,8 @@ class PublicationCiWaitTests(CiWaitFixture):
                 self.block(str(index), wait=wait)
         for settings in ({"ci_branch": ""}, {"poll_enabled": False}, {"command": []}):
             with self.subTest(settings=settings), self.assertRaises(Denied):
-                with patch.object(self.project.work_writer, "vcs",
-                                  {**self.project.work_writer.vcs, **settings}):
+                with patch.object(self.project.work_items, "vcs",
+                                  {**self.project.work_items.vcs, **settings}):
                     self.block(str(settings))
         with patch.object(self.project.snapshots, "_history_ids", return_value=[]):
             with self.assertRaisesRegex(Denied, "retained published"):
@@ -2005,8 +2006,8 @@ class PublicationCiWaitTests(CiWaitFixture):
         lookup.assert_called_once_with(store.root, "published", self.snapshot["code_digest"],
                                        policy=policy)
         # Standalone construction retains safe, independent defaults.
-        from mizu.work_items import WorkItems
-        standalone = WorkItems(store.root, store.snapshots)
+        from mizu_development.work_queue_store import QueueWorkStore
+        standalone = QueueWorkStore(self.project)
         self.assertEqual(standalone.publication_evidence, PublicationEvidence())
         self.assertEqual(ci_waits._resolved(standalone, wait)["sha"], SHA)
 

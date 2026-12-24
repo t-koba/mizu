@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from support import Fixture, bind_delivery, corrupt_history_record, forget_ledger, history_message_path
 from mizu.errors import ConfigError, Denied
-from mizu.work_items import MAX_EVENT_BYTES, WorkItems
+from mizu.work_items import MAX_EVENT_BYTES
+from mizu_development.work_queue_store import QueueWorkStore
 from mizu.project import Project
 from mizu.protocol import DEFINITIONS, validate
 from mizu_development.creation import MAX_ORIGIN_CHARS, create_id
@@ -98,11 +99,11 @@ class DirectWorkItemTests(Fixture):
         self.assertGreaterEqual(report["references"]["work_item_snapshots"], 1)
 
     def test_uncertain_post_commit_response_returns_same_seed(self):
-        publish = WorkItems._append_history
+        publish = QueueWorkStore._append_history
         def commit_then_fail(*args):
-            publish(self.project.work_writer, *args)
+            publish(self.project.work_items, *args)
             raise OSError("Simulated lost response")
-        with patch.object(self.project.work_writer, "_append_history", side_effect=commit_then_fail):
+        with patch.object(self.project.work_items, "_append_history", side_effect=commit_then_fail):
             with self.assertRaises(OSError):
                 self.create()
         replay = self.create()

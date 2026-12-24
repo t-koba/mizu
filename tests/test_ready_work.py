@@ -317,9 +317,9 @@ class ReadyWorkTests(Fixture):
         self.file.write_text(raw)
         self.config = load(self.file)
         self.project.config = self.config
-        self.project.work_writer.vcs = self.config.vcs
         self.project.work_items.vcs = self.config.vcs
-        self.project.work_writer.vcs = self.config.vcs
+        self.project.work_items.vcs = self.config.vcs
+        self.project.work_items.vcs = self.config.vcs
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))
         intent, _ = publication.prepare("approval", "run")
@@ -423,7 +423,7 @@ class ReadyProjectionTests(Fixture):
     def test_next_call_sees_other_store_appends_new_items_and_corruption(self):
         store = self.project.work_items
         item = self.item("existing")
-        other = self.project.work_writer
+        other = self.project.work_items
         before = open_pages.page_ready(store)
         other.transition(item["id"], expected_rev=1, actor="worker", status="blocked",
                          wait=external_wait(self.project))

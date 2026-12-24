@@ -196,7 +196,8 @@ class ReceiptTests(Fixture):
 
     def test_retirement_requires_valid_sidecar(self):
         seed = self.store.create(actor="worker", idempotency_key="a", title="a")["record"]["work_item"]
-        with patch("mizu.work_items.MAX_REVISIONS", 2):
+        with patch("mizu.work_items.MAX_REVISIONS", 2), \
+            patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
             self.store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
             head = self.store.transition(seed["id"], expected_rev=2, status="dropped", actor="worker", reason="bye")
             original = history_record(self.project, head["id"], HISTORY_RETIREMENT_ORDINAL)

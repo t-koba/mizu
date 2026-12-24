@@ -15,7 +15,9 @@ from mizu.errors import Denied, LimitExceeded
 from mizu.fs import canonical
 from mizu.kernel.queues import QueueStore, parse_queues
 from mizu.message_acks import Source
-from mizu.work_items import WorkItems, HISTORY_QUEUE, _HISTORY_DECL
+from mizu.work_items import HISTORY_QUEUE, _HISTORY_DECL
+from mizu_development.work_queue_store import QueueWorkStore
+from support import work_store_project
 from mizu_development import lifecycle
 from mizu_development import work_notices as notices
 from mizu_development import notices as policy
@@ -66,8 +68,8 @@ class NoticeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "locks").mkdir(parents=True, exist_ok=True)
-        kwargs = {} if evidence is None else {"completion_evidence": evidence}
-        return WorkItems(root, None, queues=queues, **kwargs)
+        project = work_store_project(root, queues, completion_evidence=evidence)
+        return QueueWorkStore(project, queues=queues)
 
     def test_publish_and_deterministic_helper(self):
         store = self.make_store(queues_for())
@@ -146,7 +148,7 @@ class NoticeTests(unittest.TestCase):
         with patch.object(notices, "record_lock", side_effect=AssertionError):
             notices.recover(store)
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
-        with patch("mizu.work_items.WorkItems._append_history", side_effect=OSError), self.assertRaises(OSError):
+        with patch("mizu_development.work_queue_store.QueueWorkStore._append_history", side_effect=OSError), self.assertRaises(OSError):
             store.transition(seed["id"], expected_rev=1, status="dropped", actor="worker", reason="bye")
         with patch.object(QueueStore, "append", side_effect=AssertionError), \
                 patch.object(notices, "sync_dir", side_effect=OSError), self.assertRaises(OSError):
@@ -196,7 +198,8 @@ class NoticeTests(unittest.TestCase):
         store = self.make_store(queues_for())
         seed = store.create(idempotency_key="k", title="T", actor="worker")["record"]["work_item"]
         store.transition(seed["id"], expected_rev=1, status="doing", actor="worker")
-        with patch("mizu.work_items.MAX_REVISIONS", 2):
+        with patch("mizu.work_items.MAX_REVISIONS", 2), \
+            patch("mizu_development.work_queue_store.MAX_REVISIONS", 2):
             append = QueueStore.append
             def interrupt(qs, queue, *args, **kwargs):
                 if queue == "nq":
@@ -288,7 +291,8 @@ class ResolutionNoticeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "locks").mkdir(parents=True, exist_ok=True)
-        return WorkItems(root, SimpleNamespace(root=root), queues=queues)
+        project = work_store_project(root, queues, snapshots=SimpleNamespace(root=root))
+        return QueueWorkStore(project, queues=queues)
 
     def res_queues(self, holder="worker", qname="rq", aname="rack", extra=None, bad=None):
         schema = {
@@ -451,7 +455,8 @@ class ResolutionNoticeTests(unittest.TestCase):
         store = self.make_store(self.res_queues())
         subj = self.drop_subject(store)
         blocked = self.block_object_wait(store, "w1", subj["id"])
-        with patch.object(wi, "MAX_REVISIONS", 3):
+        from mizu_development import work_queue_store
+        with patch.object(wi, "MAX_REVISIONS", 3), patch.object(work_queue_store, "MAX_REVISIONS", 3):
             resealed = self.auto_resolve(store, blocked)
             self.assertEqual(resealed["rev"], 3)
             qs = QueueStore(store.root, store.queues)

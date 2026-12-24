@@ -226,7 +226,7 @@ class RetainedDeliveryTests(Fixture):
         def track(path, **kwargs):
             paths.append(path.name)
             return lock(path, **kwargs)
-        with patch("mizu.work_items.lock", side_effect=track), \
+        with patch("mizu_development.work_queue_store.lock", side_effect=track), \
                 patch("mizu.smoke_refs.lock", side_effect=track):
             self.bind(snapshot)
         self.assertEqual(paths, ["publication.lock", "records.lock", "queues.lock"])

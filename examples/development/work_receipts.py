@@ -132,7 +132,7 @@ def run(project, *, apply=False, report=False, item=None, resolutions=False):
             else:
                 absent.append(path)
         stack.enter_context(reuse_owned_locks(locks))
-        items.require_native_writer()
+        items.require_writes_allowed()
         if work_notices._pending(items):
             raise Denied("Work notice awaits recovery")
         if not report:

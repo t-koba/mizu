@@ -387,7 +387,7 @@ class BareWaitHeldItemsTests(Fixture):
                 roles[name] = role
         self.config = dataclasses.replace(self.config, roles=roles)
         self.project.config = self.config
-        self.project.work_writer.vcs = self.config.vcs
+        self.project.work_items.vcs = self.config.vcs
         self.project.work_items.vcs = self.config.vcs
         publication = Publication(self.project.root, "a" * 40, "c" * 64, "published", "push",
                                   projection=public_source_identity({}))
@@ -543,7 +543,7 @@ class BareWaitExternalInflightTests(Fixture):
                "command": ["adapter"]}
         self.config = dataclasses.replace(self.config, vcs=vcs)
         self.project.config = self.config
-        self.project.work_writer.vcs = vcs
+        self.project.work_items.vcs = vcs
         self.project.work_items.vcs = vcs
 
     def _publish(self, *, sha="a" * 40, source="e" * 40, code_digest=None):
