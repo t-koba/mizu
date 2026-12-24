@@ -213,13 +213,15 @@ def _loads(raw: str) -> Any:
 
 
 def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
-           cwd: Path | None = None, env: dict[str, str] | None = None) -> dict:
+           cwd: Path | None = None, env: dict[str, str] | None = None,
+           before_invoke=None) -> dict:
     """Run one configured program once and return its external-untrusted object.
 
-    ``request`` is a plain dict; ``cancel`` is polled by the bounded runner. A
-    successful response is any JSON object, returned verbatim. All failures
-    raise ``Denied``; a normally exited nonzero program may attach a bounded,
-    labelled stderr diagnostic.
+    ``request`` is a plain dict; ``cancel`` is polled by the bounded runner.
+    ``before_invoke`` runs once after local validation immediately before
+    dispatch. A successful response is any JSON object, returned verbatim. All
+    failures raise ``Denied``; a normally exited nonzero program may attach a
+    bounded, labelled stderr diagnostic.
     """
     if not isinstance(request, dict):
         raise Denied("Driver request must be a dict")
@@ -230,12 +232,16 @@ def invoke(driver: Driver, request: dict, *, cancel=lambda: False,
         raise Denied("Driver request is not JSON-serializable") from exc
     if len(payload) > driver.max_bytes:
         raise Denied("Driver request exceeds byte limit")
+    if before_invoke is not None and not callable(before_invoke):
+        raise Denied("Invalid driver dispatch guard")
     bounds = {"timeout": driver.timeout_seconds, "maximum": driver.max_bytes,
               "input_data": payload + b"\n", "cancel": cancel}
     if cwd is not None:
         bounds["cwd"] = cwd
     if env is not None:
         bounds["env"] = env
+    if before_invoke is not None:
+        before_invoke()
     result = run(list(driver.command), **bounds)
     if result.reason == "timeout":
         raise Denied("Driver timed out")

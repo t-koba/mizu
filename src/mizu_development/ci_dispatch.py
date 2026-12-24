@@ -1,14 +1,14 @@
 """Development-owned policy for exact CI request and reconciliation calls.
 
-The kernel provides the bounded VCS adapter transport and durable request
-records. This module owns the provider-facing workflow shapes and outcome
-semantics, including exact publication, SHA, attempt and per-workflow binding.
+The kernel provides bounded generic driver transport. This module owns the
+provider-facing workflow shapes and outcome semantics, including exact
+publication, SHA, attempt and per-workflow binding; durable request records
+remain in ``mizu_development.ci_requests``.
 """
 from __future__ import annotations
 
 import re
 
-from mizu import vcs as _vcs
 from mizu_development import vcs_responses
 from mizu.errors import Denied
 from mizu.process import ADAPTER_DIAGNOSTIC_BYTES_DEFAULT, adapter_text_diagnostic
@@ -23,44 +23,46 @@ MAX_CI_REQUEST_ATTEMPT = (1 << 63) - 1
 CI_NO_DISPATCH_REASONS = ("pre_dispatch_refusal", "provider_rejected")
 
 
-def request_runs_via(settings: dict, publication_id: str, sha: str, requests: list[dict], *,
-                     cancel=lambda: False, before_invoke=None) -> list[dict]:
+def request_runs_via(driver, publication_id: str, sha: str, requests: list[dict], *,
+                     invoke, cancel=lambda: False, before_invoke=None) -> list[dict]:
     """Dispatch exact workflow attempts after the caller durably marks them."""
-    return _ci_runs_via(settings, "request_runs", publication_id, sha, requests,
-                        cancel=cancel, before_invoke=before_invoke)
+    return _ci_runs_via(driver, "request_runs", publication_id, sha, requests,
+                        invoke=invoke, cancel=cancel, before_invoke=before_invoke)
 
 
-def reconcile_runs_via(settings: dict, publication_id: str, sha: str, requests: list[dict], *,
-                       cancel=lambda: False) -> list[dict]:
+def reconcile_runs_via(driver, publication_id: str, sha: str, requests: list[dict], *,
+                       invoke, cancel=lambda: False) -> list[dict]:
     """Observe exact singleton workflow attempts without dispatching.
 
     Singleton request IDs are distinct; every response must also echo
     its exact workflow and attempt.
     """
-    return _ci_runs_via(settings, "reconcile_runs", publication_id, sha, requests, cancel=cancel)
+    return _ci_runs_via(driver, "reconcile_runs", publication_id, sha, requests,
+                        invoke=invoke, cancel=cancel)
 
 
-def _typed_ci_diagnostic(data: dict, settings: dict) -> str | None:
+def _typed_ci_diagnostic(data: dict, driver) -> str | None:
     """Return an optional bounded informational diagnostic from a typed result."""
     if "diagnostic" not in data:
         return None
     value = data["diagnostic"]
     if not isinstance(value, str):
         raise Denied("Invalid CI adapter diagnostic")
-    maximum = settings.get("diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT)
+    maximum = getattr(driver, "diagnostic_bytes", ADAPTER_DIAGNOSTIC_BYTES_DEFAULT)
     if type(maximum) is not int or maximum < 0:
-        raise Denied("Invalid VCS diagnostic byte limit")
+        raise Denied("Invalid CI driver diagnostic byte limit")
     try:
         value.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise Denied("Invalid CI adapter diagnostic") from exc
-    formatted = adapter_text_diagnostic(value, source="VCS", maximum_bytes=maximum)
+    formatted = adapter_text_diagnostic(value, source="CI driver", maximum_bytes=maximum)
     return formatted or None
 
 
-def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_invoke=None):
-    if not isinstance(settings, dict) or settings.get("request_grant") is not True:
-        raise Denied("CI requests are not granted in VCS configuration")
+def _ci_runs_via(driver, op, publication_id, sha, requests, *, invoke, cancel,
+                 before_invoke=None):
+    if not callable(invoke):
+        raise Denied("CI driver invocation is not configured")
     if not isinstance(publication_id, str) or not re.fullmatch(r"[0-9a-f]{64}", publication_id):
         raise Denied("Invalid CI request publication identity")
     fields = {"workflow", "request_id", "attempt"}
@@ -73,9 +75,11 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
             or len({row["request_id"] for row in requests}) != len(requests)):
         raise Denied("Invalid CI workflow attempt identity")
     validate_ci_request(sha, [row["workflow"] for row in requests])
-    data = _vcs.invoke(settings, {"op": op, "publication_id": publication_id,
-                             "sha": sha, "workflows": requests},
+    data = invoke({"op": op, "publication_id": publication_id,
+                   "sha": sha, "workflows": requests},
                   cancel=cancel, before_invoke=before_invoke)
+    if not isinstance(data, dict):
+        raise Denied("CI driver must return a JSON object")
     outcomes = data.get("outcomes")
     if (set(data) != {"publication_id", "sha", "outcomes"}
             or data["publication_id"] != publication_id or data["sha"] != sha
@@ -103,7 +107,7 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
             result["reason_code"] = row["reason_code"]
         elif not (kind == "unknown" and set(row) <= common | {"diagnostic"}):
             raise Denied("Invalid CI workflow outcome")
-        diagnostic = _typed_ci_diagnostic(row, settings)
+        diagnostic = _typed_ci_diagnostic(row, driver)
         if diagnostic is not None:
             result["diagnostic"] = diagnostic
         results[key] = result

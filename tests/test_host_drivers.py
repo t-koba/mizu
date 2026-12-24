@@ -11,7 +11,7 @@ from support import Fixture
 from mizu import cli
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
-from mizu.host_drivers import observe
+from mizu.host_drivers import invoke, observe, report
 from mizu.project import Project
 
 ECHO = (
@@ -70,6 +70,32 @@ class HostObservation(HostDriverFixture):
         for request in ([1], "text", None):
             with self.subTest(request=request), self.assertRaises(Denied):
                 observe(self.config, self.project, "echo", request)
+        self.assertEqual(self.page()["head"], 0)
+
+    def test_host_only_invoke_and_deterministic_report_are_idempotent(self):
+        response = invoke(self.config, "echo", {"value": "one"})
+        self.assertEqual(response, {"observations": [{"body": "one"}]})
+        first = report(self.config, self.project, "echo", {"body": "one"}, id="a" * 32)
+        again = report(self.config, self.project, "echo", {"body": "one"}, id="a" * 32)
+        self.assertEqual(again, first)
+        self.assertEqual([row["body"] for row in self.page()["messages"]], [{"body": "one"}])
+        with self.assertRaises(Denied):
+            report(self.config, self.project, "echo", {"body": "different"}, id="a" * 32)
+        self.assertEqual(self.page()["head"], 1)
+
+    def test_host_only_invoke_refuses_a_role_callable_driver(self):
+        path = self.root / "visible.py"
+        path.write_text(ECHO, encoding="utf-8")
+        text = self.file.read_text() + (
+            "\n[drivers.visible]\n"
+            f"command = {json.dumps([sys.executable, str(path)])}\n"
+            'observation_queue = "notices"\n'
+            'roles = ["worker"]\n'
+            'description = "Echo a value for testing."\n')
+        self.file.write_text(text)
+        config = load(self.file)
+        with self.assertRaises(Denied):
+            invoke(config, "visible", {"value": "not allowed"})
         self.assertEqual(self.page()["head"], 0)
 
     def test_queue_schema_refusal_is_denied(self):

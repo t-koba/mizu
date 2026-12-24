@@ -339,9 +339,10 @@ attempt binds the receipt, SHA, workflow name and attempt number, independently
 of the adapter batch. Markers precede dispatch; validated outcomes settle
 independently, and only the exact workflow's typed `not_dispatched` permits its
 next attempt. Unknown or omitted results stay unresolved and are reconciled only
-by observation. The role capability and `request_grant` are off by default.
-Ref handling stays provider policy: the product never creates or deletes a ref
-to target a commit.
+by observation. The role capability and a host-only configured CI driver are
+both required; its outcome queue is readable policy data, while the durable
+request ledger remains authoritative for retries and waits. Ref handling stays
+provider policy: the product never creates or deletes a ref to target a commit.
 
 ## ADR-036 — A drain is recorded as a drain, and a drained unit keeps its finish
 A drain that reached a running `pi` unit was recorded as if the unit had run out

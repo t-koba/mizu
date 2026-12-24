@@ -8,6 +8,17 @@
 # driver likewise projects the opt-in aggregate prompt facts; without it an
 # explicit `ci` section carries no aggregate facts.
 
+# CI request dispatch is an optional host-only operation. Configure the
+# operator's provider adapter command here; keep `roles` absent so no model can
+# call dispatch outside the durable request ledger. The queue carries normalized
+# read-only outcome facts; retry and wait authority remains in CiRequests.
+# [drivers.ci_dispatch]
+# command = ["/absolute/path/to/ci-adapter"]
+# observation_queue = "ci_dispatch_observations"
+# timeout_seconds = 20
+# max_bytes = 524288
+# diagnostic_bytes = 0
+
 [drivers.ci_costs]
 command = ["python3", "examples/development/drivers/ci_costs_driver.py"]
 observation_queue = "ci_observations"

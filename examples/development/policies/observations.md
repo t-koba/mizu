@@ -31,6 +31,17 @@ policy and may refer to the observation from work it is doing. The declared
 it a dispatch page and receipt-validated status results, and the report in the
 observation's `detail` is external-untrusted evidence, never a billing record.
 
+## `ci_dispatch_observations`
+
+A message here is one normalized outcome fact for an exact CI workflow
+attempt: publication, SHA, durable request ID, workflow, attempt and `run`,
+`not_dispatched` or `unknown`. It is appended by the host-only `ci_dispatch`
+driver path with an idempotent message ID. A later reconciliation can append a
+new fact when an earlier `unknown` becomes known; the queue is historical
+projection, not current authority. `CiRequests` alone decides replay, retry
+permission and wait settlement. The queue does not wake workers; its bounded
+retention controls how long readers can inspect these facts.
+
 ## `ci_head_state_observations`
 
 A message here says what a driver observed about CI branch heads: the head
@@ -66,8 +77,9 @@ queue opening. The `ci_summary` prompt rows are opt-in via the `ci` section.
 These queues are declarations only: adding them to a deployment changes no
 runtime authority. Declaring a `[drivers.<name>]` table does select a command;
 the example `ci_costs`, `ci_head_state` and `ci_summary` drivers switch the cost
-computation, head-state rows and aggregate prompt facts out of the kernel, while
-the remaining dedicated
-version-control and CI code stays authoritative
-until its own cutover slices delete it. The command shipped under `drivers/`
+computation, head-state rows and aggregate prompt facts out of the kernel. The
+optional host-only `ci_dispatch` driver handles exact provider calls, while the
+development ledger remains the sole authority for attempt/retry and wait state.
+Other dedicated version-control and CI code stays authoritative until its own
+cutover slices delete it. The command shipped under `drivers/`
 is illustrative; an operator supplies and reviews the command actually used.

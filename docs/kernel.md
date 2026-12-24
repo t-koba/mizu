@@ -859,7 +859,9 @@ request/response protocol. A driver may append observations to a declared
 host-writable queue, be callable by explicitly granted roles, or do both.
 Version control, CI, pull requests, publication and review are deployment
 operations, not kernel concepts. Driver names and operation-specific request,
-response and evidence meaning belong to configuration and userland.
+response and evidence meaning belong to configuration and userland. A driver
+with a host-writable observation queue and no role grants can be invoked only
+by trusted host policy; it does not appear in a model-facing driver tool.
 
 ### Declaration
 

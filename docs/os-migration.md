@@ -127,12 +127,16 @@ Wait grammar, registration, validation and readiness (transferred):
   them (`mizu_development.ci_polling`, `vcs_proposal_poll`, `vcs_poll_state`)
   and composition imports follow those owners.
 
-- CI request ledger: durable workflow-attempt markers, validated outcomes,
+- CI request policy: durable workflow-attempt markers, validated outcomes,
   per-publication seek proofs, reservations, active indexes, the activity
   token, bounded scans and exact receipt lookup moved to
-  `mizu_development.ci_requests`; the kernel keeps only the generic locks,
-  evidence reads and adapter transport it builds on. Receipt, marker, seek,
-  activity and publication/workflow/attempt bindings are unchanged.
+  `mizu_development.ci_requests`; the kernel keeps only generic locks and
+  evidence reads. Exact dispatch and reconciliation use a host-only generic
+  `ci_dispatch` driver, and normalized per-workflow outcomes are appended to
+  its declared read-only queue as an idempotent projection. The queue never
+  authorizes retries or settles waits; the development ledger remains the sole
+  correctness authority. Receipt, marker, seek, activity and
+  publication/workflow/attempt bindings are unchanged.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read

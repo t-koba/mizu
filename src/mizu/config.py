@@ -197,7 +197,8 @@ def wait_writer_roles(config: Config, names=None) -> frozenset[str]:
 
 def wait_ci_request_roles(config: Config, names) -> frozenset[str]:
     """Independently dispatched project roles with the real CI request grant."""
-    if config.vcs.get("request_grant") is not True or not config.vcs.get("command"):
+    driver = config.drivers.get("ci_dispatch")
+    if (driver is None or driver.observation_queue is None or driver.roles):
         return frozenset()
     return frozenset(name for name, role in _independent_wait_roles(config, names)
                      if "vcs_request" in role.capabilities)
@@ -2270,7 +2271,7 @@ def _vcs(data: dict, queues: dict) -> dict:
                "ci_cache_max_branches", "ci_cache_max_checks_per_branch",
                "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
                "retire_grant", "owned_prefixes", "protected_refs",
-               "close_grant", "merge_grant", "request_grant"}, "vcs")
+               "close_grant", "merge_grant"}, "vcs")
     vcs = {"command": [], "timeout_seconds": 20,
            "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
            "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
@@ -2283,7 +2284,7 @@ def _vcs(data: dict, queues: dict) -> dict:
            "poll_fetch_timeout_seconds": 30,
            "poll_status_timeout_seconds": 15, "retire_grant": False,
            "owned_prefixes": [], "protected_refs": [],
-           "close_grant": False, "merge_grant": False, "request_grant": False, **vcs}
+           "close_grant": False, "merge_grant": False, **vcs}
     vcs["change_stream_enabled"] = boolean(vcs["change_stream_enabled"], "vcs.change_stream_enabled")
     strings(vcs["command"], "vcs.command")
     if vcs["command"] and any(not s or "\n" in s for s in vcs["command"]):
@@ -2328,7 +2329,6 @@ def _vcs(data: dict, queues: dict) -> dict:
     vcs["retire_grant"] = boolean(vcs["retire_grant"], "vcs.retire_grant")
     vcs["close_grant"] = boolean(vcs["close_grant"], "vcs.close_grant")
     vcs["merge_grant"] = boolean(vcs["merge_grant"], "vcs.merge_grant")
-    vcs["request_grant"] = boolean(vcs["request_grant"], "vcs.request_grant")
     vcs["owned_prefixes"] = strings(vcs["owned_prefixes"], "vcs.owned_prefixes")
     for prefix in vcs["owned_prefixes"]:
         _vcs_prefix(prefix, "vcs.owned_prefixes")

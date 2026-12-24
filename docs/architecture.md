@@ -899,30 +899,27 @@ and receives no exception to the existing per-run or wrap-up spend bounds.
 ### Requesting CI at an exact published commit
 
 CI usually starts from a push, which spends a run per publication whether the
-work needs one or not. `vcs_request` lets a role ask for one run per workflow
-at one exact published commit instead. The target is a completed publication
-receipt, never a branch head, and the product verifies that every run the
-provider reports names that commit, so a run at another commit is refused
-rather than accepted as close enough. The request and the returned run
-identities are recorded durably, and a dispatch marker is written before the
-provider is called. The adapter request carries only the SHA and workflow
-set; returned run IDs are stored under the durable request locally but are not
-provider-attested as its outcome. An exact-SHA status row may prove a check
-result but cannot resolve an uncertain dispatch, identify which request created
-a run, or prove that no late run can appear. An
-unresolved marker remains non-retriable, and an empty status observation is
-not evidence of ``not-dispatched``. Any future reconciliation must use a
-provider-independent adapter contract that binds run identity to the exact
-request and provides authoritative terminal no-dispatch evidence after a
-documented bounded condition that rules out late creation; adapters unable
-to provide those guarantees cannot offer reconciliation. A request may cover
-work items: each
-covered item names the revision it is covered at and the checks whose result
-settles it, and the product registers a receipt-pinned CI wait on it, so the
-item waits for the request's result and its holder keeps the completion
-decision. The role capability and the operator's
-`request_grant` are both required, so the path exists without anything
-triggering it until the operator grants them.
+work needs one or not. `vcs_request` lets an authorized role request one run per
+workflow at one exact published commit. The target is a completed publication
+receipt, never a bare branch head, and every returned run must name that exact
+SHA. Mizu records a durable per-workflow dispatch marker immediately before
+calling the operator-declared host-only generic driver `[drivers.ci_dispatch]`.
+The driver receives the exact publication, SHA, durable request ID, workflow
+and attempt, and must echo those bindings in each outcome. The operator's
+provider adapter is external-untrusted: it may return `not_dispatched` only
+with positive evidence that no run could have been created. An empty status
+observation cannot settle an uncertain dispatch or prove no late run can
+appear, so unknown outcomes stay non-retriable and reconcile by exact request
+identity.
+
+Normalized outcomes are appended to the driver's declared queue with stable
+message IDs. The queue is a bounded, readable projection only; the durable
+`mizu_development.ci_requests` ledger remains the sole authority for retries
+and wait settlement. A request may cover work items: each covered item names
+the revision and checks whose result settle it, and Mizu registers a
+receipt-pinned CI wait while the item holder keeps the completion decision.
+Both the role capability and the host-only driver declaration are required;
+no model-facing driver grant exposes provider dispatch.
 
 ### Capability-based publication review
 

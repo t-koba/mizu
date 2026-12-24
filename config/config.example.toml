@@ -235,13 +235,23 @@ wake = ["role:worker"]
 body = {type = "string", max = 16384, required = true}
 
 # Observation drivers are declared [drivers.<name>] tables. `mizu configure`
-# writes a working ci_costs declaration and its bounded ci_observations queue
-# into the private config it creates, with an absolute CWD-independent command;
-# this static template ships no active driver table so that including the
-# development example fragments cannot duplicate a key. A manually authored
-# config may declare its own bounded command that appends observations to a
-# declared queue, or omit the driver: vcs_read ci_costs then fails closed, and
-# an unknown driver name always fails closed. See docs/configuration.md and
+# writes the reviewed ci_costs, ci_head_state and ci_summary declarations with
+# bounded queues and absolute CWD-independent commands. This static template
+# ships no active driver table so including the development fragments cannot
+# duplicate one. CI request dispatch is an optional host-only driver; the queue
+# is emitted by `mizu configure`; a manual config includes the declaration
+# from examples/development/observation_queues.toml. The operator supplies the
+# provider command:
+# [drivers.ci_dispatch]
+# command = ["/absolute/path/to/provider-adapter"]
+# observation_queue = "ci_dispatch_observations"
+# timeout_seconds = 20
+# max_bytes = 524288
+# diagnostic_bytes = 0
+# Never add `roles`: CI request calls must pass through Mizu's durable ledger.
+# A manually authored config may declare its own bounded command that appends
+# observations to a declared queue, or omit the driver: vcs_read ci_costs then
+# fails closed, and an unknown driver name always fails closed. See docs/configuration.md and
 # docs/kernel.md#drivers for schema, bounds and trust.
 # [drivers]
 
@@ -803,10 +813,12 @@ interval_seconds = 21600
 # workspace = "read"
 # capabilities = ["files", "read", "vcs_read", "vcs_dispose", "vcs_retire", "queues", "finish"]
 
-# Optional role that asks the provider for CI at an exact published commit. It
-# also needs `[vcs] request_grant = true`; without that grant the capability
-# stays unusable even when the role holds it. The target is always a
-# completed publication receipt, never a branch head.
+# Optional role that asks the provider for CI at an exact published commit.
+# Enable it only after declaring host-only `[drivers.ci_dispatch]` above, with
+# its host-writable outcome queue and no `roles` grant. `mizu configure` emits
+# that queue; manual configurations can use the declaration in
+# examples/development/observation_queues.toml. The target is always an exact
+# completed publication receipt.
 # [roles.evidence]
 # profile = "alternate"
 # policy = "policies/evidence.md"

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from mizu_development import ci_dispatch as _ci
+from . import host_drivers
 from .ci_conclusions import note_pending
 from mizu_development.ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
 from .errors import Denied, LimitExceeded
-from .fs import canonical, now, write_json
+from .fs import canonical, digest, now, write_json
 from mizu_development import lifecycle
 from .publication import Publication
 
@@ -28,9 +29,19 @@ def _replay_owner(rows, sha, workflows, attempt, batch):
     return candidates[0]
 
 
-def _reconcile(settings, publication, sha, pending, cancel):
+def _driver_invoke(config, request, *, cancel=lambda: False, before_invoke=None):
+    """Invoke the configured host-only CI driver."""
+    return host_drivers.invoke(config, "ci_dispatch", request, cancel=cancel,
+                               before_invoke=before_invoke)
+
+
+def _reconcile(config, publication, sha, pending, cancel):
     """Query actual provider keys; return results under durable ledger IDs."""
-    yield from _ci.reconcile_runs_via(settings, publication, sha, pending, cancel=cancel)
+    driver = config.drivers.get("ci_dispatch")
+    return _ci.reconcile_runs_via(
+        driver, publication, sha, pending,
+        invoke=lambda request, **kwargs: _driver_invoke(config, request, **kwargs),
+        cancel=cancel)
 
 
 class ContextVcsRequestToolsMixin:
@@ -168,7 +179,7 @@ class ContextVcsRequestToolsMixin:
             if requests.pending_batch(publication) == owner:
                 raise Denied("A CI workflow reservation is still pending")
             pending = [call for call in calls if records[call["request_id"]] is None]
-            response = (_reconcile(self.config.vcs, publication, sha, pending,
+            response = (_reconcile(self.config, publication, sha, pending,
                                    self.tools_cancelled) if pending else [])
         else:
             markers = _build_template()
@@ -182,8 +193,11 @@ class ContextVcsRequestToolsMixin:
                     recovered = requests.recover_uncommitted(batch, template, before_commit=dispatch_activity)
                     markers.update((marker["request_id"], marker) for marker in recovered)
 
-            response = _ci.request_runs_via(self.config.vcs, publication, sha, calls,
-                                             cancel=self.tools_cancelled, before_invoke=before_invoke)
+            driver = self.config.drivers.get("ci_dispatch")
+            response = _ci.request_runs_via(
+                driver, publication, sha, calls,
+                invoke=lambda request, **kwargs: _driver_invoke(self.config, request, **kwargs),
+                cancel=self.tools_cancelled, before_invoke=before_invoke)
 
         observed = {}
         for row in response:
@@ -249,11 +263,37 @@ class ContextVcsRequestToolsMixin:
             # The exact publication is not the remote head any more. Name the
             # latest recorded one so the caller can retry on it directly.
             result["latest_publication"] = self._latest_publication(receipt["branch"])
+        self._record_ci_outcomes(outcomes, publication, sha)
         if response:
             evidence_id, evidence = self._new_invocation_evidence("vcs-request")
             write_json(self.run_dir / evidence,
                        {**result, "trust": "external-untrusted", "evidence_id": evidence_id})
         return {**result, "replayed": replayed, "coverage": coverage(source, owner, bool(runs))}
+
+    def _record_ci_outcomes(self, outcomes, publication, sha):
+        """Expose normalized outcomes as idempotent queue projections.
+
+        The file-backed CiRequests ledger remains authoritative for retry and
+        wait decisions. Queue facts are a bounded, readable projection only.
+        """
+        for row in outcomes:
+            body = {
+                "driver": "ci_dispatch",
+                "kind": "ci_request_outcome",
+                "summary": f"CI workflow outcome: {row['outcome']}",
+                "publication_id": publication,
+                "sha": sha,
+                "request_id": row["request_id"],
+                "workflow": row["workflow"],
+                "attempt": row["attempt"],
+                "outcome": row["outcome"],
+            }
+            if row["outcome"] == "run":
+                body["run_id"] = row["run"]["run_id"]
+            elif row["outcome"] == "not_dispatched":
+                body["reason_code"] = row["reason_code"]
+            identity = digest(canonical(body))[:32]
+            host_drivers.report(self.config, self.project, "ci_dispatch", body, id=identity)
 
     def _covered_waits(self, raw, receipt, request_id):
         """Validate the covered work items and the CI waits they carry.

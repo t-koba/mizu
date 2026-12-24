@@ -1359,7 +1359,7 @@ This table is the operator-visible subset of those fixed bounds:
 | **Pipe idle polling** | `PIPE_POLL_INTERVAL_MS` (`platform.py`), execution-local policy captured by reader threads | 100 ms default | Configured host/load policy: `[limits].pipe_poll_interval_ms` (1–500 ms) trades wake frequency against idle cancellation latency while readiness stays immediate. Standalone waits retain the default or accept an explicit seconds timeout. |
 | **Completion** | Every writer `terminal` outcome (default `done`) requires passing acceptance commands on the exact code digest (`unit_finish.py`) | always | Publication integrity floor: a goal cannot be declared complete without binding proof to the final unchanged tree; never weakened to pass |
 | **Publication** | `vcs_publish` and merge in `vcs_dispose` require a recorded human `GO <branch>` approval | always | No autonomous external publication: pushes, PRs, and merges never run without recorded human approval behind the exact digest; standing grants never substitute |
-| **CI request** | `vcs_request` requires the role capability and `[vcs] request_grant` | always | A request targets a completed publication receipt - named exactly, or by branch, resolved to its current published head and re-resolved once if the head moves before dispatch - and returned runs must bind to that commit. Same-attempt replay reconciles only unresolved workflows through an observation-only adapter query; only a workflow’s own durable `not_dispatched` outcome permits its next attempt. Time never settles uncertainty. Read-only status/listing never settle it, and there is no automatic retry. The run's own record names each attempt, day, outcome and covered items, so CI activity is visible per unit |
+| **CI request** | `vcs_request` requires the role capability and a host-only `[drivers.ci_dispatch]` declaration with `observation_queue` and no `roles` | always | A request targets a completed publication receipt - named exactly, or by branch, resolved to its current published head and re-resolved once if the head moves before dispatch - and returned runs must bind to that commit. Same-attempt replay reconciles only unresolved workflows through an observation-only adapter query; only a workflow’s own durable `not_dispatched` outcome permits its next attempt. Time never settles uncertainty. Read-only status/listing never settle it, and there is no automatic retry. The run's own record names each attempt, day, outcome and covered items, so CI activity is visible per unit |
 
 `on_change` is orthogonal to scheduling. Roles skip execution when the published
 `code_digest` is unchanged, so state-only republications do not reschedule them.
@@ -1977,7 +1977,7 @@ tool boundary, never the meaning of a message or the outcome of work.
 | `report`, `finish`, `review_verdict` | Stage a report, seal a work unit, or record a typed publication review receipt |
 | `sync`, `vcs_read`, `vcs_retire` | Refresh refs, inspect VCS evidence or retire branches under the configured adapter policy |
 | `vcs_publish`, `vcs_dispose` | External publication and proposal merge require recorded human `GO <branch>` approval. Proposal close uses `close_grant`; merge uses `merge_grant` |
-| `vcs_request` | Request CI for a published commit, named by `branch` (its current published head), by `publication_id`, or by the `snapshot_id` whose code has exactly one recorded publication. Requires this role capability and `[vcs] request_grant = true`, not a separate human approval. A refusal before dispatch (`pre_dispatch_refusal`) also reports the branch's latest recorded publication under `latest_publication` (`publication_id`, `published_sha`, and `snapshot_id` when recorded), so a retry on the current head needs no extra status read |
+| `vcs_request` | Request CI for a published commit, named by `branch` (its current published head), by `publication_id`, or by the `snapshot_id` whose code has exactly one recorded publication. Requires this role capability and an operator-declared host-only `[drivers.ci_dispatch]` (host-writable `observation_queue`, no `roles`), not a separate human approval. The normalized per-workflow outcomes are also exposed through that queue; it is a bounded projection, not authority for retry or wait settlement. A refusal before dispatch (`pre_dispatch_refusal`) also reports the branch's latest recorded publication under `latest_publication` (`publication_id`, `published_sha`, and `snapshot_id` when recorded), so a retry on the current head needs no extra status read |
 | `research_read`, `research` | Read and replace this role's bounded current research-state record |
 | `materialize`, `command_evidence_read`, `experiment_evidence_read`, `result_read` | Apply digest-bound offline inputs and read exact retained command, experiment or tool-result evidence |
 | `work_items_read` | Read an open-item page (optional cursor up to 128 characters; limit 1-100, default 25), a closed-item page over `done`/`dropped` items (`closed=true`, narrowed by `status`, `origin`, `closed_after` and `closed_before`; no `after_rev`), or one exact seeded item by ID in any status, including terminal states, with paged immutable history (`after_rev` exclusive 0-256, default 0; limit 1-100, default 25). Closed-page `total` counts all rows after filters; each response is capped at 1 MiB and is a fresh live view, not a frozen snapshot. This read grant does not imply transition authority |
@@ -2680,10 +2680,20 @@ Evidence: `sync` writes `sync.json` (full refs) and returns a bounded
 summary (`injected`, `prefix`, `trust`, `upstream` for the configured
 `[vcs] default_branch`, sorted `refs` names); completion still binds to
 `code_digest` via `verify`. Failure: `ConfigError` on unknown keys, bad argv, or
-out-of-range bounds; `Denied` on unconfigured adapter, oversize request,
-timeout, oversize response, nonzero exit, or malformed/non-object JSON. A normally exited nonzero command may include the configured final stderr tail in its error; typed `not_dispatched` and `unknown` workflow outcomes may also include an optional `diagnostic` string. Both are clipped to `[vcs].diagnostic_bytes`, labelled `external-untrusted`, and may contain private host data; setting it to `0` suppresses both. Typed diagnostics are informational only and never establish identity, spend, settlement, or retry permission.
+out-of-range bounds; `Denied` on an unconfigured driver, oversize request,
+timeout, oversize response, nonzero exit, or malformed/non-object JSON. A
+normally exited nonzero VCS command may include its configured final stderr
+tail in the error, clipped by `[vcs].diagnostic_bytes`. Typed `not_dispatched`
+and `unknown` CI outcomes may include an optional `diagnostic`, clipped by
+`[drivers.ci_dispatch].diagnostic_bytes`. Both are labelled
+`external-untrusted` and may contain private host data; setting their respective
+limits to `0` suppresses them. Typed diagnostics are informational only and
+never establish identity, spend, settlement, or retry permission.
 
-Defaults apply when `[vcs]` is absent so existing configs keep loading. `retire_grant` (default `false`) is the explicit operator grant for branch retirement; `owned_prefixes` (default `[]`, e.g. `["mizu/"]`) names the temporary integration namespaces; `protected_refs` (default `[]`, e.g. `["main"]`) names exact long-lived refs that always win over owned prefixes. Prefixes and protected refs are at most 256 characters; protected refs must be nonempty and contain no whitespace. Mizu `close_grant` (default `false`) is required for routine proposal close and conditional close; the separate operator-owned host adapter `[vcs] close_adopted` gate must also allow conditional close. Mizu does not configure or verify that adapter setting. `merge_grant` (default `false`) is the separate explicit grant for proposal merge; merges additionally require a recorded human `GO <branch>` approval for the integrated tree. No project, bot, or provider names are hardcoded: an empty policy classifies nothing as owned, so nothing retires. `request_grant` (default `false`) is the explicit operator grant for asking the provider to run CI at an exact published commit; without it the `vcs_request` capability stays unusable even for a role that holds it.
+Defaults apply when `[vcs]` is absent; unknown keys are refused. To migrate a
+configuration from the removed `request_grant` setting, delete that key and,
+when CI requests are needed, declare a host-only `[drivers.ci_dispatch]` with
+its host-writable `observation_queue` and no `roles`. `retire_grant` (default `false`) is the explicit operator grant for branch retirement; `owned_prefixes` (default `[]`, e.g. `["mizu/"]`) names the temporary integration namespaces; `protected_refs` (default `[]`, e.g. `["main"]`) names exact long-lived refs that always win over owned prefixes. Prefixes and protected refs are at most 256 characters; protected refs must be nonempty and contain no whitespace. Mizu `close_grant` (default `false`) is required for routine proposal close and conditional close; the separate operator-owned host adapter `[vcs] close_adopted` gate must also allow conditional close. Mizu does not configure or verify that adapter setting. `merge_grant` (default `false`) is the separate explicit grant for proposal merge; merges additionally require a recorded human `GO <branch>` approval for the integrated tree. No project, bot, or provider names are hardcoded: an empty policy classifies nothing as owned, so nothing retires. CI dispatch is configured separately as the host-only generic driver `[drivers.ci_dispatch]`; its host-writable `observation_queue` is the explicit operator grant, and omitting the driver leaves `vcs_request` unusable even for a role that holds it.
 
 `ci_branch` (default `""`) names the operator-selected CI/reporting branch. It is exposed as `ci_branch` in full and delta prompts, but only to roles holding the `vcs_read` engine tool; every other role sees `null`, and an empty value reads as `null` everywhere. `ci_wake_extra_branches` (default `[]`) adds up to 64 valid branch names to the wake set; the effective set is the deduplicated nonempty `ci_branch` plus these extras. Thus absent/empty extras preserve `[ci_branch]`, while an empty `ci_branch` and no extras still fails closed. Extra names use the VCS branch-name validation rules; malformed entries and arrays over 64 fail configuration load. Every full and delta opening carries a fixed `external_check_wake` key (never gated by a section): bounded facts, one per waking subject/revision, with the non-passing-check count and an incompleteness flag, plus a detail read route derived from the role's `vcs_read` capability, and one-shot `conclusions`: at most eight entries, oldest dropped first, each naming a CI run this role requested that has concluded, as `{request_id, publication_id, sha, workflow, conclusion, branch, moved}` where `branch`/`moved` are omitted when unknown and `moved` counts the branch's publications after the one the run ran on (0 is the head; null when the line was rewritten or the order incomplete). An entry is named once in the opening that carries it and then consumed at the dispatch handoff, a success exactly like a failure; the list is a courtesy record, never authority, so a missing, damaged or overflowed entry hides a conclusion and settles nothing. Every full and delta opening also carries a fixed `ci_head_state` array, gated only by the `vcs_request` capability (other roles receive `[]`) and never by the optional `ci` section: one bounded row per configured CI branch (one primary plus up to 64 extras, so at most 65), sorted by subject, with `{subject, revision, runs, requests, no_head, no_evidence, may_be_incomplete}`. `revision` is the injected upstream ref or the newest publication receipt for that branch. `runs` and `requests` are arrays of at most eight opaque identity strings each, carrying only evidence recorded at that exact branch and revision: runs from the poll cache, and requests whose `publication_id` is carried by a receipt of that branch at the revision, found by one shared newest-first scan of validated request rows across all configured heads, bounded by the earliest head publication window rather than one scan per head; the configured candidate budget is spent during validation before date filtering. `no_head` marks a branch with no ref or receipt; `no_evidence` marks a revision with no runs and no requests. No passing/failing verdict, request state or later-revision coverage is inferred; a request for a publication belonging to another branch never appears, even when the SHA matches. Unreadable or invalid local evidence, a stopped scan, an unreadable ref, a reached identity cap, an exact-head receipt page truncated so another publication ID for that head could be hidden, and a shared request scan that cannot establish a branch's publication window, stops before passing it, or finds an unreadable dispatch record are flagged in `may_be_incomplete`; page fullness past that window is not, but candidate exhaustion before it is. The example `ci_head_state` driver serializes UTF-8 detail under a 1 MiB
 ceiling, declares a 2 MiB kernel call envelope, and appends to a queue
@@ -3527,17 +3537,25 @@ External publication requires recorded human approval (AGENTS.md: "no external p
 
 ## VCS CI requests (exact publication)
 
-`vcs_request` takes exactly one publication locator, 1–8 distinct workflow
-names, and an optional integer `attempt` (default 1). The locator is either
-`publication_id` or `snapshot_id`: the snapshot locator resolves through the
-retained publication receipts and is refused when no receipt or more than one
-carries that code digest, or when the bounded scan stopped before deciding;
-passing both locators, or neither, is also refused. The role needs
-`vcs_request` and the operator must enable `[vcs].request_grant`. The shipped
-`mizu_development.ci_dispatch` policy owns this provider-facing request and
-outcome schema; `mizu_development.ci_requests` owns the durable attempt
-ledger; the kernel supplies bounded VCS adapter transport. The adapter
-receives:
+`vcs_request` takes exactly one locator (`branch`, `publication_id` or
+`snapshot_id`), 1–8 distinct workflow names, and an optional integer `attempt`
+(default 1). A branch resolves to its newest recorded publication and is
+re-resolved once if it moves before dispatch; a `snapshot_id` resolves through
+the retained publication receipts and is refused when no receipt or more than
+one carries that code digest, or when the bounded scan stopped before deciding.
+Passing multiple locators, or none, is refused. The role needs `vcs_request` and the operator must declare `[drivers.ci_dispatch]` with a host-writable `observation_queue` and no `roles`; the driver is never exposed through the model-facing driver tool. The shipped `mizu_development.ci_dispatch` policy validates the provider response, while `mizu_development.ci_requests` remains the authority for durable attempts, retries and waits. Normalized per-workflow facts are appended idempotently to the declared queue for readers; they are a derived projection and never drive correctness. The kernel supplies bounded generic driver transport. A typical declaration
+is:
+
+```toml
+[drivers.ci_dispatch]
+command = ["/absolute/path/to/provider-adapter"]
+observation_queue = "ci_dispatch_observations"
+# No `roles`: only trusted host policy may invoke this operation.
+```
+
+`mizu configure` creates the queue and leaves an optional driver example
+commented; the operator supplies and reviews the actual provider adapter. The
+driver receives:
 
 ```json
 {"op":"request_runs","publication_id":"…","sha":"…","workflows":[{"workflow":"unit","request_id":"…","attempt":1}]}
@@ -3553,7 +3571,12 @@ never an aggregate marker. New dispatches use the durable member ID on the wire.
 unresolved workflows and must only observe, never dispatch. Outcomes stay
 keyed by `(request_id, workflow, attempt)` so siblings reconcile
 independently. Both operations return `{"publication_id":…, "sha":…,
-"outcomes":[…]}` with exact publication and SHA echoes. Each outcome row echoes
+"outcomes":[…]}` with exact publication and SHA echoes. Mizu appends each
+normalized per-workflow result to `ci_dispatch_observations` using a stable
+message ID, so replay repairs a partial projection without duplicating it.
+Unknown and later-resolved outcomes may therefore appear as distinct history
+facts; the queue is readable, bounded by its configured retention, and never
+authorizes retries or settles waits. Each outcome row echoes
 `workflow`, `request_id` and integer `attempt` and adds one of:
 
 - `"outcome":"run"` and `"run": {"workflow", "run_id", "head_sha", "url"}`;
@@ -3563,7 +3586,7 @@ independently. Both operations return `{"publication_id":…, "sha":…,
   have been created for this attempt; absence from a provider listing is not proof.
 - `"outcome":"unknown"` when the provider outcome is not established.
 
-The last two variants may include an informational `diagnostic` string. Extra,
+The last two variants may include an informational `diagnostic` string, bounded by `[drivers.ci_dispatch].diagnostic_bytes`. Extra,
 duplicate or malformed rows invalidate the response. A well-formed short reply
 preserves validated outcomes and reports omitted workflows as `unknown`. Missing,
 failed, oversized or timed-out calls leave markers unresolved. Adapter bounds

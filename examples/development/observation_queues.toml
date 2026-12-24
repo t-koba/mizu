@@ -2,9 +2,10 @@
 # Include from a deployment configuration alongside queues.toml. The bodies are
 # the plain objects a driver reports; the kernel validates only these bounds and
 # required fields and assigns no meaning to them. Declaring a queue changes no
-# runtime authority: the cost projection now comes from the declared ci_costs
-# driver, while the remaining dedicated version-control and CI code stays
-# authoritative until the later cutover and deletion slices.
+# runtime authority: prompt projections can use the declared observation
+# drivers, while CI request retries and waits remain authoritative in the
+# durable development ledger. Exact CI provider invocation is an optional
+# host-only generic driver declared in observation_drivers.toml.
 
 [queues.vcs_observations]       # what a driver observed in version control
 write = ["host"]
@@ -29,6 +30,27 @@ summary = {type = "string", max = 4096, required = true}
 observed_at = {type = "instant", required = true}
 digest = {type = "digest"}
 detail = {type = "string", max = 16384}
+
+
+# Historical exact CI request outcome facts. These are a readable projection
+# of the host request ledger, not authority for retry or wait decisions; no
+# worker is woken by the projection.
+[queues.ci_dispatch_observations]
+write = ["host"]
+read = ["role:worker", "operator"]
+retain_days = 30
+[queues.ci_dispatch_observations.schema]
+driver = {type = "string", max = 80, required = true}
+kind = {type = "string", max = 80, required = true}
+summary = {type = "string", max = 4096, required = true}
+publication_id = {type = "string", max = 64, required = true}
+sha = {type = "string", max = 64, required = true}
+request_id = {type = "string", max = 64, required = true}
+workflow = {type = "string", max = 128, required = true}
+attempt = {type = "integer", min = 1, required = true}
+outcome = {type = "string", values = ["run", "not_dispatched", "unknown"], required = true}
+run_id = {type = "string", max = 128}
+reason_code = {type = "string", max = 80}
 
 # Prompt-time head-state and summary observations are readable facts, not
 # wake admissions; each keeps only the newest observation owned by its driver.

@@ -36,9 +36,11 @@ DRIVER_FRAGMENT = EXAMPLE / "observation_drivers.toml"
 DRIVER = EXAMPLE / "drivers" / "ci_costs_driver.py"
 HEAD_DRIVER = EXAMPLE / "drivers" / "ci_head_state_driver.py"
 HEAD_QUEUE = "ci_head_state_observations"
+DISPATCH_QUEUE = "ci_dispatch_observations"
 SUMMARY_DRIVER = EXAMPLE / "drivers" / "ci_summary_driver.py"
 SUMMARY_QUEUE = "ci_summary_observations"
-ALL_QUEUES = ("vcs_observations", "ci_observations", HEAD_QUEUE, SUMMARY_QUEUE)
+ALL_QUEUES = ("vcs_observations", "ci_observations", DISPATCH_QUEUE,
+              HEAD_QUEUE, SUMMARY_QUEUE)
 POLICY = EXAMPLE / "policies" / "observations.md"
 README = EXAMPLE / "README.md"
 
@@ -78,12 +80,18 @@ class ObservationDeclaration(unittest.TestCase):
             queue = queues[name]
             # A driver appends as host, so host must hold the write grant.
             self.assertTrue(allows(queue.write, "host"), name)
-            # Readers are declared; only reply queues may wake the worker.
-            # Prompt-time observations are readable facts, not wake admissions,
-            # with a least-privilege read grant naming worker and operator only.
+            # VCS/CI observations wake workers; exact dispatch outcomes and
+            # prompt-time projections are readable facts, not wake admissions.
             if name in ("vcs_observations", "ci_observations"):
                 self.assertIn("role:*", queue.read)
                 self.assertEqual(queue.wake, ("role:worker",), name)
+                self.assertIsNone(queue.retain_last, name)
+            elif name == DISPATCH_QUEUE:
+                self.assertIn("role:worker", queue.read)
+                self.assertIn("operator", queue.read)
+                self.assertNotIn("role:*", queue.read)
+                self.assertEqual(queue.wake, (), name)
+                self.assertEqual(queue.retain_days, 30, name)
                 self.assertIsNone(queue.retain_last, name)
             else:
                 self.assertIn(name, (HEAD_QUEUE, SUMMARY_QUEUE), name)
@@ -96,14 +104,24 @@ class ObservationDeclaration(unittest.TestCase):
             self.assertTrue(fields["driver"].required)
             self.assertTrue(fields["kind"].required)
             self.assertTrue(fields["summary"].required)
-            self.assertTrue(fields["observed_at"].required)
-            self.assertFalse(fields["digest"].required)
             self.assertEqual(fields["driver"].max, 80)
             self.assertEqual(fields["summary"].max, 4096)
-            expected_detail = {"vcs_observations": 16384, "ci_observations": 16384,
-                               HEAD_QUEUE: 1048576, SUMMARY_QUEUE: 1048576}[name]
-            self.assertEqual(fields["detail"].max, expected_detail)
-            self.assertEqual(fields["digest"].type, "digest")
+            if name == DISPATCH_QUEUE:
+                self.assertEqual(fields["publication_id"].max, 64)
+                self.assertEqual(fields["sha"].max, 64)
+                self.assertEqual(fields["request_id"].max, 64)
+                self.assertEqual(fields["workflow"].max, 128)
+                self.assertEqual(fields["outcome"].values,
+                                 ("run", "not_dispatched", "unknown"))
+                self.assertFalse(fields["run_id"].required)
+                self.assertFalse(fields["reason_code"].required)
+            else:
+                self.assertTrue(fields["observed_at"].required)
+                self.assertFalse(fields["digest"].required)
+                expected_detail = {"vcs_observations": 16384, "ci_observations": 16384,
+                                   HEAD_QUEUE: 1048576, SUMMARY_QUEUE: 1048576}[name]
+                self.assertEqual(fields["detail"].max, expected_detail)
+                self.assertEqual(fields["digest"].type, "digest")
 
     def test_readme_include_loads_through_the_real_config_loader(self):
         # The README composes all three fragments; prove that include graph
@@ -116,6 +134,9 @@ class ObservationDeclaration(unittest.TestCase):
             cfgdir.mkdir()
             top = cfgdir / "config.toml"
             configure(top, None)
+            generated = load(top)
+            self.assertIn(DISPATCH_QUEUE, generated.queues)
+            self.assertNotIn("ci_dispatch", generated.drivers)
             text = without_tables(top.read_text(encoding="utf-8"),
                                   ("queues.", "queue_consumers.", "work_tools", "drivers.")).replace(
                 'data_dir = "~/.local/state/mizu"',
@@ -189,16 +210,21 @@ class ObservationDeclaration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = QueueStore(Path(tmp), queues)
             for name in ALL_QUEUES:
-                ack = store.append(name, dict(OBSERVATION), "host")
+                body = ({"driver": "ci_dispatch", "kind": "ci_request_outcome",
+                         "summary": "CI workflow outcome: run", "publication_id": "a" * 64,
+                         "sha": "b" * 40, "request_id": "c" * 64, "workflow": "unit",
+                         "attempt": 1, "outcome": "run", "run_id": "run-1"}
+                        if name == DISPATCH_QUEUE else dict(OBSERVATION))
+                ack = store.append(name, body, "host")
                 self.assertEqual(ack["seq"], 1)
                 self.assertIn("id", ack)
                 with self.assertRaises(Denied):
-                    store.append(name, {**OBSERVATION, "summary": "x" * 5000}, "host")
+                    store.append(name, {**body, "summary": "x" * 5000}, "host")
                 with self.assertRaises(Denied):
-                    missing = {k: v for k, v in OBSERVATION.items() if k != "summary"}
+                    missing = {k: v for k, v in body.items() if k != "summary"}
                     store.append(name, missing, "host")
                 with self.assertRaises(Denied):
-                    store.append(name, {**OBSERVATION, "undeclared": 1}, "host")
+                    store.append(name, {**body, "undeclared": 1}, "host")
                 # A reader role may read the observation back.
                 page = store.read(name, "role:worker")
                 self.assertEqual(len(page["messages"]), 1)

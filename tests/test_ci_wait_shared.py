@@ -637,7 +637,7 @@ class PublicationNoticeTests(CiWaitFixture):
         return open_pages.blocked_liveness(self.store)["items"][0]
 
     def test_request_only_publication_wakes_once_and_does_not_close_the_wait(self):
-        self.configure(request_grant=True)
+        self.configure()
         item = self.block()
         snapshot = self.project.snapshots.get()
         self.assertFalse(_role_events_due(self.project, "worker"))

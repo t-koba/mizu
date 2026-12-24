@@ -146,6 +146,18 @@ class Invocation(Fixture):
     def driver(self, argv, *, timeout=20.0, maximum=8192, diagnostic=0):
         return Driver("probe", tuple(argv), timeout, maximum, "observations", diagnostic)
 
+    def test_before_invoke_runs_once_after_local_request_validation(self):
+        driver = Driver("probe", (sys.executable, "-c", ECHO), 2, 4096,
+                        "observations", 0)
+        calls = []
+        response = invoke(driver, {"value": "ok"}, before_invoke=lambda: calls.append("dispatch"))
+        self.assertEqual(response["echo"], {"value": "ok"})
+        self.assertEqual(calls, ["dispatch"])
+        calls.clear()
+        with self.assertRaises(Denied):
+            invoke(driver, {"bad": object()}, before_invoke=lambda: calls.append("dispatch"))
+        self.assertEqual(calls, [])
+
     def test_success_returns_parsed_object(self):
         response = invoke(self.driver(self.write_script("echo.py", ECHO)), {"value": "hi"})
         self.assertEqual(response["echo"], {"value": "hi"})

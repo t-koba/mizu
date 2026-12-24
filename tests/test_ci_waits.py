@@ -13,6 +13,7 @@ from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forg
 from mizu import acceptance, delivery_settlement, held_fact_events, vcs
 from mizu_development import ci_requests, ci_waits
 from mizu.config import PublicationEvidence
+from mizu.kernel import Driver
 from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
 from support import history_write_json as write_json
@@ -31,8 +32,12 @@ SHA = "b" * 40
 class CiWaitFixture(Fixture):
     def setUp(self):
         super().setUp()
+        drivers = dict(self.config.drivers)
+        drivers["ci_dispatch"] = Driver("ci_dispatch", ("configured-adapter",), 20, 524288,
+                                        "ci_dispatch_observations", 0)
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
-            "poll_enabled": True, "command": ["configured-adapter"], "poll_max_ci_wait_targets": 2})
+            "poll_enabled": True, "command": ["configured-adapter"], "poll_max_ci_wait_targets": 2},
+            drivers=drivers)
         self.project = Project(self.config, "sample")
         self.store = self.project.work_items
         self.publication, self.receipt = self.published("a" * 40, code_digest="c" * 64, files={})
@@ -1826,7 +1831,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         item = self.block(wait={**self.wait, "checks": workflows})
         receipt = self.receipt_for()
         publication = receipt["publication_id"]
-        self.config = dataclasses.replace(self.config, vcs={**self.config.vcs, "request_grant": True})
+        self.config = dataclasses.replace(self.config, vcs=dict(self.config.vcs))
         context = self.reader(capabilities=("vcs_request",))
         ledger = ci_requests.CiRequests(self.project.root)
         invocations = []
@@ -1859,7 +1864,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             return {"check": workflow, "sha": SHA, "state": state, "run": "run-" + workflow}
 
         checks = [check("lint"), check("unit")]
-        with patch("mizu.vcs.invoke", side_effect=provider):
+        with patch("mizu.kernel.invoke", side_effect=provider):
             initial = request(workflows)
             self.assertEqual([(row["workflow"], row["outcome"]) for row in initial["outcomes"]],
                              [("lint", "run"), ("package", "not_dispatched"), ("unit", "run")])
@@ -3001,7 +3006,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 
     def setUp(self):
         super().setUp()
-        self.config.vcs.update(request_grant=True, ci_branch="published")
+        self.config.vcs.update(ci_branch="published")
         self.project.lineage_target = {"repository": self.repository, "remote": "origin",
                                        "target_ref": "refs/heads/main", "version": 1}
         worker = self.config.roles["worker"]
@@ -3296,15 +3301,22 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         self.observe()
         self.assert_readiness(items, False)
 
-    def test_request_grants_and_scope_are_reevaluated_at_use(self):
+    def test_host_driver_grant_and_scope_are_reevaluated_at_use(self):
         items = self.block_both()
         self.observe()
         worker = self.config.roles["worker"]
         reviewer = self.config.roles["reviewer"]
         competing = dataclasses.replace(reviewer, workspace="read", interval_seconds=60,
                                        capabilities=(*reviewer.capabilities, "vcs_request"))
-        with patch.dict(self.config.vcs, request_grant=False):
-            self.assert_readiness(items, False)
+        configured_drivers = dict(self.config.drivers)
+        disabled_drivers = {name: driver for name, driver in configured_drivers.items()
+                            if name != "ci_dispatch"}
+        self.config = dataclasses.replace(self.config, drivers=disabled_drivers)
+        self.project.config = self.config
+        self.assert_readiness(items, False)
+        self.config = dataclasses.replace(self.config, drivers=configured_drivers)
+        self.project.config = self.config
+        self.store = self.project.work_items
         with patch.dict(self.config.roles, worker=dataclasses.replace(
                 worker, capabilities=tuple(cap for cap in worker.capabilities if cap != "vcs_request"))):
             self.assert_readiness(items, False)

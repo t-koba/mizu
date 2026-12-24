@@ -1649,17 +1649,21 @@ nothing here specially.
   idle diagnostic and writer wait deadlines). It is stage-4
   userland: the runtime reads these names from configuration, not source.
 - `observation_queues.toml` declares `vcs_observations`, `ci_observations`,
-  `ci_head_state_observations` and `ci_summary_observations`: bounded queues to
+  `ci_dispatch_observations`, `ci_head_state_observations` and
+  `ci_summary_observations`: bounded queues to
   which observation drivers
   append what they find. Their bodies are opaque plain objects; the schemas
   enforce bounds and required fields only. It is stage-5 userland. A config
-  written by `mizu configure` already declares the three CI queues, so including
+  written by `mizu configure` already declares all four CI queues, so including
   this fragment there would duplicate those keys.
 - `observation_drivers.toml` declares the illustrative `ci_costs`,
   `ci_head_state` and `ci_summary` drivers in `drivers/`. Including them switches
   the `vcs_read ci_costs` join, the fixed `ci_head_state` rows and the opt-in
   `ci_summary` aggregates to those operator-owned programs through the generic
   host seam; without them the op fails closed and those prompt facts are empty.
+  The optional host-only `ci_dispatch` driver sends exact CI requests through
+  that same bounded mechanism; `CiRequests` remains authoritative and the
+  outcome queue is only an idempotent read projection.
   A config written by `mizu configure`
   already carries working declarations with absolute, CWD-independent commands
   pointing at durable copies of the programs in the config dir, so including
@@ -1676,11 +1680,14 @@ nothing here specially.
 authoritative until cutover; declaring the queue changes no runtime authority.
 
 Declaring the observation queues changes no runtime authority on its own. The
-separate driver declarations do switch the CI cost computation, the fixed
-head-state rows and the opt-in aggregate prompt facts to operator-owned
-programs; their dedicated kernel modules are gone. The remaining dedicated version-control and CI code stays authoritative
-until later cutover and deletion slices. Only the example driver commands are
-shipped here; a deployment supplies its own.
+separate driver declarations switch the CI cost computation, fixed head-state
+rows and opt-in aggregate prompt facts to operator-owned programs. The optional
+host-only `ci_dispatch` declaration routes exact provider calls through the
+generic driver mechanism, while the development ledger retains sole authority
+for attempt and wait decisions. Other dedicated version-control and CI code
+stays authoritative until its own cutover and deletion slices. Only the
+example observation driver commands are shipped here; a deployment supplies
+its own provider adapter.
 
 Roles reach the queues with the `queues` capability and the `queue_*` and
 `message_*` tools. The operator and host tooling use
@@ -1691,8 +1698,10 @@ the message it refers to.
 
 To use it in a manually authored config, include the files and add the policy
 part. A config created by `mizu configure` already declares the core queues,
-`[work_tools]`, queue consumers and CI observation queues and drivers. Replace overlapping
-declarations rather than including them twice (duplicate keys are errors).
+`[work_tools]`, queue consumers, CI observation queues and observation drivers;
+its optional `ci_dispatch` driver example stays commented until configured.
+Replace overlapping declarations rather than including them twice (duplicate
+keys are errors).
 
 ```toml
 include = ["../examples/development/queues.toml", "../examples/development/outcomes.toml",

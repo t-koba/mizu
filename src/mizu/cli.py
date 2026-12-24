@@ -36,9 +36,11 @@ _GENERATED_OBSERVATIONS_CONFIG = """
 # observations. Both declaration pairs mirror
 # examples/development/observation_queues.toml and
 # examples/development/observation_drivers.toml; see docs/kernel.md#drivers.
-# The prompt-time head-state and summary queues are readable facts, not wake
-# admissions: CI admission stays kernel-side, and each keeps only the newest
-# observation owned by its driver. Their read grant names only the worker
+# Exact request outcomes are a read-only queue projection; the durable
+# development ledger remains authoritative for retry and wait decisions. The
+# prompt-time head-state and summary queues are readable facts, not wake
+# admissions, and each keeps only the newest observation owned by its driver.
+# Their read grant names only the worker
 # (which acts on CI facts) and the operator; other roles do not receive the
 # raw observation body.
 [queues.ci_observations]        # what a driver observed in continuous integration
@@ -52,6 +54,25 @@ summary = {type = "string", max = 4096, required = true}
 observed_at = {type = "instant", required = true}
 digest = {type = "digest"}
 detail = {type = "string", max = 16384}
+
+# Exact CI request outcomes are readable projections of the host request
+# ledger; they do not wake a role or authorize retries/wait settlement.
+[queues.ci_dispatch_observations]
+write = ["host"]
+read = ["role:worker", "operator"]
+retain_days = 30
+[queues.ci_dispatch_observations.schema]
+driver = {type = "string", max = 80, required = true}
+kind = {type = "string", max = 80, required = true}
+summary = {type = "string", max = 4096, required = true}
+publication_id = {type = "string", max = 64, required = true}
+sha = {type = "string", max = 64, required = true}
+request_id = {type = "string", max = 64, required = true}
+workflow = {type = "string", max = 128, required = true}
+attempt = {type = "integer", min = 1, required = true}
+outcome = {type = "string", values = ["run", "not_dispatched", "unknown"], required = true}
+run_id = {type = "string", max = 128}
+reason_code = {type = "string", max = 80}
 
 [queues.ci_head_state_observations] # what a driver observed about CI branch heads
 write = ["host"]
@@ -76,6 +97,15 @@ summary = {type = "string", max = 4096, required = true}
 observed_at = {type = "instant", required = true}
 digest = {type = "digest"}
 detail = {type = "string", max = 1048576}
+
+# Optional host-only CI dispatch. Set an operator-owned provider adapter
+# command and keep `roles` absent to prevent untracked model dispatch.
+# [drivers.ci_dispatch]
+# command = ["/absolute/path/to/ci-adapter"]
+# observation_queue = "ci_dispatch_observations"
+# timeout_seconds = 20
+# max_bytes = 524288
+# diagnostic_bytes = 0
 
 [drivers.ci_costs]
 command = ["python3", "examples/development/drivers/ci_costs_driver.py"]
