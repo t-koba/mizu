@@ -528,7 +528,7 @@ class DaemonRuntimeOwnershipTests(Fixture):
     def test_next_vcs_poll_is_a_wake_deadline(self):
         import json
         import tempfile
-        from mizu.ci_observation import POLL_STATE_FILE
+        from mizu_development.ci_observation import POLL_STATE_FILE
         mono, wall = 1000.0, 2000.0
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

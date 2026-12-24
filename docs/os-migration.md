@@ -140,7 +140,11 @@ Wait grammar, registration, validation and readiness (transferred):
   conclusions for runs a role requested — its bounded pending identities,
   branch-moved projection and prompt schema — lives with that policy in
   `mizu_development.ci_conclusions`; the pending record path, version and
-  consume-once semantics are unchanged.
+  consume-once semantics are unchanged. Cached-CI observation normalization
+  and per-role wake record/due policy likewise live in
+  `mizu_development.ci_observation` and `mizu_development.ci_wake`; the
+  poll-state filename, cache limits, wake record version and due semantics
+  are unchanged, and the kernel keeps only poll coordination and persistence.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read

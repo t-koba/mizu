@@ -1,7 +1,7 @@
 """CI status reaches the existing wake path without inbox traffic."""
 
 from support import Fixture
-from mizu.ci_wake import CI_WAKE_VERSION, _ci_due, _ci_wake_fact_digest
+from mizu_development.ci_wake import CI_WAKE_VERSION, _ci_due, _ci_wake_fact_digest
 from test_vcs_ci import SHA_A, adapter_settings
 
 

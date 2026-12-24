@@ -600,7 +600,7 @@ class CiStickyRedTests(Fixture):
     def test_superseding_sha_replaces_cached_failure(self):
         import dataclasses
         from mizu_development.ci_polling import poll_ci
-        from mizu.ci_observation import current_ci_failures
+        from mizu_development.ci_observation import current_ci_failures
         from mizu.fs import write_json
         newer, older = ordered_publications(self.project, self.config, SHA_A, SHA_B)
         red_a = {"checks": [{"check": "unit", "state": "failure",
@@ -905,7 +905,7 @@ class CiRunIdentityTests(Fixture):
     """Adapter run identity keys the CI wake fact; absent stays sha-keyed."""
 
     def test_cached_run_and_check_name_boundaries(self):
-        from mizu.ci_observation import _clean_ci_failures, _valid_ci_run
+        from mizu_development.ci_observation import _clean_ci_failures, _valid_ci_run
 
         self.assertEqual(_valid_ci_run('r' * 128), 'r' * 128)
         self.assertIsNone(_valid_ci_run('r' * 129))
@@ -1202,7 +1202,7 @@ class CiFailureProjectionTests(Fixture):
         self.assertIn("external_check_wake", no_capability)
         context = self._prompt_context()
         context.role = dataclasses.replace(context.role, context_include=("ci",))
-        with mock.patch("mizu.ci_observation.read_json", side_effect=OSError("unreadable")):
+        with mock.patch("mizu_development.ci_observation.read_json", side_effect=OSError("unreadable")):
             unreadable = json.loads(prompt_for(context))
         self.assertEqual(unreadable["ci_summary"], [])
         self.assertNotIn("ci_failures", unreadable)
@@ -1270,7 +1270,7 @@ class CiCacheRetentionTests(Fixture):
     def test_load_defaults_ranges_and_effective_product(self):
         from mizu.config import load
         from mizu.errors import ConfigError
-        from mizu.ci_observation import ci_cache_limits
+        from mizu_development.ci_observation import ci_cache_limits
         self.assertEqual(ci_cache_limits(self.config), (128, 16))
         base = self.file.read_text()
         # Replace only the two example settings; all other policy stays intact.
@@ -1308,7 +1308,7 @@ class CiCacheRetentionTests(Fixture):
                 load(self.file)
 
     def test_default_helpers_and_malformed_runtime_fallback(self):
-        from mizu.ci_observation import _clean_ci_failures, ci_cache_limits
+        from mizu_development.ci_observation import _clean_ci_failures, ci_cache_limits
         from mizu_development.ci_polling import _merge_ci_success_maps
         value = {f"branch-{i:03d}": self._rows(17) for i in range(129)}
         expected = {name: rows[:16] for name, rows in list(value.items())[:128]}
@@ -1322,7 +1322,7 @@ class CiCacheRetentionTests(Fixture):
             self.assertEqual(_clean_ci_failures(value, config), expected)
 
     def test_redistribution_survives_refresh_poll_persist_and_projection(self):
-        from mizu.ci_observation import ci_failures_projection
+        from mizu_development.ci_observation import ci_failures_projection
         from mizu.fs import read_json, write_json
         from mizu.runtime import poll_project_vcs
         # A 256 x 8 map would be silently cut by any forgotten default helper.
@@ -1343,7 +1343,7 @@ class CiCacheRetentionTests(Fixture):
         self.assertEqual(len(ci_failures_projection(self.project, config=config)[0]), 32)
 
     def test_reduced_retention_preserves_selected_branches_through_pruning(self):
-        from mizu.ci_observation import ci_cache_limits, _clean_ci_failures
+        from mizu_development.ci_observation import ci_cache_limits, _clean_ci_failures
         config = self._config(1, 2, command=["synthetic"], ci_branch="selected-a",
                               ci_wake_extra_branches=["selected-b", "selected-b"])
         self.assertEqual(ci_cache_limits(config), (2, 2))
@@ -1447,7 +1447,7 @@ class CiCacheRetentionTests(Fixture):
                     self.assertEqual(stored[key], expected)
 
     def test_deferred_capacity_still_obeys_total_row_envelope(self):
-        from mizu.ci_observation import MAX_CI_CACHE_ROWS, _clean_ci_failures
+        from mizu_development.ci_observation import MAX_CI_CACHE_ROWS, _clean_ci_failures
         from mizu_development.ci_polling import _merge_ci_success_maps
         config = self._config(2, 1024, ci_branch="wake")
         value = {f"branch-{i:04d}": self._rows(1)
@@ -1511,7 +1511,7 @@ class CiCacheRetentionTests(Fixture):
                 self.assertEqual(stored[key], expected)
 
     def test_wake_covers_total_envelope_not_the_old_65_times_16_limit(self):
-        from mizu.ci_observation import wake_ci_failures, ci_failures_projection
+        from mizu_development.ci_observation import wake_ci_failures, ci_failures_projection
         from mizu.fs import write_json
         config = self._config(1, 1024, command=["synthetic"], ci_branch="primary",
                               ci_wake_extra_branches=["extra"])

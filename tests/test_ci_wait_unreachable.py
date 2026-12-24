@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from mizu import vcs
 from mizu_development import ci_waits
-from mizu.ci_observation import POLL_STATE_FILE
+from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.errors import Busy, Denied
 from mizu.fs import lock, write_json

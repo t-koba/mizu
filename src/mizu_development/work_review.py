@@ -87,7 +87,7 @@ def generation_from_captured(inputs: dict) -> str:
     stable_open = _stable_open_for_hash(inputs["open_work_items"])
     stable_ready = _stable_ready_for_hash(inputs["ready_work"])
     ci_current_summary = inputs["ci_current_summary"]
-    from mizu.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
+    from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
     if ci_current_summary is not None and (
             not isinstance(ci_current_summary, list)
             or len(ci_current_summary) > MAX_CI_WAKE_ROWS
@@ -128,7 +128,7 @@ def capture_opening(context) -> dict:
         return cached
     if getattr(context, "_work_order_generation", False) is None:
         raise Denied("Work-order review is unavailable")
-    from mizu.ci_observation import wake_ci_facts
+    from mizu_development.ci_observation import wake_ci_facts
     from mizu_development.work_history import HISTORY_QUEUE
     goal = validate_generation(getattr(context, "goal_digest", None))
     review = "work_order" in set(getattr(context.role, "capabilities", ()))
@@ -184,7 +184,7 @@ def fresh_generation(project, role) -> str:
         raise Denied("Work-order goal is unavailable")
     from mizu import queue_facts
     from mizu_development import ci_waits
-    from mizu.ci_observation import wake_ci_facts
+    from mizu_development.ci_observation import wake_ci_facts
     config = project.config
     goal_digest = digest(goal.encode("utf-8"))
     store = QueueWorkStore(project)

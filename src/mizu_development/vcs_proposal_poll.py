@@ -4,7 +4,7 @@ from __future__ import annotations
 from mizu.errors import Denied
 from mizu import vcs as _vcs
 from mizu.fs import now as now_iso, lock, read_json, write_json
-from mizu.ci_observation import POLL_STATE_FILE
+from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                               vcs_poll_proposals_enabled,
                               vcs_poll_status_timeout)

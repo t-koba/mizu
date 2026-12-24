@@ -161,7 +161,7 @@ class ExternalCheckWakePromptTests(Fixture):
     def setUp(self):
         super().setUp()
         import dataclasses
-        from mizu.ci_observation import wake_ci_facts
+        from mizu_development.ci_observation import wake_ci_facts
         from mizu_development.ci_polling import poll_ci
         from mizu.fs import write_json
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,

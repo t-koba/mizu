@@ -25,7 +25,7 @@ from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
 from . import dispatch_evidence, safe_point
-from .ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
+from mizu_development.ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
                              MAX_CI_FAILURE_BRANCHES, MAX_CI_WAKE_BRANCHES,
                              MAX_CI_WAKE_ROWS, POLL_STATE_FILE,
                              _clean_ci_failures, _clean_ci_successes, _valid_ci_run,
@@ -33,7 +33,7 @@ from .ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
                              effective_ci_wake_branches,
                              wake_ci_failures)  # preserved runtime re-export seam
 # CI-wake helpers keep their established runtime re-export seam.
-from .ci_wake import (CI_WAKE_VERSION, DEFAULT_CI_REWAKE_SECONDS,
+from mizu_development.ci_wake import (CI_WAKE_VERSION, DEFAULT_CI_REWAKE_SECONDS,
                       _ci_due, _ci_due_for, _ci_rewake_seconds,
                       _ci_wake_fact_digest, _ci_wake_path,
                       _normalize_ci_wake_branches, read_ci_wake, wake_facts_cover_due, write_ci_wake)

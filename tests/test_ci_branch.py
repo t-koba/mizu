@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 from support import Fixture, ScriptDriver
-from mizu import ci_wake
+from mizu_development import ci_wake
 from mizu.config import load
 from mizu.errors import ConfigError
 from mizu.fs import mkdir, read_json, write_json

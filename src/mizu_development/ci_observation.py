@@ -2,13 +2,13 @@
 
 This module owns bounded normalization and presentation of the shared CI poll
 cache. Status polling lives in ``mizu_development.ci_polling``; per-role wake
-records and due policy live in ``ci_wake``.
+records and due policy live in ``mizu_development.ci_wake``.
 """
 from __future__ import annotations
 
-from .config import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
+from mizu.config import (DEFAULT_CI_CACHE_MAX_BRANCHES, DEFAULT_CI_CACHE_MAX_CHECKS_PER_BRANCH,
                      MAX_CI_CACHE_ROWS, MAX_CI_WAKE_EXTRA_BRANCHES)
-from .fs import read_json
+from mizu.fs import read_json
 
 #: Shared per-project poll state filename (timestamps, cursors, bounded CI
 #: facts). Runtime persists it; this module only reads it. Single source so
@@ -61,7 +61,7 @@ def _valid_ci_run(value) -> str | None:
             return None
         if "\n" in value or "\x00" in value:
             return None
-        from .vcs import _reject_terminal_controls as _reject_controls
+        from mizu.vcs import _reject_terminal_controls as _reject_controls
         _reject_controls(value, "Invalid CI run identity")
         return value
     except Exception:
@@ -81,8 +81,8 @@ def _clean_ci_failures(value, config=None, *, live_branches=None, defer_branch_c
         return {}
     out: dict = {}
     try:
-        from .vcs import check_branch as _check_branch
-        from .vcs import _SHA as _sha_re
+        from mizu.vcs import check_branch as _check_branch
+        from mizu.vcs import _SHA as _sha_re
     except Exception:
         return {}
     max_branches, max_checks = ci_cache_limits(config)
@@ -151,7 +151,7 @@ def _clean_ci_check_summaries(value, config=None, *, live_branches=None) -> dict
     as failures; this mapping contains no history or check/run identities.
     """
     from mizu_development.vcs_responses import MAX_CHECKS
-    from .vcs import _SHA, check_branch
+    from mizu.vcs import _SHA, check_branch
     if not isinstance(value, dict):
         return {}
     max_branches, max_checks = ci_cache_limits(config)
@@ -224,7 +224,7 @@ def _ci_failures_projection(raw, *, limit=MAX_CI_FAILURES, branches=None, config
         if branches is not None:
             if not isinstance(branches, tuple) or len(branches) > MAX_CI_WAKE_BRANCHES:
                 return [], None
-            from .vcs import check_branch as _check_branch
+            from mizu.vcs import check_branch as _check_branch
             try:
                 wanted = {_check_branch(item) for item in branches}
             except Exception:
@@ -251,7 +251,7 @@ def _ci_failures_projection(raw, *, limit=MAX_CI_FAILURES, branches=None, config
             # _clean_ci_successes has already checked the citation syntax;
             # revalidate at projection boundary before rendering it.
             try:
-                from .vcs import check_branch as _check_branch
+                from mizu.vcs import check_branch as _check_branch
                 citation = _check_branch(success_branch)
                 if any(character.isspace() for character in citation):
                     continue
@@ -304,7 +304,7 @@ def effective_ci_wake_branches(project_config) -> tuple[str, ...]:
             settings = project_config
         if not isinstance(settings, dict):
             return ()
-        from .vcs import check_branch as _check_branch
+        from mizu.vcs import check_branch as _check_branch
         primary = settings.get("ci_branch", "")
         extras = settings.get("ci_wake_extra_branches", ())
         if (not isinstance(primary, str)

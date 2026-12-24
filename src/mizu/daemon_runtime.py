@@ -15,7 +15,7 @@ import threading
 import time
 
 from . import admission, check_jobs, daemon_wake, editor, queue_facts
-from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
+from mizu_development.ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from mizu_development.ci_polling import _live_ci_branches, poll_ci
 from .config import (
     DAEMON_POLICIES, Config, load, recorded_finish_effects,

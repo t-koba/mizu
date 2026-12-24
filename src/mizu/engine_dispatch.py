@@ -15,7 +15,7 @@ from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from . import scheduling as _scheduling
 from mizu_development.ci_conclusions import deliverable
-from .ci_wake import _ci_due_for, _ci_due_for_with_facts
+from mizu_development.ci_wake import _ci_due_for, _ci_due_for_with_facts
 from .config import failure_reaction, recorded_finish_effects
 from .errors import Denied, LimitExceeded
 from .fs import digest

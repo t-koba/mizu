@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from support import ci_binding, Fixture
 from test_ci_requests import adapter_settings, runs
-from mizu.ci_observation import POLL_STATE_FILE
+from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
 from mizu.fs import safe_read, write_json

@@ -12,7 +12,7 @@ from __future__ import annotations
 import heapq
 import re
 
-from mizu.ci_observation import POLL_STATE_FILE
+from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu.errors import Denied, LimitExceeded
 from mizu.fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
 from mizu.kernel.queues import QueueStore

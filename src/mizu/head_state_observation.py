@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import datetime as dt
 
-from . import ci_observation, host_drivers
-from .ci_observation import MAX_CI_WAKE_BRANCHES, _valid_ci_run
+from . import host_drivers
+from mizu_development import ci_observation
+from mizu_development.ci_observation import MAX_CI_WAKE_BRANCHES, _valid_ci_run
 from mizu_development.ci_requests import CiRequests
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json

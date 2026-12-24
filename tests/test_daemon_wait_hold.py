@@ -48,7 +48,7 @@ class WaitingHoldTests(Fixture):
         project = Mock()
         project.control.return_value = {"armed": True}
         if vcs_poll:
-            from mizu.ci_observation import POLL_STATE_FILE
+            from mizu_development.ci_observation import POLL_STATE_FILE
             from mizu.fs import write_json
             project.root = self.root
             project.snapshots.get.return_value = {}

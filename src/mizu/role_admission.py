@@ -19,8 +19,8 @@ from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import failure_reaction, recorded_finish_effects
-from .ci_observation import wake_ci_failures
-from .ci_wake import _ci_due_for, _ci_wake_enabled
+from mizu_development.ci_observation import wake_ci_failures
+from mizu_development.ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
 from .fs import digest, shared_lock
 from mizu_development.progress import progress_disposition

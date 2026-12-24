@@ -570,7 +570,7 @@ def live_proposal_refs(project, branch: str) -> list:
     call. Failure: an unreadable map raises ``Denied`` (fail closed toward
     preservation); ``Denied`` on a bad branch name.
     """
-    from mizu.ci_observation import POLL_STATE_FILE
+    from mizu_development.ci_observation import POLL_STATE_FILE
     check_branch(branch)
     want = _short_branch_name(branch)
     shared = read_json(project.root / POLL_STATE_FILE, {})

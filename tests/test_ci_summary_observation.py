@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import ci_observation, prompt_sections, queue_facts, summary_observation
+from mizu import prompt_sections, queue_facts, summary_observation
+from mizu_development import ci_observation
 from mizu.context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from mizu.errors import Denied
 from mizu.fs import canonical, mkdir, write_json

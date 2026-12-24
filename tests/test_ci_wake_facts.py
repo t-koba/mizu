@@ -3,12 +3,12 @@ import dataclasses
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import ci_observation, ci_wake
-from mizu.ci_observation import ci_cache_limits, wake_ci_failures
+from mizu_development import ci_observation, ci_wake
+from mizu_development.ci_observation import ci_cache_limits, wake_ci_failures
 from mizu_development.ci_polling import poll_ci
 from mizu.publication import Publication
 from mizu.distribution import public_source_identity
-from mizu.ci_wake import _ci_due_for, write_ci_wake
+from mizu_development.ci_wake import _ci_due_for, write_ci_wake
 from mizu.fs import write_json
 
 
@@ -147,7 +147,7 @@ class CiWakeFactTests(Fixture):
         self.poll(state, rows)
         due = wake_ci_failures(self.project, self.config)
         facts = [self.fact()]
-        with patch("mizu.ci_observation.read_json", side_effect=[state, {}]) as read:
+        with patch("mizu_development.ci_observation.read_json", side_effect=[state, {}]) as read:
             self.assertEqual(ci_wake._ci_due_for_with_facts(
                 self.project, self.config, "worker", "head", 1000), (due, facts))
             read.assert_called_once()

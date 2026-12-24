@@ -22,8 +22,9 @@ the kernel.
 """
 from __future__ import annotations
 
-from . import ci_observation, host_drivers
-from .ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
+from . import host_drivers
+from mizu_development import ci_observation
+from mizu_development.ci_observation import MAX_CI_WAKE_ROWS, _valid_ci_summary_fact
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
 

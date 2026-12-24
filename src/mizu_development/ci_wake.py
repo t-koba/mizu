@@ -6,7 +6,7 @@ wake-version/default constants. CI status polling (``poll_ci``) lives in
 ``mizu_development.vcs_proposal_poll``. Shared
 coordination (``poll_project_vcs``) and state persistence stay in
 runtime; admission lives in ``role_admission`` and Engine dispatch in
-``engine_dispatch``. The helpers read the shared cached-CI projection via ``ci_observation``, the operator ``vcs``
+``engine_dispatch``. The helpers read the shared cached-CI projection via ``mizu_development.ci_observation``, the operator ``vcs``
 mapping shape via config, and the per-role record via ``fs``; this module
 never imports runtime.
 """
@@ -15,9 +15,9 @@ from __future__ import annotations
 import json
 import time
 
-from .ci_observation import (MAX_CI_WAKE_BRANCHES, _valid_ci_run, _valid_ci_summary_fact,
+from mizu_development.ci_observation import (MAX_CI_WAKE_BRANCHES, _valid_ci_run, _valid_ci_summary_fact,
                              effective_ci_wake_branches, wake_ci_observation)
-from .fs import read_json, write_json
+from mizu.fs import read_json, write_json
 
 
 #: Default re-wake interval for an unchanged red (seconds). An unchanged
@@ -109,7 +109,7 @@ def _normalize_ci_wake_branches(branches) -> tuple[str, ...]:
         if (not isinstance(branches, (tuple, list)) or not branches
                 or len(branches) > MAX_CI_WAKE_BRANCHES):
             return ()
-        from .vcs import check_branch as _check_branch
+        from mizu.vcs import check_branch as _check_branch
         result = set()
         for value in branches:
             branch = _check_branch(value)

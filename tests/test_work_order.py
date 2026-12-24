@@ -492,8 +492,8 @@ class WorkOrderTests(Fixture):
 
 
     def test_configured_ci_aggregate_moves_generation_independently_of_grants_and_sections(self):
-        from mizu.ci_observation import wake_ci_failures
-        from mizu.ci_wake import _ci_due_for, write_ci_wake
+        from mizu_development.ci_observation import wake_ci_failures
+        from mizu_development.ci_wake import _ci_due_for, write_ci_wake
         from mizu.unit_prompts import prompt_for
         self.config = dataclasses.replace(self.config, vcs={**self.config.vcs,
             "ci_branch": "main", "ci_wake_extra_branches": ("release",)})
@@ -570,7 +570,7 @@ class WorkOrderTests(Fixture):
         ctx.handle("work_order", {"items": [item["id"]], "rationale": "reviewed",
                                   "expected_rev": shown["rev"],
                                   "expected_generation": shown["opening_generation"]})
-        with patch("mizu.ci_observation.read_json", side_effect=OSError("unreadable cache")) as read:
+        with patch("mizu_development.ci_observation.read_json", side_effect=OSError("unreadable cache")) as read:
             status = self.project.work_order_status()
             self.assertTrue(read.called, "configured wake subjects must attempt the unreadable cache")
             self.assertEqual(status["status"], "current")

@@ -25,9 +25,9 @@ from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause
-from .ci_observation import effective_ci_wake_branches
+from mizu_development.ci_observation import effective_ci_wake_branches
 from mizu_development.ci_conclusions import consume_pending
-from .ci_wake import wake_facts_cover_due, write_ci_wake
+from mizu_development.ci_wake import wake_facts_cover_due, write_ci_wake
 from .config import (failure_reaction, recorded_finish_effects,
                      role_cooldown_seconds, role_policy_bytes, role_progress_signals)
 from .context_lifecycle import WRAP_UP_OPS
