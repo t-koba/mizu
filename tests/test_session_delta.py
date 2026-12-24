@@ -38,6 +38,13 @@ def projection(fixture, run_id):
     return read_json(fixture.project.root / "runs" / run_id / "prompt_projection.json")
 
 
+def replace_project(fixture, config):
+    name = fixture.project.name
+    fixture.project.close()
+    fixture.project = Project(config, name)
+    return fixture.project
+
+
 class SessionGenerationTests(unittest.TestCase):
     def test_missing_marker_is_generation_zero(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -320,9 +327,7 @@ class SessionDeltaTests(Fixture):
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=1))
         path = save_worker_session(self, {"tokens": 0})
-        self.project.close()
-        project = Project(config, "sample")
-        self.project = project
+        project = replace_project(self, config)
         old = time.time() - 10
         record = read_json(path)
         record["created_at"] = old
@@ -348,9 +353,7 @@ class SessionDeltaTests(Fixture):
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=60))
         path = save_worker_session(self, {"tokens": 0})
-        self.project.close()
-        project = Project(config, "sample")
-        self.project = project
+        project = replace_project(self, config)
         record = read_json(path)
         record["created_at"] = 0
         path.write_text(json.dumps(record))
@@ -456,7 +459,7 @@ class SessionDeltaTests(Fixture):
     def test_token_bound_rotates_to_a_fresh_full_prompt(self):
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_tokens=10))
-        project = Project(config, "sample")
+        project = replace_project(self, config)
         save_worker_session(self, {"tokens": 11})
         capture = Capture()
         result = Engine(config, driver=capture).run(project, "worker")
@@ -470,7 +473,7 @@ class SessionDeltaTests(Fixture):
     def test_cost_bound_rotates_to_a_fresh_full_prompt(self):
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_cost_usd=1.5))
-        project = Project(config, "sample")
+        project = replace_project(self, config)
         save_worker_session(self, {"model": {"costUSD": 2.0}})
         capture = Capture()
         result = Engine(config, driver=capture).run(project, "worker")
@@ -494,7 +497,7 @@ class RotationFailureTests(Fixture):
         import dataclasses, os, time
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=age_seconds))
-        project = Project(config, "sample")
+        project = replace_project(self, config)
         path = save_worker_session(self, {"tokens": 0})
         old = time.time() - backdate
         from mizu.fs import read_json as _read_json, write_json as _write_json
