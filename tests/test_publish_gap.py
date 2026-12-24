@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 from support import ci_binding, Fixture
-from test_ci_requests import adapter_settings, runs
+from test_ci_requests import adapter_settings, ci_driver, runs
 from mizu_development.ci_observation import POLL_STATE_FILE
 from mizu_development.ci_requests import CiRequests, request_id
 from mizu.distribution import public_source_identity
@@ -21,8 +21,11 @@ def by_branch(fact, branch):
 class PublishGapTests(Fixture):
     def opening(self, capability="vcs_request", branch="main", sha="a" * 40):
         role = dataclasses.replace(self.config.roles["worker"], capabilities=(capability, "finish"))
+        settings = adapter_settings(runs(sha), ci_branch=branch)
         self.config = dataclasses.replace(self.config, roles={**self.config.roles, "worker": role},
-                                          vcs=adapter_settings(runs(sha), ci_branch=branch))
+                                          vcs=settings,
+                                          drivers={**self.config.drivers,
+                                                   "ci_dispatch": ci_driver(settings)})
         return self.context()
 
     def publish(self, letter, stamp, branch="main", bound=True, line="continue"):
