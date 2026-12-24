@@ -7,7 +7,8 @@ import tomllib
 import unittest
 from unittest.mock import Mock, call, patch
 
-from mizu import ci_waits, proposal_waits
+from mizu import ci_waits
+from mizu_development import proposal_waits
 from mizu.errors import Denied
 from mizu.fs import canonical, digest
 from mizu.kernel import QueueStore, parse_queues

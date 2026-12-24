@@ -664,7 +664,7 @@ def mirror_current_observation(queue_query: Callable[[dict], dict], schema: dict
     """Receipt one legacy delivery after copying it or proving it superseded.
 
     Use the matching host SharedRecords store and the frozen manifest returned
-    with the observation by ci_waits.delivery or proposal_waits.delivery.
+    with the observation by ci_waits.delivery or mizu_development.proposal_waits.delivery.
     A new copy guards the exact work-thread tail under the append lock;
     replay, append and source receipt are not a cross-store transaction.
     Returns the exact live result or tombstone for a current wait. An exact

@@ -108,7 +108,7 @@ def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=
     elif store is None:
         raise Denied("Invalid stored work-item wait")
     elif kind == "proposal_merged":
-        from mizu import proposal_waits
+        from mizu_development import proposal_waits
         if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("poll_proposals_enabled")
                                and store.vcs.get("command")):
             raise Denied("Proposal waits require proposal polling, an adapter and a queue")
@@ -239,7 +239,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from mizu import proposal_waits
+            from mizu_development import proposal_waits
             observed = proposal_waits.evidence(store, item)
             if observed is None:
                 return result("pending", "proposal_evidence_absent")

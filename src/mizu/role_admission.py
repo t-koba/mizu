@@ -11,7 +11,8 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
-               proposal_waits, queue_facts, reviews)
+               queue_facts, reviews)
+from mizu_development import proposal_waits
 from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts

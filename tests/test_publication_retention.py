@@ -564,7 +564,7 @@ class CollectionTests(RetentionFixture):
                              "sha": exact["published_sha"]},
                     "base": {"repo": "owner/repo", "ref": "main", "sha": "d" * 40}}
 
-        with patch("mizu.proposal_waits.normalize", side_effect=normalize):
+        with patch("mizu_development.proposal_waits.normalize", side_effect=normalize):
             item = self.block("missing-proposal-wait", {
                 "kind": "proposal_merged", "proposal_id": "forge:owner/repo#1",
                 "publication_id": exact["publication_id"]})
@@ -757,7 +757,7 @@ class CollectionTests(RetentionFixture):
                              "sha": pinned["published_sha"]},
                     "base": {"repo": "owner/repo", "ref": "main", "sha": "d" * 40}}
 
-        with patch("mizu.proposal_waits.normalize", side_effect=normalize):
+        with patch("mizu_development.proposal_waits.normalize", side_effect=normalize):
             self.block("proposal-wait", {"kind": "proposal_merged",
                                          "proposal_id": "forge:owner/repo#1",
                                          "publication_id": pinned["publication_id"]})

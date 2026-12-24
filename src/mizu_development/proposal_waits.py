@@ -12,19 +12,19 @@ from __future__ import annotations
 import heapq
 import re
 
-from .ci_observation import POLL_STATE_FILE
-from .errors import Denied, LimitExceeded
-from .fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
-from .kernel.queues import QueueStore
-from .publication import Publication
-from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
+from mizu.ci_observation import POLL_STATE_FILE
+from mizu.errors import Denied, LimitExceeded
+from mizu.fs import MAX_FRAME, DIGEST, canonical, digest, identifier, lock, read_json
+from mizu.kernel.queues import QueueStore
+from mizu.publication import Publication
+from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)
-from .smoke_refs import validate_refs
+from mizu.smoke_refs import validate_refs
 from mizu_development.work_history import MAX_REVISIONS
 from mizu_development.work_rows import timestamp_order
 from mizu_development import lifecycle
-from . import vcs
+from mizu import vcs
 
 KIND = "proposal_merged"
 FIELDS = {"kind", "publication_id", "proposal_id"}

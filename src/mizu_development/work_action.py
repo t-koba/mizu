@@ -16,7 +16,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.extend((str(HERE.parents[1] / "src"), str(HERE)))
 
-from mizu import acceptance, ci_waits, proposal_waits, vcs
+from mizu import acceptance, ci_waits, vcs
+from mizu_development import proposal_waits
 from mizu.config import load, role_policy_parts, wait_writer_roles
 from mizu.errors import Denied
 from mizu.fs import atomic_write, digest, identifier, lock, read_json, safe_read

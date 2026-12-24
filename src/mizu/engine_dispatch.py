@@ -10,7 +10,8 @@ import time
 from typing import TYPE_CHECKING
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
-               lock_diagnostics, proposal_waits, queue_facts)
+               lock_diagnostics, queue_facts)
+from mizu_development import proposal_waits
 from . import scheduling as _scheduling
 from .ci_conclusions import deliverable
 from .ci_wake import _ci_due_for, _ci_due_for_with_facts

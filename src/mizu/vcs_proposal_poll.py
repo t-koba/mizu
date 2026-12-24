@@ -110,7 +110,7 @@ def poll_proposals(config, project, state: dict, *, now: float,
             if receipt.get("changed") is True:
                 changed += 1
         if enumeration_complete:
-            from .proposal_waits import observe
+            from mizu_development.proposal_waits import observe
             observe(project, rows)
         refs = {} if enumeration_complete else dict(state.get("proposal_refs") or {})
         for row in rows:

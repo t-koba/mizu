@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from . import (check_jobs, ci_waits, failure_events, held_fact_events,
-               proposal_waits, reviews)
+               reviews)
+from mizu_development import proposal_waits
 from .config import BOUND_OUTCOME, outcome_effects, recorded_finish_effects
 from .errors import Busy, Denied, LimitExceeded
 from .fs import now, write_json

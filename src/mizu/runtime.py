@@ -17,7 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .delegation_jobs import DelegationJobs, _WorkspaceLease
-from . import delegation_gates, delivery_settlement, editor, proposal_waits
+from . import delegation_gates, delivery_settlement, editor
+from mizu_development import proposal_waits
 from . import platform as _platform
 from . import run_activity as _run_activity
 from . import workspace_reads, lock_diagnostics

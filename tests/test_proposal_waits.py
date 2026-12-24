@@ -5,7 +5,8 @@ import uuid
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver, without_blocked_age
-from mizu import delivery_settlement, proposal_waits, vcs
+from mizu import delivery_settlement, vcs
+from mizu_development import proposal_waits
 from mizu_development import open_pages, wait_resolutions, waits
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied, MissingPublicationReceipt
@@ -159,7 +160,7 @@ class ProposalWaitTests(Fixture):
         self.poll()
         blocked = self.block()
         self.row["state"] = "merged"
-        with patch("mizu.proposal_waits.observe"):
+        with patch("mizu_development.proposal_waits.observe"):
             self.assertTrue(self.poll()["ok"])
         self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
         self.assertTrue(self.poll()["ok"])
