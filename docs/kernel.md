@@ -870,16 +870,20 @@ range 1024–16777216), `diagnostic_bytes` (default 0, range 0–8192),
 `observation_queue` or `roles`. The command is a nonempty argv of
 strings without newline or NUL. An observation queue must be declared and
 writable by `host`. `roles` is a nonempty list of exact configured role IDs;
-no wildcard or default grants exist. Callable drivers require an absolute
-`command[0]`. A role also needs the separate `driver_tools` capability, which
-is not granted by default.
+no wildcard or default grants exist. A driver with `roles` must provide a
+nonempty `description` of at most 2000 characters (newlines and tabs allowed,
+other controls refused). Callable drivers require an absolute `command[0]`.
+A role also needs the separate `driver_tools` capability, which is not granted
+by default.
 
 If a role has one or more driver grants, it sees exactly one `mizu_driver_call`
-tool. Its `driver` field is restricted to that role's declared driver names;
+tool. Its `driver` field is restricted to that role's declared driver names,
+and its schema describes each granted driver using the configured
+model-visible `description`; contracts for other roles are not included.
 `request` is a generic JSON object. There are no per-driver model tools or
-kernel-parsed action schemas. The host injects project, role, config and run
-context in the subprocess envelope and never accepts command, argv, cwd,
-environment or host identity from model input.
+kernel-parsed action schemas. For action calls, the host injects project,
+role, config and run context in the subprocess envelope and never accepts
+command, argv, cwd, environment or host identity from model input.
 
 ### Protocol and trust
 

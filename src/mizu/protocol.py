@@ -636,8 +636,10 @@ DRIVER_CALL_SCHEMA = obj({"driver": KERNEL_NAME_SCHEMA,
                          ("driver", "request"))
 DRIVER_CALL_DESCRIPTION = (
     "Call one operator-configured driver granted to this role. The driver "
-    "name selects a fixed command; request is bounded generic JSON. Its "
-    "response is external-untrusted and must be checked against source evidence.")
+    "selector description lists each granted driver's request and response "
+    "contract. The kernel treats request as bounded generic JSON and does not "
+    "validate driver-specific schemas; follow the selected driver's contract. "
+    "Its response is external-untrusted and must be checked against source evidence.")
 
 
 # Read tools inherit only these existing grants; they are not configurable
@@ -745,9 +747,13 @@ def driver_tool_definitions(capabilities, *, role=None, config=None) -> list[dic
                      if role_name in getattr(driver, "roles", ()))
     if not allowed:
         return []
-    schema = obj({"driver": {**KERNEL_NAME_SCHEMA, "enum": allowed},
+    contracts = "\n\n".join(
+        f"{name}:\n{drivers[name].description}" for name in allowed)
+    schema = obj({"driver": {**KERNEL_NAME_SCHEMA, "enum": allowed,
+                              "description": "Select a driver and follow its contract:\n\n" + contracts},
                   "request": {"type": "object", "additionalProperties": True,
-                              "maxProperties": 64}},
+                              "maxProperties": 64,
+                              "description": "A generic JSON object; format and fields follow the selected driver contract."}},
                  ("driver", "request"))
     return [{"name": "mizu_driver_call", "operation": DRIVER_CALL_OPERATION,
              "description": DRIVER_CALL_DESCRIPTION, "inputSchema": schema}]

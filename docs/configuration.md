@@ -140,17 +140,23 @@ A `[drivers.<name>]` table declares an operator-owned command and its bounded
 host-writable `observation_queue`, an exact `roles` grant, or both. A callable
 driver's command begins with an absolute executable path; the host runs it from
 a host-owned directory and removes workspace paths from `PATH`. `driver_tools`
-is an additional role capability and is never granted by default.
+is an additional role capability and is never granted by default. A driver
+with `roles` must also supply a nonempty `description` of at most 2000
+characters: the generic tool exposes that model-visible operation contract
+only to roles granted that driver. Describe accepted request fields and
+response meaning there; this text is not a kernel-enforced schema and must
+contain no secrets.
 
 When a role has at least one declared driver grant, it receives one
 `mizu_driver_call` tool. Its `driver` selector is limited to the role's exact
 declared grants, and its `request` is a generic JSON object. The kernel enforces
 finite JSON, a fixed depth bound, the configured node bound, command and
 output byte limits, timeout, cancellation and workspace isolation; it does not
-parse driver-specific schemas. The configured driver and its caller own request/response meanings and
-must validate operation-specific facts. The response is external-untrusted.
-This keeps one operation shape while preserving explicit per-driver grants and
-operator-owned commands.
+parse driver-specific schemas. The configured driver description is the
+model-visible request/response contract, while the driver and its userland
+caller own validation of operation-specific facts. The response is
+external-untrusted. This keeps one operation shape while preserving explicit
+per-driver grants and operator-owned commands.
 
 An observing driver returns an `observations` list. The host seam invokes it
 once and appends each object to its declared queue as `host`; each queue's own
@@ -171,14 +177,20 @@ queue observations remain external-untrusted facts, not verdicts.
 
 ### Protocol and records
 
-The driver receives one JSON envelope containing the generic request and
-host-injected project, role and run context. It must return one JSON object;
-any valid object is opaque to the kernel and stays external-untrusted. Request
-and combined program output are independently capped by `max_bytes`; a call is
-bounded by `timeout_seconds`. Generic request/response values are limited to
+An action-call driver receives one JSON envelope containing the generic
+request and host-injected project, role, config and run context. An observation
+driver receives the JSON object supplied by its trusted host caller directly.
+Every driver must return one JSON object; any valid object is opaque to the
+kernel and stays external-untrusted. Request and combined program output are
+independently capped by `max_bytes`; a call is bounded by `timeout_seconds`.
+Generic request/response values are limited to
 32 container levels and `max_value_nodes` nodes, including object keys (4096
-by default). Driver-specific schemas, partial-result semantics and evidence bindings belong to the driver
-and userland consumer, not the kernel. The kernel does not automatically retry.
+by default). The development `ci_summary` example sets 32768 nodes because a
+request may carry 2048 failure rows and 2048 four-field summary rows; other
+drivers keep the smaller default unless their supported inputs need more.
+Driver-specific schemas, partial-result semantics and evidence bindings belong
+to the driver and userland consumer, not the kernel. The kernel does not
+automatically retry.
 
 Observation responses carry at most 1024 plain objects. The kernel appends each
 body to the declared queue and returns only the append count; queue schemas
@@ -188,7 +200,9 @@ body refuses after any earlier append remains durable.
 
 ### Migrating an existing configuration
 
-`mizu configure` never overwrites an existing config. To keep the
+`mizu configure` never overwrites an existing config. Existing role-callable
+driver tables must add their required `description` before the current config
+can load; there is no inferred or old-schema fallback. To keep the
 `vcs_read ci_costs` grant, the fixed `ci_head_state` rows and the opt-in
 `ci_summary` prompt facts working, a deployment whose config already exists
 must declare all three queue tables (`[queues.ci_observations]`,

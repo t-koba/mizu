@@ -57,6 +57,8 @@ _COMMAND_KEYS = frozenset({"command", "timeout_seconds", "max_bytes",
 VALUE_MAX_DEPTH = 32
 VALUE_MAX_NODES = 4096
 VALUE_MAX_NODES_MAX = 65536
+#: Model-visible contract bound for one role-callable driver.
+TOOL_DESCRIPTION_MAX = 2000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -69,6 +71,7 @@ class Driver:
     diagnostic_bytes: int
     roles: tuple[str, ...] = ()
     max_value_nodes: int = VALUE_MAX_NODES
+    description: str = ""
 
 
 def _number(value: Any, where: str, low: int, high: int, *, integral: bool = False):
@@ -111,7 +114,7 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
     if names is not None and any(not isinstance(role, str) for role in names):
         raise ConfigError("drivers role names must be strings")
     result = {}
-    allowed = _COMMAND_KEYS | {"observation_queue", "roles"}
+    allowed = _COMMAND_KEYS | {"observation_queue", "roles", "description"}
     for name, spec in raw.items():
         where = f"drivers.{name}"
         if not isinstance(name, str) or not NAME.fullmatch(name):
@@ -135,6 +138,15 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
             raise ConfigError(f"{where}.roles must be a nonempty bounded array of role names")
         if len(set(roles)) != len(roles):
             raise ConfigError(f"{where}.roles must not repeat roles")
+        description = spec.get("description", "")
+        if (not isinstance(description, str)
+                or ("description" in spec and
+                    (not description.strip() or not 1 <= len(description) <= TOOL_DESCRIPTION_MAX))
+                or "\x00" in description
+                or any(ord(char) < 0x20 and char not in ("\n", "\t") for char in description)):
+            raise ConfigError(f"{where}.description must be 1-{TOOL_DESCRIPTION_MAX} chars without controls")
+        if roles and not description.strip():
+            raise ConfigError(f"{where}.description is required for a role-callable driver")
         if roles:
             if names is None:
                 raise ConfigError(f"{where}.roles cannot be validated without configured role IDs")
@@ -146,7 +158,8 @@ def parse_drivers(raw: Any, queues: Mapping[str, Any], role_names: Any = None) -
         if queue is None and not roles:
             raise ConfigError(f"{where} must declare observation_queue or roles")
         result[name] = dataclasses.replace(driver, observation_queue=queue, roles=tuple(roles),
-                                           max_value_nodes=max_value_nodes)
+                                           max_value_nodes=max_value_nodes,
+                                           description=description)
     return MappingProxyType(result)
 
 

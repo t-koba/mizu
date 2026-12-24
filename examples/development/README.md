@@ -611,8 +611,10 @@ nothing here specially.
   configuration includes this fragment.
 
   Call the single `mizu_driver_call` tool with `driver="work_action"` and a
-  JSON request whose `action` selects the rehearsal operation. The script
-  validates its own operation-specific fields. It trusts the host, not a
+  JSON request whose `action` selects the rehearsal operation. The
+  `[drivers.work_action].description` is the contract shown beside the
+  granted driver in the tool schema; the script validates its own
+  operation-specific fields. It trusts the host, not a
   standalone caller, to supply context and enforce the 15-second
   timeout and `max_bytes` separately on request and response. The example
   uses 128 KiB: a read can combine description, scope and reason from

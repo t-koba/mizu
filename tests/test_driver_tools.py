@@ -58,7 +58,8 @@ def grant_driver_tools(fixture, role="worker"):
 
 
 def add_driver(fixture, name="act", *, roles=("worker",), observation_queue=None,
-               timeout=20, max_bytes=524288, source=ECHO_SCRIPT):
+               timeout=20, max_bytes=524288, source=ECHO_SCRIPT,
+               description="Accept one JSON request object and return a bounded echo."):
     script = fixture.root / f"{name}_driver.py"
     script.write_text(source, encoding="utf-8")
     lines = [
@@ -69,6 +70,8 @@ def add_driver(fixture, name="act", *, roles=("worker",), observation_queue=None
     ]
     if roles is not None:
         lines.append(f"roles = {json.dumps(list(roles))}")
+        if description is not None:
+            lines.append(f"description = {json.dumps(description)}")
     if observation_queue is not None:
         lines.append(f'observation_queue = "{observation_queue}"')
     fixture.file.write_text(fixture.file.read_text() + "\n".join(lines) + "\n")
@@ -94,6 +97,21 @@ class Exposure(Fixture):
         self.assertEqual([t["name"] for t in tools], ["mizu_driver_call"])
         self.assertEqual(tools[0]["operation"], "driver_call")
         self.assertEqual(set(tools[0]["inputSchema"]["properties"]), {"driver", "request"})
+        properties = tools[0]["inputSchema"]["properties"]
+        self.assertIn("act:\nAccept one JSON request object", properties["driver"]["description"])
+        self.assertIn("selected driver contract", properties["request"]["description"])
+
+    def test_callable_driver_requires_a_model_visible_contract(self):
+        add_driver(self, description=None)
+        with self.assertRaisesRegex(ConfigError, "description is required"):
+            load(self.file)
+
+    def test_callable_driver_contract_rejects_unbounded_or_control_text(self):
+        for description in ("x" * 2001, "hidden\x00text", " \t\n"):
+            with self.subTest(length=len(description)):
+                add_driver(self, description=description)
+                with self.assertRaises(ConfigError):
+                    load(self.file)
 
     def test_empty_driver_grant_is_rejected(self):
         add_driver(self, roles=())
@@ -117,6 +135,12 @@ class Exposure(Fixture):
         self.assertEqual(
             set(reporter_tools[0]["inputSchema"]["properties"]["driver"]["enum"]),
             {"reporter_only", "shared"})
+        worker_contract = worker_tools[0]["inputSchema"]["properties"]["driver"]["description"]
+        reporter_contract = reporter_tools[0]["inputSchema"]["properties"]["driver"]["description"]
+        self.assertIn("worker_only", worker_contract)
+        self.assertNotIn("reporter_only", worker_contract)
+        self.assertIn("reporter_only", reporter_contract)
+        self.assertNotIn("worker_only", reporter_contract)
 
     def test_tool_is_never_listed_unscoped_or_unconfigured(self):
         grant_driver_tools(self)

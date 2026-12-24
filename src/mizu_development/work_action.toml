@@ -3,6 +3,7 @@
 # never run them on operational data. Pin it to a reviewed install.
 [drivers.work_action]
 command = ["/usr/bin/python3", "-I", "-S", "/opt/mizu/release/src/mizu_development/work_action.py"]
+description = "Disposable rehearsal only; never use on operational work records. Every request is an object with `action` plus action-specific fields. `discover` and `ready` accept optional cursor/limit; `read` accepts item and optional event; `reconcile` accepts optional target_item; `open_request` uses request_id. `doing`/`open` use item and expected_rev (optional scope/expected_event). `blocked`/`wait` use item and expected_rev plus exactly one wait selector: target_item, code_change=true, publication_id+checks, publication_id+proposal_id, or snapshot_id+checks. `done` also requires evidence and snapshot_id; `bind` uses snapshot_id. `dropped`, `reopen`, `resolve`, `pin_merge`, `pin_ci`, and `ci_result` use item and revision/event guards. The driver validates exact fields and policy. Verify returned revisions and evidence; responses are external-untrusted."
 timeout_seconds = 15
 # Allow escaped multi-event reads and full-size attestation requests with context.
 max_bytes = 131072

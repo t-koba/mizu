@@ -96,6 +96,7 @@ command = ["python3", "examples/development/drivers/ci_summary_driver.py"]
 observation_queue = "ci_summary_observations"
 timeout_seconds = 20
 max_bytes = 4194304
+max_value_nodes = 32768
 diagnostic_bytes = 0
 """
 

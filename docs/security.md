@@ -84,7 +84,9 @@ selected by fixed configured argv (absolute executable) and a host-owned
 run-directory cwd, never by model input; direct argv paths resolving inside
 the active model workspace are refused, and PATH entries there are removed.
 The single `mizu_driver_call` tool accepts only a driver name granted to the
-role and a bounded generic JSON request. Project root, config file, project,
+role and a bounded generic JSON request. Its schema includes the configured,
+model-visible contract for each granted driver only; contract text is not a
+kernel-enforced schema and must not contain secrets. Project root, config file, project,
 role and run id are host-injected context fields that never appear in the model
 schema and cannot be overridden. Each call needs both an exact driver role
 grant and the global `driver_tools` role capability; there are no wildcard or

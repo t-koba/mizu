@@ -150,8 +150,9 @@ class ObservationDeclaration(unittest.TestCase):
             self.assertEqual(summary.command, (
                 "python3", "examples/development/drivers/ci_summary_driver.py"))
             self.assertEqual((summary.observation_queue, summary.timeout_seconds,
-                              summary.max_bytes, summary.diagnostic_bytes),
-                             (SUMMARY_QUEUE, 20.0, 4194304, 0))
+                              summary.max_bytes, summary.diagnostic_bytes,
+                              summary.max_value_nodes),
+                             (SUMMARY_QUEUE, 20.0, 4194304, 0, 32768))
             for name in ALL_QUEUES:
                 self.assertIn("host", config.queues[name].write)
 
@@ -180,6 +181,7 @@ class ObservationDeclaration(unittest.TestCase):
             "observation_queue": SUMMARY_QUEUE,
             "timeout_seconds": 20,
             "max_bytes": 4194304,
+            "max_value_nodes": 32768,
             "diagnostic_bytes": 0})
 
     def test_schema_bounds_are_enforced_on_host_append(self):
@@ -326,11 +328,13 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             summary_example = tomllib.loads(
                 DRIVER_FRAGMENT.read_text(encoding="utf-8"))["drivers"]["ci_summary"]
             self.assertEqual((summary.observation_queue, summary.timeout_seconds,
-                              summary.max_bytes, summary.diagnostic_bytes),
+                              summary.max_bytes, summary.diagnostic_bytes,
+                              summary.max_value_nodes),
                              (summary_example["observation_queue"],
                               summary_example["timeout_seconds"],
                               summary_example["max_bytes"],
-                              summary_example["diagnostic_bytes"]))
+                              summary_example["diagnostic_bytes"],
+                              summary_example["max_value_nodes"]))
             self.assertEqual(config.queues[SUMMARY_QUEUE],
                              parse_queues(declarations())[SUMMARY_QUEUE])
             self.assertEqual(config.queues[SUMMARY_QUEUE].wake, ())
@@ -376,6 +380,27 @@ class GeneratedDeploymentCosts(unittest.TestCase):
             self.assertEqual(
                 json.loads(summary_page["messages"][0]["body"]["detail"])["facts"],
                 summary_rows)
+
+            # Full cache capacity supplies 2048 failure rows and 2048
+            # summaries, well beyond the old default generic node bound.
+            failures, summaries = {}, {}
+            for branch_index in range(128):
+                branch = f"branch-{branch_index:04d}"
+                failures[branch], summaries[branch] = [], []
+                for slot in range(16):
+                    index = branch_index * 16 + slot
+                    sha = f"{index:040x}"
+                    failures[branch].append({"sha": sha, "check": f"check-{slot}"})
+                    summaries[branch].append({
+                        "sha": sha, "non_passing_checks": 1,
+                        "may_be_incomplete": False})
+            write_json(root / "vcs-poll.json", {
+                "failures": failures, "ci_check_summaries": summaries})
+            large_summary_rows = ci_summary_facts(project, config)
+            self.assertEqual(len(large_summary_rows), 2048)
+            summary_page = project.kernel_queues.read(SUMMARY_QUEUE, "role:worker")
+            self.assertEqual(len(json.loads(
+                summary_page["messages"][0]["body"]["detail"])["facts"]), 2048)
 
             run_dir = root / "run"
             (run_dir / "vcs-read").mkdir(parents=True)
