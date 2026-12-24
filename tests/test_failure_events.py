@@ -137,8 +137,7 @@ class FailureEventTests(Fixture):
         self.assertNotIn((FAILURE_EVENT_KIND, "worker"), observed_facts(self.project))
 
 
-EXISTING_KINDS = ("queue", "wait", "ci",
-                  "operator", "ready_work", "code", "held_fact")
+EXISTING_KINDS = ("queue", "wait", "operator", "ready_work", "code", "held_fact")
 
 
 class FailureEventRoutingTests(Fixture):
@@ -165,7 +164,8 @@ class FailureEventRoutingTests(Fixture):
         for value, ok in (('["unit_failure"]', True),
                           ('["unit_failure", "code"]', True),
                           ('["unit_failure", "unit_failure"]', False),
-                          ('["unit_failure", "bogus"]', False)):
+                          ('["unit_failure", "bogus"]', False),
+                          ('["ci"]', False)):
             with self.subTest(value=value):
                 self.file.write_text(original.replace(
                     "[roles.worker]", '[roles.worker]\nevent_wakes = ' + value))
