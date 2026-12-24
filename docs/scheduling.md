@@ -3,7 +3,7 @@
 This is a record of current role scheduling behavior, not a target design.
 It separates the code mechanisms (admission, locks, service rendering) from
 the schedule settings (`daemon` / `interval_seconds` / `calendar`, event
-subscriptions, `on_change`, `ci_wake`) that operator policy selects and
+subscriptions, `wake_rules`, `on_change`, `ci_wake`) that operator policy selects and
 `src/mizu/config.py` validates.
 
 ## Schedule modes and additive subscriptions
@@ -12,6 +12,12 @@ At most one of `daemon`, `interval_seconds`, `calendar` may be set per role
 (`src/mizu/config.py` rejects combinations). Event subscriptions
 (a terminal work-notice queue wake) is an independent trigger: it may accompany a schedule or run event-only
 on platforms with file triggers; it does not count as a second schedule mode.
+Wake rules are an additive event source over recorded queue, event and
+elapsed-time facts; they do not suppress an existing schedule or the separate
+`on_change` code route. Rules are alternatives with conjunctive conditions, and
+`in_seconds` is measured from the role's last finished unit (a never-finished
+role satisfies it once). See [wake-rule configuration](configuration.md).
+
 `on_change` skips same-code snapshots on scheduled/explicit runs, including for
 every `review_verdict` capability holder: a typed approval on the reviewed code
 digest transfers to a same-code successor, so a state-only republication needs no
@@ -26,8 +32,9 @@ the default `wake = true`, due messages in role-readable queues admit
 event/on-change dispatch and armed daemon readiness before the `done` gate.
 Existing scheduling controls still win, and no queue-message lifecycle is
 changed. Service-managed scheduled, event-subscribed and unscheduled on-change
-roles watch their configured queues (triggers are not recursive);
-explicit-run-only roles stay explicit-run-only. See [kernel.md](kernel.md) for
+roles watch their configured queues (triggers are not recursive); a configured
+wake rule can also make an otherwise explicit role autonomous. Explicit-run-only
+roles without rules stay explicit-run-only. See [kernel.md](kernel.md) for
 delivery facts and history page positions.
 
 The shipped example (`config/config.example.toml`) exercises each pattern:
@@ -60,8 +67,10 @@ watched path; healthy native waits remain tick-free.
 A watched non-daemon role can instead opt into `event_batch_seconds` (integer
 60–2,678,400 seconds, unset by default) for periodic event-only triggers on all
 platforms, including for scheduled roles. It replaces file hints/recovery polls,
-not ordinary schedules or admission; those can still deliver inputs earlier.
-Daemon roles reject this setting. See [configuration](configuration.md) for the
+not ordinary schedules or admission. A role that also has wake rules gets a
+separate rule-only path/timer: only a due rule can use that early route, while
+ordinary event subscriptions remain at the batch cadence. Daemon roles reject
+this setting. See [configuration](configuration.md) for the
 `event_poll_seconds` service-recovery policy and its degraded native-daemon
 fallback; healthy native waits remain tick-free, and delivery/acknowledgement
 rules are unchanged.
@@ -1139,8 +1148,8 @@ to observe a snapshot on behalf of its author.
 One schedule model is rendered per platform by `src/mizu/services.py`
 (`event_watches`, `_render_systemd`, `_render_launchd`, `_render_windows`;
 covered across hosts with `system=` in `tests/test_platform.py`). `event_watches`
-selects non-daemon roles with event subscriptions, unscheduled `on_change`
-roles, and scheduled writable roles
+selects non-daemon roles with event subscriptions or wake rules, unscheduled
+`on_change` roles, and scheduled writable roles
 (the latter also need to reevaluate their own structured waits); daemon roles
 wait on writer-published state changes and exact deadlines instead of file
 triggers.
@@ -1184,8 +1193,13 @@ the batch cadence, targeting the existing event oneshot, and no `-event.path`.
 macOS renders `StartInterval` equal to the batch cadence and no `WatchPaths` in
 the event plist. Windows renders an `-event.xml` repetition at the batch cadence,
 also for scheduled roles. Ordinary schedule files are byte-for-byte unchanged.
-Rendering only produces definitions; the operator must replace any previously
-installed immediate file triggers to use the new cadence.
+When a batched role has wake rules, platforms with file triggers additionally
+render a separate `-wake-rule-event` service on the rule's queue/event paths;
+all platforms poll that rule-only service at `event_poll_seconds` for recovery
+and elapsed-time rules. It admits only a true wake-rule fact, so the normal
+`-event` path keeps the batch cadence. Rendering only produces definitions; the
+operator must replace any previously installed immediate file triggers to use
+the new cadence.
 
 Path/WatchPaths notifications are coarse reevaluation hints, not a
 durable transactional queue. If a write is coalesced or a dispatch is busy,
