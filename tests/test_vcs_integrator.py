@@ -318,18 +318,28 @@ class ReadIntegratorTests(Fixture):
 class IntegratorConfigTests(Fixture):
     def _integrator_file(self, workspace):
         text = self.file.read_text()
-        head, _, _ = text.partition("[roles.consult]")
-        # No consultation-suitable role remains in this fixture config,
-        # so the documented consult_role default is unset here (fail-closed:
-        # consultation then requires an explicit role).
-        head = head.replace('consult_role = "consult"\n', '')
+        # Remove only the consult role table. Later tables (including declared
+        # queues) remain part of this fixture's config.
+        lines = []
+        skip_consult = False
+        for line in text.splitlines(keepends=True):
+            if line.startswith("[roles.consult]"):
+                skip_consult = True
+                continue
+            if skip_consult and line.startswith("["):
+                skip_consult = False
+            if not skip_consult:
+                lines.append(line)
+        text = "".join(lines).replace('consult_role = "consult"\n', '')
+        # No consultation-suitable role remains, so consultation fails closed
+        # unless a caller names an explicit role.
         block = ('[roles.integrator]\nprofile = "alternate"\n'
                  'policy = "policies/consult.md"\n'
                  f'workspace = "{workspace}"\n'
                  'capabilities = ["files", "read", "vcs_read", "vcs_dispose", '
                  '"vcs_retire", "finish"]\n')
         path = self.root / f"config/integrator-{workspace}.toml"
-        path.write_text(head + block)
+        path.write_text(text + block)
         return path
 
     def test_read_integrator_loads(self):
