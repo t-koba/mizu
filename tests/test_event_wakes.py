@@ -63,9 +63,10 @@ class WakeRuleServiceTests(Fixture):
         config = dataclasses.replace(self.config,
                                      roles={**self.config.roles, "worker": role}, timezone="local")
         self.project.config = config
+        queue_path = str(self.project.root / "queues" / "proposals")
         watches = event_watches(config, self.project)
         self.assertIn("worker", watches)
-        self.assertIn(str(self.project.root / "queues" / "proposals"), watches["worker"])
+        self.assertIn(queue_path, watches["worker"])
         linux = render(config, self.project, exe, system="linux")
         timer = next(value for key, value in linux.items()
                      if key.endswith("worker-event.timer"))
@@ -75,7 +76,7 @@ class WakeRuleServiceTests(Fixture):
         event_plist = next(value for key, value in mac.items()
                            if key.endswith("worker-event.plist"))
         self.assertIn("StartInterval</key><integer>60</integer>", event_plist)
-        self.assertIn("/queues/proposals", event_plist)
+        self.assertIn(queue_path, event_plist)
         windows = render(config, self.project, exe, system="windows")
         self.assertTrue(any(key.endswith("worker-event.xml") for key in windows))
 
