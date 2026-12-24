@@ -63,54 +63,57 @@ def main():
                 snapshot_bytes=max(args.files*args.bytes_per_file, config.limits.snapshot_bytes)))
         goal = root/'goal.md';goal.write_text('Synthetic filesystem benchmark.\n')
         project = initialize(config,'benchmark',workspace,goal,['worker'],['python3 -m unittest'])
-        stamp = '2026-10-03T00:00:00+00:00'
-        # Dataset setup is excluded from measurements; all records are synthetic.
-        for n in range(args.records):
-            project.kernel_queues.append('proposals', {'title':'synthetic','body':'x'*128}, 'operator')
-            write_json(project.root/'runs'/f'run-{n:05d}'/'result.json',
-                       {'run':f'run-{n:05d}','finished_at':stamp,'status':'completed',
-                        'model':{'engine':'codex','provider':'synthetic','model':'synthetic',
-                                 'requests':1,'usage_known':True,'usage':[{'input_tokens':17,'output_tokens':3}]}})
-        for n in range(min(args.records,128)):
-            snap=snapshots.create(first,goal='g',state=str(n),run=None,outcome='wait',summary='synthetic')
-            snapshots.publish(snap)
-        _, history = timed(lambda:snapshots.history(snap['id']))
-        _, difference = timed(lambda:snapshots.changes(snap['id']))
-        _, queue_facts = timed(lambda:project.kernel_queues.pending('proposals','role:worker',newest=3))
-        _, usage = timed(lambda:summarize(project))
-        _, queue_read = timed(lambda:project.kernel_queues.read('proposals','role:worker'))
-        for n in range(args.records):
-            write_json(project.root/'spool/editor'/f'{n:032x}.json',{'title':'synthetic','body':'synthetic'})
-            write_json(project.root/'artifacts'/f'artifact-{n:05d}'/'evidence.json',{'published_at':stamp})
-            path=project.root/'runs'/f'run-{n:05d}'/'input';path.mkdir();(path/'temporary').write_bytes(b'x')
-        from mizu.editor import ingest as editor_ingest
-        _, ingest = timed(lambda:editor_ingest(project))
-        inventory_files, inventory = timed(lambda:list(source_files(ROOT)))
-        budget=Budget(root/'budget',daily=1)
-        import datetime as dt
-        for n in range(args.records):
-            day=(dt.date.today()-dt.timedelta(days=n)).isoformat()
-            write_json(root/'budget'/f'{day}.json',{'day':day,'requests':[]})
-        _, budget_gc = timed(budget.gc)
-        project.set_control(paused=True,armed=False)
-        _, pruning = timed(lambda:prune(project,apply=False))
-        archive=root/'backup.tar.gz'
-        _, archived = timed(lambda:backup(project,archive,verify=True))
-        _, restored = timed(lambda:restore(config,'restored',archive))
-        receipt = {'kind':'local-filesystem-and-evidence-benchmark',
-                          'files':args.files,'bytes_per_file':args.bytes_per_file,
-                          'queue_messages':args.records,'spool_artifact_budget_records':args.records,'history_records':min(args.records,128),
-                          'measurements':{'initial_capture':initial,'unchanged_capture':unchanged,
-                                          'materialize':materialize,'history':history,'diff':difference,
-                                          'queue_opening_facts':queue_facts,'usage_scan':usage,
-                                          'backup':archived,'restore':restored,'queue_read':queue_read,
-                                          'editor_ingest':ingest,'source_inventory':inventory,'budget_gc':budget_gc,'prune_dry_run':pruning},
-                          'objects_after_two_captures':objects,'public_source_files':len(inventory_files),
-                          'note':'Synthetic local data; Python allocation peaks, not process RSS. No provider/container/competitor claim.'}
-        if args.report:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps(receipt, indent=2) + '\n')
-        print(json.dumps(receipt, indent=2))
+        try:
+            stamp = '2026-10-03T00:00:00+00:00'
+            # Dataset setup is excluded from measurements; all records are synthetic.
+            for n in range(args.records):
+                project.kernel_queues.append('proposals', {'title':'synthetic','body':'x'*128}, 'operator')
+                write_json(project.root/'runs'/f'run-{n:05d}'/'result.json',
+                           {'run':f'run-{n:05d}','finished_at':stamp,'status':'completed',
+                            'model':{'engine':'codex','provider':'synthetic','model':'synthetic',
+                                     'requests':1,'usage_known':True,'usage':[{'input_tokens':17,'output_tokens':3}]}})
+            for n in range(min(args.records,128)):
+                snap=snapshots.create(first,goal='g',state=str(n),run=None,outcome='wait',summary='synthetic')
+                snapshots.publish(snap)
+            _, history = timed(lambda:snapshots.history(snap['id']))
+            _, difference = timed(lambda:snapshots.changes(snap['id']))
+            _, queue_facts = timed(lambda:project.kernel_queues.pending('proposals','role:worker',newest=3))
+            _, usage = timed(lambda:summarize(project))
+            _, queue_read = timed(lambda:project.kernel_queues.read('proposals','role:worker'))
+            for n in range(args.records):
+                write_json(project.root/'spool/editor'/f'{n:032x}.json',{'title':'synthetic','body':'synthetic'})
+                write_json(project.root/'artifacts'/f'artifact-{n:05d}'/'evidence.json',{'published_at':stamp})
+                path=project.root/'runs'/f'run-{n:05d}'/'input';path.mkdir();(path/'temporary').write_bytes(b'x')
+            from mizu.editor import ingest as editor_ingest
+            _, ingest = timed(lambda:editor_ingest(project))
+            inventory_files, inventory = timed(lambda:list(source_files(ROOT)))
+            budget=Budget(root/'budget',daily=1)
+            import datetime as dt
+            for n in range(args.records):
+                day=(dt.date.today()-dt.timedelta(days=n)).isoformat()
+                write_json(root/'budget'/f'{day}.json',{'day':day,'requests':[]})
+            _, budget_gc = timed(budget.gc)
+            project.set_control(paused=True,armed=False)
+            _, pruning = timed(lambda:prune(project,apply=False))
+            archive=root/'backup.tar.gz'
+            _, archived = timed(lambda:backup(project,archive,verify=True))
+            _, restored = timed(lambda:restore(config,'restored',archive))
+            receipt = {'kind':'local-filesystem-and-evidence-benchmark',
+                              'files':args.files,'bytes_per_file':args.bytes_per_file,
+                              'queue_messages':args.records,'spool_artifact_budget_records':args.records,'history_records':min(args.records,128),
+                              'measurements':{'initial_capture':initial,'unchanged_capture':unchanged,
+                                              'materialize':materialize,'history':history,'diff':difference,
+                                              'queue_opening_facts':queue_facts,'usage_scan':usage,
+                                              'backup':archived,'restore':restored,'queue_read':queue_read,
+                                              'editor_ingest':ingest,'source_inventory':inventory,'budget_gc':budget_gc,'prune_dry_run':pruning},
+                              'objects_after_two_captures':objects,'public_source_files':len(inventory_files),
+                              'note':'Synthetic local data; Python allocation peaks, not process RSS. No provider/container/competitor claim.'}
+            if args.report:
+                args.report.parent.mkdir(parents=True, exist_ok=True)
+                args.report.write_text(json.dumps(receipt, indent=2) + '\n')
+            print(json.dumps(receipt, indent=2))
+        finally:
+            project.close()
     return 0
 
 

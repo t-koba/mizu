@@ -29,6 +29,7 @@ class RestoreTests(Fixture):
         args = parser().parse_args([*argv, "--max-members", str(verified["members"])])
         result = execute(args)
         restored = Project(self.config, 'restored')
+        self.addCleanup(restored.close)
         self.assertFalse(result['armed'])
         self.assertTrue(restored.control()['paused'])
         self.assertEqual((restored.workspace / 'app.py').read_text(), 'VALUE = 7\n')
@@ -70,6 +71,7 @@ class RestoreTests(Fixture):
             self.assertIn(f"{parent}/{run}/sources/{receipt['receipt_id']}/receipt.json", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
+        self.addCleanup(restored.close)
         reader = Web(self.config.web, self.config.data / "web-cache",
                      restored.root / "runs" / ("c" * 32) / "sources", "searcher",
                      run="c" * 32)
@@ -92,6 +94,7 @@ class RestoreTests(Fixture):
             self.assertIn("source-scope.json", saved.getnames())
         restore(self.config, "restored-again", second_archive)
         restored_again = Project(self.config, "restored-again")
+        self.addCleanup(restored_again.close)
         second_reader = Web(self.config.web, self.config.data / "web-cache",
                             restored_again.root / "runs" / ("d" * 32) / "sources", "searcher",
                             run="d" * 32)
@@ -280,6 +283,7 @@ class RestoreTests(Fixture):
                                        actor='worker', smoke_refs=[smoke_id])
         archive = self.root / f'{smoke_id}.tar.gz'
         backup(self.project, archive)
+        self.project.close()
         shutil.rmtree(self.project.root)
         return archive
 

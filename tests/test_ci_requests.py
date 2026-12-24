@@ -2228,6 +2228,7 @@ class CiRequestTests(PublicationFixture):
             capabilities=tuple([*config.roles["worker"].capabilities, "vcs_request"]))
         config = dataclasses.replace(config, roles={**config.roles, "worker": role})
         project = Project(config, "sample")
+        self.addCleanup(project.close)
         def work(ctx, *_):
             ctx.handle("vcs_request", {"publication_id": self.receipt["publication_id"],
                                        "workflows": ["ci"]})

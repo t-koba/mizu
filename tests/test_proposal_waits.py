@@ -425,6 +425,7 @@ class ProposalWaitTests(Fixture):
         with patch("mizu.runtime.write_json", side_effect=fail_result), self.assertRaises(OSError):
             Engine(config, driver=ScriptDriver(finish)).run(self.project, "reviewer")
         restarted = Project(config, "sample")
+        self.addCleanup(restarted.close)
         self.assertEqual(proposal_waits.pending(restarted.work_items, "reviewer"), before)
         Engine(config, driver=ScriptDriver(finish)).run(restarted, "reviewer")
         self.assertEqual(proposal_waits.pending(restarted.work_items, "reviewer"), [])

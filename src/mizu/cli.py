@@ -979,14 +979,17 @@ def _execute(config, args):
         return write_publisher(Project(config, args.project), kind=args.kind,
                                subject=loads_finite(args.subject), payload=loads_finite(args.payload))
     project = Project(config, args.project)
-    if args.command == "ci-acceptance":
-        from mizu_development.ci_acceptance import retain
-        return retain(project, snapshot_id=args.snapshot, publication_id=args.publication_id,
-                      run=args.run, attempt=args.attempt)
-    handler = _PROJECT_COMMANDS.get(args.command)
-    if handler is None:
-        raise ConfigError("Unhandled command")
-    return handler(config, project, args)
+    try:
+        if args.command == "ci-acceptance":
+            from mizu_development.ci_acceptance import retain
+            return retain(project, snapshot_id=args.snapshot, publication_id=args.publication_id,
+                          run=args.run, attempt=args.attempt)
+        handler = _PROJECT_COMMANDS.get(args.command)
+        if handler is None:
+            raise ConfigError("Unhandled command")
+        return handler(config, project, args)
+    finally:
+        project.close()
 
 
 def _emit_json(value, stream, *, indent=None) -> None:
