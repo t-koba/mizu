@@ -65,14 +65,18 @@ class CaptureDurabilityTests(unittest.TestCase):
         self.store = Snapshots(self.root / "store", excludes=(), max_file=64,
                                max_bytes=4096, max_files=8)
 
-    def test_a_capture_syncs_the_objects_directory_once(self):
-        synced = []
-        with patch("mizu.fs.sync_dir", side_effect=synced.append), \
-             patch("mizu.snapshot.sync_dir", side_effect=synced.append):
+    def test_capture_sync_precedes_records_and_runs_once(self):
+        syncs = []
+        with patch("mizu.fs.sync_dir", side_effect=lambda path: syncs.append(("record", path))), \
+             patch("mizu.snapshot.sync_dir", side_effect=lambda path: syncs.append(("objects", path))):
             first = self.store.capture_files(self.workspace)
+            self.store.create(first, goal="Goal", state="State", run=None,
+                              outcome="continue", summary="Summary", parent=None)
             second = self.store.capture_files(self.workspace)
         objects = self.store.root / "objects"
-        self.assertEqual(synced, [objects, objects])
+        snapshots = self.store.root / "snapshots"
+        self.assertEqual(syncs, [("objects", objects), ("record", snapshots),
+                                 ("objects", objects)])
         self.assertEqual(first["code_digest"], second["code_digest"])
         self.assertEqual(len(list(objects.iterdir())), 3)
 
