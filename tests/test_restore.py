@@ -128,6 +128,7 @@ class RestoreTests(Fixture):
 
         restore(self.config, 'restored', archive)
         restored = Project(self.config, 'restored')
+        self.addCleanup(restored.close)
         self.assertEqual(restored.role_state.read('searcher'), before)
         self.assertEqual((restored.root / 'role-state/searcher.json').read_bytes(), before_bytes)
         self.assertEqual(restored.role_state.read('searcher')['generation'], 2)
@@ -265,6 +266,7 @@ class RestoreTests(Fixture):
                     else:
                         self.assertFalse(future.result(timeout=5)['armed'])
                         restored = Project(self.config, name)
+                        self.addCleanup(restored.close)
                         self.assertTrue(restored.control()['paused'])
                         self.assertEqual((restored.workspace / 'app.py').read_bytes(), b'VALUE = 2\n')
                         self.assertEqual(restored.snapshots.get()['outcome'], 'wait')
@@ -319,6 +321,7 @@ class RestoreTests(Fixture):
                 future.result(timeout=10)
 
         restored = Project(self.config, 'restored')
+        self.addCleanup(restored.close)
         metadata = retention.Metadata(data)
         manifest = retention.read_pair(metadata, smoke_id)
         self.assertEqual(retention.collect_refs(metadata, {smoke_id: manifest},
@@ -415,6 +418,7 @@ class RestoreTests(Fixture):
         self.project.set_control(paused=True)
         archive = self.root / 'saved.tar.gz'
         backup(self.project, archive)
+        self.project.close()
         self._check_publication_replacement(
             'directory', lambda: restore(self.config, 'replaced', archive))
 
@@ -428,6 +432,7 @@ class RestoreTests(Fixture):
         self.project.set_control(paused=True)
         archive = self.root / 'saved.tar.gz'
         backup(self.project, archive)
+        self.project.close()
         self._check_publication_replacement(
             'symlink', lambda: restore(self.config, 'replaced', archive))
 
@@ -473,6 +478,7 @@ class RestoreTests(Fixture):
         backup(self.project, archive)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
+        self.addCleanup(restored.close)
         self.assertEqual(restored.work_items.get(item["id"]), completed)
         self.assertTrue((restored.root / "snapshots" / f"{snapshot['id']}.json").is_file())
 
@@ -510,6 +516,7 @@ class RestoreTests(Fixture):
         self.assertNotIn("work-items", names)
         restore(self.config, "restored", archive)
         restored = Project(self.config, "restored")
+        self.addCleanup(restored.close)
         self.assertEqual(restored.work_items.get(item["id"])["status"], "dropped")
         # Queue authority: retired receipt and legacy file-history members are
         # no longer backed up or restored; archives containing them fail closed.

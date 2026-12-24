@@ -2,10 +2,11 @@
 import contextlib
 import os
 import sqlite3
+import stat
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mizu import ledger as ledger_module
 from mizu.errors import Denied
@@ -124,16 +125,18 @@ class LedgerPathTests(unittest.TestCase):
     def test_cached_connection_is_discarded_if_path_becomes_unsafe(self):
         with self.ledger._connect(create=True) as db:
             db.execute("CREATE TABLE sample(value)")
-        before = self.outside.read_bytes()
-        self.ledger.path.unlink()
-        try:
-            self.ledger.path.symlink_to(self.outside)
-        except (OSError, NotImplementedError) as exc:
-            self.skipTest(f"Symlinks unavailable: {exc}")
-        with self.assertRaises(Denied), self.ledger._connect(create=False):
-            pass
-        self.assertEqual(self.outside.read_bytes(), before)
+        cached = self.ledger._connection
+        unsafe = Mock(st_mode=stat.S_IFLNK | 0o777, st_nlink=1,
+                      st_file_attributes=0)
+        # Model a replacement that cannot be performed portably while SQLite
+        # holds the file open (notably on Windows); the path check itself is
+        # still exercised and must discard the stale cached connection.
+        with patch.object(Path, "lstat", return_value=unsafe):
+            with self.assertRaises(Denied), self.ledger._connect(create=False):
+                pass
         self.assertIsNone(self.ledger._connection)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            cached.execute("SELECT 1")
 
     def test_failed_resumable_build_discards_transaction_and_durability_state(self):
         for failure in ("source", "put"):

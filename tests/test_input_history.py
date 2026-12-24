@@ -550,6 +550,10 @@ class InputHistoryTests(Fixture):
         self.assertIsNotNone(recalled)
         self.assertEqual(json.loads(recalled["page"]), answer)
         self.assertEqual(len(calls), 1)
+        # End both Context-owned SQLite lifetimes before the explicit reset,
+        # as Engine.run does before making the role inactive.
+        input_history.close_context(ctx1)
+        input_history.close_context(ctx2)
         # Explicit role-session reset removes the private history.
         receipt = reset_role_sessions(ctx2.config, self.project, "worker")
         self.assertIn("worker", receipt["role"])

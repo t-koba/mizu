@@ -30,7 +30,9 @@ class SafePointPreemptionTests(Fixture):
             safe_point_yield_quantum=quantum, missing_finish_followups=0)
         config = dataclasses.replace(self.config, profiles=profiles, roles=roles,
                                      engines=engines, limits=limits)
-        return config, Project(config, "sample")
+        project = Project(config, "sample")
+        self.addCleanup(project.close)
+        return config, project
 
     def test_continue_yield_prepares_before_publication_and_commits_once(self):
         config, project = self.configured("seal-continue")
@@ -55,6 +57,7 @@ class SafePointPreemptionTests(Fixture):
                                      outcome_effects={"continuation": ()})
         changed = dataclasses.replace(config, roles={**config.roles, "worker": worker})
         restarted = Project(changed, project.name)
+        self.addCleanup(restarted.close)
         successor = Engine(changed, driver=ScriptDriver()).run(restarted, "worker", event_trigger=True)
         self.assertEqual(successor["run"], intent["successor"])
         self.assertEqual(successor["finish"]["outcome"], "wait")
@@ -318,6 +321,7 @@ class SafePointPreemptionTests(Fixture):
                                      outcome_effects={'continuation': ()})
         config = dataclasses.replace(config, roles={**config.roles, 'worker': worker})
         restarted = Project(config, 'sample')
+        self.addCleanup(restarted.close)
         other = self.other_writer(config, restarted)
         with patch.object(other, '_dispatch', side_effect=RuntimeError('admitted after commitment')):
             with self.assertRaisesRegex(RuntimeError, 'admitted after commitment'):
