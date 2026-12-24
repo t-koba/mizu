@@ -6,7 +6,7 @@ import sys
 import unittest
 import uuid
 
-from support import Fixture, ROOT, host_child_cost
+from support import Fixture, ROOT, host_child_cost, with_vcs_wait_driver
 from mizu import vcs
 from mizu_development import vcs_responses
 from mizu_development.ci_observation import POLL_STATE_FILE
@@ -349,10 +349,9 @@ class RetireLiveRefTests(Fixture):
         open branch refs in the shared poll state, which retirement reads
         before the adapter spawns.
         """
-        config = dataclasses.replace(
-            self.config, vcs={**self.config.vcs, "command": ["offline-vcs"],
-                              "poll_enabled": True, "poll_proposals_enabled": True,
-                              "observation_queue": "proposals"})
+        config = with_vcs_wait_driver(self.config, updates={
+            "command": ["offline-vcs"], "poll_enabled": True,
+            "poll_proposals_enabled": True, "observation_queue": "proposals"})
         self.project.config = config
         state = {}
         event = poll_proposals(config, self.project, state, now=0.0, interval=15.0,
