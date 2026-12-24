@@ -1,5 +1,6 @@
 """Operator-selected CI/reporting branch context (no guessing, no hardcode)."""
 import dataclasses
+import datetime as dt
 import json
 import time
 import unittest
@@ -96,6 +97,24 @@ def _red_config(fixture, **role_caps):
                {"failures": {"mizu": [{"sha": RED_SHA, "check": "Offline checks"}]}})
     return cfg
 
+def _emit_ci_wake(fixture, config, now=None):
+    return ci_wake.publish_ci_wake_observation(
+        fixture.project, config, fixture.project.snapshots.current_id(), now)
+
+
+def _subscribe_role(fixture, config, name):
+    queue_name = config.vcs["ci_wake_queue"]
+    queues = dict(config.queues)
+    queue = queues[queue_name]
+    actor = "role:" + name
+    queues[queue_name] = dataclasses.replace(
+        queue, read=tuple(dict.fromkeys((*queue.read, actor))),
+        wake=tuple(dict.fromkeys((*queue.wake, actor))))
+    config = dataclasses.replace(config, queues=queues)
+    fixture.project.config = config
+    fixture.project._kernel_queues = None
+    return config
+
 
 class CiWakeTests(Fixture):
     def test_ci_wake_defaults_to_writable_roles(self):
@@ -113,19 +132,47 @@ class CiWakeTests(Fixture):
         start = next(i for i, line in enumerate(lines) if line.strip() == "[roles.searcher]")
         end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
         lines.insert(end, "ci_wake = true\n")
-        self.file.write_text("".join(lines))
+        self.file.write_text("".join(lines).replace(
+            'ci_wake_queue = "ci_wake_observations"', 'ci_wake_queue = ""'))
         self.assertTrue(load(self.file).roles["searcher"].ci_wake)
         self.file.write_text(text)
         lines = self.file.read_text().splitlines(keepends=True)
         start = next(i for i, line in enumerate(lines) if line.strip() == "[roles.worker]")
         end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
         lines.insert(end, "ci_wake = false\n")
-        self.file.write_text("".join(lines))
+        disabled = "".join(lines).replace(
+            'ci_wake_queue = "ci_wake_observations"', 'ci_wake_queue = ""')
+        self.file.write_text(disabled)
         self.assertFalse(load(self.file).roles["worker"].ci_wake)
         lines.insert(end, 'ci_wake = "yes"\n')
-        self.file.write_text("".join(lines))
+        self.file.write_text("".join(lines).replace(
+            'ci_wake_queue = "ci_wake_observations"', 'ci_wake_queue = ""'))
         with self.assertRaises(ConfigError):
             load(self.file)
+
+    def test_ci_queue_requires_readable_prompt_subscriber(self):
+        original = self.file.read_text()
+        ci_queue_decl = ('[queues.ci_wake_observations] # bounded CI event wake projection\n'
+                         'write = ["host"]')
+        variants = (
+            original.replace('read = ["host", "role:worker", "operator"]',
+                             'read = ["host", "operator"]', 1),
+            original.replace('wake = ["role:worker"]', 'wake = ["role:searcher"]', 1),
+            original.replace('workspace = "write"\n',
+                             'workspace = "write"\ncontext_sections = {exclude = ["queues"]}\n', 1),
+            original.replace('replace = ["author"]', 'replace = ["operator"]', 1),
+            original.replace(ci_queue_decl,
+                             ci_queue_decl.replace('write = ["host"]',
+                                                   'write = ["host", "role:worker"]'), 1),
+            original.replace('digest = {type = "digest", required = true}',
+                             'digest = {type = "string", max = 64, required = true}', 1),
+        )
+        for text in variants:
+            with self.subTest(config=text[:80]):
+                self.file.write_text(text)
+                with self.assertRaises(ConfigError):
+                    load(self.file)
+        self.file.write_text(original)
 
     def test_red_skips_event_trigger_without_ci_wake(self):
         import dataclasses
@@ -148,11 +195,12 @@ class CiWakeTests(Fixture):
         from mizu.runtime import Engine
         from support import ScriptDriver
         config = _red_config(self)
+        self.assertIsNotNone(_emit_ci_wake(self, config, time.time()))
         admitted = Engine(config, driver=ScriptDriver()).run(
             self.project, "worker", event_trigger=True)
         self.assertEqual(admitted["status"], "completed")
         started = read_json(self.project.root / "runs" / admitted["run"] / "started.json")
-        self.assertEqual(started["admission"], "ci")
+        self.assertEqual(started["admission"], "queue")
 
     def test_writer_opt_out_skips_red(self):
         import dataclasses
@@ -162,6 +210,9 @@ class CiWakeTests(Fixture):
         roles = dict(config.roles)
         roles["worker"] = dataclasses.replace(roles["worker"], ci_wake=False)
         config = dataclasses.replace(config, roles=roles)
+        self.project.config = config
+        self.project._kernel_queues = None
+        self.assertIsNone(_emit_ci_wake(self, config, time.time()))
         skipped = Engine(config, driver=ScriptDriver()).run(
             self.project, "worker", event_trigger=True)
         self.assertEqual(skipped.get("skipped"), "no-event")
@@ -175,17 +226,23 @@ class CiWakeTests(Fixture):
         roles = dict(config.roles)
         roles["searcher"] = dataclasses.replace(roles["searcher"], ci_wake=True)
         config = dataclasses.replace(config, roles=roles)
+        config = _subscribe_role(self, config, "searcher")
+        self.assertIsNotNone(_emit_ci_wake(self, config, time.time()))
         admitted = Engine(config, driver=ScriptDriver()).run(
             self.project, "searcher", event_trigger=True)
         self.assertEqual(admitted["status"], "completed")
         started = read_json(self.project.root / "runs" / admitted["run"] / "started.json")
-        self.assertEqual(started["admission"], "ci")
+        self.assertEqual(started["admission"], "queue")
 
-    def test_should_run_parks_writer_without_ci_wake(self):
+    def test_should_run_requires_declared_ci_queue_event(self):
         import dataclasses
         import time
         from mizu.runtime import should_run
         config = _red_config(self)
+        config = dataclasses.replace(
+            config, vcs={**config.vcs, "ci_wake_queue": ""})
+        self.project.config = config
+        self.project._kernel_queues = None
         cap = self.project.snapshots.capture_files(self.project.workspace)
         wait = self.project.snapshots.create(
             cap, goal=self.project.goal, state="Parked.", run=None,
@@ -193,13 +250,60 @@ class CiWakeTests(Fixture):
             wake_generation=self.project.control().get("wake_generation", ""))
         self.project.snapshots.publish(wait)
         snap = self.project.snapshots.get()
-        self.assertTrue(should_run(self.project, snap, current_time=time.time(),
-                                  role_name="worker", config=config))
-        roles = dict(config.roles)
-        roles["worker"] = dataclasses.replace(roles["worker"], ci_wake=False)
-        config = dataclasses.replace(config, roles=roles)
+        self.assertIsNone(_emit_ci_wake(self, config, time.time()))
         self.assertFalse(should_run(self.project, snap, current_time=time.time(),
-                                   role_name="worker", config=config))
+                                    role_name="worker", config=config))
+
+
+class CiWakeQueueTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.config = _red_config(self)
+        self.project.config = self.config
+        self.project._kernel_queues = None
+        self.queue = self.config.vcs["ci_wake_queue"]
+        self.head = self.project.snapshots.current_id()
+
+    def test_cache_changes_compact_and_unchanged_red_rewakes_after_delivery(self):
+        store = self.project.kernel_queues
+        now = time.time()
+        def instant(seconds):
+            return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
+        first = _emit_ci_wake(self, self.config, now)
+        self.assertIsInstance(first, dict)
+        pending = store.pending(self.queue, "role:worker", now=instant(now))
+        self.assertEqual(pending["count"], 1)
+        first_digest = pending["messages"][0]["body"]["digest"]
+        self.assertIsNone(_emit_ci_wake(self, self.config, now + 10))
+
+        write_json(self.project.root / "vcs-poll.json", {"failures": {"mizu": [
+            {"sha": RED_SHA, "check": "Offline checks", "run": "attempt-2"}]}})
+        changed = _emit_ci_wake(self, self.config, now + 20)
+        self.assertIsInstance(changed, dict)
+        pending = store.pending(self.queue, "role:worker", now=instant(now + 20))
+        self.assertEqual(pending["count"], 1)
+        self.assertNotEqual(pending["messages"][0]["body"]["digest"], first_digest)
+
+        # A pending event suppresses interval duplication; after delivery an
+        # unchanged red emits one new event at the configured re-wake boundary.
+        self.assertIsNone(_emit_ci_wake(self, self.config, now + 1820))
+        consumed = store.read(self.queue, "role:worker", unit="test-reader", now=instant(now + 1821))
+        self.assertEqual(len(consumed["messages"]), 1)
+        rewake = _emit_ci_wake(self, self.config, now + 1821)
+        self.assertIsInstance(rewake, dict)
+        self.assertEqual(store.pending(self.queue, "role:worker", now=instant(now + 1821))["count"], 1)
+
+    def test_poll_persists_cache_before_publishing_queue_event(self):
+        from mizu.daemon_runtime import poll_project_vcs
+        stamp = time.time()
+        with patch("mizu.daemon_runtime.poll_ci", return_value=None):
+            poll_project_vcs(self.config, self.project, {}, now=stamp, interval=15.0)
+        self.assertEqual(
+            self.project.kernel_queues.pending(
+                self.queue, "role:worker",
+                now=dt.datetime.fromtimestamp(stamp, dt.timezone.utc).isoformat())["count"], 1)
+        cache = read_json(self.project.root / "vcs-poll.json")
+        self.assertEqual(cache["failures"]["mizu"][0]["sha"], RED_SHA)
 
 
 class CiWakeSettlementTests(Fixture):
@@ -214,6 +318,7 @@ class CiWakeSettlementTests(Fixture):
         self.addCleanup(clock.stop)
         self.rows, self.facts = self._due()
         self.assertTrue(self.rows)
+        self.assertIsNotNone(_emit_ci_wake(self, self.config, self.fixed_now))
 
     def _due(self):
         return ci_wake._ci_due_for_with_facts(
@@ -276,6 +381,7 @@ class CiWakeSettlementTests(Fixture):
             {"sha": RED_SHA, "check": "Offline checks", "run": "attempt-2"}]}})
         self.rows, self.facts = self._due()
         self.assertTrue(self.rows)
+        self.assertIsNotNone(_emit_ci_wake(self, self.config, self.fixed_now + 1))
         prior = ci_wake.read_ci_wake(self.project, "worker")
         result, (record, opening, due) = self._offer()
         self._assert_frozen_record(record)

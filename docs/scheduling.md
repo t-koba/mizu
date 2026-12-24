@@ -75,11 +75,10 @@ this setting. See [configuration](configuration.md) for the
 fallback; healthy native waits remain tick-free, and delivery/acknowledgement
 rules are unchanged.
 
-`roles.<name>.event_wakes` narrows which wake kinds (queue message,
-work item, undelivered unit failure, held review verdict, publication receipt,
-CI acceptance or terminal CI observation, wait, CI, operator wake, ready work,
-code change) may admit a standalone `--event` dispatch of a role; the default
-is all kinds except the opt-in
+`roles.<name>.event_wakes` narrows which wake kinds (`queue`, `wait`,
+`operator`, `ready_work`, `code`, `unit_failure`, `held_fact`) may admit a
+standalone `--event` dispatch of a role; cached CI events use `queue`, and
+receipt-backed CI waits use `wait`. The default is all kinds except the opt-in
 `unit_failure` failure fact. `held_fact` is on by default but can be refused
 per role with `held_fact_wake = false`. The runtime
 masks unlisted kinds in the facts passed to `evaluate_dispatch`, so a masked
@@ -200,19 +199,21 @@ is unchanged; the opening composite
 cursor ensures changes during a run remain visible across restart. A missing or
 retired cursor admits once to establish a trusted baseline. An unreadable
 history head or snapshot supplies no fallback wake. The event never wakes a
-writer, proves readiness or overrides control/goal/operator gates. Receipt-bound
-CI wait results use the separate `ci_wait` admission route.
-Next, an eligible owned check-result wake or unacknowledged receipt-pinned CI
-wait evidence admits the role (daemon reason `ci_wait`), including after `done`.
+writer, proves readiness or overrides control/goal/operator gates. Receipt-pinned
+CI wait results use the generic `wait` admission route. Next, an eligible
+owned check-result wake or unacknowledged receipt-pinned CI wait evidence
+admits the role as a generic due wait, including after `done`.
 The CI wait routes only to its current blocked holder. Without an internal
-continuation or a subscribed check/CI signal, `done` still ignores inbox,
-ordinary routed events, general CI, `wake_at`, derived ready-work changes and
-progress. Pending role-readable queue
+continuation or a subscribed check, wait, held-fact or queue signal, `done`
+still ignores inbox,
+ordinary routed events, cached CI without a queue event, `wake_at`, derived
+ready-work changes and progress. Pending role-readable queue
 messages are checked before this gate; a changed goal or operator wake also
 admits it.
 For other outcomes, it checks inbox generation; role-routed decision/terminal
-events and due structured waits (`_role_events_due`); due CI reds for opted-in
-roles (`_ci_due_for`); expired `wait` `wake_at`; and finally a structurally valid writer handoff for configured
+events and due structured waits (`_role_events_due`); pending role-readable
+queue messages (including the declared cached-CI wake queue); expired `wait`
+`wake_at`; and finally a structurally valid writer handoff for configured
 `continue`/`bounded` outcomes. Writers no longer self-admit on a no-progress
 timer: holder-only waits stay blocked but surface as holder-eligible ready rows, and a
 `next_step` requests an immediate self-continuation without a progress test.
@@ -324,12 +325,14 @@ default for `read`/`none` roles) runs at the ordinary cadence when the project
 is armed and neither paused nor draining, without consulting `should_run`.
 
 A readiness signal does not itself name a delivered event. The normal
-prompt projects ready work and the work order; terminal work-item events,
-due waits, and CI facts are fetched by separate readers with their own role,
-route, and batch policies.
+prompt projects ready work and the work order; terminal work-item events and
+due waits use separate readers with their own role, route and batch policies.
+Cached CI facts are projected only for a pending configured queue wake.
 
 Event-triggered dispatch (`mizu run --event`, invoked by the platform file
-triggers or the recovery/poll triggers below) admits on a pending role-readable queue message, a terminal work notice, a due structured wait, a due CI red for that role, a lazy queue-consumer wake
+triggers or the recovery/poll triggers below) admits on a pending role-readable
+queue message (including a configured CI cache-change wake), a terminal work
+notice, a due structured wait, a lazy queue-consumer wake
 for a read-only observer role (installed `ready_set` label `ready_work`), an unconsumed role-cursored operator
 wake for a read-only role, or an unobserved code change for an `on_change` role,
 and otherwise exits with `skipped: no-event` before
@@ -337,7 +340,7 @@ allocating a run directory or any model use. The code-change event carries
 admission `change` when no more-specific event wins. For `on_change` roles
 whose code snapshot is already observed, `Engine.run` otherwise skips
 unchanged-code dispatch unless there is a pending role-readable queue message,
-a terminal event, a due wait, an observer ready-work cursor change, or a due CI red.
+a terminal event, a due wait, or an observer ready-work cursor change.
 The snapshot-publishing role additionally bypasses that skip for changed goal,
 operator wake or prior-wait expiry. Operator wakes bypass it for their authorized
 roles; queue-consumer wakes bypass it only for read-only observers. A writer next-step handoff or a read-only role-specific
@@ -348,7 +351,7 @@ publisher's progress. Event probes still exclude generic goal/inbox/run-wait
 changes, next-step handoffs and progress-only continuation; writer probes retain their existing
 subscribed-event gate. A changed code snapshot bypasses the skip for either
 workspace mode. The recorded
-`admission` label is `queue` / `wait` / `ci` / `operator` /
+`admission` label is `queue` / `wait` / `operator` /
 `ready_work` / `next_task` / `change` / `schedule`, or `continuation` for an exact internal
 committed/reserved intent. Such an intent bypasses both dispatch skips, not
 control/producer/check holds or fresh admission checks. Without that intent,
@@ -1107,17 +1110,22 @@ survives selection of the prior identity. Progress records keep a constant
 continuity; there are no delivered obligation rows.
 See [the receipt contract](configuration.md) for bounds and failure behavior.
 
-CI-wake default: `ci_wake` defaults to true for `write` roles and false
-otherwise (`src/mizu/config.py`). When VCS polling is enabled, red results on
-the configured CI wake branch set can wake opted-in roles when a failure/check
-or published head changes, or the configured `ci_rewake_seconds` elapses;
-status remains separately available to prompts. **Current behavior to revisit,
-not a future guarantee:** for outcomes other than terminal `done`, the generic
-inbox-generation check in `should_run` runs before the CI-specific gate, so a
-writable daemon can still wake on a queue message delivered by a VCS driver
-through the generic message signal even with `ci_wake = false`. Do not read
-`ci_wake = false` as excluding every VCS-derived input from a writable daemon's
-generic wake.
+CI-wake policy: `ci_wake` defaults to true for writable roles and false
+otherwise. A role is actually woken by cached CI only when it is named in the
+configured `[vcs].ci_wake_queue` declaration; that queue must grant host write,
+host read, role read and wake, and the role must carry queue context. A
+non-daemon reader also needs the `queue` event kind. `mizu configure` generates
+`ci_wake_observations` with seven-day retention and unread-message expiry;
+existing private configs are not rewritten. Empty `ci_wake_queue` means there
+is no cache-derived CI event route and cached red presence alone never wakes a
+role. Queue replacement keeps one pending projection of the selected failure
+facts, while the per-role CI wake record still controls which cached facts are
+offered. The unchanged-red re-wake interval is `ci_rewake_seconds`; an unread
+prior event suppresses duplicate timer messages, while changed failure/head
+facts replace it immediately. This queue is a delivery projection, not a
+second CI authority: the poll cache supplies facts and receipt-pinned wait
+settlement remains separate.
+
 
 Independently of holder notification, the existing `ci_waits.poll` producer
 routes `ci_succeeded` or `ci_failed` to the author of the exact published

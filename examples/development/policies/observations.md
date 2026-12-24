@@ -31,6 +31,18 @@ policy and may refer to the observation from work it is doing. The declared
 it a dispatch page and receipt-validated status results, and the report in the
 observation's `detail` is external-untrusted evidence, never a billing record.
 
+## `ci_wake_observations`
+
+This queue is not driver output. The host CI poller appends a small digest and
+published-snapshot pin after it has persisted the shared CI cache. The generic
+queue message is the wake/admission fact; dispatch recomputes the bounded CI
+facts from the cache rather than trusting the message as a CI verdict. A new
+failure/head replaces the previous projection, and an unchanged red is
+re-emitted at the configured interval only after every declared reader has
+delivered the prior message. The generated declaration expires unread messages
+and retains seven days. Empty `vcs.ci_wake_queue` disables this event route;
+receipt-pinned CI waits remain separate.
+
 ## `ci_dispatch_observations`
 
 A message here is one normalized outcome fact for an exact CI workflow

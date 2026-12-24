@@ -82,7 +82,7 @@ class EngineDispatchMixin:
                     subscribed=subscribed_held))
         except (Denied, LimitExceeded, OSError, ValueError, TypeError, RecursionError):
             # A damaged held-fact route is unknown, not an empty proof; keep it
-            # closed without suppressing independent queue/wait/CI admissions.
+            # closed without suppressing independent queue/wait admissions.
             held_fact_unavailable = True
             held_page = {"role": role_name,
                          "subscribed": (held_fact_events.SOURCE,) if subscribed_held else (),
@@ -94,23 +94,26 @@ class EngineDispatchMixin:
             work_items, role_name, limit=wait_limit)
         wait_events = [*ci_events, *proposal_events]
         has_wait = bool(wait_events or check_jobs.wake_ready(project, role_name))
-        # Event-triggered dispatch (platform file triggers) admits only on a
-        # due message in a queue that wakes the role,
-        # an unacknowledged routed unit failure, a due wait, or CI. Otherwise it
-        # exits before allocating a run
-        # directory or model use, like unchanged-code admission. Periodic
-        # timers invoke without the flag, so scheduled discovery still runs
-        # at its interval.
-        try:
-            ci_present = _ci_due_for(project, self.config, role)
-        except Exception:
-            ci_present = []
-        try:
-            _ci_snapshot_id = snapshot.get("id") if isinstance(snapshot, dict) else None
-            ci_failures, external_check_wake_facts = _ci_due_for_with_facts(
-                project, self.config, role, _ci_snapshot_id, time.time())
-        except Exception:
-            ci_failures, external_check_wake_facts = [], []
+        # Cached CI contributes only through its declared queue event; do not
+        # read or admit on red cache facts for unrelated triggers. Timers still
+        # invoke without event-trigger admission so scheduled discovery runs
+        # at its configured interval.
+        ci_queue = self.config.vcs.get("ci_wake_queue", "")
+        ci_queue_due = any(row.get("queue") == ci_queue and row.get("count", 0) > 0
+                           for row in queues if isinstance(row, dict))
+        if ci_queue_due:
+            try:
+                ci_present = _ci_due_for(project, self.config, role)
+            except Exception:
+                ci_present = []
+            try:
+                _ci_snapshot_id = snapshot.get("id") if isinstance(snapshot, dict) else None
+                ci_failures, external_check_wake_facts = _ci_due_for_with_facts(
+                    project, self.config, role, _ci_snapshot_id, time.time())
+            except Exception:
+                ci_failures, external_check_wake_facts = [], []
+        else:
+            ci_present, ci_failures, external_check_wake_facts = [], [], []
         try:
             ci_conclusions = deliverable(project, self.config, role_name)
         except Exception:
@@ -141,7 +144,6 @@ class EngineDispatchMixin:
         consumer_wake = ""
         if role.workspace != "write" and (not event_trigger or autonomous):
             consumer_wake = project.consumer_wake(role_name, role, cursor, self.config, allowed=wakes)
-        ci_failures_wake = bool(ci_failures) and wakes("ci")
         message_wake = message_due and wakes("queue")
         unit_failure_wake = bool(failure_events_rows) and wakes("unit_failure")
         held_fact_wake = bool(held_fact_rows) and wakes("held_fact")
@@ -154,8 +156,6 @@ class EngineDispatchMixin:
             rule_events.add("held_fact")
         if has_wait:
             rule_events.add("wait")
-        if ci_failures_wake:
-            rule_events.add("ci")
         if operator_woke:
             rule_events.add("operator")
         if has_code_event:
@@ -178,7 +178,6 @@ class EngineDispatchMixin:
                 has_unit_failure=unit_failure_wake,
                 has_held_fact=held_fact_wake,
                 has_wait=has_wait,
-                has_ci=ci_failures_wake,
                 wake_rule_due=wake_rule_due,
                 wake_rule_only=event_rule_only,
             ))
@@ -215,7 +214,6 @@ class EngineDispatchMixin:
             has_unit_failure=unit_failure_wake,
             has_held_fact=held_fact_wake,
             has_wait=has_wait,
-            has_ci=ci_failures_wake,
             wake_rule_due=wake_rule_due,
             wake_rule_only=event_rule_only,
             operator_woke=bool(operator_woke and role.workspace != "write"),

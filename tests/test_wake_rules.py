@@ -105,10 +105,10 @@ class SchedulingBranchTests(unittest.TestCase):
     def test_wake_rule_due_branch_and_collection_request(self):
         from mizu.scheduling import DaemonFacts, evaluate_daemon
         base = dict(armed=True, paused=False, draining=False, goal_changed=False,
-                    operator_woke=False, consumer_wake="", ci_wait_due=False,
+                    operator_woke=False, consumer_wake="", wait_due=False,
                     messages_due=False)
         common = {**base, "terminal": False, "routed_events_due": False,
-                  "ci_due": False, "wait_expired": False}
+                  "wait_expired": False}
         decision = evaluate_daemon(DaemonFacts(**common, wake_rule_due=None))
         self.assertIsNone(decision.ready)
         self.assertEqual(decision.needed, "wake_rule_due")

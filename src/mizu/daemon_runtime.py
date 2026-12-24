@@ -70,16 +70,16 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
             # When the CI tick is not due there is no complete inventory, so
             # defer configured capacity selection (fixed envelope still
             # applies) to avoid evicting live rows via a stale wake ref.
-            ci_due = bool(config.vcs.get("command")
+            ci_poll_due = bool(config.vcs.get("command")
                           and upstream_fetch_due(ci_state.get("last_poll"), now, interval))
             live = None
-            if ci_due:
+            if ci_poll_due:
                 try:
                     live = _live_ci_branches(config, project)
                 except (Denied, OSError):
                     pass  # Unknown inventory must not imply branch deletion.
             _refresh_ci_cache(ci_state, shared, config, live_branches=live,
-                              defer_branch_cap=not ci_due)
+                              defer_branch_cap=not ci_poll_due)
             polled = poll_ci(config, project, ci_state, now=now, interval=interval)
             if polled is not None:
                 events.append(polled)
@@ -90,6 +90,7 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                                        interval=interval)
             if proposals is not None:
                 events.append(proposals)
+            cache_persisted = False
             try:
                 write_json(project.root / POLL_STATE_FILE,
                            {"last_fetch": state.get("last_fetch"),
@@ -106,10 +107,11 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                             "ci_wait_invalidation": state.get("ci_wait_invalidation"),
                             "failures": _clean_ci_failures(
                                 ci_state.get("failures"), config,
-                                defer_branch_cap=not ci_due),
+                                defer_branch_cap=not ci_poll_due),
                             "successes": _clean_ci_successes(
                                 ci_state.get("successes"), config,
-                                defer_branch_cap=not ci_due)})
+                                defer_branch_cap=not ci_poll_due)})
+                cache_persisted = True
             except (OSError, ValueError, TypeError) as exc:
                 # Do not report a proposal page as successful when its cursor
                 # and tick timestamp could not be durably resumed. Other VCS
@@ -121,6 +123,13 @@ def poll_project_vcs(config, project, state: dict, *, now: float, interval: floa
                     proposal_event.update(
                         ok=False,
                         error=f"Could not persist proposal poll state: {message}"[:512])
+            if cache_persisted and config.vcs.get("ci_wake_queue"):
+                try:
+                    from mizu_development.ci_wake import publish_ci_wake_observation
+                    publish_ci_wake_observation(
+                        project, config, project.snapshots.current_id(), now)
+                except (Denied, OSError, ValueError, TypeError):
+                    pass
             return events
     except Busy:
         return []

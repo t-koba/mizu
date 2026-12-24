@@ -12,12 +12,15 @@ never imports runtime.
 """
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 import json
 import time
 
 from mizu_development.ci_observation import (MAX_CI_WAKE_BRANCHES, _valid_ci_run, _valid_ci_summary_fact,
                              effective_ci_wake_branches, wake_ci_observation)
 from mizu.fs import read_json, write_json
+from mizu.kernel.queue_query import query_queue
 
 
 #: Default re-wake interval for an unchanged red (seconds). An unchanged
@@ -89,7 +92,8 @@ def read_ci_wake(project, role_name):
 
     Schema: version 2 stores selected ``branches``, a SHA-256 digest of all
     branch-specific failure facts, published ``snapshot`` and timestamp
-    ``at``. Version-1 records deliberately read as-is and cause one due wake.
+    ``at``. Invalid or older-version records are not translated and cause a
+    fresh due wake.
     """
     try:
         path = _ci_wake_path(project, role_name)
@@ -291,6 +295,91 @@ def _ci_due_for_with_facts(project, project_config, role, snapshot_id=None, now=
                     else wake_ci_observation(project, project_config))
         except Exception:
             return [], []
+
+
+def publish_ci_wake_observation(project, project_config, snapshot_id, now=None):
+    """Append a cache-change wake to its declared queue, never to admission.
+
+    The queue declaration owns readers, event wakes and retention. One compact
+    queue observation replaces no correctness state: the per-role wake record
+    still controls which aggregate facts are offered, while generic queue
+    delivery is the only admission signal. An unchanged red is re-emitted only
+    after the configured interval and after every configured reader has seen
+    the prior event.
+    """
+    try:
+        settings = getattr(project_config, "vcs", None) or {}
+        queue_name = settings.get("ci_wake_queue", "") if isinstance(settings, dict) else ""
+        if (not isinstance(queue_name, str) or not queue_name
+                or not isinstance(snapshot_id, str) or not snapshot_id):
+            return None
+        branches = effective_ci_wake_branches(project_config)
+        if not branches:
+            return None
+        try:
+            stamp_value = time.time() if now is None else float(now)
+            import math
+            if not math.isfinite(stamp_value):
+                return None
+            stamp = dt.datetime.fromtimestamp(stamp_value, dt.timezone.utc).isoformat(timespec="seconds")
+        except (OverflowError, OSError, TypeError, ValueError):
+            return None
+        present, _facts = wake_ci_observation(project, project_config)
+        if not present:
+            return None
+        fact_digest = _ci_wake_fact_digest(present, branches)
+        if fact_digest is None:
+            return None
+        rewake = _ci_rewake_seconds(project_config)
+        store = project.kernel_queues
+        declaration = project_config.queues.get(queue_name)
+        if declaration is None:
+            return None
+        readers = [principal.removeprefix("role:") for principal in declaration.wake
+                   if isinstance(principal, str) and principal.startswith("role:")
+                   and _ci_wake_enabled(project_config, principal.removeprefix("role:"))]
+        if not readers:
+            return None
+        page = query_queue(store, queue_name, "host",
+                           query={"select": ["id", "at", "message"], "limit": 1})
+        rows = page.get("rows") if isinstance(page, dict) else None
+        if not isinstance(rows, list):
+            return None
+        latest = rows[0] if rows else None
+        latest_id = latest.get("id") if isinstance(latest, dict) else None
+        latest_at = latest.get("at") if isinstance(latest, dict) else None
+        latest_message = latest.get("message") if isinstance(latest, dict) else None
+        latest_body = latest_message.get("body") if isinstance(latest_message, dict) else None
+        same = (isinstance(latest_body, dict)
+                and latest_body.get("driver") == "ci_wake"
+                and latest_body.get("kind") == "failure"
+                and latest_body.get("digest") == fact_digest
+                and latest_body.get("snapshot") == snapshot_id)
+        if same:
+            try:
+                prior = dt.datetime.fromisoformat(latest_at).timestamp()
+                age = stamp_value - prior
+            except (TypeError, ValueError, OverflowError):
+                age = float("inf")
+            if age >= 0 and age < rewake:
+                return None
+            if any(store.due(queue_name, "role:" + reader) for reader in readers):
+                return None
+        body = {"driver": "ci_wake", "kind": "failure",
+                "summary": "Selected CI failure facts changed or are due for re-wake",
+                "observed_at": stamp, "digest": fact_digest, "snapshot": snapshot_id}
+        identity = hashlib.sha256(json.dumps(
+            [latest_id or "", body, stamp], ensure_ascii=False,
+            separators=(",", ":")).encode("utf-8")).hexdigest()[:32]
+        replaces = (latest_id if isinstance(latest_id, str) and isinstance(latest_body, dict)
+                    and latest_body.get("driver") == "ci_wake" else None)
+        return store.append(queue_name, body, "host", id=identity,
+                            replaces=replaces, now=stamp)
+    except Exception:
+        # An undeclared, unreadable or malformed route has no fallback wake;
+        # queue validation and the next bounded poll can retry without altering
+        # the cached observation or granting a direct admission path.
+        return None
 
 
 def _ci_due_for(project, project_config, role, snapshot_id=None, now=None) -> list:

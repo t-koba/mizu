@@ -67,7 +67,7 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `evidence_records.py` | Exact role-bound retained-evidence reads and durable per-invocation/mutation evidence records | Adapter retries, reconciliation, or evidence truth |
 | `run_health.py` | Role-health failure/streak bookkeeping and capture-cause persistence; runtime re-exports its helpers | Terminal outcome classification, recovery/rotation, or successful-run lifecycle decisions |
 | `mizu_development/ci_observation.py` | Read-only cached-CI failure projection and wake-branch normalization (bounded, never raises) | Polling, wake policy, admission, dispatch, session lifecycle |
-| `mizu_development/ci_wake.py` | Per-role CI wake record/due helpers and wake-version/default constants (bounded, never raises) | Polling, admission, dispatch, session lifecycle |
+| `mizu_development/ci_wake.py` | Per-role CI wake record/due helpers and compact declared-queue event publication (bounded, never raises) | CI cache authority, generic queue admission, session lifecycle |
 | `mizu_development/ci_acceptance.py` | Configured CI equivalence, exact provider evidence validation, retained acceptance selection and operator ingestion | Generic acceptance storage and check execution |
 | `mizu_development/ci_ancestry.py` | Restartable bounded ancestry proofs, exact receipt-pinned CI wait verification, and proof-retention walks | Snapshot storage and generic ancestry evidence |
 | `mizu_development/ci_conclusions.py` | Per-role bounded record of requested CI runs, one-shot conclusion delivery facts and their prompt schema (never raises) | Request identity, polling, wake policy, admission, dispatch |
@@ -373,12 +373,11 @@ records a bounded run result, without creating or publishing a snapshot or
 counting toward `max_failures`. Unrelated pre-seal faults still fail even if the
 wall also expires.
 `wait` sleeps until its deadline,
-new information, a changed goal, a human wake, or a cached current CI failure
-on the effective configured wake set (`ci_branch` plus deduplicated
-`ci_wake_extra_branches`; an empty set disables the wake) for roles with
-`ci_wake` (writable roles by default; an unchanged red re-wakes only on a new
-branch/SHA/check/run fact, a moved head, or every `ci_rewake_seconds`). Failures
-remain visible independently of role judgements until green or superseded.
+new information, a changed goal, a human wake, or a pending message on the
+configured CI wake queue. The poller publishes a generic queue event after
+persisting cache changes; unchanged red re-wakes use `ci_rewake_seconds` after
+all configured readers deliver the preceding event. Failures remain visible
+independently of role judgements until green or superseded.
 `blocked` needs a wake or new information. `done` is not reopened by news
 alone; an explicit wake or changed goal can reopen it. Other scheduled roles
 are independent until the project is paused/disarmed. Projected red CI checks
@@ -432,8 +431,9 @@ Writer-daemon readiness checks goal and operator generations, role-eligible
 ready work, and retained work-item CI wait evidence (including
 snapshot-bound waits resolved to an exact receipt/SHA) for the current blocked
 holder before the saved outcome; inbox generations, routed
-decision/terminal work-item events, due CI, waits, and wait expiry then precede
-progress self-admission. Ready work is role-scoped: a named role needs
+decision/terminal work-item events, queue messages (including CI wake
+observations), due waits, and wait expiry then precede progress self-admission.
+Ready work is role-scoped: a named role needs
 `work_items_transition` and may claim an unheld `open` item or continue its own
 held `doing`/due `blocked` item. Other roles’ held work does not wake it. This
 ledger authority is independent of workspace mode and does not grant source
@@ -443,9 +443,10 @@ with its ledger age. The no-progress park applies only when no eligible ready
 item exists, and writer-daemon cooldown still applies. Read-only on-change
 roles use per-role completion cursors for progress and one-shot operator wakes;
 they do not inherit publisher inbox/goal/run-wait generations or its progress
-record. Event-triggered dispatch admits subscribed queue messages, wait or CI
-results, eligible observer ready changes, a role-cursored read-only operator
-wake or a subscribed code change. Wait-resolution notices use ordinary queue
+record. Event-triggered dispatch admits subscribed queue messages (including
+cached-CI wake observations), due waits, eligible observer ready changes, a
+role-cursored read-only operator wake or a subscribed code change.
+Wait-resolution notices use ordinary queue
 delivery, not a writer ready-set wake. Generic snapshot wakes and
 progress-only continuation remain outside the event probe. See
 [scheduling](scheduling.md) for the complete ordering.

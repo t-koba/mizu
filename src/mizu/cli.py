@@ -36,13 +36,28 @@ _GENERATED_OBSERVATIONS_CONFIG = """
 # observations. Both declaration pairs mirror
 # examples/development/observation_queues.toml and
 # examples/development/observation_drivers.toml; see docs/kernel.md#drivers.
+# The wake projection is separate from driver observations: poller writes
+# after durable cache persistence; only this generic queue message admits.
+[queues.ci_wake_observations] # bounded CI event wake projection
+write = ["host"]
+read = ["host", "role:worker", "operator"]
+wake = ["role:worker"]
+replace = ["author"]
+retain_days = 7
+expire_unread = true
+[queues.ci_wake_observations.schema]
+driver = {type = "string", max = 80, required = true}
+kind = {type = "string", max = 80, required = true}
+summary = {type = "string", max = 4096, required = true}
+observed_at = {type = "instant", required = true}
+digest = {type = "digest", required = true}
+snapshot = {type = "string", max = 64, required = true}
+
 # Exact request outcomes are a read-only queue projection; the durable
 # development ledger remains authoritative for retry and wait decisions. The
 # prompt-time head-state and summary queues are readable facts, not wake
 # admissions, and each keeps only the newest observation owned by its driver.
-# Their read grant names only the worker
-# (which acts on CI facts) and the operator; other roles do not receive the
-# raw observation body.
+# Their read grant names only the worker (which acts on CI facts) and operator.
 [queues.ci_observations]        # what a driver observed in continuous integration
 write = ["host"]
 read = ["role:*", "operator"]
@@ -392,6 +407,7 @@ def configure(file: Path, pi_command: str | None) -> dict:
     # the source/release tree is volatile, while this config directory is not.
     drivers = file.parent / "drivers"
     text = (ROOT / "config/config.example.toml").read_text(encoding="utf-8")
+    text = text.replace('ci_wake_queue = ""', 'ci_wake_queue = "ci_wake_observations"', 1)
     generated = _GENERATED_OBSERVATIONS_CONFIG
     for name in ("ci_costs", "ci_head_state", "ci_summary"):
         generated = generated.replace(

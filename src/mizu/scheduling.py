@@ -1,7 +1,7 @@
 """Central admission policy for daemon readiness and run dispatch.
 
-Mechanism/policy split: event readers, wait stores, CI caches, progress
-records and configuration remain the producers of facts. This module only
+Mechanism/policy split: event readers, wait stores, progress records and
+configuration remain the producers of facts. This module only
 orders normalized facts into a readiness/dispatch decision. It
 performs no filesystem or project reads, so it stays pure and table-testable.
 
@@ -36,7 +36,7 @@ class DaemonFacts:
     # empty means no wake. The label itself is supplied by the installed
     # consumer. Only observer roles subscribe.
     consumer_wake: str | None = None
-    ci_wait_due: bool | None = None
+    wait_due: bool | None = None
     # Due unacknowledged messages in a queue that wakes this role.
     messages_due: bool | None = False
     # A configured wake rule (``mizu.wake_rules``) fires over recorded facts.
@@ -46,7 +46,6 @@ class DaemonFacts:
     terminal: bool | None = None
     progress_eligible: bool = False
     routed_events_due: bool | None = None
-    ci_due: bool | None = None
     wait_expired: bool | None = None
     # Runtime resolves writer next-step readiness or the observer progress policy.
     progress_admits: bool | None = None
@@ -72,7 +71,7 @@ class DispatchFacts:
     # Subscribed code-change event for --event probes: true only for
     # unscheduled on_change roles with an unobserved code digest. Scheduled
     # on_change roles keep timer-based discovery; their --event probes still
-    # exit with no-event when no queue message, wait or CI is due.
+    # exit with no-event when no queue message or wait is due.
     has_code_event: bool = False
     has_message: bool = False
     # Queue-consumer wake label supplied by the installed consumer;
@@ -81,7 +80,6 @@ class DispatchFacts:
     has_unit_failure: bool = False
     has_held_fact: bool = False
     has_wait: bool = False
-    has_ci: bool = False
     wake_rule_due: bool = False
     # Internal service trigger that may admit only the configured rule fact,
     # preserving event batching for all ordinary wake sources.
@@ -106,7 +104,7 @@ class DispatchDecision:
 def _has_event(facts: DispatchFacts) -> bool:
     return bool(facts.has_message or facts.consumer_wake
                 or facts.has_unit_failure
-                or facts.has_held_fact or facts.has_wait or facts.has_ci
+                or facts.has_held_fact or facts.has_wait
                 or facts.wake_rule_due
                 or (facts.event_trigger and facts.operator_woke))
 
@@ -122,8 +120,6 @@ def _event_label(facts: DispatchFacts) -> str:
         return "held_fact"
     if facts.has_wait:
         return "wait"
-    if facts.has_ci:
-        return "ci"
     if facts.wake_rule_due:
         return "wake_rule"
     if facts.event_trigger and facts.operator_woke:
@@ -149,10 +145,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="consumer_wake")
     if facts.consumer_wake:
         return DaemonDecision(ready=True, reason=facts.consumer_wake)
-    if facts.ci_wait_due is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="ci_wait_due")
-    if facts.ci_wait_due:
-        return DaemonDecision(ready=True, reason="ci_wait")
+    if facts.wait_due is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="wait_due")
+    if facts.wait_due:
+        return DaemonDecision(ready=True, reason="wait")
     if facts.messages_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="messages_due")
     if facts.messages_due:
@@ -160,16 +156,12 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
     if facts.terminal is None:
         return DaemonDecision(ready=None, reason="collecting", needed="terminal")
     if facts.terminal:
-        # A completed objective ignores ordinary events/CI/wait/progress.
+        # A completed objective ignores ordinary events/waits/progress.
         return DaemonDecision(ready=False, reason="done")
     if facts.routed_events_due is None:
         return DaemonDecision(ready=None, reason="collecting", needed="routed_events_due")
     if facts.routed_events_due or facts.has_held_fact:
         return DaemonDecision(ready=True, reason="events")
-    if facts.ci_due is None:
-        return DaemonDecision(ready=None, reason="collecting", needed="ci_due")
-    if facts.ci_due:
-        return DaemonDecision(ready=True, reason="ci")
     if facts.wait_expired is None:
         return DaemonDecision(ready=None, reason="collecting", needed="wait_expired")
     if facts.wait_expired:

@@ -19,6 +19,21 @@ observed_at = {type = "instant", required = true}
 digest = {type = "digest"}
 detail = {type = "string", max = 16384}
 
+[queues.ci_wake_observations] # cache-change events that wake configured readers
+write = ["host"]
+read = ["host", "role:worker", "operator"]
+wake = ["role:worker"]
+replace = ["author"]
+retain_days = 7
+expire_unread = true
+[queues.ci_wake_observations.schema]
+driver = {type = "string", max = 80, required = true}
+kind = {type = "string", max = 80, required = true}
+summary = {type = "string", max = 4096, required = true}
+observed_at = {type = "instant", required = true}
+digest = {type = "digest", required = true}
+snapshot = {type = "string", max = 64, required = true}
+
 [queues.ci_observations]        # what a driver observed in continuous integration
 write = ["host"]
 read = ["role:*", "operator"]

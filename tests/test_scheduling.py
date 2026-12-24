@@ -20,8 +20,8 @@ def _daemon(**overrides):
     base = {
         "armed": True, "paused": False, "draining": False,
         "goal_changed": False, "operator_woke": False,
-        "consumer_wake": "", "ci_wait_due": False, "terminal": False, "progress_eligible": True,
-        "messages_due": False, "routed_events_due": False, "ci_due": False,
+        "consumer_wake": "", "wait_due": False, "terminal": False, "progress_eligible": True,
+        "messages_due": False, "routed_events_due": False,
         "wait_expired": False, "progress_admits": True,
     }
     base.update(overrides)
@@ -33,7 +33,7 @@ def _dispatch(**overrides):
         "event_trigger": False, "on_change": False, "code_unchanged": False,
         "has_code_event": False,
         "has_message": False,
-        "has_wait": False, "has_ci": False, "explicit_wake": False,
+        "has_wait": False, "explicit_wake": False,
         "operator_woke": False,
         "progress_self_admits": False,
     }
@@ -77,8 +77,8 @@ class DaemonEvaluatorTests(unittest.TestCase):
         self.assertEqual((decision.ready, decision.needed), (None, "consumer_wake"))
         facts = dataclasses.replace(facts, consumer_wake="")
         decision = evaluate_daemon(facts)
-        self.assertEqual((decision.ready, decision.needed), (None, "ci_wait_due"))
-        facts = dataclasses.replace(facts, ci_wait_due=False)
+        self.assertEqual((decision.ready, decision.needed), (None, "wait_due"))
+        facts = dataclasses.replace(facts, wait_due=False)
         decision = evaluate_daemon(facts)
         self.assertEqual((decision.ready, decision.needed), (None, "terminal"))
         # Queue wake is already collected; it short-circuits outcome collection.
@@ -92,7 +92,7 @@ class DaemonEvaluatorTests(unittest.TestCase):
                          (False, "done", None))
         # Non-done readiness collects each signal only after its predecessors.
         facts = dataclasses.replace(facts, terminal=False, progress_eligible=True)
-        for name in ("routed_events_due", "ci_due", "wait_expired"):
+        for name in ("routed_events_due", "wait_expired"):
             decision = evaluate_daemon(facts)
             self.assertEqual((decision.ready, decision.needed), (None, name))
             facts = dataclasses.replace(facts, **{name: False})
@@ -142,7 +142,7 @@ class DispatchEvaluatorTests(unittest.TestCase):
         decision = evaluate(_dispatch(event_trigger=True, explicit_wake=True,
                                       progress_self_admits=True))
         self.assertEqual((decision.admitted, decision.skipped), (False, "no-event"))
-        for flag in ("has_message", "consumer_wake", "has_wait", "has_ci"):
+        for flag in ("has_message", "consumer_wake", "has_wait"):
             with self.subTest(flag=flag):
                 value = "ready_work" if flag == "consumer_wake" else True
                 decision = evaluate(_dispatch(event_trigger=True, **{flag: value}))
@@ -151,10 +151,9 @@ class DispatchEvaluatorTests(unittest.TestCase):
 
     def test_label_precedence(self):
         cases = [
-            ("queue-first", {"has_message": True, "consumer_wake": "ready_work", "has_wait": True, "has_ci": True}, "queue"),
-            ("ready-work", {"consumer_wake": "ready_work", "has_wait": True, "has_ci": True}, "ready_work"),
-            ("wait", {"has_wait": True, "has_ci": True}, "wait"),
-            ("ci", {"has_ci": True}, "ci"),
+            ("queue-first", {"has_message": True, "consumer_wake": "ready_work", "has_wait": True}, "queue"),
+            ("ready-work", {"consumer_wake": "ready_work", "has_wait": True}, "ready_work"),
+            ("wait", {"has_wait": True}, "wait"),
         ]
         for name, flags, label in cases:
             with self.subTest(name=name):
@@ -193,7 +192,7 @@ class DispatchEvaluatorTests(unittest.TestCase):
                          (True, None, "change"))
         # A more-specific subscribed event keeps its own label.
         for flag, label in (("has_message", "queue"),
-                            ("has_wait", "wait"), ("has_ci", "ci")):
+                            ("has_wait", "wait")):
             with self.subTest(flag=flag):
                 decision = evaluate(_dispatch(event_trigger=True, on_change=True,
                                               code_unchanged=False, has_code_event=True,

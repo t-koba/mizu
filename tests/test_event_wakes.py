@@ -21,7 +21,7 @@ class EventWakesConfigTests(Fixture):
 
     def test_validation(self):
         original = self.file.read_text()
-        for value, ok in (('[]', True), ('["wait", "ci"]', True), ('["bogus"]', False),
+        for value, ok in (('[]', True), ('["wait", "queue"]', True), ('["wait", "ci"]', False), ('["bogus"]', False),
                           ('["wait", "wait"]', False), ('"wait"', False), ('[1]', False)):
             with self.subTest(value=value):
                 self.file.write_text(original.replace("[roles.worker]",
@@ -139,7 +139,6 @@ class EventWakesGateTests(Fixture):
             return patch(target, **({"return_value": value} if not callable(value) else {"side_effect": value}))
         return {
             "wait": ("worker", [p("mizu.runtime.check_jobs.wake_ready", True)]),
-            "ci": ("worker", [p("mizu.engine_dispatch._ci_due_for_with_facts", ([{"x": 1}], []))]),
             "operator": ("reviewer", [p("mizu.engine_dispatch._operator_woke", True)]),
             "queue": ("worker", [p("mizu.engine_dispatch.queue_facts.due", True)]),
             "unit_failure": ("worker", [patch("mizu.engine_dispatch.failure_events.delivery",

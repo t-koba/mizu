@@ -19,8 +19,6 @@ from . import scheduling as _scheduling
 from . import scoped_pause as _scoped_pause
 from .run_health import observed_facts
 from .config import failure_reaction, recorded_finish_effects
-from mizu_development.ci_observation import wake_ci_failures
-from mizu_development.ci_wake import _ci_due_for, _ci_wake_enabled
 from .errors import Denied, LimitExceeded
 from .fs import digest, shared_lock
 from mizu_development.progress import progress_disposition
@@ -294,8 +292,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
     """Collect daemon signals lazily, following the pure due evaluator's order.
 
     The evaluator names one next fact at a time. This preserves the
-    short-circuit contract: absent receipt-pinned CI evidence, done does not
-    read events/general CI/progress. Due messages in a queue
+    short-circuit contract: absent receipt-pinned wait evidence, done does not
+    read ordinary routed events/progress. Due messages in a queue
     that wakes the role are checked before done. A higher-priority wake does
     not probe lower-priority stores. Named roles only see role-eligible ready work;
     observers use their own completion cursor, never the writer's progress.
@@ -339,7 +337,7 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
             # Lazy queue-consumer wake label (empty means none). Writers
             # never wake here; the installed consumer enforces grants.
             value = project.consumer_wake(role_name, role, role_record, effective) if observer else ""
-        elif needed == "ci_wait_due":
+        elif needed == "wait_due":
             names = [role_name] if role_name in project.roles else [
                 name for name in project.roles
                 if project.config.roles[name].workspace == "write"]
@@ -402,18 +400,6 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 value = (_role_events_due(project, role_name,
                                           completed_wait_probes=completed_wait_probes,
                                           include_held=False) or held_due)
-        elif needed == "ci_due":
-            try:
-                effective = config if config is not None else getattr(project, "config", None)
-                if role_name is not None and not _ci_wake_enabled(effective, role_name):
-                    value = False
-                elif role_name is not None:
-                    _snapshot_id = snapshot.get("id") if isinstance(snapshot, dict) else None
-                    value = bool(_ci_due_for(project, effective, role_name, _snapshot_id, current_time))
-                else:
-                    value = bool(wake_ci_failures(project, effective))
-            except Exception:
-                value = False
         elif needed == "wait_expired":
             value = (not observer and effects["waiting"]
                      and snapshot.get("wake_at") is not None
@@ -429,8 +415,6 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 kinds.add("operator")
             if facts.consumer_wake:
                 kinds.add(facts.consumer_wake)
-            if facts.ci_due:
-                kinds.add("ci")
             if facts.wait_expired:
                 kinds.add("wait")
             value = any(_wake_rule_due(project, name, current_time,

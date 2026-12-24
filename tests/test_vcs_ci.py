@@ -564,7 +564,8 @@ class CiStickyRedTests(Fixture):
         import dataclasses
         import time
         from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures, should_run, wake_ci_failures
+        from mizu.runtime import current_ci_failures, wake_ci_failures
+        from mizu_development.ci_wake import _ci_due_for
         config = dataclasses.replace(
             self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
         self.project.config = config
@@ -575,19 +576,20 @@ class CiStickyRedTests(Fixture):
                                                       "codex/old": [{"sha": SHA_A, "check": "perf"}]}})
         self.assertEqual(len(current_ci_failures(self.project)), 2)
         self.assertEqual(wake_ci_failures(self.project, config), [])
-        self.assertFalse(should_run(self.project, snap, current_time=time.time()))
-        # Red on the selected branch wakes.
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], time.time()), [])
+        # Red on the selected branch becomes due for a declared queue producer.
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": 1.0, "failures": {"alpha": [{"sha": SHA_A, "check": "unit"}],
                                                       "mizu": [{"sha": SHA_A, "check": "unit"}]}})
         self.assertEqual(wake_ci_failures(self.project, config),
                          [{"branch": "mizu", "sha": SHA_A, "check": "unit"}])
-        self.assertTrue(should_run(self.project, snap, current_time=time.time()))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], time.time()))
 
     def test_empty_branch_disables_wake_fail_closed(self):
         import time
         from mizu.fs import write_json
-        from mizu.runtime import current_ci_failures, should_run, wake_ci_failures
+        from mizu.runtime import current_ci_failures, wake_ci_failures
+        from mizu_development.ci_wake import _ci_due_for
         # Default fixture has empty ci_branch: any red stays visible, none wakes.
         self.assertEqual(self.project.config.vcs.get("ci_branch"), "")
         snap = self._wait_snapshot()
@@ -595,7 +597,8 @@ class CiStickyRedTests(Fixture):
                    {"last_poll": 0.0, "failures": {"mizu": [{"sha": SHA_A, "check": "unit"}]}})
         self.assertTrue(current_ci_failures(self.project))
         self.assertEqual(wake_ci_failures(self.project, self.project.config), [])
-        self.assertFalse(should_run(self.project, snap, current_time=time.time()))
+        self.assertEqual(_ci_due_for(self.project, self.project.config, "worker",
+                                     snap["id"], time.time()), [])
 
     def test_superseding_sha_replaces_cached_failure(self):
         import dataclasses
@@ -661,39 +664,35 @@ class CiRewakeTests(Fixture):
         return config, snap
 
     def test_identical_red_parks_after_record(self):
-        from mizu.runtime import _ci_due_for, should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import _ci_due_for, wake_ci_failures, write_ci_wake
         config, snap = self._red()
         base = 2000.0
-        self.assertTrue(should_run(self.project, snap, current_time=base,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base))
         present = wake_ci_failures(self.project, config)
         self.assertEqual(len(present), 1)
         write_ci_wake(self.project, "worker", ("mizu",), present, snap["id"], base)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         self.assertEqual(
             _ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
-        # Project-level check (no role) stays conservative: presence still wakes.
-        self.assertTrue(should_run(self.project, snap, current_time=base + 10))
 
     def test_new_sha_wakes(self):
         from mizu.fs import write_json
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config, snap = self._red(sha=SHA_A)
         base = 2000.0
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": 2001.0,
                     "failures": {"mizu": [{"sha": SHA_B, "check": "unit"}]}})
-        self.assertTrue(should_run(self.project, snap, current_time=base + 11,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
 
     def test_new_check_wakes(self):
         from mizu.fs import write_json
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config, snap = self._red(check="unit")
         base = 2000.0
         write_ci_wake(self.project, "worker", ("mizu",),
@@ -701,42 +700,39 @@ class CiRewakeTests(Fixture):
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": 2001.0,
                     "failures": {"mizu": [{"sha": SHA_A, "check": "lint"}]}})
-        self.assertTrue(should_run(self.project, snap, current_time=base + 11,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
 
     def test_interval_elapsed_wakes(self):
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config, snap = self._red()
         base = 2000.0
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 1799,
-                                    role_name="worker", config=config))
-        self.assertTrue(should_run(self.project, snap, current_time=base + 1800,
-                                   role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 1799), [])
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 1800))
 
     def test_moved_snapshot_wakes(self):
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config, snap = self._red()
         base = 2000.0
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         moved = self._wait_snapshot()
         self.assertNotEqual(moved["id"], snap["id"])
-        self.assertTrue(should_run(self.project, moved, current_time=base + 11,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", moved["id"], base + 11))
 
     def test_malformed_record_wakes(self):
         from mizu.fs import write_json
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config, snap = self._red()
         base = 2000.0
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         wake_path = self.project.root / "vcs-ci-wake-worker.json"
         for bad in ({"version": 1, "branch": "mizu", "fact": "nope",
                      "snapshot": snap["id"], "at": base},
@@ -748,8 +744,7 @@ class CiRewakeTests(Fixture):
                      "snapshot": snap["id"], "at": "bad"},
                     "garbage-string"):
             write_json(wake_path, bad)
-            self.assertTrue(should_run(self.project, snap, current_time=base + 10,
-                                       role_name="worker", config=config),
+            self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 10),
                             msg=repr(bad))
 
     def test_ci_rewake_seconds_load(self):
@@ -803,6 +798,7 @@ class CiRewakeTests(Fixture):
         import dataclasses
         from mizu.fs import read_json, write_json
         from mizu.runtime import Engine
+        from mizu_development.ci_wake import publish_ci_wake_observation
         from support import ScriptDriver
         config = dataclasses.replace(
             self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
@@ -811,13 +807,14 @@ class CiRewakeTests(Fixture):
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": 1000.0,
                     "failures": {"mizu": [{"sha": SHA_A, "check": "unit"}]}})
+        publish_ci_wake_observation(self.project, config, self.project.snapshots.current_id(), 1000.0)
         driver = ScriptDriver()
         first = Engine(config, driver=driver).run(
             self.project, "worker", event_trigger=True)
         self.assertEqual(first.get("status"), "completed")
         started = read_json(
             self.project.root / "runs" / first["run"] / "started.json")
-        self.assertEqual(started["admission"], "ci")
+        self.assertEqual(started["admission"], "queue")
         self.assertEqual(started["ci_failures"], 1)
         calls_after_first = len(driver.calls)
         self.assertGreater(calls_after_first, 0)
@@ -992,7 +989,8 @@ class CiRunIdentityTests(Fixture):
     def test_wake_new_run_due_same_run_parked(self):
         import dataclasses
         from mizu.fs import write_json
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config = dataclasses.replace(
             self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
         self.project.config = config
@@ -1002,29 +1000,26 @@ class CiRunIdentityTests(Fixture):
                    {"last_poll": base,
                     "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
                                            "run": "run-1"}]}})
-        self.assertTrue(should_run(self.project, snap, current_time=base,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base))
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
         # Identical fact including the same run parks.
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         # Same sha+check with a NEW run wakes.
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": base + 11,
                     "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
                                            "run": "run-2"}]}})
-        self.assertTrue(should_run(self.project, snap, current_time=base + 11,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base + 11)
-        self.assertFalse(should_run(self.project, snap, current_time=base + 12,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 12), [])
 
     def test_wake_legacy_absent_run_stays_sha_keyed(self):
         import dataclasses
         from mizu.fs import write_json
-        from mizu.runtime import should_run, wake_ci_failures, write_ci_wake
+        from mizu.runtime import wake_ci_failures, write_ci_wake
+        from mizu_development.ci_wake import _ci_due_for
         config = dataclasses.replace(
             self.config, vcs={**self.config.vcs, "ci_branch": "mizu"})
         self.project.config = config
@@ -1036,15 +1031,13 @@ class CiRunIdentityTests(Fixture):
         write_ci_wake(self.project, "worker", ("mizu",),
                       wake_ci_failures(self.project, config), snap["id"], base)
         # Re-polled without identity: identical sha-keyed fact parks.
-        self.assertFalse(should_run(self.project, snap, current_time=base + 10,
-                                    role_name="worker", config=config))
+        self.assertEqual(_ci_due_for(self.project, config, "worker", snap["id"], base + 10), [])
         # Old record without run mismatches a new fact with run exactly once.
         write_json(self.project.root / "vcs-poll.json",
                    {"last_poll": base + 11,
                     "failures": {"mizu": [{"sha": SHA_A, "check": "unit",
                                            "run": "run-9"}]}})
-        self.assertTrue(should_run(self.project, snap, current_time=base + 11,
-                                   role_name="worker", config=config))
+        self.assertTrue(_ci_due_for(self.project, config, "worker", snap["id"], base + 11))
 
     def test_prompts_include_run_only_when_sent(self):
         import dataclasses

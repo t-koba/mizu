@@ -205,13 +205,17 @@ driver tables must add their required `description` before the current config
 can load; there is no inferred or old-schema fallback. To keep the
 `vcs_read ci_costs` grant, the fixed `ci_head_state` rows and the opt-in
 `ci_summary` prompt facts working, a deployment whose config already exists
-must declare all three queue tables (`[queues.ci_observations]`,
-`[queues.ci_head_state_observations]` and `[queues.ci_summary_observations]`,
-host-writable, role-readable, worker wake, bounded schema) and all three
-driver tables (`[drivers.ci_costs]`, `[drivers.ci_head_state]` and
-`[drivers.ci_summary]`). The queue
-declarations in `examples/development/observation_queues.toml` are the
-reference. Each driver's `command` must be an absolute, CWD-independent argv:
+must declare the three queue tables used by the prompt drivers
+(`[queues.ci_observations]`, `[queues.ci_head_state_observations]` and
+`[queues.ci_summary_observations]`, host-writable, role-readable, worker-wake,
+bounded schemas) and the three driver tables (`[drivers.ci_costs]`,
+`[drivers.ci_head_state]` and `[drivers.ci_summary]`). To enable cached-CI
+wakes, also declare `[queues.ci_wake_observations]` with host-only write, host read, explicit role
+read/wake, author replacement and bounded retention, then set
+`[vcs].ci_wake_queue = "ci_wake_observations"`; empty disables that route.
+`ci_dispatch_observations` is separately required only when the optional
+`[drivers.ci_dispatch]` is configured. The queue declarations in
+`examples/development/observation_queues.toml` are the reference. Each driver's `command` must be an absolute, CWD-independent argv:
 the operator's Python interpreter followed by a reviewed driver program copied
 into the durable config directory (for example
 `<config dir>/drivers/ci_head_state_driver.py`). Copy the reviewed programs
@@ -1370,21 +1374,22 @@ evidence, and only a cursor validated against its typed review and run receipt
 counts as reviewed for that digest; an observed attempt without a verdict remains
 pending. A changed code digest re-arms review. Any retry comes from the role's
 existing schedule or event recovery cadence, never an immediate internal loop.
-A due role-readable queue message (including a terminal work notice),
-a due structured wait, a red on the configured CI wake set
-for a role with `ci_wake`, or a changed ready-work set (including exact terminal
-evidence bindings) is a distinct admission reason that
-unchanged-code suppression must not swallow. Ready work is role-scoped: a role
-needs `work_items_transition`, and may claim an unheld `open` item or continue
-its own held `open`/`doing`/due `blocked` item; another role's held work does not qualify.
+A due role-readable queue message (including a terminal work notice or a
+configured CI cache-change wake), a due structured wait, or a changed
+ready-work set (including exact terminal evidence bindings) is a distinct
+admission reason that unchanged-code suppression must not swallow. Cached CI
+state alone is not an admission fact. Ready work is role-scoped: a role needs
+`work_items_transition`, and may claim an unheld `open` item or continue its
+own held `open`/`doing`/due `blocked` item; another role's held work does not qualify.
 This ledger capability is independent of workspace permissions, so granting it to
 a read-only role does not grant source edits. Writer-daemon readiness still
 observes the configured writer cooldown. See the
 [scheduling contract](scheduling.md) for precedence and the bounded prompt
 projection. Event delivery reaches scheduling two ways: the writer daemon
-re-checks `should_run` against event, wait, CI and ready-work state every idle
+re-checks `should_run` against event, wait and ready-work state every idle
 tick, and `mizu service` renders event wakes for non-daemon roles with a declared queue
-wake, plus unscheduled `on_change` roles.
+wake, plus unscheduled `on_change` roles. Cached CI changes reach those gates
+only as declared queue messages.
 By default, Linux systemd path units and macOS `WatchPaths` invoke
 `mizu run --event` on subscribed changes; scheduled timers retain their own
 cadence. Unscheduled
@@ -1416,33 +1421,40 @@ triggers is an operator deployment step. There is no new retry or cancellation
 mechanism; periodic triggers simply re-evaluate existing pending state.
 
 `roles.<name>.event_wakes` lists the wake kinds that may admit a standalone
-`mizu run --event` dispatch of that role: `queue` (a role-readable message),
-`work_item`, `wait` (due waits and owned check-result waits), `ci`, `operator`
-(a role-cursored operator wake), `ready_work`, `code` (an unobserved
-published code change for an unscheduled `on_change` role), `unit_failure`
-(a new unacknowledged durable failure fact) and `held_fact` (a recorded review
-verdict, publication receipt, passing CI acceptance or exact terminal CI
-observation held for the authored snapshot). Unset admits every kind
-except `unit_failure`, which is opt-in and must be named explicitly; all wake
-sets without it behave exactly as before. Names must be unique known kinds;
-anything else, or a non-array, is refused at load. A kind that is not listed is
-masked before the dispatch gate: an `--event` run for that wake exits with
-`no-event` before any run directory, slot or model use, and acknowledges
-nothing, so the record, event, wait, CI failure or cursor stays pending for
-whichever role or run may consume it. `ready_work` admits only read-only
-observer roles; writers never wake from derived ready-set changes. Writers use
-subscribed events (including queue wakes) and exact wait facts. An empty
-list means no wake starts the role standalone, and `mizu service` renders no event service, path or timer
-unit (and no Windows poll task) for it. The list is an additional gate on
-top of `ci_wake`, `check_result_wake`, queue wake declarations and
-queue wake declarations, `ci_wake`, `check_result_wake`, and held-fact settings, which keep their meaning. `roles.<name>.held_fact_wake`
-(default `true`, must be a boolean) separately enables or refuses the held
-snapshot-fact route for that role; setting it to `false` means the role never
-receives those facts even when `held_fact` is listed. System-created snapshots
-have no author and do not wake a role. `mizu publication record` records a
-`published` held fact only when `--snapshot-id` binds the receipt to the exact
-retained snapshot and its code digest. Unbound, unavailable or mismatched
-snapshots create no fact; `event_wakes` and `held_fact_wake` still gate delivery.
+`mizu run --event` dispatch of that role: `queue` (a role-readable message,
+including CI cache-change observations), `wait` (due structured waits and
+owned check-result waits), `operator` (a role-cursored operator wake),
+`ready_work`, `code` (an unobserved published code change for an unscheduled
+`on_change` role), `unit_failure` (a new unacknowledged durable failure fact),
+and `held_fact` (a recorded review verdict, publication receipt, passing CI
+acceptance or exact terminal CI observation held for the authored snapshot).
+There is no separate `ci` wake kind: receipt-backed CI waits use `wait`, while
+cached CI change/re-wake events use an ordinary declared queue. Unset admits
+every kind except `unit_failure`, which is opt-in; names must be unique known
+kinds or load is refused. A masked `--event` run exits with `no-event` before
+allocating a run directory or model use and acknowledges nothing. `ready_work`
+admits only read-only observer roles; writers never wake from derived
+ready-set changes. An empty list means no standalone event starts the role.
+
+A nonempty `[vcs].ci_wake_queue` is the host-written projection for cached CI
+wake events. It must name a dedicated host-only-writable, host-readable
+queue with the event schema and host replacement authority; wake readers must
+have queue read access, include the `queues` prompt section, and opt into
+`roles.<name>.ci_wake`; non-daemon readers must also subscribe to `queue` in
+`event_wakes`. The queue declaration, not `ci_wake` alone, selects recipients.
+The generated config uses `ci_wake_observations`, with a seven-day retention
+and unread-message expiry; each cache-change event replaces the preceding
+projection so one pending status cannot accumulate one message per poll. The
+poller publishes only after the cache is persisted. The event carries a digest
+of bounded selected failure facts and the published snapshot id, not per-check
+payloads. Unchanged red is re-emitted at `ci_rewake_seconds` (default `1800`,
+range 60–86,400) only after all configured readers have delivered the previous
+event; a changed failure/head replaces it immediately. An empty queue setting
+fails closed with no cached-CI event admission. `mizu configure` does not
+rewrite existing private configs: add the queue declaration and set
+`vcs.ci_wake_queue` explicitly to enable the new route. Receipt-pinned CI wait
+settlement remains separate and unchanged.
+
 
 `roles.<name>.wake_rules` is a list of at most 16 generic wake rules over facts
 the kernel already records (`mizu.wake_rules`); any firing rule may wake the
@@ -2656,6 +2668,7 @@ best-effort daemon periodic fetch.
 | `default_branch` | `""` (shipped example: `"main"`) | Default branch added to the CI live-ref inventory and used as the empty-workspace poll target and for the `sync` receipt `upstream` SHA; empty adds no branch and leaves `upstream` null |
 | `ci_wait_descendants` | `true` | Strict boolean: snapshot-bound `publication_ci` waits may observe a published strict descendant whose ancestry is proven by immutable snapshot facts. Exact snapshot-bearing receipts can resume across poll ticks; each proof window is bounded by `limits.history_index` lift reads plus endpoint reads rather than total parent edges; `false` keeps exact-only matching. Manifests without a valid fact are rejected. Existing receipt-pinned `ci` waits are unchanged; see [CI waits](scheduling.md#exact-sha-work-item-ci-waits) |
 | `ci_wake_extra_branches` | `[]` | Add up to 64 valid branch names to the CI wake set; deduplicated with `ci_branch`; empty preserves existing default behavior |
+| `ci_wake_queue` | `""` | Optional dedicated host-only-writable, host-readable queue for cached-CI wake events; empty disables event admission; configured readers must satisfy queue grants and prompt/event gates |
 | `ci_cache_max_branches` | `128` | Retained branches per failure/success map (integer 1–2048); effective capacity is the maximum of this value, the deduplicated selected wake-branch count, and one |
 | `ci_cache_max_checks_per_branch` | `16` | Retained rows per branch (integer 1–1024, bounded by the local VCS status-parser cap); effective branch capacity times this value must not exceed 2048 |
 | `poll_enabled` | `false` | Explicit opt-in for daemon upstream/CI polling, including receipt-pinned work-item waits; `false` disables all daemon adapter calls and refuses new receipt-bound waits |
@@ -2699,7 +2712,7 @@ its host-writable `observation_queue` and no `roles`. `retire_grant` (default `f
 ceiling, declares a 2 MiB kernel call envelope, and appends to a queue
 whose detail field admits the same 1 MiB, so UTF-8 identities at the full
 branch and identity bounds fit without escaping. These are
-read-only facts projected by the declared `ci_head_state` observation driver from existing local evidence: without that driver, or when it refuses or returns invalid detail, the array is empty. Its observation is delivered in the same unit opening, so it is not a wake, a dispatch rule, or an automatic CI request, and it never creates new requests. The optional `ci` section is strictly opt-in via `context_sections.include = ["ci"]`; when selected it carries `ci_summary` aggregates for all observed subjects and never per-check rows. Those aggregates come from the declared `ci_summary` observation driver; without it, or when it refuses or returns invalid detail, they are empty. Per-check rows stay available through the `vcs_read` read operations for CI cost accounting. Wake facts are independent of role judgements. A parked role with `ci_wake` (writable roles by default) wakes on a selected red only on change -- a new branch/SHA/check/run fact in the whole selected set, a moved published head, or every `ci_rewake_seconds` (default `1800`, range 60-86,400) for an otherwise unchanged red -- so a red belonging to a previous head cannot re-admit a waiting writer every tick while its fix is in flight. The wake record stores a bounded digest of the selected branch-specific facts. Adapters MUST keep run identity stable for the same run across polls (churn would re-wake every poll). Reporters must select CI evidence explicitly and never guess a branch. Unknown keys still fail load; `ci_branch` must be a string no longer than 256 chars and without whitespace.
+read-only facts projected by the declared `ci_head_state` observation driver from existing local evidence: without that driver, or when it refuses or returns invalid detail, the array is empty. Its observation is delivered in the same unit opening, so it is not a wake, a dispatch rule, or an automatic CI request, and it never creates new requests. The optional `ci` section is strictly opt-in via `context_sections.include = ["ci"]`; when selected it carries `ci_summary` aggregates for all observed subjects and never per-check rows. Those aggregates come from the declared `ci_summary` observation driver; without it, or when it refuses or returns invalid detail, they are empty. Per-check rows stay available through the `vcs_read` read operations for CI cost accounting. Wake facts are independent of role judgements. A parked role is admitted on cached CI only when a configured `ci_wake_queue` event is pending for it; the poller appends after persisting the cache, and the generic queue mechanism supplies admission. The event carries only a bounded digest and snapshot pin; prompt-time CI facts are still recomputed from the cache, and the per-role wake record prevents repeated offers. A changed selected branch/SHA/check/run fact or moved published head emits immediately; otherwise an unchanged red re-emits at `ci_rewake_seconds` only after every configured reader has delivered the prior event. Thus stale red for a previous head does not re-admit a waiting writer every poll. Adapters MUST keep run identity stable for the same run across polls (churn would re-wake every poll). Reporters must select CI evidence explicitly and never guess a branch. Unknown keys still fail load; `ci_branch` must be a string no longer than 256 chars and without whitespace.
 
 Full and delta openings include `publish_gap` for `vcs_publish` or `vcs_request`
 roles (otherwise null) as `{"branches": [...], "may_be_incomplete": bool,
@@ -3524,9 +3537,9 @@ adapter adopting typed cost attribution must supply the complete opaque bundle;
 an adapter reporting only legacy status rows continues to settle CI normally.
 
 
-The daemon polls CI only when `poll_enabled` is true, on the same `poll_interval_seconds` cadence under the same per-project lock and shared timestamps: each tick derives branches from injected refs (all when they fit `poll_max_branches`, else a rotating window tracked in poll state so every branch is covered; `main` when no refs exist), calls `status` once per branch with the `poll_status_timeout_seconds` per-call cap, and caches failure/success evidence without creating queue messages. Each successful tick refreshes the shared `vcs-poll.json` `failures` map and bounded `successes` evidence map (each using the configured retention, default 128 branches x 16 checks within 2048 rows): a recorded failure is kept until a same-check answer at a newer published commit supersedes it (a moved head with no run, or a read whose place on the line is unknown, supersedes nothing), a request this installation dispatched is followed by its exact commit until its run concludes, polled success evidence is retained for cross-poll comparison, unpolled branches are kept, and refs that vanished are pruned. Green/superseding failure facts therefore update independently of role judgements. A projected failure is annotated `nondeterministic: true` with one validated `passed_on` branch only if the retained success cache contains the same SHA/check; this is informational, does not clear the failure or change wake/gate/retry behavior, and absence of an annotation is not proof of determinism because evidence is bounded. `should_run` and dispatch admission consult cached failures (best-effort local read, never an adapter call), wake a role with `ci_wake` while a red remains on the configured wake set (`ci_branch` plus extras), and expose fixed `external_check_wake` facts to the woken role with admission `ci` in `started.json`; aggregate detail for other subjects is available only through the opt-in `ci` section, projected by the declared `ci_summary` driver from the same poll cache, and remains readable on demand. Roles holding `vcs_request` also receive fixed read-only `ci_head_state` evidence rows (`{subject, revision, runs, requests, no_head, no_evidence, may_be_incomplete}`) scoped to each configured branch's exact published head: requests are attributed by their `publication_id` to a receipt of that branch and read by one shared bounded newest-first scan across all configured heads, stopping at the earliest head publication window rather than scanning once per head; a candidate budget exhausted during validation before that window marks the row incomplete, no verdict or coverage is inferred, and those facts come from the declared `ci_head_state` observation driver and are empty when it is absent or refuses; they create no wake and no CI request. Adapter errors leave cached facts untouched. Explicit branch lists longer than `poll_max_branches` are refused. Failures become visible `ci_poll` events (`ok: false`) and never publish a snapshot; `last_poll` advances on failure too so one bad adapter cannot busy-loop.
+The daemon polls CI only when `poll_enabled` is true, on the same `poll_interval_seconds` cadence under the same per-project lock and shared timestamps: each tick derives branches from injected refs (all when they fit `poll_max_branches`, else a rotating window tracked in poll state so every branch is covered; `main` when no refs exist), calls `status` once per branch with the `poll_status_timeout_seconds` per-call cap, and persists failure/success evidence before publishing any configured CI wake event. Each successful tick refreshes the shared `vcs-poll.json` `failures` map and bounded `successes` evidence map (each using the configured retention, default 128 branches x 16 checks within 2048 rows): a recorded failure is kept until a same-check answer at a newer published commit supersedes it (a moved head with no run, or a read whose place on the line is unknown, supersedes nothing), a request this installation dispatched is followed by its exact commit until its run concludes, polled success evidence is retained for cross-poll comparison, unpolled branches are kept, and refs that vanished are pruned. Green/superseding failure facts therefore update independently of role judgements. A projected failure is annotated `nondeterministic: true` with one validated `passed_on` branch only if the retained success cache contains the same SHA/check; this is informational, does not clear the failure or change wake/gate/retry behavior, and absence of an annotation is not proof of determinism because evidence is bounded. The daemon never turns cached failures into a fixed scheduler fact: its declared queue event wakes a configured reader, and dispatch recomputes bounded `external_check_wake` facts from the local cache when that event is pending; `started.json` labels the generic admission `queue`. Aggregate detail for other subjects is available only through the opt-in `ci` section, projected by the declared `ci_summary` driver from the same poll cache, and remains readable on demand. Roles holding `vcs_request` also receive fixed read-only `ci_head_state` evidence rows (`{subject, revision, runs, requests, no_head, no_evidence, may_be_incomplete}`) scoped to each configured branch's exact published head: requests are attributed by their `publication_id` to a receipt of that branch and read by one shared bounded newest-first scan across all configured heads, stopping at the earliest head publication window rather than scanning once per head; a candidate budget exhausted during validation before that window marks the row incomplete, no verdict or coverage is inferred, and those facts come from the declared `ci_head_state` observation driver and are empty when it is absent or refuses; they create no wake and no CI request. Adapter errors leave cached facts untouched. Explicit branch lists longer than `poll_max_branches` are refused. Failures become visible `ci_poll` events (`ok: false`) and never publish a snapshot; `last_poll` advances on failure too so one bad adapter cannot busy-loop.
 
-External publication requires recorded human approval (AGENTS.md: "no external publication without recorded human approval"): an operator-written `GO <branch>` message in the configured `[vcs].approval_queue`, authored by `operator` through `mizu queue PROJECT write`, whose title and body carry the `GO <branch>` line and a `digest: <code_digest>` line for the exact workspace digest at call time. A merge approval additionally carries `target:`, `proposal:`, `sha:` and `base:` lines matching the assessed proposal endpoints. Only the newest bounded scan of operator-authored messages is considered; model-authored messages, stale digests, mismatched endpoints and undecided approvals are `Denied`. `vcs_publish` requires a writable workspace and is forbidden on consultation roles. CI status uses the dedicated bounded `vcs-poll.json` cache; configured `ci_wake` roles receive failures through the SHA/check/run-aware wake path, and prompts carry bounded aggregate external-check wake facts (plus opt-in `ci_summary`), never per-check failure rows. `vcs_read` provides current per-job details on demand. Successes clear current failures and retain bounded evidence; they do not independently wake a role. Receipt-pinned work-item CI waits deliver a terminal verdict (success, or non-success when a named check failed or was cancelled) to their holder without changing task status. External PR observations use their separate explicitly enabled proposal path.
+External publication requires recorded human approval (AGENTS.md: "no external publication without recorded human approval"): an operator-written `GO <branch>` message in the configured `[vcs].approval_queue`, authored by `operator` through `mizu queue PROJECT write`, whose title and body carry the `GO <branch>` line and a `digest: <code_digest>` line for the exact workspace digest at call time. A merge approval additionally carries `target:`, `proposal:`, `sha:` and `base:` lines matching the assessed proposal endpoints. Only the newest bounded scan of operator-authored messages is considered; model-authored messages, stale digests, mismatched endpoints and undecided approvals are `Denied`. `vcs_publish` requires a writable workspace and is forbidden on consultation roles. CI status uses the dedicated bounded `vcs-poll.json` cache; configured `ci_wake_queue` readers receive cache-change events, and prompts carry bounded aggregate external-check wake facts (plus opt-in `ci_summary`), never per-check failure rows. Cached CI state without a pending declared queue message is not a scheduler or dispatch admission. `vcs_read` provides current per-job details on demand. Successes clear current failures and retain bounded evidence; they do not independently wake a role. Receipt-pinned work-item CI waits deliver a terminal verdict (success, or non-success when a named check failed or was cancelled) to their holder without changing task status. External PR observations use their separate explicitly enabled proposal path.
 ## VCS acquire (exact-revision external content)
 
 `vcs_read` `acquire` materializes proposal content for assessment at an explicit scope: it sends `{"op": "acquire", "id", "sha", "scope"}` where `sha` is the exact head sha from the proposal record and `scope` is `"head"` (the head commit only) or `"full"` (the base revision through the head: every proposal commit), plus an optional `base_sha` pin with `"full"` taken from the observed base endpoint. The adapter returns `{"id", "sha", "scope", "digest", "content"}` plus `"base_sha"` exactly for `"full"` scope. `head` content is immutable for the sha but omits earlier commits, so it must never be treated as the whole proposal; review and integration acquire `"full"` so the receipt binds both revisions. The product checks the `id`/`sha`/`scope` echo against the request (a pinned `base_sha` must echo back unchanged; an unpinned `"full"` binds whatever base the adapter served), and recomputes `digest` locally as sha256 over `fs.canonical(content)` instead of trusting the echo. A moved head, a moved base, a scope mismatch, or a digest mismatch is `Denied`: the caller re-observes `proposals` and retries with the fresh revision pair, so a retargeted base with an unchanged head acquires fresh content under a fresh digest rather than passing as old evidence. No branch is needed: the endpoint travels in the proposal record, so fork heads resolve by id and sha alone. Provider fetching lives in the operator adapter, which labels the immutable scope it actually serves; the generic request, validation, receipt, and retry discipline live in the product. Results stay `external-untrusted` with per-invocation `vcs-read/` evidence files named in the response `evidence` path. `acquire` mutates nothing and needs no grant; final disposition and retirement stay separate operations.

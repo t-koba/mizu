@@ -92,14 +92,14 @@ class FinishOutcomeContractTests(Fixture):
         contract = _writer_continuation_contract(role.finish_outcomes, self.config, role)
         base = dict(armed=True, terminal=True, progress_eligible=True, continuation_ready=False,
                     goal_changed=False, operator_woke=False,
-                    consumer_wake="", ci_wait_due=False, messages_due=False)
+                    consumer_wake="", wait_due=False, messages_due=False)
         closed = evaluate_daemon(DaemonFacts(**base))
         self.assertIs(closed.ready, False)
         self.assertEqual(closed.reason, "done")
         for field, phrase in (("continuation_ready", "continuation"),
                               ("goal_changed", "changed goal"),
                               ("operator_woke", "operator wake"),
-                              ("ci_wait_due", "receipt-pinned wait"),
+                              ("wait_due", "receipt-pinned wait"),
                               ("messages_due", "pending queue message")):
             with self.subTest(field=field):
                 decision = evaluate_daemon(DaemonFacts(**{**base, field: True}))
@@ -107,10 +107,9 @@ class FinishOutcomeContractTests(Fixture):
                 self.assertIn(phrase, contract)
         # These sources exist but the done gate short-circuits them: progress
         # is explicitly admitted so the gate, not configuration, suppresses it.
-        suppressed = {**base, "routed_events_due": True, "ci_due": True,
+        suppressed = {**base, "routed_events_due": True,
                       "wait_expired": True, "progress_admits": True}
         for field, phrase in (("routed_events_due", "ordinary routed events"),
-                              ("ci_due", "general checks"),
                               ("wait_expired", "wait deadlines"),
                               ("progress_admits", "progress")):
             with self.subTest(field=field):

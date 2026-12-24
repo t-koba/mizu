@@ -869,8 +869,8 @@ class ServiceSettings:
 
 #: Wake kinds that may admit a standalone ``mizu run --event`` dispatch of a
 #: role; ``roles.<name>.event_wakes`` selects a subset.
-EVENT_WAKE_KINDS = ("queue", "wait", "ci",
-                    "operator", "ready_work", "code", "unit_failure", "held_fact")
+EVENT_WAKE_KINDS = ("queue", "wait", "operator", "ready_work",
+                    "code", "unit_failure", "held_fact")
 #: The failure-fact wake is opt-in: a deployment must name it to receive routed
 #: failure events. Held verdict facts are on by default and can be refused per
 #: role with ``held_fact_wake = false``.
@@ -2261,12 +2261,12 @@ def _validate_effects(config: Config, roles: dict) -> None:
 
 
 
-def _vcs(data: dict, queues: dict) -> dict:
+def _vcs(data: dict, queues: dict, roles: dict) -> dict:
     """Parse the VCS section and cross-check the queues it names."""
     vcs = data.get("vcs", {})
     keys(vcs, {"artifact_full_read_chars", "artifact_page_bytes", "command", "timeout_seconds",
                "max_bytes", "diagnostic_bytes", "ci_branch", "default_branch", "ci_wake_extra_branches", "ci_rewake_seconds",
-               "poll_enabled", "poll_proposals_enabled", "observation_queue", "approval_queue", "change_stream_enabled", "ci_wait_descendants",
+               "poll_enabled", "poll_proposals_enabled", "observation_queue", "ci_wake_queue", "approval_queue", "change_stream_enabled", "ci_wait_descendants",
                "poll_interval_seconds", "poll_max_branches", "poll_max_ci_wait_targets",
                "ci_cache_max_branches", "ci_cache_max_checks_per_branch",
                "poll_fetch_timeout_seconds", "poll_status_timeout_seconds",
@@ -2276,7 +2276,7 @@ def _vcs(data: dict, queues: dict) -> dict:
            "artifact_full_read_chars": DEFAULT_ARTIFACT_FULL_READ_CHARS,
            "max_bytes": 524288, "diagnostic_bytes": ADAPTER_DIAGNOSTIC_BYTES_DEFAULT,
            "ci_branch": "", "default_branch": "", "ci_wake_extra_branches": [], "ci_rewake_seconds": 1800,
-           "poll_enabled": False, "poll_proposals_enabled": False, "observation_queue": "", "approval_queue": "",
+           "poll_enabled": False, "poll_proposals_enabled": False, "observation_queue": "", "ci_wake_queue": "", "approval_queue": "",
            "change_stream_enabled": False, "ci_wait_descendants": True,
            "poll_interval_seconds": DEFAULT_VCS_POLL_INTERVAL_SECONDS, "poll_max_branches": 4, "poll_max_ci_wait_targets": 16,
            "ci_cache_max_branches": DEFAULT_CI_CACHE_MAX_BRANCHES,
@@ -2341,10 +2341,49 @@ def _vcs(data: dict, queues: dict) -> dict:
     vcs["poll_enabled"] = boolean(vcs["poll_enabled"], "vcs.poll_enabled")
     vcs["poll_proposals_enabled"] = boolean(vcs["poll_proposals_enabled"], "vcs.poll_proposals_enabled")
     from .kernel.queues import allows as _queue_allows
-    for key, writer in (("observation_queue", "host"), ("approval_queue", "operator")):
+    for key, writer in (("observation_queue", "host"), ("ci_wake_queue", "host"), ("approval_queue", "operator")):
         vcs[key] = string(vcs[key], f"vcs.{key}")
         if vcs[key] and (vcs[key] not in queues or not _queue_allows(queues[vcs[key]].write, writer)):
             raise ConfigError(f"vcs.{key} must name a declared queue that {writer} may write")
+        if key == "ci_wake_queue" and vcs[key]:
+            queue = queues[vcs[key]]
+            if (set(queue.write) != {"host"} or not _queue_allows(queue.read, "host")
+                    or not queue.wake):
+                raise ConfigError("vcs.ci_wake_queue must be host-only writable, host-readable and declare role wake readers")
+            event_fields = {
+                "driver": ("string", "ci_wake"),
+                "kind": ("string", "failure"),
+                "summary": ("string", "Selected CI failure facts changed or are due for re-wake"),
+                "observed_at": ("instant", None),
+                "digest": ("digest", None),
+                "snapshot": ("string", None),
+            }
+            for field, (kind, value) in event_fields.items():
+                spec = queue.fields.get(field)
+                if spec is None or spec.type != kind:
+                    raise ConfigError("vcs.ci_wake_queue schema must accept the bounded CI wake event")
+                if kind == "string":
+                    minimum = 64 if field == "snapshot" else len(value)
+                    if ((spec.max is not None and spec.max < minimum)
+                            or (value is not None and spec.values and value not in spec.values)):
+                        raise ConfigError("vcs.ci_wake_queue schema cannot accept the poller's event values")
+            if any(spec.required and field not in event_fields
+                   for field, spec in queue.fields.items()):
+                raise ConfigError("vcs.ci_wake_queue schema cannot require fields the poller does not write")
+            if not ({"host", "author"} & set(queue.replace)):
+                raise ConfigError("vcs.ci_wake_queue must allow the host to replace its prior event")
+            from .prompt_sections import included as _prompt_sections_included
+            for principal in queue.wake:
+                role_name = principal.removeprefix("role:")
+                role = roles.get(role_name)
+                if role is None or not role.ci_wake:
+                    raise ConfigError("vcs.ci_wake_queue wake readers must be configured CI-wake roles")
+                if not _queue_allows(queue.read, principal):
+                    raise ConfigError("vcs.ci_wake_queue wake readers must have queue read access")
+                if "queues" not in _prompt_sections_included(role):
+                    raise ConfigError("vcs.ci_wake_queue wake readers must include queue prompt context")
+                if not role.daemon and "queue" not in role.event_wakes:
+                    raise ConfigError("non-daemon vcs.ci_wake_queue readers must subscribe to queue events")
     number(vcs["poll_interval_seconds"], "vcs.poll_interval_seconds", 15, 86400)
     number(vcs["poll_max_branches"], "vcs.poll_max_branches", 1, 64)
     number(vcs["poll_max_ci_wait_targets"], "vcs.poll_max_ci_wait_targets", 1, 64)
@@ -2403,7 +2442,12 @@ def load(file: Path) -> Config:
                 raise ConfigError(f"roles.{_role_name}.wake_rules requires read access to queue {_rule.queue}")
     persistent = _kernel_persistent(data.get("persistent", {}))
     drivers = _kernel_drivers(data.get("drivers", {}), queues, set(roles))
-    vcs = _vcs(data, queues)
+    vcs = _vcs(data, queues, roles)
+    ci_wake_queue = vcs["ci_wake_queue"]
+    if ci_wake_queue and (vcs["observation_queue"] == ci_wake_queue
+                          or any(driver.observation_queue == ci_wake_queue
+                                 for driver in drivers.values())):
+        raise ConfigError("vcs.ci_wake_queue must be dedicated to cached-CI wake events")
     mat = _materialize(data)
     tool_effects = _tool_effects(data)
     config = Config(file, path_value(string(data.get("data_dir", "~/.local/state/mizu"), "data_dir"), file.parent),
