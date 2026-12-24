@@ -25,8 +25,10 @@ def claim(root, item_id, actor, ready, release, results, config_file):
     root = Path(root)
     config = load(Path(config_file))
     project = SimpleNamespace(root=root, snapshots=None, config=config,
-                              vcs_settings=config.vcs, ledger=None, settings={},
-                              roles=(), effective_verification_projection=None)
+                              vcs_settings=config.vcs,
+                              ci_wait_settings=lambda: config.vcs,
+                              ledger=None, settings={}, roles=(),
+                              effective_verification_projection=None)
     store = QueueWorkStore(project, queues=config.queues)
     ready.put(actor)
     if not release.wait(CHILD_RELEASE_SECONDS):

@@ -319,8 +319,10 @@ class SessionDeltaTests(Fixture):
     def test_age_bound_rotates_to_a_fresh_full_prompt(self):
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=1))
-        project = Project(config, "sample")
         path = save_worker_session(self, {"tokens": 0})
+        self.project.close()
+        project = Project(config, "sample")
+        self.project = project
         old = time.time() - 10
         record = read_json(path)
         record["created_at"] = old
@@ -345,8 +347,10 @@ class SessionDeltaTests(Fixture):
         from mizu.engine_config import rotation_due, save_session
         config = dataclasses.replace(
             self.config, limits=dataclasses.replace(self.config.limits, session_max_age_seconds=60))
-        project = Project(config, "sample")
         path = save_worker_session(self, {"tokens": 0})
+        self.project.close()
+        project = Project(config, "sample")
+        self.project = project
         record = read_json(path)
         record["created_at"] = 0
         path.write_text(json.dumps(record))
