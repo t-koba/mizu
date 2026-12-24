@@ -51,6 +51,14 @@ class ReceiptTests(Fixture):
             self.assertEqual(code, 0, err.getvalue())
             return json.loads(output.getvalue())
 
+    def without_queue_context(self, config):
+        # These tests isolate work-notice reachability from cached-CI wake
+        # admission, whose configured readers must always receive queue context.
+        route = 'ci_wake_queue = "ci_wake_observations"'
+        self.assertEqual(config.count(route), 1)
+        return (config.replace(route, 'ci_wake_queue = ""', 1)
+                + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+
     def tree(self):
         return {p: p.read_bytes() if p.is_file() else None for p in self.base.rglob("*")}
 
@@ -120,7 +128,7 @@ class ReceiptTests(Fixture):
         before = self.tree()
         self.cli("--report", error="awaits recovery")
         config = self.file.read_text()
-        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        self.file.write_text(self.without_queue_context(config))
         self.cli("--apply", error="queue wake")
         self.file.write_text(config)
         self.assertEqual(self.tree(), before)
@@ -359,7 +367,7 @@ class ReceiptTests(Fixture):
         from mizu import queue_facts
         self.drop("c", "reviewer")
         config = self.file.read_text()
-        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        self.file.write_text(self.without_queue_context(config))
         # A head that matches no route needs no wake: only the reviewer head
         # exists, so preview and apply succeed with nothing to build.
         self.assertEqual(self.cli()["planned"], 0)
@@ -392,7 +400,7 @@ class ReceiptTests(Fixture):
         self.assertEqual(self.tree(), before)
         settings = self.base / "project.toml"
         settings.write_text('work_item_wait_resolution = "manual"\n' + settings.read_text())
-        self.file.write_text(config + '\n[roles.worker.context_sections]\nexclude = ["queues"]\n')
+        self.file.write_text(self.without_queue_context(config))
         before = self.tree()
         self.cli("--resolutions", error="queue wake")
         self.cli("--resolutions", "--apply", error="queue wake")
