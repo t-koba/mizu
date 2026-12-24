@@ -89,6 +89,7 @@ class WakeRuleServiceTests(Fixture):
         config = dataclasses.replace(self.config,
                                      roles={**self.config.roles, "worker": role}, timezone="local")
         self.project.config = config
+        queue_path = str(self.project.root / "queues" / "proposals")
         linux = render(config, self.project, exe, system="linux")
         batch_timer = next(value for key, value in linux.items()
                            if key.endswith("worker-event.timer"))
@@ -98,7 +99,7 @@ class WakeRuleServiceTests(Fixture):
                          if key.endswith("worker-wake-rule-event.path"))
         self.assertIn("OnUnitInactiveSec=28800s", batch_timer)
         self.assertIn("OnUnitInactiveSec=60s", rule_timer)
-        self.assertIn("/queues/proposals", rule_path)
+        self.assertIn(queue_path, rule_path)
         self.assertNotIn("worker-event.path", "\n".join(linux))
         rule_service = next(value for key, value in linux.items()
                             if key.endswith("worker-wake-rule-event.service"))
@@ -114,7 +115,7 @@ class WakeRuleServiceTests(Fixture):
         self.assertIn("StartInterval</key><integer>28800</integer>", batch_agent)
         self.assertNotIn("WatchPaths", batch_agent)
         self.assertIn("StartInterval</key><integer>60</integer>", rule_agent)
-        self.assertIn("/queues/proposals", rule_agent)
+        self.assertIn(queue_path, rule_agent)
         self.assertIn("--wake-rule-only", rule_agent)
 
         windows = render(config, self.project, exe, system="windows")
