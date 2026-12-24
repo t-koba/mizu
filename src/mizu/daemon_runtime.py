@@ -333,13 +333,13 @@ def daemon(config: Config, name: str, role_name: str) -> None:
         stop.set()
     watched = [sig for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)) if sig is not None]
     old = {s: signal.signal(s, stopped) for s in watched}
+    project = None
     try:
         with contextlib.ExitStack() as lock_scope, \
                 lock(config.data / "locks" / f"daemon-{name}-{role_name}.lock", blocking=False):
             lock_scope.enter_context(config.runtime_policy())
             upstream_state: dict = {"last_fetch": None}
             ordinary_after = 0.0
-            project = None
             policy = None
             delivery_cache: dict = {}
             pause_wake_cache: dict = {}
@@ -391,6 +391,9 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                     # Retain process-local history caches across unchanged reloads,
                     # but revalidate mutable project settings on every pass.
                     if project is None or project.config != config:
+                        if project is not None:
+                            project.close()
+                            project = None
                         project = Project(config, name)
                     else:
                         project.refresh_settings()
@@ -486,5 +489,7 @@ def daemon(config: Config, name: str, role_name: str) -> None:
                 if reason == "change" or reason == "deadline":
                     readiness_memo.clear()
     finally:
+        if project is not None:
+            project.close()
         for sig, handler in old.items():
             signal.signal(sig, handler)

@@ -425,8 +425,8 @@ class PiDurableDriver:
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
             if "input_history" in context.role.capabilities:
                 from . import input_history
-                input_history.capture_context(context, policy, part="system", provenance={"engine": ENGINE})
-                input_history.capture_context(context, tools, part="tools", provenance={"engine": ENGINE})
+                input_history.capture_contexts(context, [(policy, "system"), (tools, "tools")],
+                                               provenance={"engine": ENGINE})
             env = environment(extra={"MIZU_BRIDGE_CONFIG": str(bridge.config_file)})
             env.update(_pi.credentials(self.config.file.parent / "credentials.env"))
             try:

@@ -135,8 +135,10 @@ class EngineCollaborationMixin:
                 return result
             finally:
                 if ctx is not None:
+                    from . import input_history
                     ctx.closed = True
                     ctx.close_exec()
+                    input_history.close_context(ctx)
                 shutil.rmtree(workspace, ignore_errors=True)
         with ThreadPoolExecutor(max_workers=self.config.limits.parallel_consults) as pool:
             results = list(pool.map(ask, role_names))
@@ -308,7 +310,9 @@ class EngineCollaborationMixin:
         finally:
             try:
                 if ctx is not None:
+                    from . import input_history
                     ctx.closed = True
                     ctx.close_exec()
+                    input_history.close_context(ctx)
             finally:
                 guard.close()

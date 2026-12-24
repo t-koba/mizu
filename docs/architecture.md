@@ -483,11 +483,13 @@ no fact of its own; a missing, malformed or mismatched view only costs a
 replay.
 
 The check-job index `ledger.sqlite3` in the project root (stdlib SQLite, WAL
-journal, `synchronous=FULL`, connections opened per operation with the
-configured lock timeout as busy timeout) remains the current-state index of
-check jobs, described in [check jobs](check-jobs.md). The work domain no
-longer uses it: no work-item table, intent or change counter is read or
-written.
+journal, `synchronous=FULL`, the durable writer connection retained by the
+Ledger owner, and the configured lock timeout as busy timeout) remains the
+current-state index of check jobs, described in [check jobs](check-jobs.md).
+Unlocked readers use independent short-lived connections. Closing the Ledger
+owner releases its writer handle; intent commits remain FULL and durable. The
+work domain no longer uses this index: no work-item table, intent or change
+counter is read or written.
 
 The CLI's change feed reads the work history, not any index: it takes each
 item's latest sequence from the validated history inventory, orders by

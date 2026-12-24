@@ -2013,10 +2013,12 @@ Grant `input_history` to a role to keep its private exact-input history. The
 grant is the privacy policy: roles without it persist nothing and are offered
 no history tool. Records live under host-owned project state at
 `sessions/<role>/input-history/index.sqlite` (outside the workspace and
-outside published snapshots) with one row per record: a stable opaque id, a
-monotonic insertion sequence, kind, operation, creation time, SHA-256 digest,
-byte size, bounded provenance and exact UTF-8 body bytes stored raw (never
-JSON-escaped). Provenance is capped at 1 KiB (512 bytes per string) and records
+outside published snapshots) with one metadata row per record: a stable opaque
+id, a monotonic insertion sequence, kind, operation, creation time, SHA-256
+body digest, byte size and bounded provenance. Exact UTF-8 body bytes are stored
+raw (never JSON-escaped) once in a digest-addressed body table; identical
+records refer to that same body and its integrity blocks. Provenance is capped
+at 1 KiB (512 bytes per string) and records
 run/attempt ids, snapshot, session key, prompt mode, engine, operation and
 context part.
 Bodies have no additional history-specific size cap; the original prompt/tool

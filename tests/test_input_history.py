@@ -27,6 +27,7 @@ class InputHistoryTests(Fixture):
         ctx = self.context(name)
         if history:
             ctx.role = with_history(ctx.role)
+            self.addCleanup(input_history.close_context, ctx)
         return ctx
 
     def read_all(self, ctx, record_id):
@@ -39,6 +40,114 @@ class InputHistoryTests(Fixture):
                 return "".join(parts), metadata
             page = ctx.handle("input_history_read", {
                 "id": record_id, "offset": page["next_offset"], "limit": 8192})
+
+    def test_context_batch_is_exact_and_reuses_a_full_durability_wal_handle(self):
+        ctx = self.ctx()
+        with patch.object(input_history, "_connect", wraps=input_history._connect) as connect:
+            ids = input_history.capture_contexts(
+                ctx, [("system instructions", "system"), ({"tools": ["files"]}, "tools")],
+                provenance={"engine": "test"})
+            prompt_id = input_history.capture_prompt(ctx, "unit prompt")
+            self.assertEqual(connect.call_count, 1)
+        self.assertTrue(all(isinstance(record_id, str) for record_id in ids))
+        self.assertIsInstance(prompt_id, str)
+        listing = input_history.list_page(self.project, "worker", limit=10)
+        self.assertEqual(listing["total"], 3)
+        rows = {row["id"]: row for row in listing["records"]}
+        system = input_history.read_page(self.project, "worker", ids[0])
+        tools = input_history.read_page(self.project, "worker", ids[1])
+        self.assertEqual(system["page"], "system instructions")
+        self.assertEqual(system["provenance"]["part"], "system")
+        self.assertEqual(json.loads(tools["page"]), {"tools": ["files"]})
+        self.assertEqual(tools["provenance"]["part"], "tools")
+        self.assertIn(prompt_id, rows)
+        with input_history._use_context_db(ctx) as db:
+            expected_journal = ("wal" if sqlite3.sqlite_version_info >= (3, 51, 3)
+                                else "delete")
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(),
+                             expected_journal)
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+
+    def test_identical_bodies_are_stored_once_and_remain_exact_per_record(self):
+        body = "same exact body" * 600
+        first = input_history.append(self.project, "worker", "tool", body,
+                                     {"operation": "files", "n": 1}, operation="files")
+        second = input_history.append(self.project, "worker", "tool", body,
+                                      {"operation": "files", "n": 2}, operation="files")
+        self.assertNotEqual(first, second)
+        self.assertEqual(input_history.read_page(self.project, "worker", first)["page"], body[:8192])
+        self.assertEqual(input_history.read_page(self.project, "worker", second)["page"], body[:8192])
+        path = self.project.root / "sessions" / "worker" / "input-history" / "index.sqlite"
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bodies").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM body_blocks").fetchone()[0],
+                             (len(body.encode()) + input_history.BLOCK_BYTES - 1)
+                             // input_history.BLOCK_BYTES)
+
+    def test_legacy_inline_bodies_migrate_without_losing_exact_history(self):
+        path = input_history._index_path(self.project, "worker")
+        path.parent.mkdir(parents=True)
+        body = b"legacy duplicate body " + b"x" * 10000
+        body_digest = digest(body)
+        ids = ("a" * 32, "b" * 32)
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            db.execute("CREATE TABLE records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, operation TEXT, created_at TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, provenance TEXT NOT NULL, body BLOB NOT NULL)")
+            db.execute("CREATE TABLE record_blocks (id TEXT NOT NULL, block INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (id, block))")
+            for index, record_id in enumerate(ids):
+                db.execute("INSERT INTO records(id,kind,operation,created_at,digest,bytes,provenance,body) VALUES(?,?,?,?,?,?,?,?)",
+                           (record_id, "tool", "files", "2026-12-24T00:00:00Z", body_digest,
+                            len(body), json.dumps({"n": index}), body))
+                db.executemany("INSERT INTO record_blocks(id,block,digest) VALUES(?,?,?)",
+                               ((record_id, block, digest(body[start:start + input_history.BLOCK_BYTES]))
+                                for block, start in enumerate(range(0, len(body), input_history.BLOCK_BYTES))))
+            db.commit()
+        listed = input_history.list_page(self.project, "worker", limit=10)
+        self.assertEqual(listed["total"], 2)
+        added = input_history.append(self.project, "worker", "tool", "new record",
+                                     {"operation": "files"}, operation="files")
+        self.assertIsNotNone(added)
+        for record_id in ids:
+            first = input_history.read_page(self.project, "worker", record_id, offset=0, limit=8192)
+            second = input_history.read_page(self.project, "worker", record_id,
+                                             offset=first["next_offset"], limit=8192)
+            self.assertEqual(first["page"] + second["page"], body.decode("utf-8"))
+            self.assertEqual(second["digest"], body_digest)
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],
+                             input_history._SCHEMA_VERSION)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bodies").fetchone()[0], 2)
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='record_blocks'").fetchone())
+
+    def test_corrupt_legacy_history_is_not_partially_migrated(self):
+        path = input_history._index_path(self.project, "worker")
+        path.parent.mkdir(parents=True)
+        body = b"legacy body"
+        record_id = "c" * 32
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            db.execute("CREATE TABLE records (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, operation TEXT, created_at TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, provenance TEXT NOT NULL, body BLOB NOT NULL)")
+            db.execute("CREATE TABLE record_blocks (id TEXT NOT NULL, block INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (id, block))")
+            db.execute("INSERT INTO records(id,kind,operation,created_at,digest,bytes,provenance,body) VALUES(?,?,?,?,?,?,?,?)",
+                       (record_id, "tool", "files", "2026-12-24T00:00:00Z", digest(body),
+                        len(body), "{}", body))
+            db.execute("INSERT INTO record_blocks(id,block,digest) VALUES(?,?,?)",
+                       (record_id, 0, "0" * 64))
+            db.commit()
+        self.assertIsNone(input_history.append(self.project, "worker", "tool", "new",
+                                               {"operation": "files"}, operation="files"))
+        with contextlib.closing(sqlite3.connect(str(path))) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='bodies'").fetchone())
+
+    def test_append_many_validates_before_committing_any_record(self):
+        with self.assertRaises(Denied):
+            input_history.append_many(self.project, "worker", [
+                ("tool", "valid", {"operation": "files"}, "files"),
+                ("context", "invalid operation", {}, "files"),
+            ])
+        self.assertEqual(input_history.list_page(self.project, "worker")["total"], 0)
 
     def test_default_disabled_persists_nothing_and_offers_no_tool(self):
         from mizu.protocol import operation_allowed, tool_definitions
@@ -644,7 +753,9 @@ class InputHistoryTests(Fixture):
         # Same-length body corruption is detected in the block being read.
         path = self.project.root / "sessions" / "worker" / "input-history" / "index.sqlite"
         with contextlib.closing(sqlite3.connect(str(path))) as db:
-            db.execute("UPDATE records SET body = ? WHERE id = ?", (b"x" * len(body.encode()), record_id))
+            body_digest = db.execute("SELECT digest FROM records WHERE id = ?", (record_id,)).fetchone()[0]
+            db.execute("UPDATE bodies SET body = ? WHERE digest = ?",
+                       (b"x" * len(body.encode()), body_digest))
             db.commit()
         with self.assertRaises(Denied):
             input_history.read_page(self.project, "worker", record_id, offset=0, limit=16)

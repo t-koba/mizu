@@ -370,7 +370,9 @@ def set_project_target(fixture, target):
         text += "\n[vcs.lineage_target]\n" + "".join(
             f"{key} = {json.dumps(value)}\n" for key, value in target.items())
     path.write_text(text)
-    fixture.project = Project(fixture.config, fixture.project.name)
+    previous = fixture.project
+    previous.close()
+    fixture.project = Project(fixture.config, previous.name)
 
 
 def ci_binding(identity, publication):
@@ -404,6 +406,7 @@ class Fixture(unittest.TestCase):
         self.goal.write_text("Preserve correctness. Improve only with evidence.\n")
         self.project = initialize(self.config, "sample", source, self.goal,
                                   ["worker", "searcher", "reviewer", "reporter", "consult"], ["python3 -m unittest"])
+        self.addCleanup(lambda: self.project.close())
         self.project.set_control(armed=True, paused=False, wake_generation="test-wake")
 
     def _check_publication_replacement(self, kind, operation):
@@ -487,8 +490,11 @@ class Fixture(unittest.TestCase):
         if role.workspace != "write":
             workspace = run / "input"
             self.project.snapshots.materialize(snap, workspace)
-        return Context(self.config, self.project, role, run, snap, workspace,
-                       reservation_view=reservation_view)
+        from mizu import input_history
+        context = Context(self.config, self.project, role, run, snap, workspace,
+                          reservation_view=reservation_view)
+        self.addCleanup(input_history.close_context, context)
+        return context
 
     def admitted_call(self, engine, operation, args):
         """Exercise a child API from an Engine.run caller, never forge a lease.

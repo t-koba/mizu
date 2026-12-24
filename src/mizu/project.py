@@ -159,6 +159,10 @@ class Project(ProjectSettings):
         self.role_state = RoleStateStore(self.root / "role-state",
                                          max_bytes=config.limits.role_state_bytes)
 
+    def close(self) -> None:
+        """Release process-local project handles before dropping this owner."""
+        self.ledger.close()
+
     def prepare_queues(self, role_name, config=None, *, role=None):
         prepare = self._queue_preparers.get(role_name)
         if prepare is not None:

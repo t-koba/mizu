@@ -97,8 +97,8 @@ class CodexDriver:
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
             if "input_history" in context.role.capabilities:
                 from . import input_history
-                input_history.capture_context(context, system_text, part="system", provenance={"engine": "codex"})
-                input_history.capture_context(context, tools, part="tools", provenance={"engine": "codex"})
+                input_history.capture_contexts(context, [(system_text, "system"), (tools, "tools")],
+                                               provenance={"engine": "codex"})
             options = dict(settings['options'])
             turn_options = options.pop('turn', {})
             if not isinstance(turn_options, dict) or set(turn_options) & {'threadId', 'input', 'model', 'cwd', 'sandboxPolicy', 'approvalPolicy', 'approvalsReviewer'}:

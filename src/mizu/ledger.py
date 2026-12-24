@@ -19,8 +19,10 @@ its committed files. A crash between steps leaves the intent; the next locked
 use replays exactly those keys, and a reader that sees one replays it into a
 private in-memory copy. A missing database, an older schema or an interrupted
 build is (re)built from the files by the next process holding the record
-lock; readers meanwhile build a private in-memory index. Connections live for
-one operation, so nothing keeps the file open between calls on any platform.
+lock; readers meanwhile build a private in-memory index. One durable writer
+connection stays open for the Ledger owner's lifetime, so WAL writes can group
+across operations; intent commits remain FULL and durable. Readers keep their
+independent short-lived connections. Call ``close`` when the owner ends.
 
 A domain supplies its tables and row operations (:class:`Domain`); its source
 replays files into entries (``ledger_entries`` for the whole domain,
@@ -33,6 +35,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import threading
 from pathlib import Path
 
 from .errors import Denied
@@ -88,43 +91,117 @@ class Ledger:
     def __init__(self, root: Path):
         self.path = Path(root) / NAME
         self.domains: dict[str, tuple[Domain, object]] = {}
+        self._connection_lock = threading.RLock()
+        self._connection = None
+        self._connection_identity = None
 
     def attach(self, domain: Domain, source) -> None:
         self.domains[domain.name] = (domain, source)
 
-    @contextlib.contextmanager
-    def _connect(self, *, create: bool):
-        # SQLite opens by pathname, so reject unsafe existing entries before
-        # connecting; they are not a missing/unusable derived-index fallback.
+    def _discard_connection(self, expected=None) -> None:
+        db = self._connection
+        if expected is not None and db is not expected:
+            return
+        self._connection = None
+        self._connection_identity = None
+        if db is not None:
+            with contextlib.suppress(sqlite3.Error):
+                db.close()
+
+    def close(self) -> None:
+        """Release the process-local handle when its Ledger owner ends."""
+        with self._connection_lock:
+            self._discard_connection()
+
+    def __del__(self):
+        db = getattr(self, "_connection", None)
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+    def _path_info(self, *, discard=True):
         try:
             info = self.path.lstat()
         except FileNotFoundError:
-            if not create:
+            return None
+        except OSError as exc:
+            if discard:
+                self._discard_connection()
+            raise Denied("Ledger index path unavailable") from exc
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 0x400):
+            if discard:
+                self._discard_connection()
+            raise Denied("Ledger index must be a regular, non-linked file")
+        return info
+
+    @contextlib.contextmanager
+    def _connect(self, *, create: bool):
+        if not create:
+            # Readers keep their current independent connection lifetime; only
+            # the durable writer handle stays open between operations.
+            try:
+                info = self._path_info(discard=False)
+            except Denied:
+                with self._connection_lock:
+                    self._discard_connection()
+                raise
+            if info is None:
+                with self._connection_lock:
+                    self._discard_connection()
                 yield None
                 return
-        except OSError as exc:
-            raise Denied("Ledger index path unavailable") from exc
-        else:
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or getattr(info, "st_file_attributes", 0) & 0x400):
-                raise Denied("Ledger index must be a regular, non-linked file")
-        try:
-            db = sqlite3.connect(self.path.as_uri() + ("?mode=rwc" if create else "?mode=rw"),
-                                 uri=True, timeout=lock_timeout(), isolation_level=None)
-        except sqlite3.Error:
-            if create:
-                raise
-            yield None
+            try:
+                db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
+                                     timeout=lock_timeout(), isolation_level=None)
+            except sqlite3.Error:
+                yield None
+                return
+            try:
+                db.execute("PRAGMA synchronous=FULL")
+                yield db
+            finally:
+                db.close()
             return
-        try:
-            # FULL: the intent must be durable before the record file it
-            # announces, or a power loss could leave the file ahead unnoticed.
-            db.execute("PRAGMA synchronous=FULL")
-            if create:
+
+        with self._connection_lock:
+            info = self._path_info()
+            identity = (info.st_dev, info.st_ino) if info is not None else None
+            db = self._connection
+            if db is not None and identity == self._connection_identity:
+                try:
+                    yield db
+                except sqlite3.DatabaseError:
+                    self._discard_connection(db)
+                    raise
+                return
+            self._discard_connection()
+            try:
+                db = sqlite3.connect(self.path.as_uri() + "?mode=rwc", uri=True,
+                                     timeout=lock_timeout(), isolation_level=None,
+                                     check_same_thread=False)
+            except sqlite3.Error:
+                raise
+            try:
+                # FULL: an intent must be durable before the record file it announces.
+                db.execute("PRAGMA synchronous=FULL")
                 db.execute("PRAGMA journal_mode=WAL")
-            yield db
-        finally:
-            db.close()
+                info = self._path_info()
+                if info is None:
+                    raise Denied("Ledger index path unavailable")
+                self._connection = db
+                self._connection_identity = (info.st_dev, info.st_ino)
+            except Exception:
+                with contextlib.suppress(sqlite3.Error):
+                    db.close()
+                raise
+            try:
+                yield db
+            except sqlite3.DatabaseError:
+                self._discard_connection(db)
+                raise
 
     @staticmethod
     def _state(db, domain: Domain):

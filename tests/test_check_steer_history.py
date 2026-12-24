@@ -260,8 +260,10 @@ class SteerRotationTests(SteerHistoryFixture):
         db_path = (self.project.root / 'sessions' / 'worker'
                    / 'input-history' / 'index.sqlite')
         with contextlib.closing(sqlite3.connect(str(db_path))) as db:
-            db.execute("UPDATE records SET body = ? WHERE id = ?",
-                       (b'corrupted-unrelated', unrelated[0]))
+            body_digest = db.execute("SELECT digest FROM records WHERE id = ?",
+                                     (unrelated[0],)).fetchone()[0]
+            db.execute("UPDATE bodies SET body = ? WHERE digest = ?",
+                       (b'corrupted-unrelated', body_digest))
             db.commit()
         ctx2 = self.context('worker')
         recalled = ctx2.handle('input_history_read', {'id': steer_id})

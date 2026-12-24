@@ -172,8 +172,10 @@ def classify(engine, project, role, snapshot, facts, *, preview=False):
         write_json(path, cached)
         return {}, {**cached, 'waiting': definition['on_failure'] == 'wait'}
     finally:
+        from . import input_history
         context.closed = True
         context.cancel_operations()
+        input_history.close_context(context)
 
 
 def prepare(engine, project, role, snapshot, explicit=None, *, preview=False):

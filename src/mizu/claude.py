@@ -207,8 +207,8 @@ class ClaudeDriver:
                     timeout=self.config.limits.model_request_seconds, on_close=context.cancel_operations) as bridge:
             if "input_history" in context.role.capabilities:
                 from . import input_history
-                input_history.capture_context(context, system_text, part="system", provenance={"engine": "claude"})
-                input_history.capture_context(context, tools, part="tools", provenance={"engine": "claude"})
+                input_history.capture_contexts(context, [(system_text, "system"), (tools, "tools")],
+                                               provenance={"engine": "claude"})
             servers = connected_servers(context, settings)
             servers['mizu'] = mizu_server(bridge.config_file)
             options = dict(settings['options'])

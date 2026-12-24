@@ -18,6 +18,7 @@ class LedgerPathTests(unittest.TestCase):
         self.root = Path(self.temporary.name) / "project"
         self.root.mkdir()
         self.ledger = ledger_module.Ledger(self.root)
+        self.addCleanup(self.ledger.close)
         self.outside = self.root.parent / "outside.sqlite3"
         with contextlib.closing(sqlite3.connect(self.outside)) as db, db:
             db.execute("CREATE TABLE original(value)")
@@ -66,6 +67,33 @@ class LedgerPathTests(unittest.TestCase):
                 with self.assertRaises(Denied), self.ledger._connect(create=create):
                     pass
                 connect.assert_not_called()
+
+    def test_connection_is_reused_until_owner_closes_it(self):
+        with self.ledger._connect(create=True) as first:
+            first.execute("CREATE TABLE sample(value)")
+            self.assertEqual(first.execute("PRAGMA synchronous").fetchone()[0], 2)
+            self.assertEqual(first.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+        with self.ledger._connect(create=True) as second:
+            self.assertIs(first, second)
+        with self.ledger._connect(create=False) as reader:
+            self.assertIsNot(first, reader)
+        self.ledger.close()
+        with self.ledger._connect(create=True) as third:
+            self.assertIsNot(second, third)
+
+    def test_cached_connection_is_discarded_if_path_becomes_unsafe(self):
+        with self.ledger._connect(create=True) as db:
+            db.execute("CREATE TABLE sample(value)")
+        before = self.outside.read_bytes()
+        self.ledger.path.unlink()
+        try:
+            self.ledger.path.symlink_to(self.outside)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        with self.assertRaises(Denied), self.ledger._connect(create=False):
+            pass
+        self.assertEqual(self.outside.read_bytes(), before)
+        self.assertIsNone(self.ledger._connection)
 
     def test_unavailable_metadata_is_not_a_missing_index(self):
         for create in (False, True):

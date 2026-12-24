@@ -448,6 +448,8 @@ def _service(config, store, identity, stop, resolve, reload_config, at, clock):
                 evidence = {'engine': config.engine(c['profile']), 'usage_known': True,
                             'usage': list(context.runtime_usage.values())}
             event['model'] = _summary(evidence)
+            from . import input_history
+            input_history.close_context(context)
         shutil.rmtree(work, ignore_errors=True)
     at = clock()
     event.update(status=status, reason=reason, finished_at=at)

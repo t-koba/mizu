@@ -262,8 +262,10 @@ def _run(engine, parent, child: _Child, role, profile: str, snap: dict) -> None:
     try:
         context = child.context
         if context is not None:
+            from . import input_history
             context.closed = True
             context.close_exec()
+            input_history.close_context(context)
             for channel in tuple(getattr(context, '_driver_channels', ())):
                 channel.close()
     except BaseException:

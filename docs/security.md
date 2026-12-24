@@ -153,9 +153,17 @@ placed in provenance. Adapter-private SDK scaffolding and provider
 transcripts/summaries and unobservable inputs are never captured. A
 model-visible tool result is preserved exactly even if that result contains
 sensitive text, so do not grant this capability to roles whose inputs must not
-persist. Records carry opaque ids, exact raw UTF-8 bytes, SHA-256 digests, byte sizes
-and bounded provenance. There is no additional history-specific body cap;
-the original tool/prompt and SQLite format limits still apply.
+persist. Records carry opaque ids, a SHA-256 body digest, byte size and bounded
+provenance; identical body bytes are stored once and shared by digest. There is
+no additional history-specific body cap;
+the original tool/prompt and SQLite format limits still apply. The store uses full synchronous commits
+and one role-scoped connection for the lifetime of its active Context;
+context parts known together share a transaction. SQLite versions before
+3.51.3 use the rollback journal because earlier upstream WAL versions have a
+documented rare reset/checkpoint corruption race (patched backports also stay
+on rollback journaling); newer versions use WAL. Explicit
+role-session reset closes the handle before deleting the private database and
+its sidecars.
 
 Records survive compaction and session rotation and disappear only with the
 existing explicit role-session reset (`sessions/<role>` is deleted); they are

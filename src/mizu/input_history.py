@@ -54,18 +54,20 @@ Coverage boundary (exact, Mizu-owned only):
   re-executing the producing tool.
 
 Storage: ``sessions/<role>/input-history/index.sqlite`` under host-owned
-project state (outside the workspace and outside published snapshots) with
-one row per record: stable opaque id, monotonic ``seq``, kind, operation,
-creation time, SHA-256 digest, byte size, provenance (canonical JSON) and
-the exact body bytes (BLOB). Bodies are stored raw, never JSON-escaped, so
-ordinary valid prompts/results are never dropped because of JSON expansion.
-Bodies have no additional history-specific size cap; the original prompt/tool
-bounds and SQLite's format limits still apply. Reads page them under the configured
-``[limits] tool_response_bytes`` bound. Files survive compaction and session
-rotation (the session directory is kept; only ``session.json`` rotates) and
-disappear with the existing explicit role-session reset (which removes
-``sessions/<role>``). Lifetime is never tied to run-local ``tool-results``
-or run retention.
+project state (outside the workspace and outside published snapshots), with one
+metadata row per record: stable opaque id, monotonic ``seq``, kind, operation,
+creation time, SHA-256 body digest, byte size and provenance (canonical JSON).
+Raw UTF-8 body bytes are stored once in a digest-addressed BLOB table; records
+with identical bodies share that row and its integrity blocks. Bodies are never
+JSON-escaped, so ordinary valid prompts/results are not dropped through JSON
+expansion. Bodies have no additional history-specific size cap; the original
+prompt/tool bounds and SQLite's format limits still apply. Reads page them under
+the configured ``[limits] tool_response_bytes`` bound. Existing inline-body
+records are hash-verified and rewritten into the current schema on first use.
+One serialized SQLite handle belongs to each active Context and closes when that
+Context ends; explicit role-session reset closes it before removing
+``sessions/<role>``. Files survive compaction and session rotation and are never
+tied to run-local ``tool-results`` or run retention.
 
 Privacy: default-off. Without the ``input_history`` capability nothing is
 persisted for that role and no history tool is offered. Records are readable
@@ -113,10 +115,13 @@ stored hashes; malformed metadata or corrupt touched blocks fail closed
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 import secrets
 import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import Denied
@@ -246,26 +251,223 @@ _SCHEMA = (
     " created_at TEXT NOT NULL,"
     " digest TEXT NOT NULL,"
     " bytes INTEGER NOT NULL,"
-    " provenance TEXT NOT NULL,"
+    " provenance TEXT NOT NULL"
+    ")"
+)
+_BODIES_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS bodies ("
+    " digest TEXT PRIMARY KEY,"
+    " bytes INTEGER NOT NULL,"
     " body BLOB NOT NULL"
     ")"
 )
-_BLOCK_SCHEMA = (
-    "CREATE TABLE IF NOT EXISTS record_blocks ("
-    " id TEXT NOT NULL,"
-    " block INTEGER NOT NULL,"
+_BODY_BLOCK_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS body_blocks ("
     " digest TEXT NOT NULL,"
-    " PRIMARY KEY (id, block)"
-    ")"
+    " block INTEGER NOT NULL,"
+    " block_digest TEXT NOT NULL,"
+    " PRIMARY KEY (digest, block)"
+    ") WITHOUT ROWID"
 )
+_SCHEMA_VERSION = 3
+_MIGRATED_SCHEMA_VERSION = 2
 
-
-#: Expression index for the address root; building it on an existing database
-#: is the current form, so no row rewrite or compatibility reader exists.
+#: One indexed run-address lookup; bodies and their integrity blocks are shared by digest.
 _SOURCE_INDEX = (
     "CREATE INDEX IF NOT EXISTS records_source_run"
     " ON records(json_extract(provenance, '$.\"run\"'))"
 )
+
+
+def _migrate_legacy(db) -> None:
+    """Rewrite inline per-record bodies into a verified digest-addressed store."""
+    db.execute(_BODIES_SCHEMA)
+    db.execute(_BODY_BLOCK_SCHEMA)
+    db.execute(
+        "CREATE TABLE records_new ("
+        " seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " id TEXT UNIQUE NOT NULL,"
+        " kind TEXT NOT NULL,"
+        " operation TEXT,"
+        " created_at TEXT NOT NULL,"
+        " digest TEXT NOT NULL,"
+        " bytes INTEGER NOT NULL,"
+        " provenance TEXT NOT NULL"
+        ")"
+    )
+    rows = db.execute(
+        "SELECT seq, id, kind, operation, created_at, digest, bytes, provenance"
+        " FROM records ORDER BY seq"
+    )
+    for row in rows:
+        provenance = _check_metadata(row["kind"], row["operation"], row["created_at"],
+                                     row["digest"], row["bytes"], row["provenance"])
+        size = row["bytes"]
+        _check_id(row["id"])
+        if (type(row["seq"]) is not int or not 1 <= row["seq"] <= MAX_CURSOR_SEQ
+                or type(size) is not int or size < 1):
+            raise sqlite3.DatabaseError("invalid legacy input-history record")
+        existing = db.execute(
+            "SELECT rowid, bytes FROM bodies WHERE digest = ?", (row["digest"],)
+        ).fetchone()
+        if existing is not None and existing["bytes"] != size:
+            raise sqlite3.DatabaseError("conflicting input-history body digest")
+        if existing is None:
+            cursor = db.execute(
+                "INSERT INTO bodies(digest, bytes, body) VALUES (?, ?, zeroblob(?))",
+                (row["digest"], size, size),
+            )
+            target = db.blobopen("bodies", "body", cursor.lastrowid, readonly=False)
+            target_blocks = None
+        else:
+            target = db.blobopen("bodies", "body", existing["rowid"], readonly=True)
+            target_blocks = iter(db.execute(
+                "SELECT block, block_digest FROM body_blocks WHERE digest = ? ORDER BY block",
+                (row["digest"],),
+            ))
+        source_blocks = iter(db.execute(
+            "SELECT block, digest FROM record_blocks WHERE id = ? ORDER BY block", (row["id"],)
+        ))
+        whole = hashlib.sha256()
+        try:
+            with db.blobopen("records", "body", row["seq"], readonly=True) as source:
+                if len(source) != size or len(target) != size:
+                    raise sqlite3.DatabaseError("invalid legacy input-history body size")
+                for number, offset in enumerate(range(0, size, BLOCK_BYTES)):
+                    chunk = source.read(min(BLOCK_BYTES, size - offset))
+                    expected_size = min(BLOCK_BYTES, size - offset)
+                    if len(chunk) != expected_size:
+                        raise sqlite3.DatabaseError("truncated legacy input-history body")
+                    block_digest = digest(chunk)
+                    legacy = next(source_blocks, None)
+                    if (legacy is None or legacy["block"] != number
+                            or legacy["digest"] != block_digest):
+                        raise sqlite3.DatabaseError("invalid legacy input-history block")
+                    whole.update(chunk)
+                    if existing is None:
+                        target.seek(offset)
+                        target.write(chunk)
+                        db.execute(
+                            "INSERT INTO body_blocks(digest, block, block_digest) VALUES (?, ?, ?)",
+                            (row["digest"], number, block_digest),
+                        )
+                    else:
+                        stored = next(target_blocks, None)
+                        target.seek(offset)
+                        if (stored is None or stored["block"] != number
+                                or stored["block_digest"] != block_digest
+                                or target.read(expected_size) != chunk):
+                            raise sqlite3.DatabaseError("conflicting input-history body digest")
+            if next(source_blocks, None) is not None:
+                raise sqlite3.DatabaseError("extra legacy input-history block")
+            if existing is not None and next(target_blocks, None) is not None:
+                raise sqlite3.DatabaseError("extra input-history body block")
+        finally:
+            target.close()
+        if whole.hexdigest() != row["digest"]:
+            raise sqlite3.DatabaseError("invalid legacy input-history digest")
+        db.execute(
+            "INSERT INTO records_new(seq, id, kind, operation, created_at, digest, bytes, provenance)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["seq"], row["id"], row["kind"], row["operation"], row["created_at"],
+             row["digest"], size, canonical(provenance).decode("utf-8")),
+        )
+    rows.close()
+    db.execute("DROP INDEX IF EXISTS records_source_run")
+    db.execute("DROP TABLE record_blocks")
+    db.execute("DROP TABLE records")
+    db.execute("ALTER TABLE records_new RENAME TO records")
+    db.execute(_SOURCE_INDEX)
+
+
+def _ensure_schema(db) -> None:
+    compact = False
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
+        current_tables = {"records", "bodies", "body_blocks"}
+        if version == _SCHEMA_VERSION:
+            if tables != current_tables:
+                raise sqlite3.DatabaseError("incomplete input-history schema")
+            db.execute(_SOURCE_INDEX)
+        elif version == _MIGRATED_SCHEMA_VERSION:
+            if tables != current_tables:
+                raise sqlite3.DatabaseError("incomplete input-history schema")
+            db.execute(_SOURCE_INDEX)
+            compact = True
+        elif version == 0 and not tables:
+            db.execute(_SCHEMA)
+            db.execute(_BODIES_SCHEMA)
+            db.execute(_BODY_BLOCK_SCHEMA)
+            db.execute(_SOURCE_INDEX)
+            db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+        elif version == 0 and tables <= {"records", "record_blocks"}:
+            if "records" not in tables:
+                raise sqlite3.DatabaseError("incomplete legacy input-history schema")
+            if "record_blocks" not in tables:
+                count = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+                if count:
+                    raise sqlite3.DatabaseError("missing legacy input-history blocks")
+                db.execute("DROP TABLE records")
+                db.execute(_SCHEMA)
+                db.execute(_BODIES_SCHEMA)
+                db.execute(_BODY_BLOCK_SCHEMA)
+                db.execute(_SOURCE_INDEX)
+            else:
+                _migrate_legacy(db)
+                compact = True
+            db.execute(f"PRAGMA user_version={_MIGRATED_SCHEMA_VERSION if compact else _SCHEMA_VERSION}")
+        else:
+            raise sqlite3.DatabaseError("unsupported input-history schema")
+        db.execute("COMMIT")
+    except Exception:
+        with contextlib.suppress(sqlite3.DatabaseError):
+            db.execute("ROLLBACK")
+        raise
+    if compact:
+        # DDL removes duplicate pages logically; VACUUM reclaims their disk
+        # space once, with user_version left at 2 so an interrupted compaction
+        # is retried before later records are accepted.
+        db.execute("VACUUM")
+        db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+
+
+@contextmanager
+def _use_context_db(context):
+    """Keep one role-private SQLite handle for this active Context."""
+    guard = getattr(context, "_input_history_lock", None)
+    if guard is None:
+        with context.mutex:
+            guard = getattr(context, "_input_history_lock", None)
+            if guard is None:
+                guard = threading.RLock()
+                context._input_history_lock = guard
+    with guard:
+        db = getattr(context, "_input_history_db", None)
+        if db is None:
+            db = _connect(context.project, context.role.name)
+            context._input_history_db = db
+        try:
+            yield db
+        except sqlite3.DatabaseError:
+            with contextlib.suppress(sqlite3.DatabaseError):
+                db.close()
+            context._input_history_db = None
+            raise
+
+
+def close_context(context) -> None:
+    """Release this unit's history connection before its Context is discarded."""
+    guard = getattr(context, "_input_history_lock", None)
+    if guard is None:
+        return
+    with guard:
+        db = getattr(context, "_input_history_db", None)
+        context._input_history_db = None
+        if db is not None:
+            db.close()
 
 
 def _source(source) -> dict:
@@ -296,21 +498,46 @@ def _connect(project, role_name: str):
     mkdir(directory)
     path = directory / INDEX_FILENAME
     # sqlite3 creates the file on connect; keep host-owned private bits best-effort.
-    db = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
+    db = sqlite3.connect(str(path), timeout=5.0, isolation_level=None, check_same_thread=False)
     try:
         import os
         os.chmod(path, 0o600)
     except OSError:
         pass
     try:
-        db.execute(_SCHEMA)
-        db.execute(_BLOCK_SCHEMA)
-        db.execute(_SOURCE_INDEX)
+        # SQLite documents a rare WAL-reset corruption race through 3.51.2.
+        # Keep the safer rollback journal on older runtimes; newer SQLite gets
+        # WAL's lower per-transaction write amplification.
+        journal = "wal" if sqlite3.sqlite_version_info >= (3, 51, 3) else "delete"
+        mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        if not isinstance(mode, str) or mode.lower() != journal:
+            db.execute(f"PRAGMA journal_mode={journal}")
+        db.execute("PRAGMA synchronous=FULL")
+        db.row_factory = sqlite3.Row
+        _ensure_schema(db)
     except Exception:
         with contextlib.suppress(Exception):
             db.close()
         raise
     return db
+
+
+@contextmanager
+def _open_write_db(project, role_name: str, db=None):
+    if db is not None:
+        yield db
+    else:
+        with contextlib.closing(_connect(project, role_name)) as opened:
+            yield opened
+
+
+@contextmanager
+def _open_read_db(project, role_name: str, db=None):
+    if db is not None:
+        yield db
+    else:
+        with contextlib.closing(_connect(project, role_name)) as opened:
+            yield opened
 
 
 def _check_metadata(kind, operation, created_at, digest_value, size, provenance_text) -> dict:
@@ -334,18 +561,8 @@ def _check_metadata(kind, operation, created_at, digest_value, size, provenance_
     return _provenance(provenance)
 
 
-def append(project, role_name: str, kind: str, body_text: str,
-           provenance=None, *, operation: str | None = None) -> str | None:
-    """Persist one exact record best-effort; return its id or None when skipped.
-
-    Never raises for storage problems: missing state directories and I/O
-    errors skip capture so the unit still runs (returning None, never a
-    claimed id). Bodies are stored raw without an additional history cap, so
-    ordinary valid prompts/results are not dropped through JSON expansion.
-    Programmatic misuse (bad
-    role/kind/body/operation shape or bad provenance) raises ``Denied``.
-    """
-    identifier(role_name)
+def _prepare_record(kind: str, body_text: str, provenance=None,
+                    operation: str | None = None) -> dict:
     if kind not in KINDS:
         raise Denied("Invalid input-history kind")
     if not isinstance(body_text, str) or not body_text:
@@ -358,45 +575,116 @@ def append(project, role_name: str, kind: str, body_text: str,
             raise Denied("Invalid input-history operation")
     elif operation is not None:
         raise Denied("Invalid input-history operation")
-    provenance = _provenance(provenance)
+    clean = _provenance(provenance)
     try:
-        provenance_text = canonical(provenance).decode("utf-8")
+        provenance_text = canonical(clean).decode("utf-8")
     except (TypeError, ValueError):
         raise Denied("Invalid input-history provenance")
-    created = now()
-    hex_digest = digest(body_bytes)
-    size = len(body_bytes)
+    return {"kind": kind, "operation": operation, "created_at": now(),
+            "digest": digest(body_bytes), "bytes": len(body_bytes),
+            "provenance": provenance_text, "body": body_bytes}
+
+
+def _store_body(db, record: dict) -> None:
+    """Store one exact body by digest, verifying rather than duplicating an existing one."""
+    body = record["body"]
+    body_digest = record["digest"]
+    size = record["bytes"]
+    existing = db.execute(
+        "SELECT rowid, bytes FROM bodies WHERE digest = ?", (body_digest,)
+    ).fetchone()
+    if existing is None:
+        db.execute("INSERT INTO bodies(digest, bytes, body) VALUES (?, ?, ?)",
+                   (body_digest, size, body))
+        db.executemany(
+            "INSERT INTO body_blocks(digest, block, block_digest) VALUES (?, ?, ?)",
+            ((body_digest, number, digest(body[start:start + BLOCK_BYTES]))
+             for number, start in enumerate(range(0, size, BLOCK_BYTES))),
+        )
+        return
+    if existing["bytes"] != size:
+        raise sqlite3.DatabaseError("conflicting input-history body digest")
+    blocks = iter(db.execute(
+        "SELECT block, block_digest FROM body_blocks WHERE digest = ? ORDER BY block",
+        (body_digest,),
+    ))
+    with db.blobopen("bodies", "body", existing["rowid"], readonly=True) as stored:
+        if len(stored) != size:
+            raise sqlite3.DatabaseError("invalid stored input-history body size")
+        for number, start in enumerate(range(0, size, BLOCK_BYTES)):
+            chunk = body[start:start + BLOCK_BYTES]
+            block = next(blocks, None)
+            stored.seek(start)
+            if (block is None or block["block"] != number
+                    or block["block_digest"] != digest(chunk)
+                    or stored.read(len(chunk)) != chunk):
+                raise sqlite3.DatabaseError("conflicting input-history body digest")
+    if next(blocks, None) is not None:
+        raise sqlite3.DatabaseError("extra input-history body block")
+
+
+def _append_prepared(db, prepared: list[dict]) -> list[str] | None:
+    for _ in range(3):
+        record_ids = [_new_id() for _ in prepared]
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for record_id, record in zip(record_ids, prepared):
+                _store_body(db, record)
+                db.execute(
+                    "INSERT INTO records (id, kind, operation, created_at, digest, bytes, provenance)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (record_id, record["kind"], record["operation"], record["created_at"],
+                     record["digest"], record["bytes"], record["provenance"]),
+                )
+            db.execute("COMMIT")
+            return record_ids
+        except sqlite3.IntegrityError:
+            with contextlib.suppress(sqlite3.DatabaseError):
+                db.execute("ROLLBACK")
+        except Exception:
+            with contextlib.suppress(sqlite3.DatabaseError):
+                db.execute("ROLLBACK")
+            raise
+    return None
+
+
+def append_many(project, role_name: str, records, *, _db=None) -> list[str | None]:
+    """Commit records known together in one exact, durable transaction.
+
+    Each entry is ``(kind, body, provenance, operation)``. Programmatic
+    misuse raises ``Denied``; storage failures skip the whole batch and return
+    one ``None`` per entry, so capture never claims a partial batch.
+    """
+    identifier(role_name)
+    if not isinstance(records, (list, tuple)):
+        raise Denied("Invalid input-history records")
+    if not records:
+        return []
+    prepared = []
+    for entry in records:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 4:
+            raise Denied("Invalid input-history record")
+        prepared.append(_prepare_record(*entry))
     try:
-        with contextlib.closing(_connect(project, role_name)) as db:
-            for _ in range(3):
-                record_id = _new_id()
-                try:
-                    db.execute("BEGIN IMMEDIATE")
-                    db.execute(
-                        "INSERT INTO records (id, kind, operation, created_at, digest, bytes, provenance, body)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (record_id, kind, operation, created, hex_digest, size,
-                         provenance_text, body_bytes),
-                    )
-                    db.executemany(
-                        "INSERT INTO record_blocks (id, block, digest) VALUES (?, ?, ?)",
-                        ((record_id, number, digest(body_bytes[start:start + BLOCK_BYTES]))
-                         for number, start in enumerate(range(0, size, BLOCK_BYTES))),
-                    )
-                    db.execute("COMMIT")
-                    return record_id
-                except sqlite3.IntegrityError:
-                    with contextlib.suppress(sqlite3.DatabaseError):
-                        db.execute("ROLLBACK")
-                except Exception:
-                    with contextlib.suppress(sqlite3.DatabaseError):
-                        db.execute("ROLLBACK")
-                    raise
+        with _open_write_db(project, role_name, _db) as db:
+            record_ids = _append_prepared(db, prepared)
+        return record_ids if record_ids is not None else [None] * len(prepared)
     except Denied:
         raise
     except Exception:
-        return None
-    return None
+        return [None] * len(prepared)
+
+
+def append(project, role_name: str, kind: str, body_text: str,
+           provenance=None, *, operation: str | None = None, _db=None) -> str | None:
+    """Persist one exact record best-effort; return its id or None when skipped.
+
+    Bodies are stored raw without an additional history cap, so ordinary valid
+    prompts/results are not dropped through JSON expansion. Programmatic
+    misuse raises ``Denied``; storage problems never interrupt the unit.
+    """
+    return append_many(project, role_name, [(kind, body_text, provenance, operation)],
+                       _db=_db)[0]
 
 
 def _response_size(value) -> int:
@@ -451,30 +739,34 @@ def _preview_text(first_block: bytes, total: int, block_digest: str) -> tuple[st
     return preview, total > len(window)
 
 
-def _read_blob(db, rowid: int, offset: int, size: int) -> bytes:
-    """Read only one bounded range from a stored body BLOB."""
-    if (type(rowid) is not int or type(offset) is not int or type(size) is not int
-            or offset < 0 or size < 1):
+def _read_blob(db, body_digest: str, total: int, offset: int, size: int) -> bytes:
+    """Read only one bounded range from a digest-addressed body BLOB."""
+    if (not isinstance(body_digest, str) or _DIGEST_RE.fullmatch(body_digest) is None
+            or type(total) is not int or type(offset) is not int or type(size) is not int
+            or total < 1 or offset < 0 or size < 1):
         raise Denied("Unknown input-history record")
-    # `seq` is the records table's INTEGER PRIMARY KEY and therefore its rowid.
-    # SQLite's incremental BLOB API avoids materializing uncapped body bytes.
-    with db.blobopen("records", "body", rowid, readonly=True) as body:
+    row = db.execute("SELECT rowid, bytes FROM bodies WHERE digest = ?", (body_digest,)).fetchone()
+    if row is None or row["bytes"] != total:
+        raise Denied("Unknown input-history record")
+    with db.blobopen("bodies", "body", row["rowid"], readonly=True) as body:
+        if len(body) != total:
+            raise Denied("Unknown input-history record")
         body.seek(offset)
         return body.read(size)
 
 
-def _read_preview(db, rowid: int, total: int, block_digest: str) -> tuple[str, bool]:
+def _read_preview(db, body_digest: str, total: int, block_digest: str) -> tuple[str, bool]:
     """Read at most one integrity block and project a bounded preview."""
     if type(total) is not int or total < 1:
         raise Denied("Unknown input-history record")
-    first_block = _read_blob(db, rowid, 0, min(total, BLOCK_BYTES))
+    first_block = _read_blob(db, body_digest, total, 0, min(total, BLOCK_BYTES))
     return _preview_text(first_block, total, block_digest)
 
 
 def list_page(project, role_name: str, *, cursor: dict | None = None,
               limit: int = DEFAULT_LIST_LIMIT, bound: int | None = None,
               current_prompt_id: str | None = None,
-              source: dict | None = None) -> dict:
+              source: dict | None = None, _db=None) -> dict:
     """Newest-first indexed summaries; cost follows the requested page/cursor.
 
     The first call omits ``cursor`` and pins the current monotonic SQLite
@@ -512,7 +804,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
     # requested page is selected small enough before any row is read.
     query_limit = min(limit, max(1, active_bound // MAX_SUMMARY_BYTES))
     try:
-        with contextlib.closing(sqlite3.connect(str(path), timeout=5.0)) as db:
+        with _open_read_db(project, role_name, _db) as db:
             db.row_factory = sqlite3.Row
             # There is no per-record deletion path; the AUTOINCREMENT
             # watermark is the exact retained row count without scanning
@@ -533,8 +825,8 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                     raise Denied("Invalid input-history cursor")
             query = (
                 "SELECT r.seq, r.id, r.kind, r.operation, r.digest, r.bytes,"
-                " r.created_at, r.provenance, b.digest AS preview_digest FROM records AS r"
-                " LEFT JOIN record_blocks AS b ON b.id = r.id AND b.block = 0"
+                " r.created_at, r.provenance, b.block_digest AS preview_digest FROM records AS r"
+                " LEFT JOIN body_blocks AS b ON b.digest = r.digest AND b.block = 0"
                 " WHERE r.seq <= ?"
             )
             params: tuple[int, ...] = (watermark,)
@@ -572,7 +864,7 @@ def list_page(project, role_name: str, *, cursor: dict | None = None,
                     if type(size_value) is not int or size_value < 1:
                         raise Denied("Unknown input-history record")
                     preview_text, preview_truncated = _read_preview(
-                        db, seq_value, size_value, item["preview_digest"])
+                        db, item["digest"], size_value, item["preview_digest"])
                     summary = {"id": record_id, "kind": item["kind"],
                                "operation": item["operation"],
                                "digest": item["digest"], "bytes": item["bytes"],
@@ -677,7 +969,7 @@ def _slice_page(window: bytes, local_offset: int, offset: int, total: int,
 
 
 def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
-              limit: int = MAX_PAGE_BYTES, bound: int | None = None) -> dict:
+              limit: int = MAX_PAGE_BYTES, bound: int | None = None, _db=None) -> dict:
     """Return one verified UTF-8 byte page of the exact stored body."""
     identifier(role_name)
     _check_id(record_id)
@@ -689,7 +981,7 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
         raise Denied("Invalid input-history page")
     path = _index_path(project, role_name)
     try:
-        with contextlib.closing(sqlite3.connect(str(path), timeout=5.0)) as db:
+        with _open_read_db(project, role_name, _db) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
                 "SELECT seq, kind, operation, created_at, digest, bytes, provenance"
@@ -714,16 +1006,16 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
                     first_block = offset // BLOCK_BYTES
                     last_block = (window_end - 1) // BLOCK_BYTES
                     block_rows = db.execute(
-                        "SELECT block, digest FROM record_blocks WHERE id = ? AND block BETWEEN ? AND ? "
-                        "ORDER BY block",
-                        (record_id, first_block, last_block),
+                        "SELECT block, block_digest FROM body_blocks"
+                        " WHERE digest = ? AND block BETWEEN ? AND ? ORDER BY block",
+                        (row["digest"], first_block, last_block),
                     ).fetchall()
                     expected = list(range(first_block, last_block + 1))
                     if [item["block"] for item in block_rows] != expected:
                         raise Denied("Unknown input-history record")
                     window_start = first_block * BLOCK_BYTES
                     integrity_end = min(total, (last_block + 1) * BLOCK_BYTES)
-                    window = _read_blob(db, row["seq"], window_start,
+                    window = _read_blob(db, row["digest"], total, window_start,
                                         integrity_end - window_start)
                     if len(window) != integrity_end - window_start:
                         raise Denied("Unknown input-history record")
@@ -733,9 +1025,9 @@ def read_page(project, role_name: str, record_id: str, *, offset: int = 0,
                         local_start = block_start - window_start
                         chunk = window[local_start:local_start + block_size]
                         if (len(chunk) != block_size
-                                or not isinstance(item["digest"], str)
-                                or _DIGEST_RE.fullmatch(item["digest"]) is None
-                                or digest(chunk) != item["digest"]):
+                                or not isinstance(item["block_digest"], str)
+                                or _DIGEST_RE.fullmatch(item["block_digest"]) is None
+                                or digest(chunk) != item["block_digest"]):
                             raise Denied("Unknown input-history record")
                     try:
                         page, end = _slice_page(window, offset - window_start,
@@ -798,9 +1090,10 @@ def op_list(context, args: dict) -> dict:
     current_prompt_id = getattr(context, "_input_history_prompt_id", None)
     if not isinstance(current_prompt_id, str) or ID_RE.fullmatch(current_prompt_id) is None:
         current_prompt_id = None
-    return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
-                     bound=active_bound, current_prompt_id=current_prompt_id,
-                     source=args.get("source"))
+    with _use_context_db(context) as db:
+        return list_page(context.project, context.role.name, cursor=cursor, limit=limit,
+                         bound=active_bound, current_prompt_id=current_prompt_id,
+                         source=args.get("source"), _db=db)
 
 
 def op_read(context, args: dict) -> dict:
@@ -811,10 +1104,11 @@ def op_read(context, args: dict) -> dict:
         active_bound = context.config.limits.tool_response_bytes
     except Exception:
         active_bound = None
-    return read_page(context.project, context.role.name, args["id"],
-                     offset=args.get("offset", 0),
-                     limit=args.get("limit", MAX_PAGE_BYTES),
-                     bound=active_bound)
+    with _use_context_db(context) as db:
+        return read_page(context.project, context.role.name, args["id"],
+                         offset=args.get("offset", 0),
+                         limit=args.get("limit", MAX_PAGE_BYTES),
+                         bound=active_bound, _db=db)
 
 
 def _capture_provenance(context, extra=None) -> dict:
@@ -844,23 +1138,45 @@ def _capture_provenance(context, extra=None) -> dict:
     return _provenance(base)
 
 
+def capture_contexts(context, parts, *, provenance=None) -> list[str | None]:
+    """Commit Mizu-owned context parts known together in one transaction."""
+    if not isinstance(parts, (list, tuple)):
+        return []
+    results: list[str | None] = [None] * len(parts)
+    if not enabled(getattr(context.role, "capabilities", ())):
+        return results
+    entries = []
+    indexes = []
+    try:
+        for index, item in enumerate(parts):
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            body, part = item
+            if not isinstance(part, str) or not part:
+                continue
+            body_text = body if isinstance(body, str) else canonical(body).decode("utf-8")
+            if not body_text:
+                continue
+            extra = {"part": part}
+            if isinstance(provenance, dict):
+                extra.update(provenance)
+            entries.append(("context", body_text,
+                            _capture_provenance(context, extra), None))
+            indexes.append(index)
+        if not entries:
+            return results
+        with _use_context_db(context) as db:
+            ids = append_many(context.project, context.role.name, entries, _db=db)
+        for index, record_id in zip(indexes, ids):
+            results[index] = record_id
+    except Exception:
+        return [None] * len(parts)
+    return results
+
+
 def capture_context(context, body, *, part: str, provenance=None) -> str | None:
     """Capture exact Mizu-owned context text or canonical schema bytes."""
-    try:
-        if not enabled(getattr(context.role, "capabilities", ())):
-            return None
-        if not isinstance(part, str) or not part:
-            return None
-        body_text = body if isinstance(body, str) else canonical(body).decode("utf-8")
-        if not body_text:
-            return None
-        extra = {"part": part}
-        if isinstance(provenance, dict):
-            extra.update(provenance)
-        return append(context.project, context.role.name, "context", body_text,
-                      _capture_provenance(context, extra))
-    except Exception:
-        return None
+    return capture_contexts(context, [(body, part)], provenance=provenance)[0]
 
 
 def capture_prompt(context, prompt: str, *, provenance=None) -> str | None:
@@ -870,8 +1186,9 @@ def capture_prompt(context, prompt: str, *, provenance=None) -> str | None:
             return None
         if not isinstance(prompt, str) or not prompt:
             return None
-        return append(context.project, context.role.name, "prompt", prompt,
-                      _capture_provenance(context, provenance))
+        with _use_context_db(context) as db:
+            return append(context.project, context.role.name, "prompt", prompt,
+                          _capture_provenance(context, provenance), _db=db)
     except Exception:
         return None
 
@@ -895,9 +1212,10 @@ def capture_tool(context, operation: str, result) -> str | None:
         body = canonical(result).decode("utf-8")
         if not body:
             return None
-        return append(context.project, context.role.name, "tool", body,
-                      _capture_provenance(context, {"operation": operation}),
-                      operation=operation)
+        with _use_context_db(context) as db:
+            return append(context.project, context.role.name, "tool", body,
+                          _capture_provenance(context, {"operation": operation}),
+                          operation=operation, _db=db)
     except Exception:
         return None
 
