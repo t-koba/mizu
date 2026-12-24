@@ -38,13 +38,15 @@ class EngineDispatchMixin:
         return prepare(self, project, role, project.snapshots.get(), attributes, preview=True)
 
     def _dispatch_state(self, project, role_name, role, *, event_trigger, continuation=False,
-                        prepare=True):
+                        event_rule_only=False, prepare=True):
         """Recompute scheduling inputs; a skipped attempt never claims execution.
 
         Used before queueing and again under dispatch locks. No events or
         observed cursors are acknowledged here, so a concurrent consumer can
         make a queued attempt obsolete without losing pending work.
         """
+        if event_rule_only and (not event_trigger or not role.wake_rules):
+            raise Denied("Wake-rule-only dispatch requires an event trigger and configured wake rules")
         snapshot = project.snapshots.get()
         cursor = _role_cursor(project, role_name)
         review_holder = "review_verdict" in getattr(role, "capabilities", ())
@@ -116,9 +118,14 @@ class EngineDispatchMixin:
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
-        autonomous = bool(role.daemon or role.interval_seconds or role.calendar or role.wake_rules)
-        unscheduled = not autonomous
-        has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
+        scheduled = bool(role.daemon or role.interval_seconds or role.calendar)
+        autonomous = scheduled or bool(role.wake_rules)
+        # Wake rules add an admission source; they do not turn an on-change
+        # role into a scheduled one or suppress its existing code-change route.
+        unscheduled = not scheduled
+        rule_code_event = any(rule.event == "code" for rule in role.wake_rules)
+        code_event_eligible = rule_code_event or (role.on_change and unscheduled)
+        has_code_event = bool(code_event_eligible and not code_unchanged)
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.
         wake_base = snapshot if role.workspace == "write" else cursor
@@ -173,6 +180,7 @@ class EngineDispatchMixin:
                 has_wait=has_wait,
                 has_ci=ci_failures_wake,
                 wake_rule_due=wake_rule_due,
+                wake_rule_only=event_rule_only,
             ))
             if event_gate.skipped == "no-event":
                 return {"skip": {"skipped": "no-event", "snapshot": snapshot["id"],
@@ -209,6 +217,7 @@ class EngineDispatchMixin:
             has_wait=has_wait,
             has_ci=ci_failures_wake,
             wake_rule_due=wake_rule_due,
+            wake_rule_only=event_rule_only,
             operator_woke=bool(operator_woke and role.workspace != "write"),
             progress_self_admits=bool(progress_self_admits),
             has_next_task=bool(next_task),
@@ -227,8 +236,9 @@ class EngineDispatchMixin:
                 '_dispatch': _dispatch}
 
     def run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
-                enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
+                enqueue_busy: bool = False, event_trigger: bool = False,
+                event_rule_only: bool = False, probes_serviced: bool = False) -> dict:
         with self.config.runtime_policy(), lock_diagnostics.collect(self.config.limits.lock_diagnostics):
             return self._run(project, role_name, attributes=attributes, retry_busy=retry_busy,
                              enqueue_busy=enqueue_busy, event_trigger=event_trigger,
-                             probes_serviced=probes_serviced)
+                             event_rule_only=event_rule_only, probes_serviced=probes_serviced)

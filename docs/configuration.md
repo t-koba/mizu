@@ -1446,7 +1446,11 @@ a rule with no condition, and a queue the configuration does not declare
 are refused at load. `event` must also appear in that role's effective
 `event_wakes` list. Rule-only service roles receive queue path hints and a
 bounded `event_poll_seconds` recovery timer; daemon roles arm queue paths and
-exact interval/age deadlines in their resident wait loop.
+exact interval/age deadlines in their resident wait loop. When an event-batched
+role also has rules, a separate rule-only service uses platform file triggers
+where available and polls recovery facts without changing the existing batch
+cadence for ordinary wakes. Thus a queue threshold fires on the queue change, while unrelated events
+remain batched.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose

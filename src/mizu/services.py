@@ -19,10 +19,14 @@ roles get a bounded poll task invoking `mizu run --event` at the role's
 effective `event_poll_seconds` cadence (default 60 seconds). Linux/macOS
 unscheduled event services retain fast file triggers and also reevaluate at
 the effective `event_poll_seconds` cadence to recover missed notifications.
-With opt-in `event_batch_seconds`, every watched non-daemon role instead gets
-only a periodic `mizu run --event` trigger at that cadence on all platforms,
-including scheduled roles. Ordinary schedules remain unchanged. Persisted code
-state is rechecked; routing and admission still govern whether a run starts.
+With opt-in `event_batch_seconds`, ordinary watched events stay on a periodic
+`mizu run --event` trigger at exactly that cadence on all platforms, including
+scheduled roles. A role that also declares wake rules gets a separate
+rule-only trigger: supported file watches and the bounded `event_poll_seconds`
+recovery cadence evaluate those rules without admitting ordinary events early.
+This keeps the batch policy intact while a queue threshold can wake promptly.
+Ordinary schedules remain unchanged. Persisted code state is rechecked;
+routing and admission still govern whether a run starts.
 
 Event triggers use systemd defaults with no trigger limit: admission is
 state-based (`mizu run --event` exits before any model use when nothing is
@@ -162,7 +166,7 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
             paths.append(str(project.root / "health" / "events"))
         if getattr(role, "held_fact_wake", True) and "held_fact" in role.event_wakes:
             paths.append(str(project.root / "held-facts" / "events"))
-        if unscheduled_on_change:
+        if unscheduled_on_change or any(rule.event == "code" for rule in role.wake_rules):
             # Coarse published-code pointer: the persisted level state whose
             # change wakes ``mizu run --event``; admission still compares the
             # role's observed cursor against the published code digest.
@@ -170,6 +174,17 @@ def event_watches(config: Config, project: Project) -> dict[str, list[str]]:
         if paths or role.wake_rules:
             watches[name] = paths
     return watches
+
+
+def _wake_rule_paths(config: Config, project: Project, name: str,
+                     event_paths: list[str]) -> list[str]:
+    """Path hints for a rule-only trigger, limited to its declared sources."""
+    role = config.roles[name]
+    paths = {str(project.root / "queues" / rule.queue)
+             for rule in role.wake_rules if rule.queue is not None}
+    if any(rule.event is not None for rule in role.wake_rules):
+        paths.update(event_paths)
+    return sorted(paths)
 
 
 def _render_systemd(config: Config, project: Project, executable: Path) -> dict[str, str]:
@@ -244,12 +259,40 @@ def _render_systemd(config: Config, project: Project, executable: Path) -> dict[
             # facts, plus path hints for queue and event changes.
             poll = role_event_poll_seconds(role)
             if role.event_batch_seconds is not None:
-                poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
+                poll = role.event_batch_seconds
             result[event_base + ".timer"] = "\n".join([
                 "[Unit]", f"Description=Mizu event recovery for {project.name} / {name}",
                 "", "[Timer]", f"OnBootSec={poll}s",
                 f"OnUnitInactiveSec={poll}s", "AccuracySec=1s",
                 f"Unit={event_base}.service", "", "[Install]", "WantedBy=timers.target", ""])
+        if role.event_batch_seconds is not None and role.wake_rules:
+            # Keep the configured event batch timer untouched. A second,
+            # rule-only route lets queue thresholds bypass that cadence without
+            # admitting ordinary queue/code/wait events on every path change.
+            rule_base = base + "-wake-rule-event"
+            rule_args = [str(executable.resolve()), "--config", str(config.file),
+                         "run", project.name, "--role", name, "--event",
+                         "--wake-rule-only", "--service"]
+            rule_service = ["[Unit]", f"Description=Mizu wake-rule dispatch for {project.name} / {name}",
+                            "After=network-online.target", "StartLimitIntervalSec=0", "",
+                            "[Service]", "Type=oneshot", "UMask=0077", "KillMode=control-group",
+                            "Delegate=yes", f"TimeoutStopSec={config.services.systemd_stop_timeout_seconds}",
+                            "ExecStart=" + " ".join(map(quote, rule_args)),
+                            "ExecStopPost=-" + " ".join(map(quote, cleanup)),
+                            "SuccessExitStatus=69 75 76 77 78 130"]
+            result[rule_base + ".service"] = "\n".join(rule_service) + "\n"
+            rule_paths = _wake_rule_paths(config, project, name, watches[name])
+            if rule_paths:
+                result[rule_base + ".path"] = "\n".join([
+                    "[Unit]", f"Description=Mizu wake-rule queue trigger for {project.name} / {name}",
+                    "", "[Path]", *(f"PathChanged={path}" for path in rule_paths),
+                    f"Unit={rule_base}.service", "", "[Install]", "WantedBy=default.target", ""])
+            rule_poll = role_event_poll_seconds(role)
+            result[rule_base + ".timer"] = "\n".join([
+                "[Unit]", f"Description=Mizu wake-rule recovery for {project.name} / {name}",
+                "", "[Timer]", f"OnBootSec={rule_poll}s",
+                f"OnUnitInactiveSec={rule_poll}s", "AccuracySec=1s",
+                f"Unit={rule_base}.service", "", "[Install]", "WantedBy=timers.target", ""])
     return result
 
 
@@ -300,13 +343,31 @@ def _render_launchd(config: Config, project: Project, executable: Path) -> dict[
             # Rule evaluation needs bounded elapsed-fact checks, plus paths for queue/event changes.
             poll = role_event_poll_seconds(role)
             if role.event_batch_seconds is not None:
-                poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
+                poll = role.event_batch_seconds
             event_body.append(f"  <key>StartInterval</key><integer>{poll}</integer>")
         result[event_base + ".plist"] = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                                '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                                '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                                '<plist version="1.0">\n<dict>\n' + "\n".join(event_body) +
                                '\n</dict>\n</plist>\n')
+        if role.event_batch_seconds is not None and role.wake_rules:
+            rule_base = base + "-wake-rule-event"
+            rule_args = [resolved, "--config", str(config.file), "run", project.name,
+                         "--role", name, "--event", "--wake-rule-only", "--service"]
+            rule_body = [f"  <key>Label</key><string>{rule_base}</string>",
+                         "  <key>ProgramArguments</key>", "  <array>",
+                         _plist_args(rule_args).rstrip("\n"), "  </array>",
+                         f"  <key>StartInterval</key><integer>{role_event_poll_seconds(role)}</integer>"]
+            rule_paths = _wake_rule_paths(config, project, name, watches[name])
+            if rule_paths:
+                rule_body.extend(["  <key>WatchPaths</key>", "  <array>",
+                    "".join(f"    <string>{_xml(path)}</string>\n" for path in rule_paths).rstrip("\n"),
+                    "  </array>"])
+            result[rule_base + ".plist"] = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                                   '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                                   '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                                   '<plist version="1.0">\n<dict>\n' + "\n".join(rule_body) +
+                                   '\n</dict>\n</plist>\n')
     return result
 
 
@@ -380,7 +441,7 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
             continue
         poll = role_event_poll_seconds(role)
         if role.event_batch_seconds is not None:
-            poll = min(poll, role.event_batch_seconds) if role.wake_rules else role.event_batch_seconds
+            poll = role.event_batch_seconds
         base = _role_base(project, name)
         event_base = base + "-event"
         event_args = [resolved, "--config", str(config.file),
@@ -403,6 +464,28 @@ def _render_windows(config: Config, project: Project, executable: Path) -> dict[
             f'  <Actions Context="Author"><Exec><Command>{command}</Command>'
             f"<Arguments>{arguments}</Arguments></Exec></Actions>\n"
             "</Task>\n")
+        if role.event_batch_seconds is not None and role.wake_rules:
+            rule_poll = role_event_poll_seconds(role)
+            rule_base = _role_base(project, name) + "-wake-rule-event"
+            rule_args = [resolved, "--config", str(config.file), "run", project.name,
+                         "--role", name, "--event", "--wake-rule-only", "--service"]
+            rule_command, rule_arguments = _xml(sys.executable), _windows_arguments(rule_args)
+            rule_trigger = (f"<TimeTrigger><StartBoundary>2026-01-01T00:00:00{zone_suffix}</StartBoundary>"
+                            f"<Repetition><Interval>PT{rule_poll}S</Interval>"
+                            "<StopAtDurationEnd>false</StopAtDurationEnd>"
+                            "<Enabled>true</Enabled></TimeTrigger>")
+            result[rule_base + ".xml"] = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+                f"  <RegistrationInfo><Description>Mizu wake-rule poll for {project.name} / {name}</Description></RegistrationInfo>\n"
+                f"  <Triggers>{rule_trigger}</Triggers>\n"
+                '  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType>'
+                "<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n"
+                f"  <Settings>{settings}<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+                "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries></Settings>\n"
+                f'  <Actions Context="Author"><Exec><Command>{rule_command}</Command>'
+                f"<Arguments>{rule_arguments}</Arguments></Exec></Actions>\n"
+                "</Task>\n")
     return result
 
 

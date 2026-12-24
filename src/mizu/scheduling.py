@@ -83,6 +83,9 @@ class DispatchFacts:
     has_wait: bool = False
     has_ci: bool = False
     wake_rule_due: bool = False
+    # Internal service trigger that may admit only the configured rule fact,
+    # preserving event batching for all ordinary wake sources.
+    wake_rule_only: bool = False
     # Runtime normalizes role-consumable wakes. A role-cursored operator
     # wake may also admit an event probe; snapshot-wide wakes do not.
     explicit_wake: bool = False
@@ -186,6 +189,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
 
 def evaluate_dispatch(facts: DispatchFacts) -> DispatchDecision:
     """Order dispatch facts exactly as ``Engine.run`` does."""
+    if facts.wake_rule_only:
+        if facts.event_trigger and facts.wake_rule_due:
+            return DispatchDecision(admitted=True, admission="wake_rule")
+        return DispatchDecision(admitted=False, skipped="no-event", admission=None)
     if facts.continuation:
         return DispatchDecision(admitted=True, admission="continuation")
     if facts.event_trigger and not _has_event(facts) and not facts.has_code_event:

@@ -79,6 +79,53 @@ class WakeRuleServiceTests(Fixture):
         windows = render(config, self.project, exe, system="windows")
         self.assertTrue(any(key.endswith("worker-event.xml") for key in windows))
 
+    def test_batched_events_keep_their_cadence_and_rule_queues_get_a_fast_path(self):
+        from mizu.wake_rules import WakeRule
+        exe = Path("/usr/bin/mizu")
+        role = dataclasses.replace(
+            self.config.roles["worker"], daemon=False, interval_seconds=0, calendar=(),
+            event_batch_seconds=28800, event_poll_seconds=60,
+            wake_rules=(WakeRule(queue="proposals", pending=10),))
+        config = dataclasses.replace(self.config,
+                                     roles={**self.config.roles, "worker": role}, timezone="local")
+        self.project.config = config
+        linux = render(config, self.project, exe, system="linux")
+        batch_timer = next(value for key, value in linux.items()
+                           if key.endswith("worker-event.timer"))
+        rule_timer = next(value for key, value in linux.items()
+                          if key.endswith("worker-wake-rule-event.timer"))
+        rule_path = next(value for key, value in linux.items()
+                         if key.endswith("worker-wake-rule-event.path"))
+        self.assertIn("OnUnitInactiveSec=28800s", batch_timer)
+        self.assertIn("OnUnitInactiveSec=60s", rule_timer)
+        self.assertIn("/queues/proposals", rule_path)
+        self.assertNotIn("worker-event.path", "\n".join(linux))
+        rule_service = next(value for key, value in linux.items()
+                            if key.endswith("worker-wake-rule-event.service"))
+        batch_service = next(value for key, value in linux.items()
+                             if key.endswith("worker-event.service"))
+        self.assertIn("--wake-rule-only", rule_service)
+        self.assertNotIn("--wake-rule-only", batch_service)
+
+        mac = render(config, self.project, exe, system="macos")
+        batch_agent = next(value for key, value in mac.items() if key.endswith("worker-event.plist"))
+        rule_agent = next(value for key, value in mac.items()
+                          if key.endswith("worker-wake-rule-event.plist"))
+        self.assertIn("StartInterval</key><integer>28800</integer>", batch_agent)
+        self.assertNotIn("WatchPaths", batch_agent)
+        self.assertIn("StartInterval</key><integer>60</integer>", rule_agent)
+        self.assertIn("/queues/proposals", rule_agent)
+        self.assertIn("--wake-rule-only", rule_agent)
+
+        windows = render(config, self.project, exe, system="windows")
+        batch_task = next(value for key, value in windows.items()
+                          if key.endswith("worker-event.xml"))
+        rule_task = next(value for key, value in windows.items()
+                         if key.endswith("worker-wake-rule-event.xml"))
+        self.assertIn("PT28800S", batch_task)
+        self.assertIn("PT60S", rule_task)
+        self.assertIn("--wake-rule-only", rule_task)
+
 
 class EventWakesGateTests(Fixture):
     def _role(self, name, **changes):
@@ -182,6 +229,54 @@ class EventWakesGateTests(Fixture):
         result = engine.run(self.project, "consult", event_trigger=True)
         self.assertNotIn("skipped", result)
         self.assertEqual(len(driver.calls), 2)
+
+    def test_wake_rules_do_not_disable_unscheduled_on_change(self):
+        from mizu.wake_rules import WakeRule
+        self._role("consult", on_change=True, event_wakes=("code", "queue"),
+                   wake_rules=(WakeRule(queue="proposals", pending=10),))
+        driver = ScriptDriver()
+        engine = Engine(self.config, driver=driver)
+        engine.run(self.project, "consult")
+        (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        changed = self.project.snapshots.create(
+            captured, goal=self.project.goal, state="Changed.", run=None, outcome="wait", summary="c")
+        self.project.snapshots.publish(changed)
+        with patch("mizu.engine_dispatch._wake_rule_due", return_value=False):
+            result = engine.run(self.project, "consult", event_trigger=True)
+        self.assertNotIn("skipped", result)
+        self.assertEqual(len(driver.calls), 2)
+
+    def test_code_event_rule_uses_the_published_pointer(self):
+        from mizu.wake_rules import WakeRule
+        self._role("consult", on_change=False, event_wakes=("code",),
+                   wake_rules=(WakeRule(event="code"),))
+        driver = ScriptDriver()
+        engine = Engine(self.config, driver=driver)
+        engine.run(self.project, "consult")
+        (self.project.workspace / "app.py").write_bytes(b"VALUE = 3\n")
+        captured = self.project.snapshots.capture_files(self.project.workspace)
+        changed = self.project.snapshots.create(
+            captured, goal=self.project.goal, state="Changed.", run=None, outcome="wait", summary="c")
+        self.project.snapshots.publish(changed)
+        result = engine.run(self.project, "consult", event_trigger=True)
+        self.assertNotIn("skipped", result)
+        self.assertEqual(len(driver.calls), 2)
+
+    def test_rule_only_event_dispatch_ignores_non_rule_events(self):
+        from mizu.wake_rules import WakeRule
+        self._worker_event_only()
+        self._role("worker", event_wakes=("queue",),
+                   wake_rules=(WakeRule(queue="proposals", pending=10),))
+        engine = Engine(self.config, driver=ScriptDriver())
+        with patch("mizu.engine_dispatch.queue_facts.due", return_value=True), \
+                patch("mizu.engine_dispatch._wake_rule_due", return_value=False):
+            state = engine.run(self.project, "worker", event_trigger=True, event_rule_only=True)
+        self.assertEqual(state["skipped"], "no-event")
+        with patch("mizu.engine_dispatch.queue_facts.due", return_value=True), \
+                patch("mizu.engine_dispatch._wake_rule_due", return_value=True):
+            state = self._state("worker", event_rule_only=True)
+        self.assertEqual(state["_dispatch"].admission, "wake_rule")
 
     def test_default_role_still_admits_on_every_kind(self):
         self._worker_event_only()

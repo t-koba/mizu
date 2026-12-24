@@ -146,6 +146,7 @@ def _project_commands(sub) -> None:
             p.add_argument("--attributes", type=Path, help="Operator JSON attributes for this execution")
             p.add_argument("--event", action="store_true",
                            help="Event-triggered dispatch: exit without model use unless a queue message, event or wait is due")
+            p.add_argument("--wake-rule-only", action="store_true", help=argparse.SUPPRESS)
             p.add_argument("--service", action="store_true",
                            help="Service-managed invocation: log one identity/outcome line per unit instead of the result document")
     p = sub.add_parser("check-jobs", help="Execute a bounded batch of frozen-input sandbox checks; no model")
@@ -462,8 +463,13 @@ def _cmd_run(config, project, args):
         # interval/calendar roles) follows the configured admission wait,
         # independently of provider recovery; the daemon keeps its
         # own defer-and-repoll loop and never waits here.
-        result = Engine(config, stop=stop).run(project, role, attributes=_attribute_input(getattr(args, "attributes", None)),
-                                               retry_busy=True, event_trigger=getattr(args, "event", False))
+        event_trigger = getattr(args, "event", False)
+        event_rule_only = getattr(args, "wake_rule_only", False)
+        if event_rule_only and not event_trigger:
+            raise Denied("--wake-rule-only requires --event")
+        result = Engine(config, stop=stop).run(
+            project, role, attributes=_attribute_input(getattr(args, "attributes", None)),
+            retry_busy=True, event_trigger=event_trigger, event_rule_only=event_rule_only)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

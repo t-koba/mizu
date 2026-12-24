@@ -544,14 +544,17 @@ class EngineRunMixin:
                 capabilities=tuple(c for c in role.capabilities if c in ("files", "read", "diff", "finish")))
         return recovery, role
 
-    def _preflight_skip(self, project, role, role_name, event_trigger, intent):
+    def _preflight_skip(self, project, role, role_name, event_trigger, intent,
+                        event_rule_only=False):
         """Skip a change-triggered run with nothing to do, before admission."""
-        preflight = (event_trigger or role.on_change) and not (
-            role.workspace == "write" and safe_point.pending_hint(project.snapshots))
+        preflight = (event_trigger or role.on_change) and (
+            event_rule_only or not (role.workspace == "write"
+                                    and safe_point.pending_hint(project.snapshots)))
         if not preflight:
             return preflight, None
         dispatch_state = self._dispatch_state(project, role_name, role, event_trigger=event_trigger,
-                                              continuation=intent is not None)
+                                              continuation=intent is not None,
+                                              event_rule_only=event_rule_only)
         return preflight, dispatch_state.get("skip")
 
     def _settle_delivery(self, context, project: Project, role_name: str, run_id: str,
@@ -779,7 +782,8 @@ class EngineRunMixin:
         return result
 
     def _run(self, project: Project, role_name: str, *, attributes=None, retry_busy: bool = False,
-                enqueue_busy: bool = False, event_trigger: bool = False, probes_serviced: bool = False) -> dict:
+                enqueue_busy: bool = False, event_trigger: bool = False,
+                event_rule_only: bool = False, probes_serviced: bool = False) -> dict:
         if role_name not in project.roles:
             raise Denied("Role is not enabled for this project")
         role = self.config.roles[role_name]
@@ -803,7 +807,8 @@ class EngineRunMixin:
         with contextlib.ExitStack() as continuation_owner, contextlib.ExitStack() as stack:
             intent = self._begin_run(project, role, role_name)
             lock_diagnostics.phase("pre-admission-dispatch")
-            preflight, skip = self._preflight_skip(project, role, role_name, event_trigger, intent)
+            preflight, skip = self._preflight_skip(
+                project, role, role_name, event_trigger, intent, event_rule_only=event_rule_only)
             if skip:
                 return skip
             # Bounded run-local evidence, not a scheduling input. Keep the
@@ -823,6 +828,7 @@ class EngineRunMixin:
             recovery, role = self._recover_safe_point(project, role, role_name)
             dispatch_state = self._dispatch_state(
                 project, role_name, role, event_trigger=event_trigger,
+                event_rule_only=event_rule_only,
                 # Recheck queue state after waiting for locks, not the append budget.
                 prepare=not preflight,
                 continuation=continuation is not None or recovery is not None)
