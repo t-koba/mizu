@@ -338,7 +338,7 @@ def _cache_pair(value):
 
 def _scope(value):
     if isinstance(value, dict) and 'ci' in value:
-        from .ci_acceptance import policy
+        from mizu_development.ci_acceptance import policy
         ci = value['ci']
         if (not isinstance(ci, dict) or set(ci) != {'policy', 'adapter', 'snapshot_id'}
                 or not is_digest(ci['adapter']) or not is_digest(ci['snapshot_id'])):
@@ -407,7 +407,7 @@ def validate_result(record, bound, *, producer):
 
 def _validate(value, receipt_id):
     if isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 2:
-        from .ci_acceptance import validate
+        from mizu_development.ci_acceptance import validate
         validate(value)
         if digest(canonical(value)) != receipt_id:
             raise Denied('Invalid acceptance receipt identity')
@@ -450,7 +450,7 @@ def get(root, receipt_id):
     if (value['schema'] == 2) != name.startswith(_OBJECTS + '/'):
         raise Denied('Misplaced acceptance object')
     if value['schema'] == 2:
-        from .ci_acceptance import publication_matches
+        from mizu_development.ci_acceptance import publication_matches
         publication_matches(root, value)
     return value
 
@@ -509,7 +509,7 @@ def _retain(root, value):
         else:
             if value['schema'] == 2:
                 # Receipt retirement holds this same lock through unlink.
-                from .ci_acceptance import publication_matches
+                from mizu_development.ci_acceptance import publication_matches
                 publication_matches(root, value)
             directory = _directory(root, _OBJECTS if value['schema'] == 2 else _LOCAL)
             atomic_write(directory / f'{receipt_id}.json', canonical(value), exclusive=True)
@@ -603,7 +603,7 @@ def effective_projection(project, snapshot):
                 return ({'passed': True, 'code_digest': snapshot['code_digest'],
                          'source': 'retained_acceptance', 'receipt_id': receipt_id}, None)
             # CI binds the stable scope plus exact policy/adapter/snapshot identity.
-            from .ci_acceptance import bound as ci_bound
+            from mizu_development.ci_acceptance import bound as ci_bound
             bound = ci_bound(project, snapshot, bound)
             if bound is not None:
                 name = _index(snapshot['code_digest'], bound)

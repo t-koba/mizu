@@ -459,7 +459,7 @@ def check_project_settings(
     keys(acceptance, {"allow_nonempty_cache"}, "project.acceptance")
     if type(acceptance.get("allow_nonempty_cache", False)) is not bool:
         raise ConfigError("project.acceptance.allow_nonempty_cache must be boolean")
-    from .ci_acceptance import configured
+    from mizu_development.ci_acceptance import configured
     configured(settings, verify)
     recorded_batches = check_recorded_batches(settings.get("recorded_batches"))
     project_vcs = settings.get("vcs", {})

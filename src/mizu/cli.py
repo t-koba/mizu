@@ -964,7 +964,7 @@ def _execute(config, args):
                                subject=loads_finite(args.subject), payload=loads_finite(args.payload))
     project = Project(config, args.project)
     if args.command == "ci-acceptance":
-        from .ci_acceptance import retain
+        from mizu_development.ci_acceptance import retain
         return retain(project, snapshot_id=args.snapshot, publication_id=args.publication_id,
                       run=args.run, attempt=args.attempt)
     handler = _PROJECT_COMMANDS.get(args.command)

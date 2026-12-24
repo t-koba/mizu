@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import re
 
-from .errors import ConfigError, Denied
-from .fs import canonical, digest
+from mizu.errors import ConfigError, Denied
+from mizu.fs import canonical, digest
 
 
 def _text(value):
@@ -21,7 +21,7 @@ def _text(value):
 
 def policy(value, commands):
     """Validate an explicit, versioned operator declaration, not infer equivalence."""
-    from .acceptance import is_digest
+    from mizu.acceptance import is_digest
     if (not isinstance(commands, (list, tuple)) or not 1 <= len(commands) <= 32
             or not isinstance(value, dict)
             or set(value) != {'schema', 'version', 'repository', 'workflow', 'workflow_digest', 'acceptance_scope', 'checks'}
@@ -62,7 +62,7 @@ def configured(settings, commands):
 
 def bound(project, snapshot, local):
     """Cache-independent CI identity; no adapter I/O or evidence writes."""
-    from .acceptance import is_digest
+    from mizu.acceptance import is_digest
     value = configured(project.settings, project.verify)
     if value is None or local is None or not project.config.vcs.get('command'):
         return None
@@ -70,7 +70,7 @@ def bound(project, snapshot, local):
     # untouched, but does not veto a complete receipt for this exact scope.
     if snapshot.get('skipped') or not is_digest(snapshot.get('id')):
         return None
-    from .acceptance import _scope
+    from mizu.acceptance import _scope
     # Validate provenance before excluding it; cache safety is still required.
     _scope(local)
     local = {k: v for k, v in local.items() if k not in ('cache_input', 'cache_input_empty')}
@@ -82,7 +82,7 @@ def bound(project, snapshot, local):
 
 def validate(value):
     """Validate the immutable schema-2 receipt, including all provider facts."""
-    from .acceptance import MAX_BYTES, _scope, is_digest
+    from mizu.acceptance import MAX_BYTES, _scope, is_digest
     try:
         if len(canonical(value)) > MAX_BYTES:
             raise Denied('CI acceptance receipt exceeds byte bound')
@@ -128,7 +128,7 @@ def validate(value):
 
 
 def publication_matches(root, value):
-    from .publication import Publication
+    from mizu.publication import Publication
     record = Publication.read_receipt(root, value['publication_id'])
     if (record['code_digest'] != value['code_digest']
             or record['published_sha'] != value['evidence']['sha']):
@@ -142,8 +142,8 @@ def selected(project, snapshot_id):
     ingest/repair evidence, or query the adapter. Provider freshness is known
     only at ingestion, not rechecked here. Returns (receipt_id, receipt).
     """
-    from . import acceptance
-    from .check_jobs import cache_guard
+    from mizu import acceptance
+    from mizu.check_jobs import cache_guard
     snapshot = project.snapshots.get(snapshot_id)
     if (snapshot_id not in project.snapshots._history_ids()
             or snapshot.get('skipped') or snapshot.get('reserved')):
@@ -168,9 +168,9 @@ def retain(project, *, snapshot_id, publication_id, run, attempt):
     No build/CI dispatch or retries. Cache guard precedes acceptance.lock, just
     as for local producers. A retry first resolves the exact immutable index.
     """
-    from . import acceptance, held_fact_events, vcs
-    from .check_jobs import cache_guard
-    from .publication import Publication
+    from mizu import acceptance, held_fact_events, vcs
+    from mizu.check_jobs import cache_guard
+    from mizu.publication import Publication
     if not _text(run) or type(attempt) is not int or not 1 <= attempt <= 2147483647:
         raise Denied('Invalid CI run/attempt selector')
     snapshot = project.snapshots.get(snapshot_id)

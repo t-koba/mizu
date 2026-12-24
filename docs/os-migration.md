@@ -148,6 +148,10 @@ Wait grammar, registration, validation and readiness (transferred):
   Restartable exact-receipt ancestry proof checkpoints and their retention walks
   likewise live in `mizu_development.ci_ancestry`; stored proof schemas and
   bindings are unchanged, while the kernel retains generic snapshot storage.
+  The configured CI acceptance-equivalence contract, provider-proof validation,
+  exact publication binding and operator ingestion/reuse policy live in
+  `mizu_development.ci_acceptance`; generic acceptance storage and check-cache
+  locking remain host mechanisms.
 
 - `protocol.py` composes the shipped `mizu_development.work_protocol`
   definitions in wire order, including work-order tools, inherited read

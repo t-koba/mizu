@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from mizu_development import open_pages
 from support import Fixture, bind_delivery, forget_work_view
-from mizu import acceptance, check_jobs, ci_acceptance, held_fact_events, vcs
+from mizu import acceptance, check_jobs, held_fact_events, vcs
+from mizu_development import ci_acceptance
 from mizu.cli import execute, parser
 from mizu.distribution import public_source_identity
 from mizu.errors import ConfigError, Denied
