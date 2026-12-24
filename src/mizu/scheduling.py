@@ -39,6 +39,8 @@ class DaemonFacts:
     ci_wait_due: bool | None = None
     # Due unacknowledged messages in a queue that wakes this role.
     messages_due: bool | None = False
+    # A configured wake rule (``mizu.wake_rules``) fires over recorded facts.
+    wake_rule_due: bool | None = False
     # A recorded review verdict held for the author of the reviewed snapshot.
     has_held_fact: bool = False
     terminal: bool | None = None
@@ -148,6 +150,10 @@ def evaluate_daemon(facts: DaemonFacts) -> DaemonDecision:
         return DaemonDecision(ready=None, reason="collecting", needed="messages_due")
     if facts.messages_due:
         return DaemonDecision(ready=True, reason="queue")
+    if facts.wake_rule_due is None:
+        return DaemonDecision(ready=None, reason="collecting", needed="wake_rule_due")
+    if facts.wake_rule_due:
+        return DaemonDecision(ready=True, reason="wake_rule")
     if facts.terminal is None:
         return DaemonDecision(ready=None, reason="collecting", needed="terminal")
     if facts.terminal:

@@ -7,6 +7,7 @@ Runtime re-exports them for their established seam.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import time
 from typing import TYPE_CHECKING
 
@@ -167,6 +168,45 @@ def _role_events_due(project: Project, role_name=None, *,
     return False
 
 
+def _wake_rule_due(project: Project, name: str, current_time: float, *,
+                   queue_due: bool) -> bool:
+    """Whether one of the role's configured wake rules fires (never raises).
+
+    Pending counts and the oldest pending age come from the same queue
+    truth the message wake reads. An unreadable queue counts as firing,
+    exactly as ``queue_facts.due`` refuses to leave its reader asleep.
+    ``since_wake`` measures from the role's last finished unit (the
+    observed cursor's ``finished_at``); a role that never finished has no
+    baseline yet, which the evaluator treats as the first wake.
+    """
+    from .wake_rules import MAX_PENDING, MAX_SECONDS, WakeFacts, evaluate
+    role = project.config.roles.get(name)
+    if role is None or not role.wake_rules:
+        return False
+    pending_map, oldest_map = {}, {}
+    for queue in sorted({rule.queue for rule in role.wake_rules if rule.queue is not None}):
+        try:
+            project.prepare_queues(name, project.config)
+            view = project.kernel_queues.pending(queue, queue_facts.principal(name), newest=1)
+            pending_map[queue] = view["count"]
+            rows = view["messages"]
+            if rows:
+                stamp = dt.datetime.fromisoformat(rows[0]["at"]).timestamp()
+                oldest_map[queue] = max(0.0, current_time - stamp)
+        except (Denied, LimitExceeded, OSError, ValueError):
+            pending_map[queue] = MAX_PENDING
+            oldest_map[queue] = float(MAX_SECONDS)
+    since = None
+    raw = _role_cursor(project, name).get("finished_at")
+    if isinstance(raw, str):
+        try:
+            since = max(0.0, current_time - dt.datetime.fromisoformat(raw).timestamp())
+        except ValueError:
+            since = None
+    events = frozenset({"queue"}) if queue_due else frozenset()
+    return evaluate(role.wake_rules, WakeFacts(pending_map, oldest_map, events, since))
+
+
 def should_run(project: Project, snapshot: dict, current_time: float | None = None,
                role_name: str | None = None, config=None) -> bool:
     """Collect daemon signals lazily, following the pure due evaluator's order.
@@ -195,6 +235,8 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                                        facts=lambda: observed_facts(project)),
         draining=bool(control.get("draining")),
         messages_due=None,
+        wake_rule_due=(None if role_name is None
+                        or (role is not None and role.wake_rules) else False),
     )
     decision = _scheduling.evaluate(facts)
     if (decision.ready is None and role_name in project.roles and role is not None
@@ -248,6 +290,13 @@ def should_run(project: Project, snapshot: dict, current_time: float | None = No
                 if queue_facts.due(project, name):
                     value = True
                     break
+        elif needed == "wake_rule_due":
+            names = ([role_name] if role_name in project.roles else
+                     [] if role_name is not None else
+                     [name for name in project.roles if name in project.config.roles])
+            value = any(_wake_rule_due(project, name, current_time,
+                                       queue_due=bool(facts.messages_due))
+                        for name in names)
         elif needed == "terminal":
             # An observer without a cursor has not finished yet. A named
             # finish without a valid pin cannot authorize ordinary events.

@@ -116,8 +116,8 @@ class EngineDispatchMixin:
         # A check-result subscription is not a request to start unrelated
         # project work. Explicit-only roles may resume their owned checks,
         # but generic ledger readiness belongs to configured autonomous runs.
-        autonomous = bool(role.daemon or role.interval_seconds or role.calendar)
-        unscheduled = not bool(role.daemon or role.interval_seconds or role.calendar)
+        autonomous = bool(role.daemon or role.interval_seconds or role.calendar or role.wake_rules)
+        unscheduled = not autonomous
         has_code_event = bool(role.on_change and unscheduled and not code_unchanged)
         # Only publishers consume snapshot-wide generations. Observers consume
         # operator wakes independently, even when no new code is published.

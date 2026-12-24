@@ -968,10 +968,9 @@ class Role:
     #: opt-in unit_failure; an empty tuple means only schedules, daemons and
     #: continuations start the role.
     event_wakes: tuple[str, ...] = DEFAULT_EVENT_WAKE_KINDS
-    #: Generic wake rules over recorded facts (``mizu.wake_rules``); empty
-    #: keeps the fixed trigger menu authoritative. Slice A of the stage-4
-    #: wake-policy cutover: parsed and validated here, consulted by
-    #: scheduling consumers in the following slices.
+    #: Generic wake rules over recorded facts (``mizu.wake_rules``), additive
+    #: beside the fixed trigger menu: empty changes nothing, and a firing
+    #: rule wakes through the same gates as every other wake.
     wake_rules: tuple = ()
     #: Explicit daemon scheduling policy: ``signals`` consults the
     #: role-aware ``should_run`` readiness gate, ``periodic`` runs at the

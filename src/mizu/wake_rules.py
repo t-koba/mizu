@@ -3,19 +3,24 @@
 A wake rule is one bounded, fail-closed configuration claim: when every
 condition it states holds over the facts the kernel already records, the
 role may wake. Rules are alternatives (any firing rule wakes); conditions
-inside one rule are conjunctive. This replaces the fixed trigger menu
-(immediate / batched / interval / calendar) with one mechanism whose
-behaviors a deployment composes, e.g.::
+inside one rule are conjunctive. Rules are additive beside the fixed
+trigger menu (immediate / batched / interval / calendar): they never
+suppress a menu wake and never bypass another gate; they add wake routes
+the menu cannot express, e.g.::
 
     [[roles.worker.wake_rules]]
     queue = "insights"
-    pending = 10            # wake once ten deliveries wait in the queue
+    pending = 10            # also wake once ten deliveries wait in the queue
 
     [[roles.reporter.wake_rules]]
     in_seconds = 900        # wake once 900s passed since the last wake
 
     [[roles.worker.wake_rules]]
-    event = "unit_failure"  # wake when that event kind is present
+    event = "unit_failure"  # also wake when that event kind is present
+
+An ``in_seconds`` condition on a role that has never woken holds at once:
+the first wake establishes the baseline the interval then measures from,
+so an interval-shaped rule can originate the wake it repeats.
 
 Validation is strict: unknown keys, wrong types (bools are not ints),
 out-of-bound numbers, duplicate rules and condition-less rules are refused
@@ -57,8 +62,9 @@ class WakeFacts:
     pending: dict[str, int]
     oldest_seconds: dict[str, float]
     events: frozenset[str]
-    #: Seconds since the role last woke; None means never/unknown, which
-    #: never satisfies an ``in_seconds`` condition (fail closed).
+    #: Seconds since the role last woke; None means the role has never
+    #: woken, which satisfies an ``in_seconds`` condition (the first wake
+    #: establishes the baseline).
     since_wake_seconds: float | None = None
 
 
@@ -119,8 +125,8 @@ def _fires(rule: WakeRule, facts: WakeFacts) -> bool:
     if rule.oldest_seconds is not None \
             and facts.oldest_seconds.get(rule.queue, 0) < rule.oldest_seconds:
         return False
-    if rule.in_seconds is not None and (facts.since_wake_seconds is None
-                                        or facts.since_wake_seconds < rule.in_seconds):
+    if rule.in_seconds is not None and (facts.since_wake_seconds is not None
+                                        and facts.since_wake_seconds < rule.in_seconds):
         return False
     if rule.event is not None and rule.event not in facts.events:
         return False

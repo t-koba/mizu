@@ -756,7 +756,8 @@ class EngineRunMixin:
             self._release_finish_checks(state.project, state.role_name, state.context, finished, snapshot)
         if not finished.get("wait_for_check"):
             source = state.context.snapshot if review_snapshot is not None else snapshot
-            observed = {"snapshot": source["id"], "code_digest": source["code_digest"]}
+            observed = {"snapshot": source["id"], "code_digest": source["code_digest"],
+                        "finished_at": now()}
             if review_snapshot is not None:
                 observed["review_receipt"] = review_snapshot["id"]
                 observed["review"] = finished["review"]

@@ -1428,18 +1428,22 @@ snapshots create no fact; `event_wakes` and `held_fact_wake` still gate delivery
 
 `roles.<name>.wake_rules` is a list of at most 16 generic wake rules over facts
 the kernel already records (`mizu.wake_rules`); any firing rule may wake the
-role, and conditions inside one rule must all hold. A rule states any of:
-`queue` plus `pending` (at least that many undelivered messages wait in the
-queue), `queue` plus `oldest_seconds` (the oldest undelivered message is at
-least that old), `in_seconds` (at least that many seconds passed since the
-role last woke; never true before the first wake), or `event` (a wake kind
-from `event_wakes` is present). For example, `queue = "insights"` with
-`pending = 10` wakes a role once ten insights wait, instead of on the first
-one or after a fixed batching delay. Unknown keys, wrong types, out-of-bound
-numbers, duplicate rules, a rule with no condition, and a queue the
-configuration does not declare are refused at load. Wake rules are additive
-policy beside the trigger settings above: they never wake a role the other
-gates refuse, and an empty list changes nothing.
+role through the same gates as every other wake, and conditions inside one
+rule must all hold. Rules are additive beside the trigger settings above:
+they never suppress a menu wake (a queue that already wakes the role on its
+first message still does) and never bypass another gate, so an empty list
+changes nothing. A rule states any of: `queue` plus `pending` (at least that
+many undelivered messages wait in the queue), `queue` plus `oldest_seconds`
+(the oldest undelivered message is at least that old), `in_seconds` (at
+least that many seconds passed since the role's last finished unit; a role
+that has never finished satisfies it at once, and its first wake starts the
+clock), or `event` (a wake kind from `event_wakes` is present). The pending
+and oldest-age conditions serve queues the menu wakes slowly or not at all:
+under an eight-hour `event_batch_seconds`, a `queue`/`pending = 10` rule
+wakes the role as soon as ten messages wait instead of when the batch
+expires. Unknown keys, wrong types, out-of-bound numbers, duplicate rules,
+a rule with no condition, and a queue the configuration does not declare
+are refused at load.
 
 A role subscribing to `unit_failure` sees at most one row per other configured
 source role: the latest fact under `health/events/<source>.json` whose
