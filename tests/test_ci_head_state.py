@@ -32,8 +32,8 @@ SHA = "a" * 40
 OLDER = "b" * 40
 LATER = "c" * 40
 SOURCE = "d" * 40
-KEYS = {"subject", "revision", "runs", "requests", "no_head", "no_evidence",
-        "may_be_incomplete"}
+KEYS = {"subject", "revision", "runs", "requests", "checks", "no_head",
+        "no_evidence", "may_be_incomplete"}
 
 
 class CiHeadStateTests(Fixture):
@@ -80,8 +80,9 @@ class CiHeadStateTests(Fixture):
         self.assertEqual(set(request), {"branches"})
         self.assertTrue(all(set(row) == {
             "subject", "head", "head_unreadable", "head_page_scan_stopped",
-            "exact_page", "recordings", "runs", "cache_incomplete",
-            "branch_incomplete", "requests"} for row in request["branches"]))
+            "exact_page", "recordings", "runs", "checks", "checks_incomplete",
+            "cache_incomplete", "branch_incomplete", "requests"}
+            for row in request["branches"]))
         self.calls.append(request)
         return {"appended": 1, "observations": [{
             "driver": name, "kind": name, "summary": "observed",
@@ -136,6 +137,12 @@ class CiHeadStateTests(Fixture):
         self.receipt(SHA)
         self.assertEqual(self.facts(), [driver._row("main", SHA)])
 
+    def test_passing_exact_head_check_is_evidence_without_a_run_identity(self):
+        self.receipt(SHA)
+        self.cache(successes={"main": [{"sha": SHA, "check": "Offline checks"}]})
+        self.assertEqual(self.facts(), [driver._row(
+            "main", SHA, checks=[{"check": "Offline checks", "result": "success"}])])
+
     def test_exact_head_request_is_an_opaque_request_identity(self):
         receipt = self.receipt(SHA)
         identity = self.request(SHA, receipt)
@@ -148,7 +155,9 @@ class CiHeadStateTests(Fixture):
                    successes={"main": [{"sha": SHA, "check": "green", "run": "run-green"},
                                        {"sha": OLDER, "check": "other", "run": "run-old"}]})
         self.assertEqual(self.facts(), [driver._row(
-            "main", SHA, runs=["run-red", "run-green"])])
+            "main", SHA, runs=["run-red", "run-green"], checks=[
+                {"check": "green", "result": "success"},
+                {"check": "red", "result": "failure"}])])
 
     def test_injected_ref_is_the_exact_head_and_older_evidence_does_not_transfer(self):
         receipt = self.receipt(SHA)
@@ -245,6 +254,8 @@ class CiHeadStateTests(Fixture):
             row = self.facts()[0]
         self.assertEqual(row["runs"], [f"run-{index}" for index in range(8)])
         self.assertEqual(row["requests"], [f"request-{index}" for index in range(8)])
+        self.assertEqual([item["check"] for item in row["checks"]],
+                         [f"check-{index}" for index in range(4)])
         self.assertFalse(row["no_evidence"])
         self.assertTrue(row["may_be_incomplete"])
 
@@ -348,7 +359,8 @@ class CiHeadStateTests(Fixture):
         self.receipt(SHA)
         self.cache(failures={"main": [{"sha": SHA, "check": "unit", "run": "bad\nrun"}]})
         self.assertEqual(self.facts(), [driver._row(
-            "main", SHA, may_be_incomplete=True)])
+            "main", SHA, checks=[{"check": "unit", "result": "failure"}],
+            may_be_incomplete=True)])
 
     def test_role_gating_in_full_and_delta_prompts(self):
         self.receipt(SHA)
@@ -394,16 +406,18 @@ class CiHeadStateTests(Fixture):
         identity = self.request(SHA, receipt)
         self.cache(successes={"main": [{"sha": SHA, "check": "unit", "run": "run-1"}]})
         self.assertEqual(self.facts_through_host(), [driver._row(
-            "main", SHA, runs=["run-1"], requests=[identity])])
+            "main", SHA, runs=["run-1"], requests=[identity],
+            checks=[{"check": "unit", "result": "success"}])])
         raw = self.calls[0]["branches"][0]
         self.assertEqual(set(raw), {
             "subject", "head", "head_unreadable", "head_page_scan_stopped",
-            "exact_page", "recordings", "runs", "cache_incomplete",
-            "branch_incomplete", "requests"})
+            "exact_page", "recordings", "runs", "checks", "checks_incomplete",
+            "cache_incomplete", "branch_incomplete", "requests"})
         self.assertFalse({"revision", "no_head", "no_evidence",
                           "may_be_incomplete"} & set(raw))
-        self.assertEqual((raw["subject"], raw["head"], raw["runs"]),
-                         ("main", SHA, ["run-1"]))
+        self.assertEqual((raw["subject"], raw["head"], raw["runs"], raw["checks"]),
+                         ("main", SHA, ["run-1"],
+                          [{"check": "unit", "result": "success"}]))
         self.assertEqual(raw["requests"]["items"], [identity])
         self.assertEqual(raw["exact_page"]["pairs"][0][1], SHA)
         self.assertEqual(raw["recordings"][0][0], receipt["publication_id"])
@@ -440,6 +454,9 @@ class CiHeadStateTests(Fixture):
         broken = json.loads(canonical(request))
         broken["branches"][0]["runs"] = ["run\u200b"]
         bad_requests.append(broken)
+        broken = json.loads(canonical(request))
+        broken["branches"][0]["checks"] = [{"check": "unit", "result": "pending"}]
+        bad_requests.append(broken)
         for bad in bad_requests:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 driver.observed_head_state(bad)
@@ -465,6 +482,13 @@ class CiHeadStateTests(Fixture):
             bad_details.append(canonical({"branches": [row]}).decode())
         row = driver._row("main", SHA)
         row["runs"] = ["run"] * 9
+        bad_details.append(canonical({"branches": [row]}).decode())
+        row = driver._row("main", SHA)
+        row["checks"] = [{"check": "unit", "result": "pending"}]
+        row["no_evidence"] = False
+        bad_details.append(canonical({"branches": [row]}).decode())
+        row = driver._row("main", "", no_head=True)
+        row["no_head"] = False
         bad_details.append(canonical({"branches": [row]}).decode())
         bad_details.append(canonical({"branches": [driver._row("other", SHA)]}).decode())
         bad_details.append(canonical({"branches": [driver._row("main", SHA)] * 2}).decode())
@@ -509,7 +533,8 @@ class CiHeadStateTests(Fixture):
         self.cache(successes={"main": [
             {"sha": SHA, "check": "unit", "run": "run one"}]})
         self.assertEqual(self.facts_through_host(), [driver._row(
-            "main", SHA, runs=["run one"])])
+            "main", SHA, runs=["run one"],
+            checks=[{"check": "unit", "result": "success"}])])
 
     def test_real_driver_envelope_covers_a_dense_maximum_branch_set(self):
         for character in ("x", "\u00e9", "\U0001f600"):
@@ -529,6 +554,10 @@ class CiHeadStateTests(Fixture):
                         "recordings": [[publication_id, "2026-10-01T00:00:00+00:00"]],
                         "runs": [identity("run", slot)
                                  for slot in range(driver.MAX_IDENTITIES)],
+                        "checks": [{"check": f"check-{slot}" + character * 248,
+                                    "result": "success"}
+                                   for slot in range(driver.MAX_HEAD_CHECKS)],
+                        "checks_incomplete": False,
                         "requests": {"items": [identity("request", slot)
                                                for slot in range(driver.MAX_IDENTITIES)],
                                      "incomplete": False},

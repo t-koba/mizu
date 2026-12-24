@@ -1657,7 +1657,8 @@ nothing here specially.
   queues, so including this fragment there would duplicate those keys.
 - `observation_drivers.toml` declares the illustrative `ci_costs`,
   `ci_head_state` and `ci_summary` drivers in `drivers/`. Including them switches
-  the `vcs_read ci_costs` join, the fixed `ci_head_state` rows and the opt-in
+  the `vcs_read ci_costs` join, the fixed `ci_head_state` rows (including
+  bounded exact-head check results) and the opt-in
   `ci_summary` aggregates to those operator-owned programs through the generic
   host seam; without them the op fails closed and those prompt facts are empty.
   The optional host-only `ci_dispatch` driver sends exact CI requests through

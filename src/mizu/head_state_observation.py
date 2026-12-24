@@ -8,11 +8,12 @@ module never recomputes or repairs the returned rows.
 
 Schema: ``ci_head_state_facts(project, config=None)`` returns a list of at most
 one plain row object per configured branch with exactly
-``{subject, revision, runs, requests, no_head, no_evidence, may_be_incomplete}``;
-each identity array holds at most eight unique strings. Bounds: the request
-carries at most ``MAX_CI_WAKE_BRANCHES`` configured branches, one newest-first receipt page, one
-exact-head receipt page, one proof-bound CI request lookup for all exact heads and one
-cleaned poll-cache read (projected to bare run identities for the driver). Trust: refs, receipts, cache rows and driver output are
+``{subject, revision, runs, requests, checks, no_head, no_evidence, may_be_incomplete}``;
+identity arrays hold at most eight unique strings and ``checks`` holds at most
+four unique exact-head ``{check, result}`` facts. Bounds: the request carries at
+most ``MAX_CI_WAKE_BRANCHES`` configured branches, bounded receipt pages, one
+proof-bound CI request lookup for all exact heads and one cleaned poll-cache
+read. Trust: refs, receipts, cache rows and driver output are
 untrusted evidence; the kernel-owned queue records the observation as
 external-untrusted. Retry/cancellation: one driver call, no replay. Evidence:
 the driver observation is appended to its declared queue by the host seam.
@@ -31,13 +32,14 @@ from mizu_development.ci_requests import CiRequests
 from .context_vcs_read_tools import _RECORD_ENVELOPE_KEYS
 from .fs import loads_finite, read_json
 from .publication import ObsoletePublicationKeyIndex, Publication
-from .vcs import REF_STORE_NAME, read_ref
+from .vcs import REF_STORE_NAME, check_ci_name, read_ref
 
 #: Matches the example driver's projection and response bounds.
 MAX_BRANCHES = MAX_CI_WAKE_BRANCHES
 MAX_IDENTITIES = 8
-_ROW_KEYS = frozenset({"subject", "revision", "runs", "requests", "no_head",
-                       "no_evidence", "may_be_incomplete"})
+MAX_HEAD_CHECKS = 4
+_ROW_KEYS = frozenset({"subject", "revision", "runs", "requests", "checks",
+                       "no_head", "no_evidence", "may_be_incomplete"})
 
 
 def _identity(value):
@@ -197,6 +199,8 @@ def head_state_request(project, config=None):
                         if stamp is not None]
             if instants:
                 queries[branch] = (publication_ids, min(instants))
+        head_checks = sorted({(row["check"], row["result"])
+                              for row in observed[branch].get(head, ())})
         entry = {
             "subject": branch,
             "head": head,
@@ -210,6 +214,9 @@ def head_state_request(project, config=None):
             "recordings": recordings,
             "runs": list(dict.fromkeys(row["run_id"] for row in observed[branch].get(head, ())
                                        if "run_id" in row)),
+            "checks": [{"check": check, "result": result}
+                       for check, result in head_checks[:MAX_HEAD_CHECKS]],
+            "checks_incomplete": len(head_checks) > MAX_HEAD_CHECKS,
             "cache_incomplete": bool(cache_incomplete),
             "branch_incomplete": bool(cache_branch_incomplete[branch]),
             "requests": None,
@@ -274,6 +281,26 @@ def ci_head_state_facts(project, config=None) -> list:
             if (not isinstance(requests, list) or len(requests) > MAX_IDENTITIES
                     or any(not _identity(value) for value in requests)
                     or len(set(requests)) != len(requests)):
+                return []
+            checks = row["checks"]
+            if not isinstance(checks, list) or len(checks) > MAX_HEAD_CHECKS:
+                return []
+            pairs = []
+            for check in checks:
+                if (type(check) is not dict or set(check) != {"check", "result"}
+                        or not isinstance(check["check"], str)
+                        or not isinstance(check["result"], str)
+                        or check["result"] not in {"success", "failure"}):
+                    return []
+                check_ci_name(check["check"])
+                pairs.append((check["check"], check["result"]))
+            if len(set(pairs)) != len(pairs):
+                return []
+            if (row["no_head"] != (not row["revision"])
+                    or (row["no_head"] and (runs or requests or checks))):
+                return []
+            expected_no_evidence = bool(row["revision"]) and not (runs or requests or checks)
+            if row["no_evidence"] != expected_no_evidence:
                 return []
         return rows
     except Exception:

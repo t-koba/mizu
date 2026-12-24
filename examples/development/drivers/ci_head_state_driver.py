@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 # driver cannot import the kernel configuration module.
 MAX_BRANCHES = 65
 MAX_IDENTITIES = 8
+MAX_HEAD_CHECKS = 4  # Mirrors the host head-state observation bound.
 MAX_TEXT = 128
+MAX_CHECK_NAME = 256
 MAX_RECEIPTS = 100
 SUMMARY_MAX = 4096
 # 65 branches x 16 identities x 128 characters x 4 UTF-8 bytes plus JSON
@@ -23,7 +25,8 @@ SUMMARY_MAX = 4096
 DETAIL_MAX = 1048576
 _BRANCH_KEYS = frozenset({
     "subject", "head", "head_unreadable", "head_page_scan_stopped", "exact_page",
-    "recordings", "runs", "cache_incomplete", "branch_incomplete", "requests"})
+    "recordings", "runs", "checks", "checks_incomplete", "cache_incomplete",
+    "branch_incomplete", "requests"})
 _PAGE_KEYS = frozenset({"pairs", "truncated", "scan_stopped"})
 _REQUEST_KEYS = frozenset({"items", "incomplete"})
 
@@ -58,6 +61,34 @@ def _run_identity(value):
         if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or char in _BIDI_CONTROLS:
             raise ValueError("Invalid CI run identity")
     return value
+
+
+def _check_name(value):
+    if not isinstance(value, str) or not value or len(value) > MAX_CHECK_NAME:
+        raise ValueError("Invalid CI check name")
+    for char in value:
+        code = ord(char)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F or char in _BIDI_CONTROLS:
+            raise ValueError("Invalid CI check name")
+    return value
+
+
+def _checks(value):
+    if not isinstance(value, list) or len(value) > MAX_HEAD_CHECKS:
+        raise ValueError("Invalid exact-head check facts")
+    rows, seen = [], set()
+    for row in value:
+        if type(row) is not dict or set(row) != {"check", "result"}:
+            raise ValueError("Invalid exact-head check fact")
+        name, result = _check_name(row["check"]), row["result"]
+        if not isinstance(result, str) or result not in {"success", "failure"}:
+            raise ValueError("Invalid exact-head check result")
+        pair = (name, result)
+        if pair in seen:
+            raise ValueError("Duplicate exact-head check fact")
+        seen.add(pair)
+        rows.append({"check": name, "result": result})
+    return sorted(rows, key=lambda row: (row["check"], row["result"]))
 
 
 def _page(value):
@@ -121,12 +152,12 @@ def _identity_ids(values, cap=MAX_IDENTITIES):
     return kept, total > cap
 
 
-def _row(subject, revision, runs=(), requests=(), *, no_head=False,
+def _row(subject, revision, runs=(), requests=(), checks=(), *, no_head=False,
          may_be_incomplete=False):
-    runs, requests = list(runs), list(requests)
+    runs, requests, checks = list(runs), list(requests), list(checks)
     return {"subject": subject, "revision": revision, "runs": runs,
-            "requests": requests, "no_head": bool(no_head),
-            "no_evidence": bool(revision) and not runs and not requests,
+            "requests": requests, "checks": checks, "no_head": bool(no_head),
+            "no_evidence": bool(revision) and not runs and not requests and not checks,
             "may_be_incomplete": bool(may_be_incomplete)}
 
 
@@ -138,6 +169,8 @@ def _project(branch):
     incomplete = any(_flag(branch[key]) for key in
                      ("head_unreadable", "head_page_scan_stopped",
                       "cache_incomplete", "branch_incomplete"))
+    checks = _checks(branch["checks"])
+    checks_incomplete = _flag(branch["checks_incomplete"])
     pairs, page_truncated, page_stopped = _page(branch["exact_page"])
     incomplete = incomplete or page_truncated or page_stopped
     publication_ids = [identity for identity, sha in pairs if head and sha == head]
@@ -160,6 +193,8 @@ def _project(branch):
             raise ValueError("Head requests supplied without exact-head publications")
         request_values = []
     if not head:
+        if checks or branch["runs"]:
+            raise ValueError("No-head row cannot carry exact-head cache facts")
         return _row(subject, "", no_head=True, may_be_incomplete=incomplete)
     run_values = branch["runs"]
     if not isinstance(run_values, list):
@@ -168,8 +203,9 @@ def _project(branch):
         _run_identity(value)
     runs, runs_capped = _identity_ids(run_values)
     requests, requests_capped = _identity_ids(request_values)
-    return _row(subject, head, runs, requests,
-                may_be_incomplete=incomplete or runs_capped or requests_capped)
+    return _row(subject, head, runs, requests, checks,
+                may_be_incomplete=(incomplete or checks_incomplete or runs_capped
+                                   or requests_capped))
 
 
 def observed_head_state(request) -> dict:
@@ -195,8 +231,9 @@ def main() -> None:
                         allow_nan=False)
     if len(detail.encode("utf-8")) > DETAIL_MAX:
         raise SystemExit("head-state report exceeds the observation detail bound")
-    identities = sum(len(row["runs"]) + len(row["requests"]) for row in report["branches"])
-    summary = (f"Observed {identities} head evidence identities "
+    facts = sum(len(row["runs"]) + len(row["requests"]) + len(row["checks"])
+                for row in report["branches"])
+    summary = (f"Observed {facts} head CI facts "
                f"over {len(report['branches'])} branch(es)")[:SUMMARY_MAX]
     observation = {
         "driver": "ci_head_state",
