@@ -378,7 +378,7 @@ class CiHeadStateTests(Fixture):
 
         before = evidence_files()
         with patch("mizu.vcs.invoke") as invoke, \
-                patch("mizu.vcs.request_runs_via") as dispatch, \
+                patch("mizu_development.ci_dispatch.request_runs_via") as dispatch, \
                 patch("mizu.ci_requests.CiRequests.mark_dispatch") as mark:
             self.facts()
             self.calls = []

@@ -3,7 +3,7 @@ from .ci_requests import CiRequests
 from .errors import MizuError
 from .head_state_observation import MAX_IDENTITIES, _poll_cache
 from .publication import ObsoletePublicationKeyIndex, Publication
-from .vcs import MAX_CI_WORKFLOWS
+from mizu_development.ci_dispatch import MAX_CI_WORKFLOWS
 
 #: Distinguishes an absent line assertion from an asserted line start (None).
 _ABSENT = object()

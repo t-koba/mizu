@@ -1,7 +1,7 @@
 """Exact-publication CI requests and their covered work-item waits."""
 from __future__ import annotations
 
-from . import vcs as _vcs
+from mizu_development import ci_dispatch as _ci
 from .ci_conclusions import note_pending
 from .ci_requests import (MAX_COVERED_BYTES, CiRequests, member_id,
                           request_id as ci_request_id)
@@ -30,7 +30,7 @@ def _replay_owner(rows, sha, workflows, attempt, batch):
 
 def _reconcile(settings, publication, sha, pending, cancel):
     """Query actual provider keys; return results under durable ledger IDs."""
-    yield from _vcs.reconcile_runs_via(settings, publication, sha, pending, cancel=cancel)
+    yield from _ci.reconcile_runs_via(settings, publication, sha, pending, cancel=cancel)
 
 
 class ContextVcsRequestToolsMixin:
@@ -94,7 +94,7 @@ class ContextVcsRequestToolsMixin:
     def _request_publication(self, publication_id: str, args: dict) -> dict:
         receipt = Publication.read_receipt(self.project.root, publication_id)
         publication, sha = receipt["publication_id"], receipt["published_sha"]
-        _vcs.validate_ci_request(sha, args["workflows"])
+        _ci.validate_ci_request(sha, args["workflows"])
         workflows = sorted(args["workflows"])
         attempt = args.get("attempt", 1)
         batch = ci_request_id(publication, sha, workflows, attempt)
@@ -182,7 +182,7 @@ class ContextVcsRequestToolsMixin:
                     recovered = requests.recover_uncommitted(batch, template, before_commit=dispatch_activity)
                     markers.update((marker["request_id"], marker) for marker in recovered)
 
-            response = _vcs.request_runs_via(self.config.vcs, publication, sha, calls,
+            response = _ci.request_runs_via(self.config.vcs, publication, sha, calls,
                                              cancel=self.tools_cancelled, before_invoke=before_invoke)
 
         observed = {}

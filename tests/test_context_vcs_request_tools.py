@@ -153,7 +153,7 @@ class RetryGateTests(unittest.TestCase):
         store.indexed_dispatches.return_value = {}
         with patch(f"{OWNER}.Publication") as publication, \
                 patch(f"{OWNER}.CiRequests", return_value=store) as requests_cls, \
-                patch(f"{OWNER}._vcs.request_runs_via") as dispatch:
+                patch(f"{OWNER}._ci.request_runs_via") as dispatch:
             publication.read_receipt.return_value = RECEIPT
             with self.assertRaisesRegex(Denied, "'lint'.*preceding attempt's durable no-dispatch"):
                 HANDLER(context, {"publication_id": PUB, "workflows": ["ci", "lint"],
@@ -189,8 +189,8 @@ class RetryGateTests(unittest.TestCase):
                 store.require_all_prior_not_dispatched.side_effect = require
                 with patch(f"{OWNER}.Publication") as publication, \
                         patch(f"{OWNER}.CiRequests", return_value=store), \
-                        patch(f"{OWNER}._vcs.request_runs_via") as dispatch, \
-                        patch(f"{OWNER}._vcs.reconcile_runs_via") as reconcile:
+                        patch(f"{OWNER}._ci.request_runs_via") as dispatch, \
+                        patch(f"{OWNER}._ci.reconcile_runs_via") as reconcile:
                     publication.read_receipt.return_value = RECEIPT
                     with self.assertRaisesRegex(Denied, "preceding attempt's durable no-dispatch"):
                         HANDLER(context, {"publication_id": PUB, "workflows": ["ci"],

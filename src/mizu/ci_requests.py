@@ -28,8 +28,9 @@ from .config import CiRequestEvidence
 from .errors import Denied, LimitExceeded, MizuError
 from .fs import canonical, digest, loads_finite, lock, mkdir, safe_read, sync_dir, write_json
 from .process import ADAPTER_DIAGNOSTIC_BYTES_MAX
-from .vcs import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
-                  MAX_CI_WORKFLOWS, check_branch, parse_status_runs, validate_ci_request, validate_ci_runs)
+from .vcs import check_branch, parse_status_runs
+from mizu_development.ci_dispatch import (CI_NO_DISPATCH_REASONS, MAX_CI_REQUEST_ATTEMPT,
+                                          MAX_CI_WORKFLOWS, validate_ci_request, validate_ci_runs)
 
 #: Bounded serialized covered-work-item set carried by a request marker.
 MAX_COVERED_BYTES = 2048
