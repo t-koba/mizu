@@ -146,7 +146,7 @@ def _published(store, wait, item, *, published=None, **context):
 
 
 def _publication(store, wait, item, *, receipt_cache=None, receipt_keys=None, **context):
-    from mizu import ci_waits
+    from mizu_development import ci_waits
     if not item.get('delivery'):
         return None
     wait_distance = store.snapshots._descendant_distance_from(wait['snapshot_id'])
@@ -266,7 +266,7 @@ class Consumer:
 
 def prepare(consumer, selected, project, role_name, effective, *, role):
     """Only CAS attempts consume the budget. Recheck all grants under lock."""
-    from mizu import ci_waits
+    from mizu_development import ci_waits
     from mizu_development import work_history
     store = project.work_items
 

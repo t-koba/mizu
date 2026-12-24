@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from support import ci_binding, Fixture, ScriptDriver, without_blocked_age, forget_ledger
-from mizu import acceptance, ci_requests, ci_waits, delivery_settlement, held_fact_events, vcs
+from mizu import acceptance, ci_requests, delivery_settlement, held_fact_events, vcs
+from mizu_development import ci_waits
 from mizu.config import PublicationEvidence
 from mizu.errors import Denied
 from mizu.fs import PREVIEW_BYTES, canonical, digest, read_json
@@ -265,9 +266,9 @@ class CiWaitTests(CiWaitFixture):
         # Readiness validates local source evidence, never polls, syncs or writes.
         before = sorted(p.relative_to(self.project.root)
                         for p in self.project.root.rglob("*") if p.is_file())
-        with (patch("mizu.ci_waits.poll", side_effect=AssertionError("no polling")),
-              patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("no sync")),
-              patch("mizu.ci_waits.write_json", side_effect=AssertionError("no writes"))):
+        with (patch("mizu_development.ci_waits.poll", side_effect=AssertionError("no polling")),
+              patch("mizu_development.ci_waits.sync_dir", side_effect=AssertionError("no sync")),
+              patch("mizu_development.ci_waits.write_json", side_effect=AssertionError("no writes"))):
             terminal = open_pages.page_ready(self.store, role_name="worker")
         after_read = sorted(p.relative_to(self.project.root)
                             for p in self.project.root.rglob("*") if p.is_file())
@@ -280,7 +281,7 @@ class CiWaitTests(CiWaitFixture):
         self.assertEqual((live["state"], live["outcome"]), ("terminal", "failure"))
         self.assertEqual(set(live["evidence"]), {"record_digest"})
         self.assertLess(len(canonical(live)), 512)
-        with patch("mizu.ci_waits.terminal_evidence", side_effect=AssertionError("other holder")):
+        with patch("mizu_development.ci_waits.terminal_evidence", side_effect=AssertionError("other holder")):
             self.assertEqual(open_pages.page_ready(self.store, role_name="reviewer")["total"], 0)
         observation = self.delivery_context()
         self.assertEqual(live["evidence"],
@@ -332,7 +333,7 @@ class CiWaitTests(CiWaitFixture):
         path.write_text("not JSON")
         self.assertEqual(open_pages.page_ready(self.store)["total"], 0)
         write_evidence(path, original)
-        with patch("mizu.ci_waits._read", side_effect=OSError("unavailable")):
+        with patch("mizu_development.ci_waits._read", side_effect=OSError("unavailable")):
             self.assertEqual(open_pages.page_ready(self.store)["unknown_blocked"], 1)
         self.assertEqual(open_pages.page_ready(self.store)["total"], 1)
         context = self.delivery_context()
@@ -1356,7 +1357,7 @@ class CiWaitTests(CiWaitFixture):
 
     def test_failed_evidence_write_blocks_new_delivery_but_not_frozen_ack(self):
         item = self.block()
-        with patch("mizu.ci_waits.write_json", side_effect=OSError("unwritable")):
+        with patch("mizu_development.ci_waits.write_json", side_effect=OSError("unwritable")):
             result, _ = self.poll()
         self.assertFalse(result["ok"])
         self.assertEqual(ci_waits.pending(self.store, "worker"), [])
@@ -1418,7 +1419,7 @@ class CiWaitTests(CiWaitFixture):
                 raise OSError("unreadable result")
             return original(store, item)
 
-        with patch("mizu.ci_waits._read", side_effect=unreadable):
+        with patch("mizu_development.ci_waits._read", side_effect=unreadable):
             result, reader = self.poll()
             reader.assert_called_once()
             self.assertEqual((result["ok"], result["polled"], result["observed"]), (False, 1, 1))
@@ -1901,7 +1902,7 @@ class PublicationCiWaitTests(CiWaitFixture):
             item = self.store.transition(item["id"], expected_rev=item["rev"], status="blocked", actor="worker",
                                          wait=self.wait, scope="Rebind", reason="Try again")
             self.assertEqual(item["blocked_since"], start)
-            with patch("mizu.ci_waits.terminal_evidence", side_effect=Denied("corrupt exact receipt")):
+            with patch("mizu_development.ci_waits.terminal_evidence", side_effect=Denied("corrupt exact receipt")):
                 page = open_pages.page_ready(self.store, role_name="worker")
                 self.assertEqual((page["total"], page["unknown_blocked"]), (0, 1))
                 live = open_pages.blocked_liveness(self.store)["items"][0]
@@ -2346,7 +2347,7 @@ class PublicationCiWaitTests(CiWaitFixture):
         snapshots = self.project.snapshots
         (snapshots.root / 'snapshots' / (pinned['id'] + '.json')).unlink()
         current = self.store.get(item['id'])
-        with patch('mizu.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
+        with patch('mizu_development.ci_waits.terminal_evidence', side_effect=OSError('read refused')):
             live = waits.liveness(self.store, current['wait'], snapshots.get(), item=current)
         self.assertEqual((live['state'], live['reason']), ('unknown', 'unreadable'))
         self.assertNotIn('outcome', live)
@@ -3020,7 +3021,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 
     def test_exact_empty_inventory_makes_both_existing_waits_holder_ready(self):
         with (patch("mizu.vcs.invoke") as adapter,
-              patch("mizu.ci_waits.vcs.ci_reachable",
+              patch("mizu_development.ci_waits.vcs.ci_reachable",
                     return_value={"answer": "yes", "reason": ""})):
             items = self.block_both()
             self.assertEqual(open_pages.page_ready(self.store, role_name="worker")["total"], 0)
@@ -3064,7 +3065,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         items = self.block_both()
         self.observe()
         with (patch("mizu.vcs.invoke") as adapter,
-              patch("mizu.ci_waits.vcs.ci_reachable",
+              patch("mizu_development.ci_waits.vcs.ci_reachable",
                     return_value={"answer": "yes", "reason": ""})):
             refreshed = []
             for item, wait in zip(items, (self.wait, self.publication_wait)):
@@ -3121,7 +3122,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         items = self.block_both()
         witness = ci_waits._absence_path(self.store, items[0]["id"])
         deny_witness_unlink = self._deny_witness_unlink(witness=witness)
-        with patch("mizu.ci_waits.time", return_value=100):
+        with patch("mizu_development.ci_waits.time", return_value=100):
             for state in ("queued", "success"):
                 with self.subTest(state=state):
                     self.observe()
@@ -3163,7 +3164,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
         for deny_write, generation_advances in ((deny_witness_write, True),
                                                 (deny_absence_write, False)):
             with self.subTest(deny_write=deny_write.__name__), \
-                    patch("mizu.ci_waits.time", return_value=100):
+                    patch("mizu_development.ci_waits.time", return_value=100):
                 unlinks.clear()
                 writes.clear()
                 self.observe()
@@ -3194,7 +3195,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
 
     def test_unreadable_stale_and_retargeted_observations_fail_closed(self):
         items = self.block_both()
-        with patch("mizu.ci_waits.time", return_value=100):
+        with patch("mizu_development.ci_waits.time", return_value=100):
             self.observe()
             self.assert_readiness(items, True)
             result, _ = self.poll(reader=Mock(side_effect=Denied("adapter unavailable")))
@@ -3216,7 +3217,7 @@ class HolderOnlyCiWaitTests(CiWaitFixture):
             self.assertTrue(page["coverage_complete"])
             self.assertEqual([row["id"] for row in page["items"]], [items[1]["id"]])
             self.observe()
-        with patch("mizu.ci_waits.time", return_value=100 + self.config.vcs["poll_interval_seconds"]):
+        with patch("mizu_development.ci_waits.time", return_value=100 + self.config.vcs["poll_interval_seconds"]):
             self.assert_readiness(items, False)
 
     def test_publication_observation_requires_unique_exact_receipt_not_a_descendant(self):

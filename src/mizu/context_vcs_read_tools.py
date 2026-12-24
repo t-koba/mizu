@@ -13,7 +13,7 @@ callback resolving unchanged. Protocol bounds and grants stay unchanged.
 """
 from __future__ import annotations
 
-from . import ci_waits
+from mizu_development import ci_waits
 from . import host_drivers
 from . import lineage
 from . import vcs as _vcs

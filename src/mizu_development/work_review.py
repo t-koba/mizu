@@ -182,7 +182,8 @@ def fresh_generation(project, role) -> str:
         raise Denied("Work-order goal is unavailable") from exc
     if not isinstance(goal, str) or not goal.strip():
         raise Denied("Work-order goal is unavailable")
-    from mizu import ci_waits, queue_facts
+    from mizu import queue_facts
+    from mizu_development import ci_waits
     from mizu.ci_observation import wake_ci_facts
     config = project.config
     goal_digest = digest(goal.encode("utf-8"))

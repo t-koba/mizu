@@ -645,7 +645,7 @@ class BareWaitExternalInflightTests(Fixture):
             item["id"], expected_rev=item["rev"], status="blocked", actor="worker", wait=wait)
 
     def _poll_runs(self, sha, runs, checks=()):
-        from mizu import ci_waits
+        from mizu_development import ci_waits
         data = {"checks": list(checks), "runs": [
             {"run_id": run, "sha": sha, "status": "completed", "conclusion": "success"}
             for run in runs]}
@@ -852,7 +852,7 @@ class BareWaitExternalInflightTests(Fixture):
             self._bare(self.context("worker"))
 
     def test_terminal_batch_uses_complete_poll_summary_after_waiter_closure(self):
-        from mizu import ci_waits
+        from mizu_development import ci_waits
 
         self._configure("refuse", True)
         self._select_branch()

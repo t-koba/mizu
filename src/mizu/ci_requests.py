@@ -1392,7 +1392,7 @@ def _unresolved_summary(record: dict, identity: str) -> dict | None:
                 or not isinstance(entry["id"], str) or not entry["id"]
                 or type(entry["rev"]) is not int or entry["rev"] < 1):
             return None
-        from .ci_waits import _check_names
+        from mizu_development.ci_waits import _check_names
         try:
             check_branch(entry["branch"])
             _check_names(entry["checks"])

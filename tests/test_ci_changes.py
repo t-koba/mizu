@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 import test_ci_waits as existing
 
 from test_ci_waits import CiWaitFixture, SHA
-from mizu import ci_waits, publication, vcs
+from mizu import publication, vcs
+from mizu_development import ci_waits
 from mizu.errors import Denied
 from mizu.fs import read_json
 from mizu.project import Project
@@ -247,7 +248,7 @@ class CiChangesTests(CiWaitFixture):
                 self.store.transition(item["id"], expected_rev=item["rev"], status="open", actor="worker")
             return self.adapter(settings, request, **kwargs)
         # Reachability is a separate adapter query, not part of this status race.
-        with patch("mizu.ci_waits.vcs.ci_reachable",
+        with patch("mizu_development.ci_waits.vcs.ci_reachable",
                    return_value={"answer": "unknown", "reason": ""}):
             self.assertEqual(self.tick(adapter)["observed"], 0)
         self.assertFalse(ci_waits._path(self.store, item).exists())

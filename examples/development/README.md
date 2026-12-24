@@ -373,7 +373,7 @@ nothing here specially.
   the status `branch`/`sha` must also match the wait. A complete status view
   explicitly carries `complete=true`, `truncated=false`, `scan_stopped=false`
   and `cursor=null` (missing completeness fields are unknown). Checks are
-  parsed and assessed with the established `mizu.ci_waits` terminal semantics:
+  parsed and assessed with the established `mizu_development.ci_waits` terminal semantics:
   one exact row per named check, all at the pinned SHA, with complete status
   coverage. The injected lookup returns this normalized receipt/status envelope
   for the exact `publication_id`; it is trusted, authorized and non-consuming.
@@ -440,7 +440,7 @@ nothing here specially.
   never ancestry), `receipt_matches=1` with that descendant snapshot/digest and the
   configured branch (the receipt carries mandatory `snapshot_id` equal to the
   candidate snapshot id), and a complete `status` object at the receipt SHA validated
-  with the same `mizu.ci_waits` terminal semantics. Every binding and check row is
+  with the same `mizu_development.ci_waits` terminal semantics. Every binding and check row is
   validated; duplicates, out-of-order ids, wrong-SHA rows, or any missing, ambiguous,
   malformed, incomplete, mismatched, unavailable, over-budget, or missing-bound
   descendant evidence is unsupported. A verified exact terminal result is

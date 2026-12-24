@@ -247,7 +247,7 @@ class QueueWorkStore:
 
     def _ci_unreachable_hints(self, *, role_name=None):
         """Ask the adapter about current CI waiters without the records lock."""
-        from mizu import ci_waits
+        from mizu_development import ci_waits
 
         hints = {}
         try:
@@ -362,7 +362,7 @@ class QueueWorkStore:
         mapping holds one exact wait identity and its answer, where ``None``
         is a legitimate still-pending result from an adapter query.
         """
-        from mizu import ci_waits
+        from mizu_development import ci_waits
         bounded = (Denied, LimitExceeded, OSError, ValueError, TypeError, AttributeError)
         try:
             item = self._head_record(item_id, verify_snapshots=False)
@@ -406,7 +406,7 @@ class QueueWorkStore:
 
     def _transition_cas(self, item_id, expected_rev, build, *, publication, retirement=None):
         """Build against locked exact history, validate and append one successor."""
-        from mizu.ci_waits import retire_waiter
+        from mizu_development.ci_waits import retire_waiter
         if type(expected_rev) is not int or expected_rev < 1:
             raise Denied("Expected revision must be a positive integer")
         # Only the target peek may query CI. Locked liveness checks its identity.

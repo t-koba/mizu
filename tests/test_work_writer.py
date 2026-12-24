@@ -456,7 +456,7 @@ class WorkWriterTests(DevelopmentWorkFixture):
                     actor="worker", reason="Bad wait", wait=bad)
 
     def test_ci_waits_carry_their_normalized_projection(self):
-        from mizu.ci_waits import normalize_publication
+        from mizu_development.ci_waits import normalize_publication
         snapshot = self.make_snapshot("ci-wait-projection")
         publication = {
             "kind": "publication_ci", "snapshot_id": snapshot["id"],

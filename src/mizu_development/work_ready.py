@@ -32,7 +32,8 @@ _HOST_RECORD = re.compile("host/[a-z][a-z0-9_-]{0,62}/" + DIGEST.pattern)
 
 def _validate_ci_wait(wait):
     """Validate a stored receipt-pinned ``ci`` wait in normalized form."""
-    from mizu import ci_waits, vcs
+    from mizu import vcs
+    from mizu_development import ci_waits
     from mizu.publication import SHA
     from mizu.smoke_refs import validate_refs
 
@@ -90,7 +91,7 @@ def _ci_verdict(wait, evidence):
     # complete exact set of success/failure/cancelled rows is terminal; other
     # observed states remain pending. Parse failures and partial/ambiguous
     # sets are unknown rather than pending or due.
-    from mizu import ci_waits
+    from mizu_development import ci_waits
     try:
         diagnostics = ci_waits.diagnose(wait, evidence)
         terminal = ci_waits.terminal(wait, evidence)
@@ -107,7 +108,8 @@ def _ci_verdict(wait, evidence):
 
 def _validate_publication_ci_wait(wait):
     """Validate the outer stored ``publication_ci`` wait, including smoke refs."""
-    from mizu import ci_waits, vcs
+    from mizu import vcs
+    from mizu_development import ci_waits
     from mizu.smoke_refs import validate_refs
 
     allowed = {"kind", "snapshot_id", "code_digest", "branch", "checks", "smoke_refs"}

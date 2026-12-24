@@ -6,7 +6,8 @@ import json
 from unittest.mock import patch
 
 from support import Fixture
-from mizu import ci_waits, publication
+from mizu import publication
+from mizu_development import ci_waits
 from mizu.config import PublicationEvidence
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied

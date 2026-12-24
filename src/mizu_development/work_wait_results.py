@@ -8,7 +8,8 @@ from functools import partial
 
 from mizu_development import work_records
 from mizu_development.work_records import DIGEST as _DIGEST, ITEM_ID as _ITEM, MESSAGE_ID as _ID
-from mizu import ci_waits, vcs
+from mizu import vcs
+from mizu_development import ci_waits
 from mizu.errors import Denied, MizuError
 
 from mizu.fs import canonical, digest, loads_finite

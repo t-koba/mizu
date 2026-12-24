@@ -18,9 +18,10 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, ci_waits, delegation_gates, delivery_settlement,
+from . import (check_jobs, delegation_gates, delivery_settlement,
                dispatch_evidence, editor, failure_events, held_fact_events,
                lock_diagnostics, queue_facts, reviews, safe_point)
+from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from . import platform as _platform
 from . import scoped_pause as _scoped_pause

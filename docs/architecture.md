@@ -21,9 +21,13 @@ record state. Roles, what each queue carries and what a reader does with it,
 what completion or publication requires, and what models are told are
 deployment configuration and policy. [os-migration.md](os-migration.md) records
 completed and pending migration stages. The proposal, decision, question,
-answer, notice and receipt flows now use declared queues and policy text. Stage
-3 is not complete: the dedicated work-item ledger, waits, completion rules and
-readiness projection remain in `src/mizu`; the example queue reader and writer
+answer, notice and receipt flows now use declared queues and policy text. The dedicated work-item ledger (reader
+`mizu_development/work_history.py`, writes owned by
+`mizu_development/work_queue_store.py`), the wait implementations (`waits`,
+`published_waits`, `object_waits`, `proposal_waits`, `ci_waits`), completion
+rules and readiness projection all live in `src/mizu_development`; `src/mizu`
+keeps generic mechanism (queues, locks, snapshots, shared records, acceptance
+receipts) and configuration parsing. The example queue reader and writer
 do not switch runtime authority. A
 Markdown policy explains which work to choose; it cannot grant capabilities or
 change limits.
@@ -78,6 +82,8 @@ inputs. The trusted host adapter never executes model-provided host commands.
 | `shared_records.py` | Bounded canonical records, exact role/record/digest receipts and manifest-scoped paged reads | Source eligibility, route policy, lifecycle, or cutover |
 | `host_records.py` | Declared publisher-outcome validation and host-only exact-snapshot record route | Publisher observation, generic record storage, work-item lifecycle or completion |
 | `mizu_development/work_history.py` | Durable `queues/work_history` replay and reader validation, ledger-indexed reads and bounded by-ID history (writes owned by `mizu_development/work_queue_store.py`) | Work-item scheduling and policy |
+| `mizu_development/ci_waits.py` | Snapshot- and receipt-pinned `ci`/`publication_ci` waits: registration, evidence interpretation, absence and retirement decisions, delivery to the holder | CI polling or publication itself (adapter observation stays with the host VCS modules) |
+| `mizu_development/proposal_waits.py` | Exact `proposal_merged` waits: receipt-pinned registration, complete-observation merge evidence, delivery to the holder | Proposal polling (host) or deciding what a merge means |
 | `mizu_development/work_changes.py` | Bounded coalesced change-feed page over the item index, with cursor, envelope and byte limits | Which records changed, or when a consumer should poll |
 | `mizu_development/work_review.py` | Bounded opening capture and work-order generation shared with fresh review | Plan persistence or locked writes |
 | `mizu_development/work_order.py` | Writer's bounded atomic current plan with CAS, explicit schema-1 migration, run receipt, and review-gated display only | Item status/scope/evidence, scheduling, admission, or priority |

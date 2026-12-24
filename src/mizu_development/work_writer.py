@@ -32,7 +32,8 @@ import json
 import re
 from pathlib import Path
 
-from mizu import ci_waits as _ci_waits, vcs as _vcs
+from mizu import vcs as _vcs
+from mizu_development import ci_waits as _ci_waits
 from mizu.errors import Denied
 from mizu.kernel.queues import ExpectedReferenceUnavailable
 

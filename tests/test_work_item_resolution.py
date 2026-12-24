@@ -841,7 +841,7 @@ class WaitResolutionTests(Fixture):
                     unittest.mock.call(row['id'])), 2)
 
     def test_advisory_cache_is_exact_bounded_and_does_not_cache_exceptions(self):
-        from mizu.ci_waits import _resolved
+        from mizu_development.ci_waits import _resolved
         item = self.block(kind='publication_ci')
         newer = self.snapshot()
         observed = {'snapshot_id': newer['id'], 'code_digest': newer['code_digest']}
@@ -1045,7 +1045,7 @@ class WaitResolutionTests(Fixture):
                                          holder='worker', include_blocked_since=True)
         self.file.write_text(prefix + 'evaluators = ["code_change"]\n' + text[end:])
         active = Project(load(self.file), 'sample')
-        with patch('mizu.ci_waits._receipt_keys', side_effect=AssertionError('unselected CI')):
+        with patch('mizu_development.ci_waits._receipt_keys', side_effect=AssertionError('unselected CI')):
             self.assertEqual(active.prepare_queues('worker'), 1)
         self.project = Project(omitted, 'sample')
         self.store = self.project.work_items
@@ -1228,7 +1228,7 @@ class WaitResolutionTests(Fixture):
         self.assertEqual(self.store.get(item['id']), item)
 
     def test_exact_ci_result_and_unrelated_absent_wait_are_unchanged(self):
-        from mizu import ci_waits
+        from mizu_development import ci_waits
         item = self.block(kind='publication_ci')
         self.receipt(self.baseline)
         data = {'checks': [{'check': 'unit', 'sha': 'b' * 40, 'state': 'success'}]}

@@ -3,7 +3,8 @@ import threading
 from unittest import TestCase
 from unittest.mock import patch
 
-from mizu import ci_waits, vcs
+from mizu import vcs
+from mizu_development import ci_waits
 from mizu.ci_observation import POLL_STATE_FILE
 from mizu.ci_requests import CiRequests, request_id
 from mizu.errors import Busy, Denied
@@ -78,7 +79,7 @@ class UnreachableCiWaitTests(CiWaitFixture):
         self.item = self.block()
 
     def answered(self, answer, reason=""):
-        return patch("mizu.ci_waits.vcs.ci_reachable",
+        return patch("mizu_development.ci_waits.vcs.ci_reachable",
                      return_value={"answer": answer, "reason": reason})
 
     def live(self, item_id=None):
@@ -150,16 +151,16 @@ class UnreachableCiWaitTests(CiWaitFixture):
         for failure in (Denied("adapter refused"), OSError("offline"),
                         ValueError("bad frame"), KeyError("reason")):
             with self.subTest(failure=failure):
-                with patch("mizu.ci_waits.vcs.ci_reachable", side_effect=failure):
+                with patch("mizu_development.ci_waits.vcs.ci_reachable", side_effect=failure):
                     self.assert_pending()
-        with patch("mizu.ci_waits.vcs.ci_reachable", return_value={"answer": "no"}):
+        with patch("mizu_development.ci_waits.vcs.ci_reachable", return_value={"answer": "no"}):
             self.assert_pending()
 
     def test_current_evidence_or_unresolved_receipt_skips_the_query(self):
-        with patch("mizu.ci_waits._read", return_value={}), self.answered("no", REASON) as query:
+        with patch("mizu_development.ci_waits._read", return_value={}), self.answered("no", REASON) as query:
             self.assertIsNone(ci_waits.unreachable(self.store, self.item))
         self.assertEqual(query.call_count, 0)
-        with patch("mizu.ci_waits._resolved", return_value=None), self.answered("no", REASON) as query:
+        with patch("mizu_development.ci_waits._resolved", return_value=None), self.answered("no", REASON) as query:
             self.assertIsNone(ci_waits.unreachable(self.store, self.item))
         self.assertEqual(query.call_count, 0)
 

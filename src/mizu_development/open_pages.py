@@ -341,7 +341,7 @@ def _writer_wait_liveness(project, role, *, releases=()) -> bool | None:
     positive liveness, never absence.
     """
     try:
-        from mizu import ci_waits
+        from mizu_development import ci_waits
         from mizu.ci_requests import CiRequests, MAX_EXACT_REQUEST_IDS
         from mizu.config import wait_writer_roles
 

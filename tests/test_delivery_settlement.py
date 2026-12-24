@@ -5,7 +5,8 @@ import time
 from unittest.mock import Mock, patch
 
 from support import Fixture, ScriptDriver
-from mizu import ci_waits, delivery_settlement as settlement, storage_runs
+from mizu import delivery_settlement as settlement, storage_runs
+from mizu_development import ci_waits
 from mizu.distribution import public_source_identity
 from mizu.errors import Denied
 from mizu.fs import ATOMIC_WRITE_TEMP_PREFIX, now, write_json

@@ -14,7 +14,7 @@ import signal
 import threading
 import time
 
-from . import admission, check_jobs, ci_waits, daemon_wake, editor, queue_facts
+from . import admission, check_jobs, daemon_wake, editor, queue_facts
 from .ci_observation import POLL_STATE_FILE, _clean_ci_failures, _clean_ci_successes
 from .ci_polling import _live_ci_branches, poll_ci
 from .config import (
@@ -22,6 +22,7 @@ from .config import (
     role_daemon_spacing_seconds,
     role_event_poll_seconds,
 )
+from mizu_development import ci_waits
 from .errors import Busy, ConfigError, Denied, MizuError
 from .fs import lock, now, read_json, write_json
 from .project import Project

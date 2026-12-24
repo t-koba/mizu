@@ -9,8 +9,9 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from . import (check_jobs, ci_waits, failure_events, held_fact_events,
+from . import (check_jobs, failure_events, held_fact_events,
                lock_diagnostics, queue_facts)
+from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from . import scheduling as _scheduling
 from .ci_conclusions import deliverable

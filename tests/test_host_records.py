@@ -5,7 +5,8 @@ import json
 from unittest.mock import patch
 
 from test_ci_waits import CiWaitFixture
-from mizu import ci_waits, delivery_settlement, host_records
+from mizu import delivery_settlement, host_records
+from mizu_development import ci_waits
 from mizu.config import load
 from mizu.errors import ConfigError, Denied
 from mizu.fs import PREVIEW_BYTES, canonical, now
@@ -292,7 +293,7 @@ class HostRecordTests(CiWaitFixture):
             'worker', entry.record_id, entry.record_digest))
         path.write_bytes(original)
         # Existing source evidence is never silently replaced by a publisher outcome.
-        with patch('mizu.ci_waits._read', return_value={'kind': 'ci'}):
+        with patch('mizu_development.ci_waits._read', return_value={'kind': 'ci'}):
             self.assertEqual(ci_waits.pending(self.store, 'worker'), [])
 
     def test_unknown_or_incomplete_publisher_contract_is_rejected_at_config_load(self):

@@ -8,7 +8,8 @@ from test_ci_waits import CiWaitFixture, SHA
 from test_host_records import DECLARATION, KIND
 from mizu_development import open_pages
 from support import ScriptDriver, forget_work_view
-from mizu import ci_waits, host_records, protocol, shared_records
+from mizu import host_records, protocol, shared_records
+from mizu_development import ci_waits
 from mizu.shared_records import ack_handle
 from mizu.config import load
 from mizu.errors import ConfigError, Denied, LimitExceeded
@@ -642,8 +643,8 @@ class PublicationNoticeTests(CiWaitFixture):
         self.assertFalse(_role_events_due(self.project, "worker"))
         receipt = self.publish()
         self.assertTrue(_role_events_due(self.project, "worker"))
-        with (patch("mizu.ci_waits.poll", side_effect=AssertionError("read-only probe")),
-              patch("mizu.ci_waits.sync_dir", side_effect=AssertionError("read-only probe")),
+        with (patch("mizu_development.ci_waits.poll", side_effect=AssertionError("read-only probe")),
+              patch("mizu_development.ci_waits.sync_dir", side_effect=AssertionError("read-only probe")),
               patch.object(shared_records.SharedRecords, "put",
                            side_effect=AssertionError("read-only probe"))):
             events = self.readiness()

@@ -258,7 +258,7 @@ def _discard_ci_pin(root, shared, run, entry):
 
 
 def _unpin_ci(root, row):
-    from .ci_waits import _shared_store
+    from mizu_development.ci_waits import _shared_store
 
     shared = _shared_store(root)
     for raw in row['manifests']['ci']:
@@ -317,7 +317,7 @@ def register(context):
                     # committed recovery record's only references.
                     committed = True
                 if not committed:
-                    from .ci_waits import _shared_store as _ci_shared_store
+                    from mizu_development.ci_waits import _shared_store as _ci_shared_store
 
                     discard_shared = _ci_shared_store(root)
                     for entry in pinned:

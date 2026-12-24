@@ -68,7 +68,7 @@ class InvalidCoveredItemsTests(unittest.TestCase):
         )
         for context, raw, message in cases:
             with self.subTest(message=message), \
-                    patch("mizu.ci_waits.normalize") as normalize:
+                    patch("mizu_development.ci_waits.normalize") as normalize:
                 with self.assertRaisesRegex(Denied, message):
                     ContextVcsRequestToolsMixin._covered_waits(context, raw, RECEIPT, REQUEST)
                 normalize.assert_not_called()
@@ -78,13 +78,13 @@ class InvalidCoveredItemsTests(unittest.TestCase):
                 "sha": SHA, "checks": [], "request_id": REQUEST}
         context = _coverage_context()
         one = {"id": "wi_" + "0" * 32, "rev": 1, "checks": []}
-        with patch("mizu.ci_waits.normalize", return_value=wait) as normalize:
+        with patch("mizu_development.ci_waits.normalize", return_value=wait) as normalize:
             with self.assertRaisesRegex(Denied, "Duplicate covered work item"):
                 ContextVcsRequestToolsMixin._covered_waits(context, [one, one], RECEIPT, REQUEST)
             normalize.assert_called_once()
         # Sixteen items whose records push the canonical set past the moved bound.
         bulky = [{"id": "wi_%032d" % i, "rev": "r" * 200, "checks": []} for i in range(16)]
-        with patch("mizu.ci_waits.normalize", return_value=wait):
+        with patch("mizu_development.ci_waits.normalize", return_value=wait):
             with self.assertRaisesRegex(Denied, "The covered work-item set exceeds 2048 UTF-8 bytes"):
                 ContextVcsRequestToolsMixin._covered_waits(context, bulky, RECEIPT, REQUEST)
 

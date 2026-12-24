@@ -14,19 +14,19 @@ import os
 import uuid
 from time import time
 
-from . import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
-from .ci_requests import MAX_COVERED_BYTES, CiRequests
-from .errors import Busy, ConfigError, Denied, LimitExceeded
-from .fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
+from mizu import ci_ancestry, delivery_settlement, held_fact_events, lineage, vcs
+from mizu.ci_requests import MAX_COVERED_BYTES, CiRequests
+from mizu.errors import Busy, ConfigError, Denied, LimitExceeded
+from mizu.fs import (DIGEST, MAX_FRAME, PREVIEW_BYTES, canonical, digest, identifier, loads_finite, lock,
                  mkdir, reuse_owned_locks, safe_read, sync_dir, touch_directory, write_json)
-from .fs import now as observed_now
-from .shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
+from mizu.fs import now as observed_now
+from mizu.shared_records import (RECORD_BYTES, RECEIPT_BYTES, Delivery, KindPolicy, SharedRecords,
                              _token, complete_selected, validate_selected,
                              wait_page_bytes as _page_bytes)
-from .publication import Publication, SHA
-from .snapshot import SnapshotNotDescendant, SnapshotProofWindow
-from .vcs import _reject_terminal_controls, parse_status_checks
-from .vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
+from mizu.publication import Publication, SHA
+from mizu.snapshot import SnapshotNotDescendant, SnapshotProofWindow
+from mizu.vcs import _reject_terminal_controls, parse_status_checks
+from mizu.vcs_poll_policy import DEFAULT_VCS_POLL_INTERVAL_SECONDS
 from mizu_development import lifecycle
 from mizu_development.work_history import _directory, _timestamp
 
@@ -79,7 +79,7 @@ def normalize_publication(value, *, snapshots, branch=None, stored=False):
             or value.get("kind") != "publication_ci"):
         raise Denied("Invalid work-item publication CI wait fields")
     _check_names(value["checks"])
-    from .vcs import check_branch
+    from mizu.vcs import check_branch
     pinned_branch = value["branch"] if stored else branch
     check_branch(pinned_branch)
     try:
@@ -109,7 +109,7 @@ def _resolved(store, wait, observed_snapshot=None, *, receipt_cache=None, wait_d
         # The receipt authenticates CI fields; the evidence digest binds the
         # complete stored wait, including independent smoke references.
         if "smoke_refs" in wait:
-            from .smoke_refs import validate_refs
+            from mizu.smoke_refs import validate_refs
             wait = wait.copy()
             validate_refs(wait.pop("smoke_refs"))
         return normalize(store.root, wait, stored=True)
@@ -570,7 +570,7 @@ def status_diagnostics(store, role, publication, data, *, policy=None):
 
 
 def _evidence(store, item, *, sync=True, receipt_keys=None):
-    from .host_records import publication_result
+    from mizu.host_records import publication_result
     outcome = publication_result(store, item, sync=sync)
     record = _read(store, item)
     if record is None:
@@ -658,7 +658,7 @@ def publication_notice(store, item, *, receipt_keys=None):
     if not isinstance(item, dict) or (item.get("wait") or {}).get("kind") != "publication_ci":
         return None
     try:
-        from .host_records import publication_result
+        from mizu.host_records import publication_result
         if publication_result(store, item, sync=False) is not None:
             return None
         wait = _resolved(store, item["wait"], receipt_keys=receipt_keys)
@@ -1444,9 +1444,9 @@ class _Enrollment:
 
 def _change_page(config, state, limit, changes_reader):
     """One bounded page or its durable drain; no opaque cursor arithmetic."""
-    from .vcs import (check_artifacts_cursor, check_branch, parse_ci_status_subject,
+    from mizu.vcs import (check_artifacts_cursor, check_branch, parse_ci_status_subject,
                       read_changes_or_none)
-    from .vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
+    from mizu.vcs_poll_policy import capped_vcs_settings, vcs_poll_status_timeout
     cursor = state.get("ci_changes_cursor")
     if cursor is not None:
         check_artifacts_cursor(cursor)
@@ -1470,7 +1470,7 @@ def _change_page(config, state, limit, changes_reader):
             check_branch(after[0])
             if after[0] not in branches:
                 raise Denied("Pending CI target is outside invalidated branches")
-            from .vcs import _SHA
+            from mizu.vcs import _SHA
             if not _SHA.fullmatch(after[1]):
                 raise Denied("Invalid pending CI SHA")
         return pending
@@ -1483,7 +1483,7 @@ def _change_page(config, state, limit, changes_reader):
         return None
     # The injected reader has the same validated-result contract as
     # read_changes_or_none. Validate again at this boundary for fake readers.
-    from .vcs import parse_changes
+    from mizu.vcs import parse_changes
     if (not isinstance(page, dict)
             or set(page) - {"op", "trust", "subjects", "next_cursor"}
             or page.get("op", "changes") != "changes"):
@@ -1656,9 +1656,9 @@ def _observe_request(project, ledger, records_lock, target, publication, owner, 
 
 
 def poll(config, project, state, *, now, interval, reader=None, changes_reader=None):
-    from .vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
+    from mizu.vcs_poll_policy import (capped_vcs_settings, upstream_fetch_due,
                                   vcs_poll_max_ci_wait_targets, vcs_poll_status_timeout)
-    from .vcs import read_via
+    from mizu.vcs import read_via
     if not config.vcs.get("poll_enabled") or not config.vcs.get("command"):
         return None
     if not upstream_fetch_due(state.get("last_ci_wait_poll"), now, interval):

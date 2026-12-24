@@ -272,7 +272,7 @@ class ContextVcsRequestToolsMixin:
             raise Denied("Covering work items requires the work-item capability")
         if raw and not (self.config.vcs.get("poll_enabled") and self.config.vcs.get("command")):
             raise Denied("Covering work items requires automatic VCS polling and an adapter")
-        from .ci_waits import normalize as normalize_ci_wait
+        from mizu_development.ci_waits import normalize as normalize_ci_wait
         waits = []
         seen = set()
         for entry in raw:

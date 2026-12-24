@@ -24,7 +24,7 @@ from . import run_activity as _run_activity
 from . import workspace_reads, lock_diagnostics
 from .admission import admission, has_live_demand, role_exclusion
 from . import check_jobs, message_acks, tool_results
-from . import ci_waits, dispatch_evidence, safe_point
+from . import dispatch_evidence, safe_point
 from .ci_observation import (MAX_CI_CHECKS_PER_BRANCH, MAX_CI_FAILURES,
                              MAX_CI_FAILURE_BRANCHES, MAX_CI_WAKE_BRANCHES,
                              MAX_CI_WAKE_ROWS, POLL_STATE_FILE,
@@ -37,6 +37,7 @@ from .ci_wake import (CI_WAKE_VERSION, DEFAULT_CI_REWAKE_SECONDS,
                       _ci_due, _ci_due_for, _ci_rewake_seconds,
                       _ci_wake_fact_digest, _ci_wake_path,
                       _normalize_ci_wake_branches, read_ci_wake, wake_facts_cover_due, write_ci_wake)
+from mizu_development import ci_waits
 from .budget import Budget
 from .config import (DAEMON_POLICIES, MAX_NO_PROGRESS_BACKOFF_SECONDS,
                      Config, Role, load,

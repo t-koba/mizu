@@ -114,7 +114,7 @@ def _normalize(store, wait, *, stored, item_id, actor=None, holder=None, status=
             raise Denied("Proposal waits require proposal polling, an adapter and a queue")
         result = proposal_waits.normalize(store, raw, stored=stored)
     else:
-        from mizu import ci_waits
+        from mizu_development import ci_waits
         if not stored and not (store.vcs.get("poll_enabled") and store.vcs.get("command")):
             raise Denied("CI waits require automatic VCS polling and an adapter")
         if kind == "publication_ci":
@@ -209,7 +209,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from mizu import ci_waits
+            from mizu_development import ci_waits
             observed = ci_waits.terminal_evidence(store, item)
             if observed is not None:
                 return terminal_result(observed)
@@ -222,7 +222,7 @@ def _liveness(store, wait, snapshot, *, item=None, writer_roles=None, ci_unreach
             if (item["status"] not in ("blocked", "doing") or not item["holder"]
                     or item["wait"] != wait):
                 raise Denied("Terminal readiness requires the current held waiter")
-            from mizu import ci_waits
+            from mizu_development import ci_waits
             observed = ci_waits.terminal_evidence(store, item)
             if observed is None:
                 unreachable = (ci_waits.unreachable(store, item) if ci_unreachable is None

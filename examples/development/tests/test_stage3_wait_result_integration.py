@@ -19,7 +19,7 @@ with patch.object(sys, "path", [str(ROOT / "tests"), str(ROOT),
         mirror_current_observation, process_ack, read_current_results, schedule_receipt_waits, validate_result,
     )
 
-from mizu import ci_waits
+from mizu_development import ci_waits
 from mizu_development import proposal_waits
 from mizu.shared_records import ack_handle
 from mizu.distribution import public_source_identity

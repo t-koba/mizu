@@ -88,6 +88,10 @@ Wait grammar, registration, validation and readiness (transferred):
   subscription format table (`code_change` and opt-in `snapshot_identity`);
   `waits` delegates snapshot registration and witnesses to `published_waits`, with
   proof and replay using the recorded binding independently of current flags.
+  The `ci`, `publication_ci` and `proposal_merged` wait implementations
+  (`mizu_development.ci_waits`, `mizu_development.proposal_waits`) moved
+  with the rest of the wait grammar; the kernel keeps only adapter
+  observation and the work-item store they query.
   Object waits on work items are owned by the same shipped policy
   (`mizu_development.object_waits`): it normalizes the exact subject, checks
   dependency cycles and replays terminal proofs against the recorded revision;
