@@ -1203,6 +1203,15 @@ def _ci_timestamp(value, label: str) -> dt.datetime:
     return parsed
 
 
+def validate_ci_utf8(*values: str) -> None:
+    """Refuse CI evidence strings that cannot be represented as UTF-8."""
+    try:
+        for value in values:
+            value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise Denied("Invalid UTF-8 in CI workflow evidence") from exc
+
+
 def _status_runs(data):
     runs = data.get("runs", [])
     if not isinstance(runs, list) or len(runs) > MAX_CHECKS:
@@ -1228,7 +1237,7 @@ def parse_status_runs(data: dict, *, expected=None) -> list:
         if not isinstance(run, str) or not 1 <= len(run) <= 128 or run in seen:
             raise Denied("Invalid or duplicate CI run identity")
         _reject_terminal_controls(run, "Invalid CI run identity")
-        _validate_ci_utf8(run)
+        validate_ci_utf8(run)
         seen.add(run)
         sha = row["sha"]
         if not isinstance(sha, str) or not _SHA.fullmatch(sha):
@@ -1241,7 +1250,7 @@ def parse_status_runs(data: dict, *, expected=None) -> list:
             if not isinstance(conclusion, str) or not 1 <= len(conclusion) <= 64:
                 raise Denied("Invalid CI run conclusion")
             _reject_terminal_controls(conclusion, "Invalid CI run conclusion")
-            _validate_ci_utf8(conclusion)
+            validate_ci_utf8(conclusion)
             # A CI gate is green only on explicit success; provider-specific
             # terminal alternatives (cancelled, skipped, timed out, etc.) fail.
             conclusion = "success" if conclusion == "success" else "failure"

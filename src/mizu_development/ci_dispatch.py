@@ -111,14 +111,6 @@ def _ci_runs_via(settings, op, publication_id, sha, requests, *, cancel, before_
     return [results.get(row["request_id"], {**row, "outcome": "unknown"}) for row in requests]
 
 
-def _validate_ci_utf8(*values: str) -> None:
-    try:
-        for value in values:
-            value.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise Denied("Invalid UTF-8 in CI workflow evidence") from exc
-
-
 def validate_ci_request(sha, workflows) -> None:
     """Validate the exact commit and workflow set for a CI request."""
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
@@ -129,7 +121,7 @@ def validate_ci_request(sha, workflows) -> None:
                    or "\n" in name or "\x00" in name for name in workflows)
             or len(set(workflows)) != len(workflows)):
         raise Denied("Invalid CI workflow list")
-    _validate_ci_utf8(*workflows)
+    _vcs.validate_ci_utf8(*workflows)
 
 
 def validate_ci_runs(runs, sha, workflows) -> list[dict]:
@@ -158,7 +150,7 @@ def validate_ci_runs(runs, sha, workflows) -> list[dict]:
             raise Denied("CI run is not bound to the requested published commit")
         if not isinstance(url, str) or len(url) > 4096:
             raise Denied("Invalid CI run URL")
-        _validate_ci_utf8(workflow, run, url)
+        _vcs.validate_ci_utf8(workflow, run, url)
         out.append({"workflow": workflow, "run_id": run, "head_sha": head_sha, "url": url})
     reported = {entry["workflow"] for entry in out}
     if reported != set(workflows) or len(out) != len(workflows):

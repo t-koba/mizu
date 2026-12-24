@@ -1,6 +1,7 @@
 """M1 step 1: [vcs] trusted-adapter configuration. Offline only."""
 import unittest
 from support import Fixture
+from mizu import vcs
 from mizu.config import load
 from mizu.errors import ConfigError
 
@@ -84,6 +85,17 @@ class VcsConfigTests(Fixture):
         path.write_text(self.file.read_text() + '\n[unknown_table]\nx = 1\n')
         with self.assertRaises(ConfigError):
             load(path)
+
+
+class VcsStatusRunTests(unittest.TestCase):
+    def test_nonempty_status_runs_are_validated_and_normalized(self):
+        runs = [
+            {"run_id": "queued-123", "sha": "a" * 40,
+             "status": "queued", "conclusion": None},
+            {"run_id": "completed-456", "sha": "b" * 40,
+             "status": "completed", "conclusion": "success"},
+        ]
+        self.assertEqual(vcs.parse_status_runs({"runs": runs}), runs)
 
 
 if __name__ == "__main__":
